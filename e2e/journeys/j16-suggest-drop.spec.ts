@@ -90,7 +90,8 @@ function readPane({ selector, attrs }: { selector: string; attrs: Record<string,
     lines: body ? [...body.children].map((el) => flat(el.textContent)) : [],
     banners,
     unsaved,
-    screen: pane ? '' : squash(document.body ? document.body.innerText : '').slice(0, 300),
+    // What is on screen instead, when the pane shows no note text.
+    screen: body && body.children.length > 0 ? '' : squash(((pane ?? document.body) as HTMLElement | null)?.innerText).slice(0, 300),
   };
 }
 
@@ -241,8 +242,32 @@ class Probe {
     return {
       window: actor.label, mode: shown.mode, doc: shown.doc, terminal: shown.terminal, binding: shown.binding, unacked: shown.unacked, sent: shown.sent,
       refused: shown.refused, focused: shown.focused, visible: shown.visible, banners: shown.banners, unsaved: shown.unsaved, lines: draftLines(shown.lines),
-      ...(shown.pane ? {} : { noPane: true, screen: shown.screen }), ...(shown.error ? { error: shown.error } : {}),
+      ...(shown.pane ? {} : { noPane: true }), ...(shown.screen ? { screen: shown.screen } : {}), ...(shown.error ? { error: shown.error } : {}),
     };
+  }
+
+  /** Every routed window's tap: the person's first window, and any other opened severable. */
+  routed(): { window: string; log: TapEvent[] }[] {
+    return this.windows.filter((actor) => actor.sever).map((actor) => ({ window: actor.label, log: actor.sever!.log() }));
+  }
+
+  /** Whether the DocDO has closed one of the first window's sockets 4429. */
+  cooled(): boolean {
+    return this.sever.log().some((event) => event.kind === 'close' && event.code === COOLDOWN_CLOSE);
+  }
+
+  /**
+   * Takes what the window shows as what was typed: a key pressed after the note went read-only never appeared, so
+   * the checks that follow ask for every character the person saw accepted.
+   */
+  async adopt(actor: Actor, when: string): Promise<void> {
+    const shown = draftLines((await this.pane(actor)).lines);
+    const before = { ...this.lines };
+    for (const key of Object.keys(START) as LineKey[]) {
+      const line = shown.find((text) => text.startsWith(START[key]));
+      if (line !== undefined) this.lines[key] = line;
+    }
+    this.note(`on screen ${when}`, { window: actor.label, shown, was: before });
   }
 
   /** Opens the note in `actor`'s window (unless it is already loading there) and waits for Suggest to go live. */
@@ -264,8 +289,8 @@ class Probe {
   }
 
   /** Another window of the same person: its own context and session. */
-  async second(label: string): Promise<Actor> {
-    const actor = await this.actors.session(this.ben.principal!, { label });
+  async second(label: string, { severable = false } = {}): Promise<Actor> {
+    const actor = await this.actors.session(this.ben.principal!, { label, severable });
     actor.expectReconnects(40);
     this.watch(actor);
     return actor;
@@ -395,9 +420,12 @@ class Probe {
     const others = [];
     for (const actor of this.windows.filter((window) => window !== ben && !window.page.isClosed())) others.push({ window: actor.label, ...(await this.brief(actor)), sockets: this.closesOf(actor) });
     const note = await content(ada, docId).catch((error: unknown) => `ERROR ${firstLine(error)}`);
-    const log = this.sever.log();
-    const closes = log.filter((event) => event.kind === 'close').map((event) => ({ ms: this.ms(event.at), conn: event.conn, side: event.side, code: event.code, reason: event.closeReason, ...(event.fate ? { fate: event.fate } : {}) }));
-    const { replies, frames: counts } = exchanges(log, this.t0);
+    const routed = this.routed();
+    const closes = routed.flatMap(({ window, log }) => log.filter((event) => event.kind === 'close')
+      .map((event) => ({ window, ms: this.ms(event.at), conn: event.conn, side: event.side, code: event.code, reason: event.closeReason, ...(event.fate ? { fate: event.fate } : {}) })));
+    const exchanged = routed.map(({ window, log }) => ({ window, ...exchanges(log, this.t0) }));
+    const replies = exchanged.flatMap(({ window, replies: list }) => list.map((reply) => ({ window, ...reply })));
+    const counts = exchanged.flatMap(({ window, frames: list }) => list.map((count) => ({ window, ...count })));
     const refusals = replies.filter((reply) => reply.reply === 'suggest-refused');
     const wireRefusals = [...this.wires].flatMap(([window, events]) => events.filter((event) => event.kind === 'in' && event.t === 'suggest-refused').map((event) => ({ window, ms: event.ms, conn: event.conn, reason: event.reason, record: event.record ?? null })));
     const wireCloses = this.windows.filter((window) => !window.sever).flatMap((window) => this.closesOf(window).map((socket) => ({ window: window.label, ...socket })));
@@ -496,11 +524,13 @@ class Probe {
   }
 
   async finish(): Promise<void> {
-    const log = this.sever.log();
-    for (const event of log) {
-      if ((event.kind === 'out' && event.t === 'suggest-ops' && event.fate === 'crossed') || (event.kind === 'in' && event.t === 'suggest-ack' && event.fate === 'crossed')) continue;
-      const { at, ...rest } = event;
-      console.log(`SUGDROP tap ${this.id} +${this.ms(at)} ${JSON.stringify(rest)}`);
+    const routed = this.routed();
+    for (const { window, log } of routed) {
+      for (const event of log) {
+        if ((event.kind === 'out' && event.t === 'suggest-ops' && event.fate === 'crossed') || (event.kind === 'in' && event.t === 'suggest-ack' && event.fate === 'crossed')) continue;
+        const { at, ...rest } = event;
+        console.log(`SUGDROP tap ${this.id} ${window} +${this.ms(at)} ${JSON.stringify(rest)}`);
+      }
     }
     for (const [window, events] of this.wires) {
       for (const event of events) {
@@ -509,20 +539,22 @@ class Probe {
       }
     }
     for (const actor of this.windows) console.log(`SUGDROP sockets ${this.id} ${actor.label} ${JSON.stringify(this.closesOf(actor))}`);
-    const { replies } = exchanges(log, this.t0);
     const refusals = [
-      ...replies.filter((reply) => reply.reply === 'suggest-refused').map((reply) => `${reply.reason} (asked ${reply.asked}${reply.sent === 'late' ? ', late' : ''}, conn ${reply.conn})`),
+      ...routed.flatMap(({ window, log }) => exchanges(log, this.t0).replies.filter((reply) => reply.reply === 'suggest-refused')
+        .map((reply) => `${reply.reason} (${window}, asked ${reply.asked}${reply.resume === null ? '' : ' resume'}${reply.sent === 'late' ? ', late' : ''}, conn ${reply.conn})`)),
       ...[...this.wires].flatMap(([window, events]) => events.filter((event) => event.kind === 'in' && event.t === 'suggest-refused').map((event) => `${event.reason} (${window}, conn ${event.conn})`)),
     ];
+    // Closes the server made and the sever's own cuts; a page closing its own socket (a remount, a reload) is left out.
     const codes = [
-      ...log.filter((event) => event.kind === 'close' && event.side !== 'sever').map((event) => `${event.code} ${event.closeReason ?? ''}`.trim()),
+      ...routed.flatMap(({ window, log }) => log.filter((event) => event.kind === 'close' && event.side !== 'page').map((event) => `${window}: ${event.code ?? 'no code'} ${event.closeReason ?? ''}${event.fate ? ` (${event.fate})` : ''}`.trim())),
       ...this.windows.filter((window) => !window.sever).flatMap((window) => this.closesOf(window).map((socket) => `${window.label}: ${socket.close ?? 'open'}`)),
     ];
     console.log(`SUGDROP summary ${this.id} ${JSON.stringify({ lockedOut: this.lockedOutAt !== null, refusals, closes: codes, want: this.want, dialogs: this.dialogs })}`);
     await this.testInfo.attach(`suggest-drop-${this.leg}-${this.role}.json`, {
       body: JSON.stringify({
         id: this.id, leg: this.leg, role: this.role, docId: this.docId, before: this.before, want: this.want, tokens: this.tokens, lockedOutAtMs: this.lockedOutAt === null ? null : this.ms(this.lockedOutAt),
-        steps: this.steps, checkpoints: this.checkpoints, dialogs: this.dialogs, tap: log.map(({ at, ...rest }) => ({ ms: this.ms(at), ...rest })), wires: Object.fromEntries(this.wires),
+        steps: this.steps, checkpoints: this.checkpoints, dialogs: this.dialogs,
+        taps: Object.fromEntries(routed.map(({ window, log }) => [window, log.map(({ at, ...rest }) => ({ ms: this.ms(at), ...rest }))])), wires: Object.fromEntries(this.wires),
         sockets: Object.fromEntries(this.windows.map((actor) => [actor.label, this.closesOf(actor)])),
       }, null, 1),
       contentType: 'application/json',
@@ -669,7 +701,7 @@ for (const role of ROLES) {
     });
   });
 
-  test(`j16-suggest-drop tab-after-idle ${role}: idle in Suggest across a cut, then a second window opens while a suggestion is in flight @slow`, async ({ actors }, testInfo) => {
+  test(`j16-suggest-drop tab-after-idle ${role}: idle in Suggest across a cut, then a second window opens while a suggestion is in flight`, async ({ actors }, testInfo) => {
     test.setTimeout(300_000);
     const probe = await begin(actors, testInfo, 'tab-after-idle', role);
     await probe.run(async () => {
@@ -739,7 +771,7 @@ for (const role of ROLES) {
   });
 }
 
-test('j16-suggest-drop tab-after-idle-reload suggester: locked out with a suggestion in flight, the person reloads inside the 60 s @slow', async ({ actors }, testInfo) => {
+test('j16-suggest-drop tab-after-idle-reload suggester: locked out with a suggestion in flight, the person reloads inside the 60 s', async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
   const probe = await begin(actors, testInfo, 'tab-after-idle-reload', 'suggester');
   await probe.run(async () => {
@@ -774,7 +806,7 @@ test('j16-suggest-drop tab-after-idle-reload suggester: locked out with a sugges
   });
 });
 
-test('j16-suggest-drop late-frames suggester: frames of a stalled socket reach the DocDO after the replacement socket resumed @slow', async ({ actors }, testInfo) => {
+test('j16-suggest-drop late-frames suggester: frames of a stalled socket reach the DocDO after the replacement socket resumed', async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
   const probe = await begin(actors, testInfo, 'late-frames', 'suggester');
   await probe.run(async () => {
@@ -822,7 +854,7 @@ test('j16-suggest-drop late-frames suggester: frames of a stalled socket reach t
   });
 });
 
-test('j16-suggest-drop fresh-page suggester: idle across a cut, then a fresh page of the same session loads the note for 15 s @slow', async ({ actors }, testInfo) => {
+test('j16-suggest-drop fresh-page suggester: idle across a cut, then a fresh page of the same session loads the note for 15 s', async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
   const probe = await begin(actors, testInfo, 'fresh-page', 'suggester');
   await probe.run(async () => {
@@ -871,8 +903,98 @@ test('j16-suggest-drop three-tabs suggester: three idle Suggest windows of one p
     const ben3 = await probe.second('ben-3');
     await probe.attempt('the third window opens the note', () => ben3.goto(`/d/${docId}`));
     await probe.cooldownWithin(15_000);
+    await pause(1_500);
     for (const actor of [ben, ben2, ben3]) probe.note('window', { ...(await probe.brief(actor)), sockets: probe.closesOf(actor) });
     await probe.checkpoint('after the third window', { waitMs: 0, review: false });
+  });
+});
+
+test('j16-suggest-drop flap suggester: two Suggest windows, and the first drops again and again inside a minute, typing somewhere new each time', async ({ actors }, testInfo) => {
+  test.setTimeout(300_000);
+  const probe = await begin(actors, testInfo, 'flap', 'suggester');
+  await probe.run(async () => {
+    const { ben, docId } = probe;
+    await probe.enterSuggest(ben);
+    const ben2 = await probe.second('ben-2');
+    await probe.enterSuggest(ben2);
+    await caretEnd(ben, docId, START.one);
+    await probe.type(ben, 'Aa1');
+    await probe.settle(ben, 'Aa1');
+    probe.note('the owner', { mode: await probe.ownerReview() });
+    // Each drop is followed by typing two blocks away, which starts a new group and asks for a spare lease.
+    const plan: [LineKey, string][] = [['three', 'Bb2'], ['one', 'Cc3'], ['three', 'Dd4'], ['one', 'Ee5']];
+    for (const [line, token] of plan) {
+      const cutAt = probe.cut();
+      await pause(500);
+      probe.up();
+      if (!(await probe.resumed(cutAt, 'crossed', 15_000))) break;
+      await probe.attempt(`typing "${token}"`, async () => {
+        await caretEnd(ben, docId, START[line]);
+        await probe.type(ben, token, line, { counted: false });
+      });
+      await pause(600);
+      await probe.adopt(ben, `after typing "${token}"`);
+      if (probe.cooled()) break;
+    }
+    const locked = await probe.cooldownWithin(2_000);
+    if (!locked) {
+      await probe.checkpoint('K1 no lockout');
+    } else {
+      await probe.checkpoint('locked out while typing', { waitMs: 0, review: false });
+      await probe.lockout();
+      await probe.attempt('typing after the Retry', async () => {
+        await caretEnd(ben, docId, START.one);
+        await probe.type(ben, 'Rr6');
+      });
+      await probe.checkpoint('K2 after the lockout');
+    }
+    await probe.reload(ben);
+    await probe.reloadOwner();
+    await probe.checkpoint('K3 after a reload');
+  });
+});
+
+test('j16-suggest-drop offline-return suggester: text typed while down in one window, whose other window reconnects first', async ({ actors }, testInfo) => {
+  test.setTimeout(300_000);
+  const probe = await begin(actors, testInfo, 'offline-return', 'suggester');
+  await probe.run(async () => {
+    const { ben, docId } = probe;
+    await probe.enterSuggest(ben);
+    const ben2 = await probe.second('ben-2', { severable: true });
+    await probe.enterSuggest(ben2);
+    await caretEnd(ben, docId, START.one);
+    await probe.type(ben, 'Aa1');
+    await probe.settle(ben, 'Aa1');
+    probe.note('the owner', { mode: await probe.ownerReview() });
+    const cutAt = probe.cut();
+    await probe.type(ben, 'Dd4');
+    await pause(300);
+    probe.note('Dd4 typed while down', await probe.brief(ben));
+    // The idle second window drops too, and is back first.
+    const other = ben2.sever!;
+    const blipAt = Date.now();
+    other.reset();
+    await pause(300);
+    other.reset();
+    other.restore();
+    const first = await until(() => resumeReply(other.log(), blipAt, ['crossed']), (value) => value !== null, 20_000, 100);
+    probe.note('the second window reconnected first', first.value ? { named: first.value.request.resume?.length, reply: first.value.reply.t, reason: first.value.reply.reason, leases: first.value.reply.leases } : 'no resume answered');
+    probe.up();
+    await probe.resumed(cutAt);
+    const locked = await probe.cooldownWithin(8_000);
+    await pause(500);
+    probe.note('the returning window', await probe.brief(ben));
+    probe.note('the second window', await probe.brief(ben2));
+    if (!locked) {
+      await probe.checkpoint('K1 after the return');
+    } else {
+      await probe.checkpoint('locked out after the return', { waitMs: 0, review: false });
+      await probe.lockout();
+      await probe.checkpoint('K2 after the lockout');
+    }
+    await probe.reload(ben);
+    await probe.reloadOwner();
+    await probe.checkpoint('K3 after a reload');
   });
 });
 
