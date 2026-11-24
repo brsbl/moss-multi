@@ -523,10 +523,16 @@ class Probe {
         this.note(`no unsaved-text card ${when}`);
         return;
       }
-      const show = card.getByRole('button', { name: 'Show text', exact: true }).first();
-      if (await show.isVisible().catch(() => false)) await show.click({ timeout: 3_000 });
-      const held = await card.locator('pre').first().innerText({ timeout: 3_000 }).catch(() => null);
-      this.note(`the unsaved-text card ${when}`, { says: (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 260), holds: held });
+      const says = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 260);
+      const show = actor.page.getByRole('button', { name: 'Show text', exact: true }).first();
+      const offered = await show.isVisible().catch(() => false);
+      if (offered) await show.click({ timeout: 3_000 });
+      await pause(400);
+      // The text is shown in a block of its own, which the notice may draw beside the card rather than inside it.
+      const holds = await actor.page.locator('pre').allInnerTexts().catch(() => [] as string[]);
+      const around = await card.evaluate((el) => (el.parentElement?.innerText ?? '').replace(/\s+/g, ' ').slice(0, 400)).catch(() => '');
+      const hide = await actor.page.getByRole('button', { name: 'Hide text', exact: true }).count().catch(() => 0);
+      this.note(`the unsaved-text card ${when}`, { says, showTextOffered: offered, hideTextShown: hide, holds, around });
     });
   }
 
