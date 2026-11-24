@@ -515,6 +515,21 @@ class Probe {
     await this.settle(actor, 'after the Retry');
   }
 
+  /** The card offering back text that was not saved: its words, and the text it holds once Show text is pressed. */
+  async card(actor: Actor, when: string): Promise<void> {
+    await this.attempt(`reading the unsaved-text card ${when}`, async () => {
+      const card = actor.page.locator(`[${SUGGEST_UNSAVED_ATTR}]`).first();
+      if (!(await card.isVisible().catch(() => false))) {
+        this.note(`no unsaved-text card ${when}`);
+        return;
+      }
+      const show = card.getByRole('button', { name: 'Show text', exact: true }).first();
+      if (await show.isVisible().catch(() => false)) await show.click({ timeout: 3_000 });
+      const held = await card.locator('pre').first().innerText({ timeout: 3_000 }).catch(() => null);
+      this.note(`the unsaved-text card ${when}`, { says: (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 260), holds: held });
+    });
+  }
+
   /** Reloads the window, accepting any leave-site dialog, and (unless `live` is false) waits for Suggest again. */
   async reload(actor: Actor, { live = true } = {}): Promise<void> {
     const asked = this.dialogs.length;
@@ -967,23 +982,38 @@ for (const drop of DROPS) test(`j16-suggest-drop flap suggester ${drop}: two Sug
   });
 });
 
-for (const drop of DROPS) test(`j16-suggest-drop offline-return suggester ${drop}: text typed while down in one window, whose other window reconnects first`, async ({ actors }, testInfo) => {
+// Two Suggest windows of one person drop, and the second is back first. `suggester` and `editor`: the second window is
+// idle and the first types while down. `other-typed`: the second window has typed too. `both-idle`: nobody typed.
+type Return = 'suggester' | 'editor' | 'other-typed' | 'both-idle';
+const RETURNS: Return[] = ['suggester', 'editor', 'other-typed', 'both-idle'];
+
+for (const drop of DROPS) for (const variant of RETURNS) test(`j16-suggest-drop offline-return ${variant} ${drop}: text typed while down in one window, whose other window reconnects first`, async ({ actors }, testInfo) => {
+  test.skip(drop === 'unseen' && variant !== 'suggester', 'the unseen drop is run for the first variant only');
   test.setTimeout(300_000);
-  const probe = await begin(actors, testInfo, 'offline-return', 'suggester', drop);
+  const probe = await begin(actors, testInfo, variant === 'suggester' ? 'offline-return' : `offline-return-${variant}`, variant === 'editor' ? 'editor' : 'suggester', drop);
   await probe.run(async () => {
     const { ben, docId } = probe;
     await probe.enterSuggest(ben);
     const ben2 = await probe.second('ben-2', { severable: true });
     await probe.enterSuggest(ben2);
-    await caretEnd(ben, docId, START.one);
-    await probe.type(ben, 'Aa1');
-    await probe.settle(ben, 'Aa1');
-    probe.note('the owner', { mode: await probe.ownerReview() });
+    if (variant === 'other-typed') {
+      await caretEnd(ben2, docId, START.three);
+      await probe.type(ben2, 'Oo7', 'three');
+      await probe.settle(ben2, 'Oo7');
+    }
+    if (variant !== 'both-idle') {
+      await caretEnd(ben, docId, START.one);
+      await probe.type(ben, 'Aa1');
+      await probe.settle(ben, 'Aa1');
+      probe.note('the owner', { mode: await probe.ownerReview() });
+    }
     const cutAt = probe.cut();
-    await probe.type(ben, 'Dd4');
-    await pause(300);
-    probe.note('Dd4 typed while down', await probe.brief(ben));
-    // The idle second window drops too, and is back first.
+    if (variant !== 'both-idle') {
+      await probe.type(ben, 'Dd4');
+      await pause(300);
+      probe.note('Dd4 typed while down', await probe.brief(ben));
+    }
+    // The second window drops too, and is back first.
     const other = ben2.sever!;
     const blipAt = Date.now();
     other.reset(probe.closeCode);
@@ -1002,7 +1032,10 @@ for (const drop of DROPS) test(`j16-suggest-drop offline-return suggester ${drop
       await probe.checkpoint('K1 after the return');
     } else {
       await probe.checkpoint('locked out after the return', { waitMs: 0, review: false });
+      // With nothing typed there is no text to follow through the 60 s.
+      if (variant === 'both-idle') return;
       await probe.lockout();
+      await probe.card(ben, 'after the Retry');
       await probe.checkpoint('K2 after the lockout');
     }
     await probe.reload(ben);
