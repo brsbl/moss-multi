@@ -19,6 +19,14 @@ type Role = 'editor' | 'suggester';
 type Actors = Parameters<Parameters<typeof test>[2]>[0]['actors'];
 type LineKey = 'one' | 'two' | 'three';
 
+/**
+ * How the DocDO learns of a drop. `unseen`: the page's socket closes (1012) and the DocDO still holds its end open,
+ * as after a dead route (the sever's default reset: its proxy cannot close the server's end with 1012, a code a
+ * browser may not send). `seen`: both ends close (3012), so the DocDO expires that connection's leases at once.
+ */
+type Drop = 'unseen' | 'seen';
+const DROPS: Drop[] = ['unseen', 'seen'];
+const SEEN_CLOSE = 3012;
 const ROLES: Role[] = ['editor', 'suggester'];
 const START: Record<LineKey, string> = { one: 'Draft line one.', two: 'Draft line two.', three: 'Draft line three.' };
 const NOTE = [START.one, START.two, START.three].join('\n\n');
@@ -169,9 +177,9 @@ class Probe {
 
   constructor(
     readonly actors: Actors, readonly testInfo: TestInfo, readonly leg: string, readonly role: Role,
-    readonly ada: Actor, readonly ben: Actor, readonly docId: string, readonly before: string,
+    readonly ada: Actor, readonly ben: Actor, readonly docId: string, readonly before: string, readonly drop: Drop,
   ) {
-    this.id = `${leg}/${role}/${testInfo.project.name}/r${testInfo.repeatEachIndex}`;
+    this.id = `${leg}/${role}/${drop}/${testInfo.project.name}/r${testInfo.repeatEachIndex}`;
   }
 
   get sever(): Sever {
@@ -367,11 +375,15 @@ class Probe {
 
   /** The socket closes on both ends and stays down; frames held on it are lost with it. */
   cut(): number {
-    this.sever.reset();
+    this.sever.reset(this.closeCode);
     this.sever.dropHeld();
     const at = Date.now();
-    this.note('cut');
+    this.note('cut', { drop: this.drop, code: this.closeCode });
     return at;
+  }
+
+  get closeCode(): number {
+    return this.drop === 'seen' ? SEEN_CLOSE : 1012;
   }
 
   /** The network is back: the silent socket the page opened while down closes, so its next one reaches the server. */
@@ -575,7 +587,7 @@ class Probe {
 }
 
 /** Ada's three-paragraph note, shared with Ben at `role`; Ben's window is severable and Ada's has the note open. */
-async function begin(actors: Actors, testInfo: TestInfo, leg: string, role: Role): Promise<Probe> {
+async function begin(actors: Actors, testInfo: TestInfo, leg: string, role: Role, drop: Drop = 'unseen'): Promise<Probe> {
   const ada = await actors.open(await actors.principal('ada'));
   const response = await ada.context.request.post('/api/docs', { headers: { origin: new URL(ada.page.url()).origin }, data: { markdown: NOTE } });
   expect(response.status()).toBe(201);
@@ -588,7 +600,7 @@ async function begin(actors: Actors, testInfo: TestInfo, leg: string, role: Role
   ada.expectReconnects(40);
   ben.expectReconnects(60);
   await openIn(ada, docId, 'edit');
-  const probe = new Probe(actors, testInfo, leg, role, ada, ben, docId, before);
+  const probe = new Probe(actors, testInfo, leg, role, ada, ben, docId, before, drop);
   probe.watch(ben);
   probe.listen(ada.page, 'ada');
   probe.note('note shared', { role, before });
@@ -620,10 +632,10 @@ async function typeAcrossCut(probe: Probe): Promise<number> {
   return cutAt;
 }
 
-for (const role of ROLES) {
-  test(`j16-suggest-drop one-cut ${role}: text acknowledged, stored unheard, in flight and typed while down is all there once after one cut`, async ({ actors }, testInfo) => {
+for (const role of ROLES) for (const drop of DROPS) {
+  test(`j16-suggest-drop one-cut ${role} ${drop}: text acknowledged, stored unheard, in flight and typed while down is all there once after one cut`, async ({ actors }, testInfo) => {
     test.setTimeout(180_000);
-    const probe = await begin(actors, testInfo, 'one-cut', role);
+    const probe = await begin(actors, testInfo, 'one-cut', role, drop);
     await probe.run(async () => {
       const { ben } = probe;
       await probe.enterSuggest(ben);
@@ -638,9 +650,9 @@ for (const role of ROLES) {
     });
   });
 
-  test(`j16-suggest-drop two-cuts ${role}: a second cut inside the resume and a third after it lose nothing`, async ({ actors }, testInfo) => {
+  test(`j16-suggest-drop two-cuts ${role} ${drop}: a second cut inside the resume and a third after it lose nothing`, async ({ actors }, testInfo) => {
     test.setTimeout(240_000);
-    const probe = await begin(actors, testInfo, 'two-cuts', role);
+    const probe = await begin(actors, testInfo, 'two-cuts', role, drop);
     await probe.run(async () => {
       const { ben } = probe;
       await probe.enterSuggest(ben);
@@ -667,9 +679,9 @@ for (const role of ROLES) {
     });
   });
 
-  test(`j16-suggest-drop tab-before ${role}: a second Suggest window open before the cut`, async ({ actors }, testInfo) => {
+  test(`j16-suggest-drop tab-before ${role} ${drop}: a second Suggest window open before the cut`, async ({ actors }, testInfo) => {
     test.setTimeout(240_000);
-    const probe = await begin(actors, testInfo, 'tab-before', role);
+    const probe = await begin(actors, testInfo, 'tab-before', role, drop);
     await probe.run(async () => {
       const { ben, docId } = probe;
       await probe.enterSuggest(ben);
@@ -701,9 +713,10 @@ for (const role of ROLES) {
     });
   });
 
-  test(`j16-suggest-drop tab-after-idle ${role}: idle in Suggest across a cut, then a second window opens while a suggestion is in flight`, async ({ actors }, testInfo) => {
+  test(`j16-suggest-drop tab-after-idle ${role} ${drop}: idle in Suggest across a cut, then a second window opens while a suggestion is in flight`, async ({ actors }, testInfo) => {
+    test.skip(drop === 'seen', 'a second window after a seen drop is the fresh-page leg');
     test.setTimeout(300_000);
-    const probe = await begin(actors, testInfo, 'tab-after-idle', role);
+    const probe = await begin(actors, testInfo, 'tab-after-idle', role, drop);
     await probe.run(async () => {
       const { ben, docId, sever } = probe;
       await probe.enterSuggest(ben);
@@ -736,9 +749,9 @@ for (const role of ROLES) {
     });
   });
 
-  test(`j16-suggest-drop tab-after-typed ${role}: typed in Suggest before the cut, then a second window opens while a suggestion is in flight`, async ({ actors }, testInfo) => {
+  test(`j16-suggest-drop tab-after-typed ${role} ${drop}: typed in Suggest before the cut, then a second window opens while a suggestion is in flight`, async ({ actors }, testInfo) => {
     test.setTimeout(300_000);
-    const probe = await begin(actors, testInfo, 'tab-after-typed', role);
+    const probe = await begin(actors, testInfo, 'tab-after-typed', role, drop);
     await probe.run(async () => {
       const { ben, docId, sever } = probe;
       await probe.enterSuggest(ben);
@@ -854,9 +867,9 @@ test('j16-suggest-drop late-frames suggester: frames of a stalled socket reach t
   });
 });
 
-test('j16-suggest-drop fresh-page suggester: idle across a cut, then a fresh page of the same session loads the note for 15 s', async ({ actors }, testInfo) => {
+for (const drop of DROPS) test(`j16-suggest-drop fresh-page suggester ${drop}: idle across a cut, then a fresh page of the same session loads the note for 15 s`, async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
-  const probe = await begin(actors, testInfo, 'fresh-page', 'suggester');
+  const probe = await begin(actors, testInfo, 'fresh-page', 'suggester', drop);
   await probe.run(async () => {
     const { ben, docId } = probe;
     await probe.enterSuggest(ben);
@@ -909,9 +922,9 @@ test('j16-suggest-drop three-tabs suggester: three idle Suggest windows of one p
   });
 });
 
-test('j16-suggest-drop flap suggester: two Suggest windows, and the first drops again and again inside a minute, typing somewhere new each time', async ({ actors }, testInfo) => {
+for (const drop of DROPS) test(`j16-suggest-drop flap suggester ${drop}: two Suggest windows, and the first drops again and again inside a minute, typing somewhere new each time`, async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
-  const probe = await begin(actors, testInfo, 'flap', 'suggester');
+  const probe = await begin(actors, testInfo, 'flap', 'suggester', drop);
   await probe.run(async () => {
     const { ben, docId } = probe;
     await probe.enterSuggest(ben);
@@ -954,9 +967,9 @@ test('j16-suggest-drop flap suggester: two Suggest windows, and the first drops 
   });
 });
 
-test('j16-suggest-drop offline-return suggester: text typed while down in one window, whose other window reconnects first', async ({ actors }, testInfo) => {
+for (const drop of DROPS) test(`j16-suggest-drop offline-return suggester ${drop}: text typed while down in one window, whose other window reconnects first`, async ({ actors }, testInfo) => {
   test.setTimeout(300_000);
-  const probe = await begin(actors, testInfo, 'offline-return', 'suggester');
+  const probe = await begin(actors, testInfo, 'offline-return', 'suggester', drop);
   await probe.run(async () => {
     const { ben, docId } = probe;
     await probe.enterSuggest(ben);
@@ -973,9 +986,9 @@ test('j16-suggest-drop offline-return suggester: text typed while down in one wi
     // The idle second window drops too, and is back first.
     const other = ben2.sever!;
     const blipAt = Date.now();
-    other.reset();
+    other.reset(probe.closeCode);
     await pause(300);
-    other.reset();
+    other.reset(probe.closeCode);
     other.restore();
     const first = await until(() => resumeReply(other.log(), blipAt, ['crossed']), (value) => value !== null, 20_000, 100);
     probe.note('the second window reconnected first', first.value ? { named: first.value.request.resume?.length, reply: first.value.reply.t, reason: first.value.reply.reason, leases: first.value.reply.leases } : 'no resume answered');
@@ -998,9 +1011,9 @@ test('j16-suggest-drop offline-return suggester: text typed while down in one wi
   });
 });
 
-test('j16-suggest-drop burst suggester: two cuts inside one burst of typing in a paragraph', async ({ actors }, testInfo) => {
+for (const drop of DROPS) test(`j16-suggest-drop burst suggester ${drop}: two cuts inside one burst of typing in a paragraph`, async ({ actors }, testInfo) => {
   test.setTimeout(180_000);
-  const probe = await begin(actors, testInfo, 'burst', 'suggester');
+  const probe = await begin(actors, testInfo, 'burst', 'suggester', drop);
   await probe.run(async () => {
     const { ben, docId } = probe;
     await probe.enterSuggest(ben);
