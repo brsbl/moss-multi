@@ -774,3 +774,103 @@ test('j06-folders: a window that switched in from an empty Home keeps its note w
   await expectStill(ada, shown);
   await actors.requireDistinct(2);
 });
+
+// Probe for the T9.19 leg above ("Back through two notes trashed since she left them..."): the same steps, with every
+// doc socket and every listing the page received recorded against the step it falls in. `hold` keeps the moment
+// between the second and third API create open until the window has made a note its remembered choice.
+const REMEMBERED_KEY = 'moss/session:lastViewedNoteId';
+
+async function backThroughTrashedProbe(actors: Actors, info: { project: { name: string }; repeatEachIndex: number; annotations: { type: string; description?: string }[] }, hold: boolean): Promise<void> {
+  const t0 = Date.now();
+  const steps: { at: number; step: string }[] = [];
+  const step = (name: string) => { steps.push({ at: Date.now() - t0, step: name }); };
+  const record: Record<string, unknown> = { variant: hold ? 'hold' : 'log', project: info.project.name, repeat: info.repeatEachIndex };
+  let ada: Actor | null = null;
+  const names = new Map<string, string>();
+  const listings: { at: number; query: string; docs: string[] | string }[] = [];
+  try {
+    step('open the shell');
+    ada = await openShell(actors, 'ada');
+    const actor = ada;
+    actors.solo('one owner moves between her own notes');
+    actor.page.on('response', (response) => {
+      const url = new URL(response.url());
+      if (url.pathname !== '/api/workspace') return;
+      const entry = { at: Date.now() - t0, query: url.searchParams.getAll('ids').join(',') || 'full', docs: 'unread' as string[] | string };
+      listings.push(entry);
+      void response.json().then((body: { docs?: { id: string }[] }) => { entry.docs = (body.docs ?? []).map((d) => d.id); }, () => { entry.docs = 'cancelled'; });
+    });
+    // Runs in each new document before the app: what the reloaded document starts from.
+    await actor.page.addInitScript((key) => {
+      (window as unknown as { __t953?: object }).__t953 = { remembered: window.localStorage.getItem(key), path: window.location.pathname };
+    }, REMEMBERED_KEY);
+    const api = setup(actor);
+    step('create the folder');
+    const trips = await api.folder('Trips', await api.home());
+    step('create A');
+    const a = await api.note('Lisbon', trips);
+    step('create B');
+    const b = await api.note('Porto', trips);
+    names.set(a, 'A');
+    names.set(b, 'B');
+    if (hold) {
+      step('hold: wait for the window to remember a note');
+      await actor.page.waitForFunction((key) => window.localStorage.getItem(key) !== null, REMEMBERED_KEY, { timeout: 10_000 });
+    }
+    step('create C');
+    const c = await api.note('Faro', trips);
+    names.set(c, 'C');
+    step('reload');
+    await actor.page.reload();
+    await actor.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: BOOT_TIMEOUT });
+    step('ready after the reload');
+    const start = await actor.page.evaluate(() => (window as unknown as { __t953?: { remembered: string | null; path: string } }).__t953 ?? null);
+    record.reloadedFrom = start && { path: start.path.replace(/[0-9a-f-]{36}/, (id) => names.get(id) ?? id), remembered: start.remembered && (names.get(start.remembered) ?? start.remembered) };
+    step('expand Trips');
+    await expandFolder(actor, 'Trips');
+    const at = (docId: string) => new RegExp(`/d/${docId}$`);
+    for (const docId of [a, b, c]) {
+      step(`openNote ${names.get(docId)}`);
+      await ui.openNote(actor, docId);
+      await expect(actor.page).toHaveURL(at(docId));
+    }
+    // C may also have opened as the startup note after the reload.
+    actor.expectReconnects(1, c);
+
+    const { origin } = api;
+    for (const docId of [a, b]) {
+      step(`trash ${names.get(docId)}`);
+      expect((await actor.context.request.delete(`${origin}/api/docs/${docId}`, { headers: { origin } })).status(), 'declared setup: the note goes to Trash').toBe(200);
+      await expect(noteRow(actor, docId), 'the note leaves her notes').toHaveCount(0, { timeout: PEER_SIDEBAR_MS });
+    }
+    actor.observations.delete(a);
+    actor.observations.delete(b);
+    for (const [docId, when] of [[b, 'Back'], [a, 'Back again']] as const) {
+      step(`${when} to ${names.get(docId)}`);
+      await actor.page.goBack({ waitUntil: 'commit' });
+      await expect.poll(() => ui.paneIds(actor), { message: `${when}: the trashed note is the one pane`, timeout: BIND_TIMEOUT }).toEqual([docId]);
+      await expect(actor.page.getByText(/This note is in Trash/), `${when}: its Trash view, as moss's own arrow shows it`).toBeVisible({ timeout: BIND_TIMEOUT });
+      await expect(actor.page, `${when}: a trashed note has no address: it names C, the last live note`).toHaveURL(at(c));
+    }
+    step('end of the steps');
+  } finally {
+    const stepAt = (ms: number) => [...steps].reverse().find((s) => s.at <= ms)?.step ?? 'before the leg';
+    record.steps = steps;
+    record.listings = listings.map((l) => ({ ...l, step: stepAt(l.at), query: l.query.split(',').map((id) => names.get(id) ?? id).join(','), docs: Array.isArray(l.docs) ? l.docs.map((id) => names.get(id) ?? id) : l.docs }));
+    record.sockets = (ada?.telemetry.sockets ?? []).map((s) => ({
+      note: names.get(s.docId) ?? s.docId, epoch: s.epoch, document: s.document, opened: s.openedAt - t0, openedIn: stepAt(s.openedAt - t0),
+      closed: s.closedAt === null ? null : s.closedAt - t0, closedIn: s.closedAt === null ? null : stepAt(s.closedAt - t0), close: s.close,
+    }));
+    const line = JSON.stringify(record);
+    info.annotations.push({ type: 't953-probe', description: line });
+    console.log(`T953-PROBE ${line}`);
+  }
+}
+
+test('j06-folders: probe log: Back through two notes trashed, each doc socket recorded against its step', async ({ actors }, testInfo) => {
+  await backThroughTrashedProbe(actors, testInfo, false);
+});
+
+test('j06-folders: probe hold: Back through two notes trashed, the third create held until the window remembers a note', async ({ actors }, testInfo) => {
+  await backThroughTrashedProbe(actors, testInfo, true);
+});
