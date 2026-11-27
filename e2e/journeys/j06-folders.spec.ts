@@ -779,8 +779,9 @@ test('j06-folders: a window that switched in from an empty Home keeps its note w
 // doc socket and every listing the page received recorded against the step it falls in. `hold` keeps the moment
 // between the second and third API create open until the window has made a note its remembered choice. `root` holds
 // the same way and then opens the plain address instead of reloading, so the new document starts at `/` with that
-// choice remembered. `pause` waits a fixed time there instead, 40 ms longer on each repeat (0 to 360 ms).
-type ProbeVariant = 'log' | 'hold' | 'root' | 'pause';
+// choice remembered. `pause` waits a fixed time there instead, 40 ms longer on each repeat (0 to 360 ms); `fine` does
+// the same from 120 ms in 5 ms steps (120 to 165 ms).
+type ProbeVariant = 'log' | 'hold' | 'root' | 'pause' | 'fine';
 const REMEMBERED_KEY = 'moss/session:lastViewedNoteId';
 
 async function backThroughTrashedProbe(actors: Actors, info: { project: { name: string }; repeatEachIndex: number; annotations: { type: string; description?: string }[] }, variant: ProbeVariant): Promise<void> {
@@ -820,8 +821,8 @@ async function backThroughTrashedProbe(actors: Actors, info: { project: { name: 
       step('hold: wait for the window to remember a note');
       await actor.page.waitForFunction((key) => window.localStorage.getItem(key) !== null, REMEMBERED_KEY, { timeout: 10_000 });
     }
-    if (variant === 'pause') {
-      const ms = 40 * info.repeatEachIndex;
+    if (variant === 'pause' || variant === 'fine') {
+      const ms = variant === 'pause' ? 40 * info.repeatEachIndex : 120 + 5 * info.repeatEachIndex;
       record.pauseMs = ms;
       step(`pause ${ms} ms`);
       await new Promise((done) => setTimeout(done, ms));
@@ -891,4 +892,8 @@ test('j06-folders: probe root: Back through two notes trashed, held the same way
 
 test('j06-folders: probe pause: Back through two notes trashed, a fixed pause before the third create, 40 ms longer each repeat', async ({ actors }, testInfo) => {
   await backThroughTrashedProbe(actors, testInfo, 'pause');
+});
+
+test('j06-folders: probe fine: Back through two notes trashed, a fixed pause before the third create, 120 ms and 5 ms longer each repeat', async ({ actors }, testInfo) => {
+  await backThroughTrashedProbe(actors, testInfo, 'fine');
 });
