@@ -4,6 +4,7 @@
 // reads it back on every remote transaction. A twin is the same scenario with the module not registered: "as today"
 // is always the twin's caret, never a hand-written one.
 import { $getAnchorAndFocusForUserState, createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Binding, type Provider, type UserState } from '@lexical/yjs';
+import { $createLinkNode } from '@lexical/link';
 import { $insertList, $isListItemNode, type ListType } from '@lexical/list';
 import { $createHeadingNode, $createQuoteNode } from '@lexical/rich-text';
 import { $setBlocksType } from '@lexical/selection';
@@ -781,6 +782,48 @@ describe('controls: what the module leaves as today @p:col-1', () => {
     expect(where(ben)).toMatchObject(caret('heading', LINE, MID));
     expect(published(ben), 'awareness agrees').toEqual([LINE, MID]);
     expect(ben.commits.slice(from).filter(commit => commit.tags.has(PEER_CARET_TAG)).length, 'exactly two restore commits').toBe(2);
+  });
+
+  // A line that reads as a link's text and words, replaced on its own by an embed pill with the same text and a text
+  // node: a caret inside the old link has no text to hold it in the new line.
+  const URL = 'https://example.invalid/page';
+  const WORDS = ' and the words after it.';
+  const LINKED = `${URL}${WORDS}`;
+  const Pill = MARKDOWN_EDITOR_NODES.find(klass => klass.getType() === 'embed-pill') as unknown as new (url: string) => LexicalNode;
+  const pillRun = async (module: boolean, at: number) => {
+    const [ada, ben] = await note(PLAIN, ['ada', 'ben'], { ben: { module } });
+    ada.edit(() => { $line(LINE).replace($createParagraphNode().append($createLinkNode(URL).append($createTextNode(URL)), $createTextNode(WORDS))); });
+    await deliver(ada, ben);
+    ben.edit(() => { $select($line(LINKED), at); });
+    const checkWrites = watchWrites(ben);
+    const from = ben.commits.length;
+    ada.edit(() => { $line(LINKED).replace($createParagraphNode().append(new Pill(URL), $createTextNode(WORDS))); });
+    await deliver(ada, ben);
+    checkWrites();
+    const points = ben.editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection)) return [];
+      return [selection.anchor, selection.focus].map(point => {
+        const node = $getNodeByKey(point.key);
+        const size = $isTextNode(node) ? node.getTextContentSize() : $isElementNode(node) ? node.getChildrenSize() : -1;
+        return { offset: point.offset, fits: point.offset >= 0 && point.offset <= size };
+      });
+    });
+    const restores = ben.commits.slice(from).filter(commit => commit.tags.has(PEER_CARET_TAG)).length;
+    return { where: where(ben), lines: ben.lines(), points, restores };
+  };
+  it('C10 a link replaced by an embed pill of the same text, Ben inside the old link: no point at a negative offset, and as today', async () => {
+    const fixed = await pillRun(true, 8);
+    for (const point of fixed.points) expect(point, "Ben's selection is at a point its node can hold").toMatchObject({ fits: true });
+    expect(fixed.restores, 'nothing is restored').toBe(0);
+    const twin = await pillRun(false, 8);
+    expect({ where: fixed.where, lines: fixed.lines }, 'as today').toEqual({ where: twin.where, lines: twin.lines });
+  });
+  it('C10 the same, Ben in the words after the old link: restored on his words', async () => {
+    const at = URL.length + 5;
+    const fixed = await pillRun(true, at);
+    for (const point of fixed.points) expect(point, "Ben's selection is at a point its node can hold").toMatchObject({ fits: true });
+    expect(fixed.where, 'on his words').toMatchObject(caret('paragraph', LINKED, at));
   });
 });
 
