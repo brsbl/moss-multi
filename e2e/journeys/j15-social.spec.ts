@@ -209,10 +209,51 @@ test('j15-social: a non-author sees no Edit or Delete, and a raw delete or edit 
   await expect(thread(ben).getByText('Ada changed this'), "the author's edit reaches the peer").toBeVisible({ timeout: PEER_TIMEOUT });
 });
 
+/** The open thread's reply box. */
+const replyBox = (actor: Actor) => thread(actor).locator('[data-comment-reply-composer] [contenteditable="true"]');
+
+/** Opens the thread whose root is `rootId` through its own gutter icon. */
+async function openById(actor: Actor, rootId: string, text: string): Promise<void> {
+  const icon = actor.page.locator(`[data-comment-gutter-id="${rootId}"]`);
+  await expect(icon, `${actor.label}: the thread's gutter icon shows`).toBeVisible({ timeout: PEER_TIMEOUT });
+  await icon.click();
+  await expect(thread(actor).getByText(text), `${actor.label}: the thread opens`).toBeVisible();
+}
+
+/** A comment written through the API as `actor`: a root on `quote`, or a reply under `parentId`. */
+async function post(actor: Actor, docId: string, origin: string, data: { text: string; quote?: string; parentId?: string }): Promise<string> {
+  const id = crypto.randomUUID();
+  const body = { id, text: data.text, ...(data.quote ? { anchor: { quote: data.quote } } : {}), ...(data.parentId ? { parentId: data.parentId } : {}) };
+  const made = await actor.context.request.post(`/api/docs/${docId}/comments`, { headers: { origin }, data: body });
+  expect(made.status(), `${actor.label} writes "${data.text}"`).toBe(201);
+  return id;
+}
+
+async function removeRoot(actor: Actor, docId: string, origin: string, rootId: string): Promise<void> {
+  const gone = await actor.context.request.delete(`/api/docs/${docId}/comments/${rootId}`, { headers: { origin } });
+  expect(gone.status(), `${actor.label} deletes her first comment`).toBe(200);
+}
+
+/** The reply box holds `text` and has the focus; the next keys land in it and nowhere in the note. */
+async function keepsTyping(actor: Actor, docId: string, text: string, what: string): Promise<void> {
+  await expect(replyBox(actor), `${actor.label}: ${what}: the typed reply is kept`).toHaveText(text);
+  await expect(replyBox(actor), `${actor.label}: ${what}: the focus is still in the reply box`).toBeFocused();
+  await actor.page.keyboard.type(' and more');
+  await expect(replyBox(actor), `${actor.label}: ${what}: the next keys land in the reply box`).toHaveText(`${text} and more`);
+  expect(await ui.fieldText(actor, docId, 'body'), `${actor.label}: ${what}: nothing lands in the note`).not.toContain('and more');
+}
+
 test('j15-social: deleting a root with replies keeps the thread anchored under the promoted reply @p:mean-1', async ({ actors, stack }) => {
   const note = await sharedNote(actors, stack.baseUrl);
-  const { ada, id } = note;
-  const { actor: ben } = await peer(actors, note, 'ben', 'commenter');
+  const { ada, id, adaPrincipal } = note;
+  const origin = stack.baseUrl;
+  // Ben edits, so a key that left his reply box would land in the note; his doc sockets can be cut off.
+  const benPrincipal = await actors.principal('ben');
+  await grantDoc(ada, id, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { path: `/d/${id}`, severable: true });
+  await expect(ben.page.locator(paneSelector(id)), 'ben: the pane goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await expect(ui.body(ben, id)).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await ben.observeEditor(id);
   await select(ada, id, 'lazy dog');
   await comment(ada, 'The first word');
   await openThread(ben, id, 'The first word');
@@ -220,13 +261,40 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
   await reply(ben, 'A later reply');
   await openThread(ada, id, 'The first word');
   await expect(thread(ada).getByText('A later reply')).toBeVisible({ timeout: PEER_TIMEOUT });
+  const firstRoot = (await gutter(ben).first().getAttribute('data-comment-gutter-id'))!;
+
+  // A guard: another thread opened in place, as the comments list opens one, starts with an empty reply box.
+  const other = await post(ada, id, origin, { text: 'Another thread', quote: 'second line' });
+  await openById(ben, other, 'Another thread');
+  await expect(replyBox(ben)).toBeFocused();
+  await ben.page.keyboard.type('Meant for this thread only');
+  await expect(replyBox(ben)).toHaveText('Meant for this thread only');
+  await ben.page.evaluate(({ noteId, commentId }) => {
+    window.dispatchEvent(new CustomEvent('moss:open-comment-thread', { detail: { noteId, commentId } }));
+  }, { noteId: id, commentId: firstRoot });
+  await expect(thread(ben).getByText('A later reply'), 'the other thread opens in place').toBeVisible();
+  await expect(replyBox(ben), 'and its reply box starts empty').toHaveText('');
+  await removeRoot(ada, id, origin, other);
+
+  // Each has a reply typed and not sent when the author deletes her first comment.
+  await replyBox(ben).click();
+  await expect(replyBox(ben), 'Ben: the reply box has the focus').toBeFocused();
+  await ben.page.keyboard.type('Ben has not sent this');
+  await expect(replyBox(ben)).toHaveText('Ben has not sent this');
+  await expect(replyBox(ada), 'Ada: the reply box has the focus').toBeFocused();
+  await ada.page.keyboard.type('Ada has not sent this');
+  await expect(replyBox(ada)).toHaveText('Ada has not sent this');
 
   await message(ada, 'The first word').getByRole('button', { name: /^Comment actions for / }).click();
+  await expect(ada.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
   await ada.page.getByRole('menuitem', { name: /^Delete / }).click();
   await ada.page.getByRole('button', { name: 'Delete', exact: true }).click();
   for (const actor of [ada, ben]) {
     await expect(thread(actor).getByText('The first word'), `${actor.label}: the root is gone`).toHaveCount(0, { timeout: PEER_TIMEOUT });
+    await expect(thread(actor).getByText('The oldest reply'), `${actor.label}: the thread stays open under the promoted reply`).toBeVisible();
   }
+  await keepsTyping(ben, id, 'Ben has not sent this', 'the author deletes her first comment');
+  await keepsTyping(ada, id, 'Ada has not sent this', 'after her own delete');
   await ada.page.keyboard.press('Escape');
   await ben.page.keyboard.press('Escape');
 
@@ -244,4 +312,81 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
   await expect(messages, 'the promoted reply leads, the later reply follows').toHaveCount(2);
   await expect(messages.nth(0)).toContainText('The oldest reply');
   await expect(messages.nth(1)).toContainText('A later reply');
+  await ben.page.keyboard.press('Escape');
+  await expect(thread(ben)).toHaveCount(0);
+
+  // Ben is editing his own reply when the author deletes her first comment: his unsaved words stay.
+  const second = await post(ada, id, origin, { text: 'Second root', quote: 'second line' });
+  await post(ben, id, origin, { text: 'Ben replies to the second', parentId: second });
+  await openById(ben, second, 'Ben replies to the second');
+  await message(ben, 'Ben replies to the second').getByRole('button', { name: /^Comment actions for / }).click();
+  await expect(ben.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
+  await ben.page.getByRole('menuitem', { name: /^Edit / }).click();
+  const benEdit = thread(ben).locator('[data-comment-edit-composer] [contenteditable="true"]');
+  await expect(benEdit).toBeFocused();
+  await ben.page.keyboard.press('ControlOrMeta+a');
+  await ben.page.keyboard.type('Words Ben has not saved');
+  await expect(benEdit).toHaveText('Words Ben has not saved');
+  await removeRoot(ada, id, origin, second);
+  await expect(thread(ben).getByText('Second root'), 'Ben: the root is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await expect(benEdit, 'Ben: the edit being typed is kept').toHaveText('Words Ben has not saved');
+  await ben.page.keyboard.press('Escape');
+  await expect(benEdit, 'Escape leaves edit mode').toHaveCount(0);
+  await ben.page.keyboard.press('Escape');
+  await expect(thread(ben)).toHaveCount(0);
+
+  // The author's reply and her delete reach Ben together: his window was cut off while she wrote both.
+  const third = await post(ada, id, origin, { text: 'Third root', quote: 'quick brown' });
+  await openById(ben, third, 'Third root');
+  await expect(replyBox(ben)).toBeFocused();
+  await ben.page.keyboard.type('Ben typed this offline');
+  await expect(replyBox(ben)).toHaveText('Ben typed this offline');
+  if (!ben.sever) throw new Error('Ben is not severable');
+  ben.expectReconnects(4, id);
+  ben.sever.reset();
+  await post(ada, id, origin, { text: 'Ada answers, then deletes', parentId: third });
+  await removeRoot(ada, id, origin, third);
+  ben.sever.restore();
+  await expect(thread(ben).getByText('Ada answers, then deletes'), 'Ben: the thread goes on under her reply').toBeVisible({ timeout: 30_000 });
+  await expect(thread(ben).getByText('Third root'), 'Ben: the root is gone').toHaveCount(0);
+  await keepsTyping(ben, id, 'Ben typed this offline', 'the reply and the delete arrive together');
+  await ben.page.keyboard.press('Escape');
+
+  // Ada, in a second window, is editing her first comment, or has its delete confirmation open, when she deletes it.
+  const adaToo = await actors.open(adaPrincipal, { label: 'ada-2', path: `/d/${id}` });
+  await expect(adaToo.page.locator(paneSelector(id)), 'ada-2: the pane goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await adaToo.observeEditor(id);
+  const fourth = await post(ada, id, origin, { text: 'Fourth root', quote: 'the peer' });
+  await post(ben, id, origin, { text: 'Ben answers the fourth', parentId: fourth });
+  await openById(adaToo, fourth, 'Ben answers the fourth');
+  await message(adaToo, 'Fourth root').getByRole('button', { name: /^Comment actions for / }).click();
+  await expect(adaToo.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
+  await adaToo.page.getByRole('menuitem', { name: /^Edit / }).click();
+  const adaEdit = thread(adaToo).locator('[data-comment-edit-composer] [contenteditable="true"]');
+  await expect(adaEdit).toBeFocused();
+  await adaToo.page.keyboard.type(' and an edit');
+  await removeRoot(ada, id, origin, fourth);
+  await expect(thread(adaToo).getByText('Fourth root'), 'ada-2: the root is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await expect(adaEdit, 'ada-2: edit mode on the removed comment is gone').toHaveCount(0);
+  await replyBox(adaToo).click();
+  await adaToo.page.keyboard.type('The reply box works');
+  await expect(replyBox(adaToo), 'ada-2: the reply box takes keys').toHaveText('The reply box works');
+  await adaToo.page.keyboard.press('Escape');
+  await expect(thread(adaToo)).toHaveCount(0);
+
+  const fifth = await post(ada, id, origin, { text: 'Fifth root', quote: 'jumps' });
+  await post(ben, id, origin, { text: 'Ben answers the fifth', parentId: fifth });
+  await openById(adaToo, fifth, 'Ben answers the fifth');
+  await message(adaToo, 'Fifth root').getByRole('button', { name: /^Comment actions for / }).click();
+  await expect(adaToo.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
+  await adaToo.page.getByRole('menuitem', { name: /^Delete / }).click();
+  const confirm = adaToo.page.getByRole('button', { name: 'Delete', exact: true });
+  await expect(confirm, 'ada-2: the delete confirmation is open').toBeVisible();
+  await removeRoot(ada, id, origin, fifth);
+  await expect(thread(adaToo).getByText('Fifth root'), 'ada-2: the root is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await expect(confirm, 'ada-2: the confirmation on the removed comment is gone').toHaveCount(0);
+  await expect(thread(adaToo).getByText('Ben answers the fifth'), 'ada-2: the thread goes on').toBeVisible();
+  await replyBox(adaToo).click();
+  await adaToo.page.keyboard.type('Still answering');
+  await expect(replyBox(adaToo), 'ada-2: the reply box takes keys').toHaveText('Still answering');
 });
