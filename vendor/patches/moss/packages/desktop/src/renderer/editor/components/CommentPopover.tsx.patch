@@ -125,7 +125,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
      setReplyText('');
      setReplyImageUrls([]);
      setReplyResetSignal(s => s + 1);
-@@ -667,7 +701,30 @@ export function CommentPopover({
+@@ -667,22 +701,56 @@ export function CommentPopover({
      return () => releaseFocusLock();
    }, [releaseFocusLock]);
  
@@ -156,7 +156,20 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
      setEditingId(null);
      setEditText('');
      setEditImageUrls([]);
-@@ -678,11 +735,12 @@ export function CommentPopover({
+     resetReplyComposer();
+     setDeleteTarget(null);
+   }, [resetReplyComposer, root.id]);
++  // moss-multi seam: comments (comments.md §12): the confirmation of one's own first comment's delete, with the thread
++  // living on, closes into the reply box rather than its trigger, whichever arrives first: the close or the promotion.
++  const [replyTakesFocus, setReplyTakesFocus] = useState(false);
++  useEffect(() => {
++    if (deleteTarget) setReplyTakesFocus(false);
++  }, [deleteTarget]);
++  const focusReplyOnClose = useCallback((event: Event) => {
++    event.preventDefault();
++    setReplyResetSignal(s => s + 1);
++  }, []);
+ 
    const startEdit = useCallback(
      (target: NoteComment) => {
        pendingEditScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
@@ -171,7 +184,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    useLayoutEffect(() => {
-@@ -726,12 +784,28 @@ export function CommentPopover({
+@@ -726,12 +794,28 @@ export function CommentPopover({
        const existingUrls = target.imageUrls ?? (target.imageUrl ? [target.imageUrl] : []);
        const urlsChanged = JSON.stringify(editImageUrls) !== JSON.stringify(existingUrls);
        const hasContent = trimmedText.length > 0 || editImageUrls.length > 0;
@@ -202,7 +215,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    const handleCancelEdit = useCallback(() => {
-@@ -824,23 +898,64 @@ export function CommentPopover({
+@@ -824,29 +908,71 @@ export function CommentPopover({
        const text = (typeof currentText === 'string' ? currentText : replyText).trim();
        if (!onReply) return;
        if (!text && replyImageUrls.length === 0) return;
@@ -266,10 +279,18 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
      const closesThread =
        deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
 +    if (deleteTarget.id === root.id) deletedRootIdRef.current = root.id; // moss-multi seam: comments
++    if (shared && deleteTarget.id === root.id && !closesThread) setReplyTakesFocus(true); // moss-multi seam: comments
      onDelete(deleteTarget.id, deleteTarget.scope);
      setDeleteTarget(null);
      if (closesThread) {
-@@ -935,7 +1050,7 @@ export function CommentPopover({
+       handleOpenChange(false);
+     }
+-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
++  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
+ 
+   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
+   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
+@@ -935,7 +1061,7 @@ export function CommentPopover({
    if (!anchorRect) return null;
  
    return (
@@ -278,7 +299,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
        <Popover.Root open={open} onOpenChange={handleOpenChange}>
          <Popover.Anchor virtualRef={virtualRef} />
          <Popover.Portal>
-@@ -1075,6 +1190,7 @@ export function CommentPopover({
+@@ -1075,6 +1201,7 @@ export function CommentPopover({
                        </TooltipContent>
                      </Tooltip>
                    )}
@@ -286,7 +307,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                    <Tooltip>
                      <TooltipTrigger asChild>
                        <button
-@@ -1090,6 +1206,7 @@ export function CommentPopover({
+@@ -1090,6 +1217,7 @@ export function CommentPopover({
                        Delete thread
                      </TooltipContent>
                    </Tooltip>
@@ -294,9 +315,11 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  </div>
                </div>
              </TooltipProvider>
-@@ -1236,7 +1353,7 @@ export function CommentPopover({
+@@ -1235,8 +1363,9 @@ export function CommentPopover({
+         cancelLabel="Cancel"
          variant="danger"
          onConfirm={handleDeleteConfirm}
++        onCloseAutoFocus={replyTakesFocus ? focusReplyOnClose : undefined} // moss-multi seam: comments
        />
 -    </>
 +    </MentionScope>
