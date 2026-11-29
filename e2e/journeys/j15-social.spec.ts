@@ -355,7 +355,7 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
   await ben.page.keyboard.press('Escape');
 
   // Ada, in a second window, is editing her first comment, or has its delete confirmation open, when she deletes it.
-  const adaToo = await actors.open(adaPrincipal, { label: 'ada-2', path: `/d/${id}` });
+  const adaToo = await actors.open(adaPrincipal, { label: 'ada-2', path: `/d/${id}`, severable: true });
   await expect(adaToo.page.locator(paneSelector(id)), 'ada-2: the pane goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
   await adaToo.observeEditor(id);
   const fourth = await post(ada, id, origin, { text: 'Fourth root', quote: 'the peer' });
@@ -391,4 +391,29 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
   await replyBox(adaToo).click();
   await adaToo.page.keyboard.type('Still answering');
   await expect(replyBox(adaToo), 'ada-2: the reply box takes keys').toHaveText('Still answering');
+  await adaToo.page.keyboard.press('Escape');
+  await expect(thread(adaToo)).toHaveCount(0);
+
+  // Ada deletes her first comment in the second window while its connection is down, so the delete comes back only
+  // after the confirmation has closed: the confirmation gives the focus to her reply box, not to its trigger.
+  const sixth = await post(ada, id, origin, { text: 'Sixth root', quote: 'over' });
+  await post(ben, id, origin, { text: 'Ben answers the sixth', parentId: sixth });
+  await openById(adaToo, sixth, 'Ben answers the sixth');
+  await expect(replyBox(adaToo)).toBeFocused();
+  await adaToo.page.keyboard.type('Ada has not sent this either');
+  await expect(replyBox(adaToo)).toHaveText('Ada has not sent this either');
+  if (!adaToo.sever) throw new Error('ada-2 is not severable');
+  adaToo.expectReconnects(4, id);
+  adaToo.sever.reset();
+  await message(adaToo, 'Sixth root').getByRole('button', { name: /^Comment actions for / }).click();
+  await expect(adaToo.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
+  await adaToo.page.getByRole('menuitem', { name: /^Delete / }).click();
+  await adaToo.page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(adaToo.page.getByRole('button', { name: 'Delete', exact: true }), 'ada-2: the confirmation closes').toHaveCount(0);
+  await expect(replyBox(adaToo), 'ada-2: the confirmation gives the focus back to the reply box').toBeFocused();
+  await expect(replyBox(adaToo), 'ada-2: with the reply kept').toHaveText('Ada has not sent this either');
+  adaToo.sever.restore();
+  await expect(thread(adaToo).getByText('Sixth root'), 'ada-2: the root is gone').toHaveCount(0, { timeout: 30_000 });
+  await expect(thread(adaToo).getByText('Ben answers the sixth'), 'ada-2: the thread goes on').toBeVisible();
+  await keepsTyping(adaToo, id, 'Ada has not sent this either', 'after her own delete comes back late');
 });
