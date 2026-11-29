@@ -1,13 +1,13 @@
 # moss-multi progress
 
-**Overall: 43% done** (133 of 305 planned tasks verified)
+**Overall: 43% done** (134 of 306 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 81 / 78 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 82 / 79 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 0 / 5 | |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 0 / 5 | |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
@@ -153,6 +153,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-27 — T9.56 verified (sections e, a, b and c): the unit tests' D1 handle keeps a batch's statements until the batch settles, so a batch in flight no longer fails inside the test proxy; the undo leg always types its x before it reads; the read-only share leg presses Enter only once the editor has taken its click; and scrolling a long note no longer restyles every block inside it.
 - 2026-11-29 — T9.58-m3 verified (section d): the connection leg moves its note to Trash for real instead of faking the deletion at the proxy, and checks that nothing reopens for one workspace-push window after the lock, so it no longer fails when a push lands right after the trash.
 - 2026-11-29 — T9.58g-m3 verified (section c, the import half): the converter's linear-time test for its 17 hostile shapes now counts the work V8 does instead of comparing two clock readings, with one wide time ceiling per shape beside the count, so a slow moment on a shared runner no longer fails it.
+- 2026-11-29 — T9.58h-m3 verified: Share opens with the caret in its email field on a wide screen, so an address typed at once lands in the field and never in the note behind it; with a coarse pointer or at phone width the focus stays on Close as before.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
