@@ -736,6 +736,16 @@ export function CommentPopover({
     resetReplyComposer();
     setDeleteTarget(null);
   }, [resetReplyComposer, root.id]);
+  // moss-multi seam: comments (comments.md §12): the confirmation of one's own first comment's delete, with the thread
+  // living on, closes into the reply box rather than its trigger, whichever arrives first: the close or the promotion.
+  const [replyTakesFocus, setReplyTakesFocus] = useState(false);
+  useEffect(() => {
+    if (deleteTarget) setReplyTakesFocus(false);
+  }, [deleteTarget]);
+  const focusReplyOnClose = useCallback((event: Event) => {
+    event.preventDefault();
+    setReplyResetSignal(s => s + 1);
+  }, []);
 
   const startEdit = useCallback(
     (target: NoteComment) => {
@@ -961,12 +971,13 @@ export function CommentPopover({
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
     if (deleteTarget.id === root.id) deletedRootIdRef.current = root.id; // moss-multi seam: comments
+    if (shared && deleteTarget.id === root.id && !closesThread) setReplyTakesFocus(true); // moss-multi seam: comments
     onDelete(deleteTarget.id, deleteTarget.scope);
     setDeleteTarget(null);
     if (closesThread) {
       handleOpenChange(false);
     }
-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
+  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
 
   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
@@ -1357,6 +1368,7 @@ export function CommentPopover({
         cancelLabel="Cancel"
         variant="danger"
         onConfirm={handleDeleteConfirm}
+        onCloseAutoFocus={replyTakesFocus ? focusReplyOnClose : undefined} // moss-multi seam: comments
       />
     </MentionScope>
   );

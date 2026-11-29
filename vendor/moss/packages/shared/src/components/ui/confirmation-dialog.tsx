@@ -19,6 +19,8 @@ interface ConfirmationDialogProps {
   collisionBoundary?: Element | null;
   // moss-multi seam: cancel-focus (A§10.6): destructive sign-out defaults to keeping unsynced work.
   cancelAutoFocus?: boolean;
+  // moss-multi seam: comments (comments.md §12): where the focus goes when the dialog closes, instead of its trigger.
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 export function ConfirmationDialog({
@@ -34,7 +36,8 @@ export function ConfirmationDialog({
   confirmDisabled = false,
   cancelDisabled = false,
   collisionBoundary,
-  cancelAutoFocus = false
+  cancelAutoFocus = false,
+  onCloseAutoFocus
 }: ConfirmationDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const dialogPositionStyle = useNotePaneDialogPosition({
@@ -76,6 +79,7 @@ export function ConfirmationDialog({
         <Dialog.Content
           role={cancelAutoFocus ? 'alertdialog' : undefined}
           onOpenAutoFocus={cancelAutoFocus ? (event) => { event.preventDefault(); cancelRef.current?.focus(); } : undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
           data-remote-web-surface-blocking-dialog="true"
           style={dialogPositionStyle}
           className="fixed left-1/2 top-1/2 z-[130] w-full max-w-xs -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-subtle bg-surface-linen px-5 py-4 shadow-lg data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"

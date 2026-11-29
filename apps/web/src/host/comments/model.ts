@@ -157,8 +157,8 @@ export class CommentsModel {
   /**
    * A root delete promotes the oldest reply in one write (comments.md §12): the root's records go, and the reply loses
    * its parentId and takes the root's anchor. A reply this tab already had names the root it leaves. One this tab never
-   * saw (the reply and the delete arrived together) is known by the anchor it took: the only new root of the change
-   * whose record was written before and whose anchor is the removed root's.
+   * saw (the reply and the delete arrived together) is known by how R wrote it: the only new root of the change whose
+   * anchor was first written by a promotion (`#promotedWrite`) and is the removed root's.
    */
   #notePromotions(event: Y.YMapEvent<unknown>): void {
     const changes = event.changes.keys;
@@ -179,16 +179,31 @@ export class CommentsModel {
         if (removed.has(before.parentId)) this.#promotedFrom.set(id, before.parentId);
         continue;
       }
-      if (change.action !== 'add') continue;
-      // A record written once is a new thread, never a promoted reply.
-      const item = (this.#map as unknown as { _map: Map<string, Y.Item> })._map.get(key);
-      if (!item?.left) continue;
+      if (change.action !== 'add' || !this.#promotedWrite(id)) continue;
       const anchor = this.#map.get(`a:${id}`) as Anchor | undefined;
       for (const [from, was] of removed) {
         if (sameAnchor(anchor, was)) byAnchor.set(from, [...(byAnchor.get(from) ?? []), id]);
       }
     }
     for (const [from, ids] of byAnchor) if (ids.length === 1 && ![...this.#promotedFrom.values()].includes(from)) this.#promotedFrom.set(ids[0]!, from);
+  }
+
+  /**
+   * Whether `id`'s anchor was first written by a promotion. R writes a promoted reply's record and then its anchor in
+   * one write (comments.md §12), so the write just before that anchor's first is a rewrite of the record. A new thread
+   * writes its record for the first time just before its anchor, whatever is written to either afterwards.
+   */
+  #promotedWrite(id: string): boolean {
+    const entries = (this.#map as unknown as { _map: Map<string, Y.Item> })._map;
+    const first = (item: Y.Item | undefined): Y.Item | undefined => {
+      while (item?.left) item = item.left;
+      return item;
+    };
+    const anchor = first(entries.get(`a:${id}`));
+    const record = first(entries.get(`c:${id}`));
+    if (!anchor || !record || record.id.client !== anchor.id.client || anchor.id.clock - 1 <= record.id.clock) return false;
+    const before = Y.getItem(this.doc.store, Y.createID(anchor.id.client, anchor.id.clock - 1));
+    return before instanceof Y.Item && before.parent === this.#map && before.parentSub === `c:${id}`;
   }
 
   readonly #onTransaction = (txn: Y.Transaction): void => {
