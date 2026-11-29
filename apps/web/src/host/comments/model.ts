@@ -157,8 +157,9 @@ export class CommentsModel {
   /**
    * A root delete promotes the oldest reply in one write (comments.md §12): the root's records go, and the reply loses
    * its parentId and takes the root's anchor. A reply this tab already had names the root it leaves. One this tab never
-   * saw (the reply and the delete arrived together) is known by how R wrote it: the only new root of the change whose
-   * anchor was first written by a promotion (`#promotedWrite`) and is the removed root's.
+   * saw (the reply and the delete arrived together) is known by how R wrote it (`#promotedWrite`) and by its anchor,
+   * only when the match is unique both ways: one removed root for the new root, one such new root for the removed root.
+   * Otherwise nothing is named, and nothing typed in either thread is carried into another.
    */
   #notePromotions(event: Y.YMapEvent<unknown>): void {
     const changes = event.changes.keys;
@@ -168,7 +169,8 @@ export class CommentsModel {
     }
     if (removed.size === 0) return;
     const sameAnchor = (a: Anchor | undefined, b: Anchor | undefined) => !!a && !!b && a.kind === b.kind && a.start === b.start && a.end === b.end;
-    const byAnchor = new Map<string, string[]>();
+    const known = new Set<string>();
+    const matches = new Map<string, string[]>();
     for (const [key, change] of changes) {
       if (!key.startsWith('c:') || change.action === 'delete') continue;
       const id = key.slice(2);
@@ -176,16 +178,21 @@ export class CommentsModel {
       if (!record || record.parentId !== undefined) continue;
       const before = change.oldValue as CommentRecord | undefined;
       if (before?.parentId !== undefined) {
-        if (removed.has(before.parentId)) this.#promotedFrom.set(id, before.parentId);
+        if (removed.has(before.parentId)) {
+          this.#promotedFrom.set(id, before.parentId);
+          known.add(before.parentId);
+        }
         continue;
       }
       if (change.action !== 'add' || !this.#promotedWrite(id)) continue;
       const anchor = this.#map.get(`a:${id}`) as Anchor | undefined;
-      for (const [from, was] of removed) {
-        if (sameAnchor(anchor, was)) byAnchor.set(from, [...(byAnchor.get(from) ?? []), id]);
-      }
+      matches.set(id, [...removed].filter(([, was]) => sameAnchor(anchor, was)).map(([from]) => from));
     }
-    for (const [from, ids] of byAnchor) if (ids.length === 1 && ![...this.#promotedFrom.values()].includes(from)) this.#promotedFrom.set(ids[0]!, from);
+    for (const [id, froms] of matches) {
+      const from = froms.length === 1 ? froms[0]! : undefined;
+      if (from === undefined || known.has(from)) continue;
+      if ([...matches.values()].filter((other) => other.includes(from)).length === 1) this.#promotedFrom.set(id, from);
+    }
   }
 
   /**
