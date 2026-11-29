@@ -1,7 +1,7 @@
 diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.tsx b/packages/desktop/src/renderer/editor/components/CommentUIWrapper.tsx
 --- a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.tsx
 +++ b/packages/desktop/src/renderer/editor/components/CommentUIWrapper.tsx
-@@ -45,6 +45,10 @@ import { updatePanelVisibility } from '../plugins/TabBarPlugin';
+@@ -44,6 +44,10 @@ import { updatePanelVisibility } from '../plugins/TabBarPlugin';
  import { $isTabGroupNode } from '../nodes/TabGroupNode';
  import { $isTabPanelNode } from '../nodes/TabPanelNode';
  import { EDITOR_UPDATE_TAGS } from '../utils/editorUpdateTags';
@@ -12,7 +12,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
  
  interface CommentUIWrapperProps {
    noteId: string;
-@@ -98,6 +102,7 @@ function scrollCommentAnchorIntoViewIfNeeded(anchor: HTMLElement): void {
+@@ -97,6 +101,7 @@ function scrollCommentAnchorIntoViewIfNeeded(anchor: HTMLElement): void {
  export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUIWrapperProps) => {
    const [editor] = useLexicalComposerContext();
    const store = useStore();
@@ -20,7 +20,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
    const activeCommentState = useAtomValue(activeCommentAtom(noteId));
    const setActiveComment = useSetAtom(activeCommentAtom(noteId));
    // Subscribe so the popover re-derives its thread live when replies/edits land.
-@@ -108,6 +113,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -107,6 +112,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
  
    // Highlight mark nodes for a comment in the editor
    const highlightComment = useCallback((commentId: string) => {
@@ -28,7 +28,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      forEachCommentElement(editor, commentId, (el) => el.classList.add('comment-highlight-active'));
      editor.read(() => {
        const visit = (node: LexicalNode) => {
-@@ -152,6 +158,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -151,6 +157,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
  
    // Remove all comment highlights
    const clearCommentHighlight = useCallback(() => {
@@ -36,7 +36,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const rootElement = editor.getRootElement();
      if (rootElement) {
        rootElement.querySelectorAll('.comment-highlight-active')
-@@ -239,6 +246,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -238,6 +245,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
    }, [editor, getNewestRootComment, noteId, store]);
  
    const handleEditorCommentMouseOver = useCallback((event: MouseEvent) => {
@@ -44,7 +44,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const anchor = findCommentHoverAnchor(event.target);
      if (!anchor) return;
  
-@@ -251,7 +259,36 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -250,7 +258,36 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      hoveredEditorCommentIdRef.current = comment.id;
    }, [editor, getHoveredRootComment]);
  
@@ -81,7 +81,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const anchor = findCommentHoverAnchor(event.target);
      if (!anchor) return;
      const related = event.relatedTarget;
-@@ -262,6 +299,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -261,6 +298,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
    }, [editor]);
  
    const findInlineCommentAnchor = useCallback((commentId: string) => {
@@ -89,7 +89,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      let anchor: { element: HTMLElement; nodeKey: string } | null = null;
  
      editor.read(() => {
-@@ -355,7 +393,12 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -354,7 +392,12 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
        }
  
        const inlineAnchor = findInlineCommentAnchor(comment.id);
@@ -103,7 +103,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
        const hiddenTabPanel = inlineAnchor.element.closest('[data-tab-panel]:not([data-active])');
        if (hiddenTabPanel) {
          if (!revealRequested.tab && !revealTabContainingNode(inlineAnchor.nodeKey)) return;
-@@ -455,7 +498,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -454,7 +497,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
        }
  
        const commentsMap = store.get(noteCommentsMapAtom(noteId));
@@ -112,7 +112,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
          .map((id) => commentsMap[id])
          .filter((c): c is NoteComment => !!c)
          .filter((comment) => isCommentVisibleForStatus(commentsMap, comment.id, commentThreadFilter));
-@@ -486,13 +529,21 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -485,13 +528,21 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
    }, [editor, handleDecoratorCommentClick]);
  
    useEffect(() => {
@@ -136,21 +136,22 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
  
    useEffect(() => {
      const handleOpenThread = (event: Event) => {
-@@ -532,8 +583,31 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -531,8 +582,32 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      }
    }, [activeCommentState.comment, commentThreadFilter, getNewestRootComment, handlePopoverOpenChange]);
  
 +  // moss-multi seam: comments: the DocDO's write order (`seq` on the projected record) breaks a same-second tie
 +  const writeOrder = (c: NoteComment) => (c as NoteComment & { seq?: number }).seq ?? 0;
 +  // moss-multi seam: comments (comments.md §12): a peer's delete arrives as records; an open thread whose comment is
-+  // gone follows its promoted reply (the oldest that is still here) or its root, and closes when the thread is gone.
++  // gone follows its promoted reply (the root that took over from it, also when the reply arrived with the delete,
++  // else the oldest reply still here) or its root, and closes when the thread is gone.
 +  const previousCommentsMapRef = useRef(commentsMap);
 +  useEffect(() => {
 +    const previous = previousCommentsMapRef.current;
 +    previousCommentsMapRef.current = commentsMap;
 +    const active = activeCommentState.comment;
 +    if (!bound(editor) || !active || commentsMap[active.id] || !previous[active.id]) return;
-+    const next = Object.values(previous)
++    const next = Object.values(commentsMap).find((c) => (c as NoteComment & { promotedFrom?: string }).promotedFrom === active.id) ?? Object.values(previous)
 +      .filter((c) => c.parentId === active.id && commentsMap[c.id])
 +      .sort((a, b) => a.createdAt - b.createdAt || writeOrder(a) - writeOrder(b))
 +      .map((c) => commentsMap[c.id])[0] ?? (active.parentId ? commentsMap[active.parentId] : undefined);
@@ -168,7 +169,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const existingComment = currentMap[commentId];
      if (!existingComment) return;
-@@ -563,12 +637,27 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -562,12 +637,27 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      if (store.get(activeCommentAtom(noteId)).comment?.id === commentId) {
        setActiveComment(prev => ({ ...prev, comment: updatedComment }));
      }
@@ -197,7 +198,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const deletion = applyCommentDeletion(currentMap, commentId, scope);
      if (!deletion.changed) return;
  
-@@ -592,6 +681,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -591,6 +681,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      const trimmed = text.trim();
      const normalizedImageUrls = imageUrls?.filter((url) => url.trim().length > 0) ?? [];
      if (!trimmed && normalizedImageUrls.length === 0) return false;
@@ -205,7 +206,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const parent = currentMap[parentId];
      if (!parent) return false;
-@@ -617,6 +707,13 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -616,6 +707,13 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
    }, [noteId, store]);
  
    const handleSetThreadResolved = useCallback((rootId: string, resolved: boolean) => {
@@ -219,7 +220,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const result = setCommentSubtreeResolvedState(currentMap, rootId, {
        resolved,
-@@ -635,7 +732,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -634,7 +732,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
          comment: result.map[active.id] ?? active
        }));
      }
@@ -228,7 +229,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
  
    const handleNavigateToMention = useCallback((title: string, mentionId?: string) => {
      if (!onNavigateToNote) return;
-@@ -759,10 +856,10 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -758,10 +856,10 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
              collisionBoundary={editor.getRootElement()?.closest('.canvas-scroll') ?? null}
              onUpdate={handleUpdate}
              onDelete={handleDelete}
