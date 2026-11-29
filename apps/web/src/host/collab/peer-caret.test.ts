@@ -790,14 +790,15 @@ describe('controls: what the module leaves as today @p:col-1', () => {
   const WORDS = ' and the words after it.';
   const LINKED = `${URL}${WORDS}`;
   const Pill = MARKDOWN_EDITOR_NODES.find(klass => klass.getType() === 'embed-pill') as unknown as new (url: string) => LexicalNode;
-  const pillRun = async (module: boolean, at: number) => {
+  const $link = (url: string) => $createLinkNode(url).append($createTextNode(url));
+  const pillRun = async (module: boolean, at: number, text = LINKED, before = () => [$link(URL), $createTextNode(WORDS)], after = () => [new Pill(URL), $createTextNode(WORDS)]) => {
     const [ada, ben] = await note(PLAIN, ['ada', 'ben'], { ben: { module } });
-    ada.edit(() => { $line(LINE).replace($createParagraphNode().append($createLinkNode(URL).append($createTextNode(URL)), $createTextNode(WORDS))); });
+    ada.edit(() => { $line(LINE).replace($createParagraphNode().append(...before())); });
     await deliver(ada, ben);
-    ben.edit(() => { $select($line(LINKED), at); });
+    ben.edit(() => { $select($line(text), at); });
     const checkWrites = watchWrites(ben);
     const from = ben.commits.length;
-    ada.edit(() => { $line(LINKED).replace($createParagraphNode().append(new Pill(URL), $createTextNode(WORDS))); });
+    ada.edit(() => { $line(text).replace($createParagraphNode().append(...after())); });
     await deliver(ada, ben);
     checkWrites();
     const points = ben.editor.getEditorState().read(() => {
@@ -825,6 +826,23 @@ describe('controls: what the module leaves as today @p:col-1', () => {
     for (const point of fixed.points) expect(point, "Ben's selection is at a point its node can hold").toMatchObject({ fits: true });
     expect(fixed.where, 'on his words').toMatchObject(caret('paragraph', LINKED, at));
   });
+  it('C10 the same, Ben at the start of the line: a pill before any text leaves no text point, and as today', async () => {
+    const fixed = await pillRun(true, 0);
+    for (const point of fixed.points) expect(point, "Ben's selection is at a point its node can hold").toMatchObject({ fits: true });
+    expect(fixed.restores, 'nothing is restored').toBe(0);
+    const twin = await pillRun(false, 0);
+    expect({ where: fixed.where, lines: fixed.lines }, 'as today').toEqual({ where: twin.where, lines: twin.lines });
+  });
+  const OTHER = 'https://example.invalid/other';
+  for (const [name, urls] of [['a link', [URL]], ['two links', [URL, OTHER]]] as const) {
+    it(`C10 a line of only ${name} replaced by only pills, Ben at its start: restored at the line's start`, async () => {
+      const text = urls.join('');
+      const fixed = await pillRun(true, 0, text, () => urls.map($link), () => urls.map(url => new Pill(url)));
+      for (const point of fixed.points) expect(point, "Ben's selection is at a point its node can hold").toMatchObject({ fits: true });
+      expect(fixed.restores, 'restored').toBeGreaterThan(0);
+      expect(fixed.where, "at the line's start").toMatchObject(caret('paragraph', text, 0));
+    });
+  }
 });
 
 // ---- Cost ----
