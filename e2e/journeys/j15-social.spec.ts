@@ -354,6 +354,35 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
   await keepsTyping(ben, id, 'Ben typed this offline', 'the reply and the delete arrive together');
   await ben.page.keyboard.press('Escape');
 
+  // Two threads on the same words. While Ben's window is cut off, Ada answers one and deletes its first comment, and
+  // deletes the other whole: one update brings him a promoted reply he never saw, which both match. Nothing names the
+  // thread it came from, so what he typed, in either thread in turn, is carried into no other thread.
+  for (const [turn, quote] of [['the thread deleted whole', 'fox'], ['the promoted thread', 'A second']] as const) {
+    await expect(thread(ben)).toHaveCount(0);
+    const promoted = await post(ada, id, origin, { text: `Promoted on ${quote}`, quote });
+    const whole = await post(ada, id, origin, { text: `Deleted whole on ${quote}`, quote });
+    const typedIn = turn === 'the promoted thread' ? promoted : whole;
+    await openById(ben, typedIn, turn === 'the promoted thread' ? `Promoted on ${quote}` : `Deleted whole on ${quote}`);
+    await expect(replyBox(ben)).toBeFocused();
+    const typed = `Ben typed this in ${turn}`;
+    await ben.page.keyboard.type(typed);
+    await expect(replyBox(ben)).toHaveText(typed);
+    if (!ben.sever) throw new Error('Ben is not severable');
+    ben.expectReconnects(4, id);
+    ben.sever.reset();
+    const answer = await post(ada, id, origin, { text: `Ada answers on ${quote}`, parentId: promoted });
+    await removeRoot(ada, id, origin, promoted);
+    await removeRoot(ada, id, origin, whole);
+    ben.sever.restore();
+    await expect(ben.page.locator(`[data-comment-gutter-id="${answer}"]`), `Ben: typing in ${turn}: the promoted reply arrives`).toBeVisible({ timeout: 30_000 });
+    await expect(ben.page.locator(`[data-comment-gutter-id="${typedIn}"]`), `Ben: typing in ${turn}: its root is gone`).toHaveCount(0);
+    await expect(thread(ben), `Ben: typing in ${turn}: the thread closes and follows into no other`).toHaveCount(0);
+    await expect(ben.page.getByText(typed), `Ben: typing in ${turn}: what he typed shows in no other thread`).toHaveCount(0);
+    expect(await ui.fieldText(ben, id, 'body'), `Ben: typing in ${turn}: nothing lands in the note`).not.toContain(typed);
+    await removeRoot(ada, id, origin, answer);
+    await expect(ben.page.locator(`[data-comment-gutter-id="${answer}"]`), `Ben: typing in ${turn}: the answer's thread is gone`).toHaveCount(0, { timeout: PEER_TIMEOUT });
+  }
+
   // Ada, in a second window, is editing her first comment, or has its delete confirmation open, when she deletes it.
   const adaToo = await actors.open(adaPrincipal, { label: 'ada-2', path: `/d/${id}`, severable: true });
   await expect(adaToo.page.locator(paneSelector(id)), 'ada-2: the pane goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });

@@ -74,3 +74,56 @@ it('a new thread on the same words, after the whole thread was deleted, is never
     expect(model.promotedFrom('other'), `then ${after}`).toBeUndefined();
   }
 });
+
+/** Ada's second thread "twin" on the same words as "root", which the tab has too. */
+async function twins(): Promise<Awaited<ReturnType<typeof note>>> {
+  const made = await note();
+  expect(await made.opened.dobj.createComment({ author: 'ada', id: 'twin', text: 'twin', anchor: made.anchor })).toMatchObject({ ok: true });
+  catchUp(made.tab, made.opened);
+  return made;
+}
+
+it('two threads on the same words, one promoted and one deleted whole while the tab was cut off: a reply it never saw is named for neither', async () => {
+  for (const [promoted, whole] of [['root', 'twin'], ['twin', 'root']] as const) {
+    for (const order of ['promotion first', 'whole delete first'] as const) {
+      const { opened, tab, model } = await twins();
+      later();
+      expect(await opened.dobj.createComment({ author: 'ben', id: 'r1', text: 'reply', parentId: promoted })).toMatchObject({ ok: true });
+      const promote = async () => expect(await opened.dobj.deleteComment({ id: promoted, author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'r1' });
+      const remove = async () => expect(await opened.dobj.deleteComment({ id: whole, author: 'ada', scope: 'thread' })).toMatchObject({ ok: true });
+      if (order === 'promotion first') await promote().then(remove);
+      else await remove().then(promote);
+      catchUp(tab, opened);
+      expect(tab.getMap('comments').has('c:root') || tab.getMap('comments').has('c:twin'), 'both roots are gone').toBe(false);
+      expect(model.promotedFrom('r1'), `${promoted} promoted, ${whole} deleted whole, ${order}`).toBeUndefined();
+    }
+  }
+});
+
+it('two threads on the same words, one promoted and one deleted whole: a reply the tab saw names its own root', async () => {
+  for (const [promoted, whole] of [['root', 'twin'], ['twin', 'root']] as const) {
+    const { opened, tab, model } = await twins();
+    later();
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'r1', text: 'reply', parentId: promoted })).toMatchObject({ ok: true });
+    catchUp(tab, opened);
+    expect(await opened.dobj.deleteComment({ id: promoted, author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'r1' });
+    expect(await opened.dobj.deleteComment({ id: whole, author: 'ada', scope: 'thread' })).toMatchObject({ ok: true });
+    catchUp(tab, opened);
+    expect(model.promotedFrom('r1'), `${promoted} promoted, ${whole} deleted whole`).toBe(promoted);
+  }
+});
+
+it('two threads on the same words, both promoted: replies the tab never saw are named for neither, replies it saw each for its own', async () => {
+  for (const seen of [false, true]) {
+    const { opened, tab, model } = await twins();
+    later();
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'r1', text: 'reply', parentId: 'root' })).toMatchObject({ ok: true });
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'r2', text: 'reply', parentId: 'twin' })).toMatchObject({ ok: true });
+    if (seen) catchUp(tab, opened);
+    expect(await opened.dobj.deleteComment({ id: 'root', author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'r1' });
+    expect(await opened.dobj.deleteComment({ id: 'twin', author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'r2' });
+    catchUp(tab, opened);
+    expect(model.promotedFrom('r1'), seen ? 'seen' : 'never seen').toBe(seen ? 'root' : undefined);
+    expect(model.promotedFrom('r2'), seen ? 'seen' : 'never seen').toBe(seen ? 'twin' : undefined);
+  }
+});
