@@ -265,6 +265,8 @@ test('j15-social: deleting a root with replies keeps the thread anchored under t
 
   // A guard: another thread opened in place, as the comments list opens one, starts with an empty reply box.
   const other = await post(ada, id, origin, { text: 'Another thread', quote: 'second line' });
+  await ben.page.keyboard.press('Escape');
+  await expect(thread(ben), 'Escape closes the thread').toHaveCount(0);
   await openById(ben, other, 'Another thread');
   await expect(replyBox(ben)).toBeFocused();
   await ben.page.keyboard.type('Meant for this thread only');
