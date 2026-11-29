@@ -702,7 +702,30 @@ export function CommentPopover({
     return () => releaseFocusLock();
   }, [releaseFocusLock]);
 
+  // moss-multi seam: comments (comments.md §12): a root delete promotes the oldest reply, so the open thread goes on
+  // under a new root id. That is the same thread: what is typed in it stays, and only what names the removed comment
+  // goes. After this tab's own delete the reply box takes the focus back, as Moss's reset gives it.
+  const shownRootIdRef = useRef(root.id);
+  const deletedRootIdRef = useRef<string | null>(null);
   useEffect(() => {
+    const previous = shownRootIdRef.current;
+    shownRootIdRef.current = root.id;
+    if (shared && previous !== root.id && (root as NoteComment & { promotedFrom?: string }).promotedFrom === previous) {
+      const ownDelete = deletedRootIdRef.current === previous;
+      deletedRootIdRef.current = null;
+      const editing = editingId !== null && editingId !== previous;
+      if (editingId === previous) {
+        setEditingId(null);
+        setEditText('');
+        setEditImageUrls([]);
+      }
+      if (deleteTarget?.id === previous) setDeleteTarget(null);
+      const replyBox = threadContent?.querySelector('[data-comment-reply-composer]');
+      const typing = !!replyBox && replyBox.contains(document.activeElement);
+      // The reset rewrites the box with its own text and puts the caret at its end; never while someone types in it.
+      if (!editing && (ownDelete || !typing)) setReplyResetSignal(s => s + 1);
+      return;
+    }
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
@@ -933,6 +956,7 @@ export function CommentPopover({
     if (!deleteTarget) return;
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
+    if (deleteTarget.id === root.id) deletedRootIdRef.current = root.id; // moss-multi seam: comments
     onDelete(deleteTarget.id, deleteTarget.scope);
     setDeleteTarget(null);
     if (closesThread) {

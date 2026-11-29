@@ -136,21 +136,22 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
  
    useEffect(() => {
      const handleOpenThread = (event: Event) => {
-@@ -531,8 +582,31 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -531,8 +582,32 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      }
    }, [activeCommentState.comment, commentThreadFilter, getNewestRootComment, handlePopoverOpenChange]);
  
 +  // moss-multi seam: comments: the DocDO's write order (`seq` on the projected record) breaks a same-second tie
 +  const writeOrder = (c: NoteComment) => (c as NoteComment & { seq?: number }).seq ?? 0;
 +  // moss-multi seam: comments (comments.md §12): a peer's delete arrives as records; an open thread whose comment is
-+  // gone follows its promoted reply (the oldest that is still here) or its root, and closes when the thread is gone.
++  // gone follows its promoted reply (the root that took over from it, also when the reply arrived with the delete,
++  // else the oldest reply still here) or its root, and closes when the thread is gone.
 +  const previousCommentsMapRef = useRef(commentsMap);
 +  useEffect(() => {
 +    const previous = previousCommentsMapRef.current;
 +    previousCommentsMapRef.current = commentsMap;
 +    const active = activeCommentState.comment;
 +    if (!bound(editor) || !active || commentsMap[active.id] || !previous[active.id]) return;
-+    const next = Object.values(previous)
++    const next = Object.values(commentsMap).find((c) => (c as NoteComment & { promotedFrom?: string }).promotedFrom === active.id) ?? Object.values(previous)
 +      .filter((c) => c.parentId === active.id && commentsMap[c.id])
 +      .sort((a, b) => a.createdAt - b.createdAt || writeOrder(a) - writeOrder(b))
 +      .map((c) => commentsMap[c.id])[0] ?? (active.parentId ? commentsMap[active.parentId] : undefined);
@@ -168,7 +169,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const existingComment = currentMap[commentId];
      if (!existingComment) return;
-@@ -562,12 +636,27 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -562,12 +637,27 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      if (store.get(activeCommentAtom(noteId)).comment?.id === commentId) {
        setActiveComment(prev => ({ ...prev, comment: updatedComment }));
      }
@@ -197,7 +198,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const deletion = applyCommentDeletion(currentMap, commentId, scope);
      if (!deletion.changed) return;
  
-@@ -591,6 +680,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -591,6 +681,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
      const trimmed = text.trim();
      const normalizedImageUrls = imageUrls?.filter((url) => url.trim().length > 0) ?? [];
      if (!trimmed && normalizedImageUrls.length === 0) return false;
@@ -205,7 +206,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const parent = currentMap[parentId];
      if (!parent) return false;
-@@ -616,6 +706,11 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -616,6 +707,11 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
    }, [noteId, store]);
  
    const handleSetThreadResolved = useCallback((rootId: string, resolved: boolean) => {
@@ -217,7 +218,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentUIWrapper.ts
      const currentMap = store.get(noteCommentsMapAtom(noteId));
      const result = setCommentSubtreeResolvedState(currentMap, rootId, {
        resolved,
-@@ -758,10 +853,10 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
+@@ -758,10 +854,10 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
              collisionBoundary={editor.getRootElement()?.closest('.canvas-scroll') ?? null}
              onUpdate={handleUpdate}
              onDelete={handleDelete}

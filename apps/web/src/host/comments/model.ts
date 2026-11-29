@@ -46,6 +46,8 @@ export class CommentsModel {
   readonly #records = new Map<string, CommentRecord>();
   readonly #anchors = new Map<string, Anchor>();
   readonly #pending = new Map<string, { record: CommentRecord; anchor?: Anchor }>();
+  /** Promoted root id → the root it took over from, as this tab saw the promotion arrive (comments.md §12). */
+  readonly #promotedFrom = new Map<string, string>();
   readonly #listeners = new Set<() => void>();
   readonly #engine: AnchorEngine;
   readonly #map: Y.Map<unknown>;
@@ -83,6 +85,11 @@ export class CommentsModel {
   /** The anchor a root paints from: the overlay over the server's record, or the pending one. */
   anchor(id: string): Anchor | undefined {
     return this.#anchors.get(id) ?? this.#pending.get(id)?.anchor;
+  }
+
+  /** The root that `id` took over from when a root delete promoted it, if this tab saw that delete arrive. */
+  promotedFrom(id: string): string | undefined {
+    return this.#promotedFrom.get(id);
   }
 
   /** Roots that have an anchor record, anchored or detached. */
@@ -142,9 +149,47 @@ export class CommentsModel {
   }
 
   readonly #onMap = (event: Y.YMapEvent<unknown>): void => {
+    this.#notePromotions(event);
     for (const key of event.keysChanged) this.#take(key, this.#map.get(key));
     this.#changed();
   };
+
+  /**
+   * A root delete promotes the oldest reply in one write (comments.md §12): the root's records go, and the reply loses
+   * its parentId and takes the root's anchor. A reply this tab already had names the root it leaves. One this tab never
+   * saw (the reply and the delete arrived together) is known by the anchor it took: the only new root of the change
+   * whose record was written before and whose anchor is the removed root's.
+   */
+  #notePromotions(event: Y.YMapEvent<unknown>): void {
+    const changes = event.changes.keys;
+    const removed = new Map<string, Anchor | undefined>();
+    for (const [key, change] of changes) {
+      if (key.startsWith('c:') && change.action === 'delete') removed.set(key.slice(2), changes.get(`a:${key.slice(2)}`)?.oldValue as Anchor | undefined);
+    }
+    if (removed.size === 0) return;
+    const sameAnchor = (a: Anchor | undefined, b: Anchor | undefined) => !!a && !!b && a.kind === b.kind && a.start === b.start && a.end === b.end;
+    const byAnchor = new Map<string, string[]>();
+    for (const [key, change] of changes) {
+      if (!key.startsWith('c:') || change.action === 'delete') continue;
+      const id = key.slice(2);
+      const record = this.#map.get(key) as CommentRecord | undefined;
+      if (!record || record.parentId !== undefined) continue;
+      const before = change.oldValue as CommentRecord | undefined;
+      if (before?.parentId !== undefined) {
+        if (removed.has(before.parentId)) this.#promotedFrom.set(id, before.parentId);
+        continue;
+      }
+      if (change.action !== 'add') continue;
+      // A record written once is a new thread, never a promoted reply.
+      const item = (this.#map as unknown as { _map: Map<string, Y.Item> })._map.get(key);
+      if (!item?.left) continue;
+      const anchor = this.#map.get(`a:${id}`) as Anchor | undefined;
+      for (const [from, was] of removed) {
+        if (sameAnchor(anchor, was)) byAnchor.set(from, [...(byAnchor.get(from) ?? []), id]);
+      }
+    }
+    for (const [from, ids] of byAnchor) if (ids.length === 1 && ![...this.#promotedFrom.values()].includes(from)) this.#promotedFrom.set(ids[0]!, from);
+  }
 
   readonly #onTransaction = (txn: Y.Transaction): void => {
     // The first sync builds the whole doc in one transaction; there is nothing to follow yet.

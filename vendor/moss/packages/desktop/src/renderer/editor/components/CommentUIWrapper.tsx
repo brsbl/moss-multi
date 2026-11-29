@@ -586,14 +586,15 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
   // moss-multi seam: comments: the DocDO's write order (`seq` on the projected record) breaks a same-second tie
   const writeOrder = (c: NoteComment) => (c as NoteComment & { seq?: number }).seq ?? 0;
   // moss-multi seam: comments (comments.md §12): a peer's delete arrives as records; an open thread whose comment is
-  // gone follows its promoted reply (the oldest that is still here) or its root, and closes when the thread is gone.
+  // gone follows its promoted reply (the root that took over from it, also when the reply arrived with the delete,
+  // else the oldest reply still here) or its root, and closes when the thread is gone.
   const previousCommentsMapRef = useRef(commentsMap);
   useEffect(() => {
     const previous = previousCommentsMapRef.current;
     previousCommentsMapRef.current = commentsMap;
     const active = activeCommentState.comment;
     if (!bound(editor) || !active || commentsMap[active.id] || !previous[active.id]) return;
-    const next = Object.values(previous)
+    const next = Object.values(commentsMap).find((c) => (c as NoteComment & { promotedFrom?: string }).promotedFrom === active.id) ?? Object.values(previous)
       .filter((c) => c.parentId === active.id && commentsMap[c.id])
       .sort((a, b) => a.createdAt - b.createdAt || writeOrder(a) - writeOrder(b))
       .map((c) => commentsMap[c.id])[0] ?? (active.parentId ? commentsMap[active.parentId] : undefined);
