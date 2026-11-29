@@ -13,7 +13,6 @@ import {
 } from '../lib/contract.ts';
 import { acceptInvite } from '../lib/grants.ts';
 import { cookieHeader, holdDocSockets, openDocClient } from '../lib/doc-client.ts';
-import { TOUCH_INTERVAL_MS } from '../../packages/sync/src/doc/projections.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { OUTDATED_ERROR, PROTOCOL_HEADER, PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
@@ -27,6 +26,11 @@ const BANNER_BUDGET_MS = 14_000;
 const HEARTBEAT_CLOSE = 4408;
 const CONN_LIMIT_CLOSE = 4429;
 const OUTDATED_CLOSE = 4426;
+/**
+ * A copy of the DocDO's TOUCH_INTERVAL_MS (`packages/sync/src/doc/projections.ts`, whose D1 types the e2e build does
+ * not have): updated_at is stamped at most this often, so a note's last workspace push trails its last edit by up to it.
+ */
+const TOUCH_INTERVAL_MS = 5_000;
 
 interface ConnEvent {
   kind: 'open' | 'close-call' | 'close' | 'connection' | 'banner' | 'cue' | 'unacked';
