@@ -248,12 +248,16 @@ function $lineOf(node: LexicalNode): ElementNode | null {
   return null;
 }
 
-/** An offset in a line as a point: the text leaf that holds it (the earlier at a boundary), else the line's start or end. */
-function $pointAt(line: ElementNode, offset: number): Point {
+/**
+ * An offset in a line as a point: the text leaf that holds it (the earlier at a boundary), else the line's start or
+ * end; null when a leaf that is not text holds it.
+ */
+function $pointAt(line: ElementNode, offset: number): Point | null {
   let rest = offset;
   for (const leaf of $leaves(line)) {
     const size = leaf.getTextContentSize();
     if ($isTextNode(leaf) && rest <= size) return { key: leaf.getKey(), offset: rest };
+    if (rest < size) return null;
     rest -= size;
   }
   return { key: line.getKey(), offset: offset === 0 ? 0 : line.getChildrenSize() };
@@ -313,7 +317,8 @@ function placeEnd(prev: EditorState, next: EditorState, point: Point, startOfRan
       const texts = fresh.map($lineText);
       const mine = texts[old.i]!;
       const offset = replacedOffset(old.left, old.right, mine);
-      return offset === null ? null : { point: $pointAt(fresh[old.i]!, offset), split: false, line: old.line };
+      const point = offset === null ? null : $pointAt(fresh[old.i]!, offset);
+      return point && { point, split: false, line: old.line };
     }
     const r2 = old.kept ? old.d === 0 : old.i === 0 && old.d === 0 && fresh.length >= 2;
     if (!r2) return null;
@@ -330,6 +335,7 @@ function placeEnd(prev: EditorState, next: EditorState, point: Point, startOfRan
       }
     }
     const offset = splitOffset(old.left, old.right, keptText, fresh.map($lineText), startOfRange);
-    return offset === null ? null : { point: $pointAt(fresh[fresh.length - 1]!, offset), split: true, line: old.line };
+    const point = offset === null ? null : $pointAt(fresh[fresh.length - 1]!, offset);
+    return point && { point, split: true, line: old.line };
   });
 }
