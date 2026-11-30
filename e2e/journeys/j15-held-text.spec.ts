@@ -288,6 +288,12 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
   await openById(cal, secondRoot, 'An earlier reply');
   await expect(replyBox(cal), 'Cal: the reply box has the focus').toBeFocused();
+  // Moss's empty reply box does not take a space as its first key: shown here in this box with nothing handed back.
+  await cal.page.keyboard.type(' x');
+  await expect(replyBox(cal), 'Cal: an empty reply box drops a leading space').toHaveText('x');
+  expect(await replyBox(cal).textContent()).toBe('x');
+  await cal.page.keyboard.press('Backspace');
+  await expect(replyBox(cal)).toHaveText('');
   const sentence = 'Cal keeps typing this sentence at a steady pace while the first comment of the thread is deleted';
   const typing = cal.page.keyboard.type(sentence, { delay: 60 });
   await expect(replyBox(cal), 'Cal: his first words are in the box').toContainText('Cal keeps typing');
@@ -296,7 +302,9 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await expect(held(cal), 'Cal: what was typed is offered back, once').toHaveCount(1, { timeout: PEER_TIMEOUT });
   const before = await offeredText(held(cal));
   const after = (await replyBox(cal).textContent()) ?? '';
-  expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
+  // A space typed as the first key into the emptied box is the box's to drop, as above; any other key is kept.
+  const dropped = sentence.startsWith(`${before} `) && !after.startsWith(' ') ? ' ' : '';
+  expect(before + dropped + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
   expect(after.length, 'Cal: keys typed after the delete are in the box').toBeGreaterThan(0);
   await notInNote(cal, second.id, 'steady pace');
 });
