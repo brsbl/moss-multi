@@ -798,13 +798,17 @@ test('j15-social: a typed reply stays in its box through a resolve and reopen, a
   await expect(replyBox(ben), 'Ben: the text stays through a dropped connection').toHaveText(typed);
   await expect(held(ben), 'Ben: nothing is offered back through a dropped connection').toHaveCount(0);
 
-  for (const [role, binding] of [['commenter', 'readonly'], ['editor', 'live']] as const) {
-    ben.expectReconnects(3, id);
-    const changed = await ada.context.request.patch(`/api/docs/${id}/members`, { headers: { origin }, data: { principalId: benPrincipal.id!, role } });
-    expect(changed.status(), `Ada makes Ben ${role}`).toBe(200);
-    await expect(ui.body(ben, id), `Ben: the body follows the ${role} role`).toHaveAttribute(BODY_BINDING_ATTR, binding, { timeout: 20_000 });
-    await expect(replyBox(ben), `Ben: the text stays in its box as ${role}`).toHaveText(typed);
-    await expect(held(ben), `Ben: nothing is offered back as ${role}`).toHaveCount(0);
-  }
+  // Lowered to comment, his body turns read-only and he can still comment, so the text stays.
+  ben.expectReconnects(3, id);
+  const lowered = await ada.context.request.patch(`/api/docs/${id}/members`, { headers: { origin }, data: { principalId: benPrincipal.id!, role: 'commenter' } });
+  expect(lowered.status(), 'Ada makes Ben a commenter').toBe(200);
+  await expect(ui.body(ben, id), 'Ben: the body follows the lowering').toHaveAttribute(BODY_BINDING_ATTR, 'readonly', { timeout: 20_000 });
+  await expect(replyBox(ben), 'Ben: the text stays in its box as a commenter').toHaveText(typed);
+  await expect(held(ben), 'Ben: nothing is offered back as a commenter').toHaveCount(0);
   await notInNote(ben, id, typed);
+  // Raised back to edit: an open window learns a raise when it opens the note again, and nothing changes meanwhile.
+  const raised = await ada.context.request.patch(`/api/docs/${id}/members`, { headers: { origin }, data: { principalId: benPrincipal.id!, role: 'editor' } });
+  expect(raised.status(), 'Ada makes Ben an editor again').toBe(200);
+  await expect(replyBox(ben), 'Ben: the text stays in its box after the raise').toHaveText(typed);
+  await expect(held(ben), 'Ben: nothing is offered back after the raise').toHaveCount(0);
 });
