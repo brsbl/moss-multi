@@ -285,7 +285,7 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   const second = await sharedNote(actors, stack.baseUrl);
   const { actor: cal } = await peer(actors, second, 'cal', 'editor');
   const secondRoot = await post(second.ada, second.id, stack.baseUrl, { text: 'A first comment', quote: 'quick brown' });
-  await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
+  const earlier = await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
   await openById(cal, secondRoot, 'An earlier reply');
   await expect(replyBox(cal), 'Cal: the reply box has the focus').toBeFocused();
   const sentence = 'Cal keeps typing this sentence at a steady pace while the first comment of the thread is deleted';
@@ -296,9 +296,25 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await expect(held(cal), 'Cal: what was typed is offered back, once').toHaveCount(1, { timeout: PEER_TIMEOUT });
   const before = await offeredText(held(cal));
   const after = (await replyBox(cal).textContent()) ?? '';
-  expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
+  const keysAfter = sentence.slice(before.length);
+  expect(sentence.startsWith(before), 'Cal: the notice offers the keys typed before the delete, each once').toBe(true);
   expect(after.length, 'Cal: keys typed after the delete are in the box').toBeGreaterThan(0);
   await notInNote(cal, second.id, 'steady pace');
+
+  // The control: the same keys, at the same pace, typed into the empty reply box of a thread at rest. What Moss's box
+  // does with them there is what the box emptied by the hand-back must do (a space typed first into an empty box
+  // is the box's own to keep or not).
+  await cal.page.keyboard.press('Escape');
+  await expect(thread(cal), 'Cal: Escape closes the thread').toHaveCount(0);
+  await openById(cal, earlier, 'An earlier reply');
+  await expect(replyBox(cal), 'Cal: the thread at rest opens with an empty box').toHaveText('');
+  await expect(replyBox(cal), 'Cal: and its box has the focus').toBeFocused();
+  await cal.page.keyboard.type(keysAfter, { delay: 60 });
+  await expect(replyBox(cal), 'Cal: the keys reach the box at rest').toContainText(keysAfter.trim().slice(-12));
+  const atRest = (await replyBox(cal).textContent()) ?? '';
+  test.info().annotations.push({ type: 'typing-across', description: JSON.stringify({ before, after, keysAfter, atRest }) });
+  expect(after, 'Cal: the box emptied by the hand-back holds what a box at rest holds for the same keys').toBe(atRest);
+  if (!keysAfter.startsWith(' ')) expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
 });
 
 test("j15-social: an edit of one's own reply being typed when the thread's first comment is deleted is offered back @p:mean-1", async ({ actors, stack }) => {
