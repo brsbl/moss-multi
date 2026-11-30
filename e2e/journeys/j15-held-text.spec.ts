@@ -297,7 +297,7 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   const second = await sharedNote(actors, stack.baseUrl);
   const { actor: cal } = await peer(actors, second, 'cal', 'editor');
   const secondRoot = await post(second.ada, second.id, stack.baseUrl, { text: 'A first comment', quote: 'quick brown' });
-  await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
+  const earlier = await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
   await openById(cal, secondRoot, 'An earlier reply');
   await expect(replyBox(cal), 'Cal: the reply box has the focus').toBeFocused();
   const sentence = 'Cal keeps typing this sentence at a steady pace while the first comment of the thread is deleted';
@@ -308,9 +308,25 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await expect(held(cal), 'Cal: what was typed is offered back, once').toHaveCount(1, { timeout: PEER_TIMEOUT });
   const before = await offeredText(held(cal));
   const after = (await replyBox(cal).textContent()) ?? '';
-  expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
+  const keysAfter = sentence.slice(before.length);
+  expect(sentence.startsWith(before), 'Cal: the notice offers the keys typed before the delete, each once').toBe(true);
   expect(after.length, 'Cal: keys typed after the delete are in the box').toBeGreaterThan(0);
   await notInNote(cal, second.id, 'steady pace');
+
+  // The control: the same keys, at the same pace, typed into the empty reply box of a thread at rest. What Moss's box
+  // does with them there is what the box emptied by the hand-back must do (a space typed first into an empty box
+  // is the box's own to keep or not).
+  await cal.page.keyboard.press('Escape');
+  await expect(thread(cal), 'Cal: Escape closes the thread').toHaveCount(0);
+  await openById(cal, earlier, 'An earlier reply');
+  await expect(replyBox(cal), 'Cal: the thread at rest opens with an empty box').toHaveText('');
+  await expect(replyBox(cal), 'Cal: and its box has the focus').toBeFocused();
+  await cal.page.keyboard.type(keysAfter, { delay: 60 });
+  await expect(replyBox(cal), 'Cal: the keys reach the box at rest').toContainText(keysAfter.trim().slice(-12));
+  const atRest = (await replyBox(cal).textContent()) ?? '';
+  test.info().annotations.push({ type: 'typing-across', description: JSON.stringify({ before, after, keysAfter, atRest }) });
+  expect(after, 'Cal: the box emptied by the hand-back holds what a box at rest holds for the same keys').toBe(atRest);
+  if (!keysAfter.startsWith(' ')) expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
 });
 
 test("j15-social: an edit of one's own reply being typed when the thread's first comment is deleted is offered back @p:mean-1", async ({ actors, stack }) => {
@@ -694,6 +710,7 @@ test('j15-social: a typed reply stays in its box through a resolve and reopen, a
 
 const SEVERAL = 'Some of what you typed was not saved.';
 const CLOSED = 'This suggestion was closed while you typed, so your last changes were not saved.';
+const COPY_REFUSED = 'Couldn’t copy. Select the text to copy it.';
 
 test('j15-social: several texts offered back share one card, each with its own Copy, Show text and Dismiss @p:mean-1', async ({ actors, stack }) => {
   const { ada, ben, docId: id } = await suggestNote(actors, 'Draft line one.\n\nDraft line two.', { severable: true });
@@ -725,8 +742,9 @@ test('j15-social: several texts offered back share one card, each with its own C
     await expect(row.locator('pre'), `Ben: row ${index + 1} shows its text`).toBeVisible();
     await expect(row, `Ben: row ${index + 1} says why`).toContainText(DELETED_REPLY);
     expect(await row.locator('pre').textContent(), `Ben: row ${index + 1} holds its own text`).toBe(`Reply ${n} not sent`);
-    expect(await row.getByRole('button').allTextContents(), `Ben: row ${index + 1}, opened, offers only Copy and Dismiss`).toEqual(['Copy', 'Dismiss']);
-    await expect(row, `Ben: row ${index + 1} says nothing more than why`).toHaveText(new RegExp(`^Reply · .*CopyDismiss${DELETED_REPLY}Reply ${n} not sent$`));
+    expect(await row.getByRole('button').allTextContents(), `Ben: row ${index + 1}, opened, has the card's own actions`).toEqual(['Copy', 'Hide text', 'Dismiss']);
+    const refusal = index === 0 ? '' : COPY_REFUSED;
+    await expect(row, `Ben: row ${index + 1} says nothing the card does not say`).toHaveText(new RegExp(`^Reply · .*CopyHide textDismiss${DELETED_REPLY}${refusal}Reply ${n} not sent$`));
   }
   await rows.nth(0).getByRole('button', { name: 'Dismiss' }).click();
   await expect(held(ben), 'Ben: Dismiss drops only its row').toHaveCount(1);
@@ -752,6 +770,15 @@ test('j15-social: several texts offered back share one card, each with its own C
   await expect(card, 'Ben: the reply keeps its row').toContainText(/Reply · /);
   await expect(held(ben)).toHaveCount(1);
   await expect(ben.page.getByText(CLOSED), 'Ben: in a list no row says why until opened').toHaveCount(0);
+  // A reply's row has the actions of a suggestion's row on the same card, closed and opened.
+  const replyRow = held(ben);
+  const actionsOf = (row: Locator) => row.locator(':scope > div').getByRole('button').allTextContents();
+  if ((await replyRow.locator('pre').count()) > 0) await replyRow.getByRole('button', { name: 'Hide text' }).click();
+  expect(await actionsOf(replyRow), "Ben: a reply's row, closed, has a suggestion's row's actions").toEqual(await actionsOf(suggestionRow));
+  await replyRow.getByRole('button', { name: 'Show text' }).click();
+  await suggestionRow.getByRole('button', { name: 'Show text' }).click();
+  expect(await actionsOf(replyRow), "Ben: a reply's row, opened, has a suggestion's row's actions").toEqual(await actionsOf(suggestionRow));
+  expect(await actionsOf(suggestionRow)).toEqual(['Copy', 'Hide text', 'Dismiss']);
 
   // The note ends for him: the terminal notice leads, and its recovery counts both texts.
   const trashed = await ada.context.request.delete(`/api/docs/${id}`, { headers: { origin } });
