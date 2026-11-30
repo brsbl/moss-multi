@@ -253,6 +253,10 @@ export class TitleField {
       if (selection) {
         const remap = (offset: number) => Math.min(delta ? mapOffset(offset, delta) : offset, text.length);
         select(el, { start: remap(selection.start), end: remap(selection.end) });
+      } else {
+        // A field nobody is in holds no caret: WebKit types at a selection the new text left at its start.
+        const stray = el.ownerDocument.getSelection();
+        if (stray?.anchorNode && el.contains(stray.anchorNode)) stray.removeAllRanges();
       }
     }
     this.#display?.(text);
