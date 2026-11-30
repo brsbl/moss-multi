@@ -37,6 +37,7 @@ import { SuggestionsButton } from './suggest/SuggestionsPanel.tsx';
 import { SuggestPlugin, type SuggestPane } from './suggest/SuggestPlugin.tsx';
 import { bindFrontmatter } from './frontmatter-binding.ts';
 import { bindCommentAtoms } from '../comments/atoms.ts';
+import { HeldTextBand } from '../comments/HeldTextBand.tsx';
 import { setAckWaiter } from '../comments/api.ts';
 import { setMyPrincipalId } from '../comments/people.ts';
 import { markShared } from '../comments/paint.ts';
@@ -693,7 +694,7 @@ export function useMossMultiPane(note: { id: string; trashedAt?: number | null }
   return {
     bound: true,
     readOnly: !live,
-    noticeBand: <><ConnectionNotice docId={docId} /><SuggestUnsavedBand docId={docId} /></>,
+    noticeBand: <><ConnectionNotice docId={docId} /><SuggestUnsavedBand docId={docId} /><HeldTextBand docId={docId} /></>,
     collaboration,
     bodyLive: live,
     bodyVisible: state.bodyVisible,

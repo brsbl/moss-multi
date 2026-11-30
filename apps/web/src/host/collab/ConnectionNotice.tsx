@@ -1,7 +1,6 @@
 import { CONNECTION_ATTR, CONNECTION_BANNER_ATTR, NOTICE_BAND_ATTR, type TerminalReason } from '@moss-multi/protocol/dom-contract';
 import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
-import { HeldTextBand } from '../comments/HeldTextBand.tsx';
 import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
 import { leaveTo } from '../navigation.ts';
 import { useDocConnection } from './connection.ts';
@@ -48,7 +47,6 @@ export function ConnectionNotice({ docId }: { docId: string | null }) {
       ? retry(retryDoc)
       : kind === 'suggest-busy' ? retry(retrySuggest)
       : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
-    <HeldTextBand docId={docId} />
     <RefusalAnnouncer />
   </div>;
 }
