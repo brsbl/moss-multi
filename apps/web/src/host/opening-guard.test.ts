@@ -195,7 +195,8 @@ describe('the covered-note guard (T9.58e)', () => {
     other.setAttribute(EDITOR_PANE_ATTR, '');
     const history = document.createElement('div');
     history.setAttribute(HISTORY_VIEW_ATTR, 'ready');
-    document.body.append(pane, other);
+    document.body.appendChild(pane);
+    document.body.appendChild(other);
     try {
       other.appendChild(history);
       expect(aim(edit('beforeinput'), inner), 'History in the other pane covers nothing here').toEqual(THROUGH);
