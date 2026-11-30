@@ -215,7 +215,7 @@ const FIRST = 'Copied on first use';
 const SECOND = ' then edited here';
 const REMOTE = ' and a peer wrote this';
 
-test('j00-persist: Copy markdown and Note stats read the bound body as it is now, after local and remote edits @p:tech-1', async ({ actors, stack }) => {
+test('j00-persist: Copy markdown and Note stats read the bound body as it is now, after local and remote edits @p:tech-1', async ({ actors, stack, browserName }) => {
   const ada = await openShell(actors, 'ada', recordCopies);
   await openShell(actors, 'ben');
   await actors.requireDistinct(2);
@@ -244,6 +244,108 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
   await expect.poll(() => ui.fieldText(ada, docId, 'body'), { message: "the peer's edit reaches the pane", timeout: BIND_TIMEOUT }).toBe(all);
   expect.soft(await copyMarkdown(ada), "a copy after a peer's edit holds it").toContain(all);
   expect.soft(await statsWords(ada), 'Note stats counts the words in the body').toBe(String(all.split(/\s+/).filter(Boolean).length));
+  // T9.58e (DEVIATIONS 43): while a dialog or a menu is open over the note, no key changes the note behind it, and once
+  // it has closed keys do what they did. The caret is in the note throughout; nothing below clicks in the dialog.
+  const more = ada.page.getByRole('button', { name: 'More actions', exact: true });
+  const stats = ada.page.getByRole('dialog', { name: 'Note stats' });
+  const noteNow = (): Promise<string> => ui.fieldText(ada, docId, 'body');
+  const collapsed = (): Promise<boolean> => ada.page.evaluate(() => document.getSelection()?.isCollapsed ?? true);
+  const press = (...keys: string[]) => async (): Promise<void> => {
+    for (const key of keys) await ada.page.keyboard.press(key);
+  };
+  /** The caret at the end of the body, with its last word selected when asked: what a cut or a typed letter would take.
+   *  Called once the last surface has given the focus back, so nothing moves the focus after the click. */
+  const caretAtEnd = async (selectWord = false): Promise<void> => {
+    await ui.body(ada, docId).click();
+    expect(await ui.body(ada, docId).evaluate((element) => element.contains(document.activeElement)), 'one click puts the focus in the body').toBe(true);
+    await ada.page.keyboard.press(ui.toEnd);
+    if (!selectWord) return;
+    await ada.page.keyboard.press('Control+Shift+ArrowLeft');
+    // The editor has taken the selection (its selection bar shows) before a copy, a cut or a surface acts on it.
+    await expect(ada.page.getByRole('button', { name: 'Add link', exact: true }), 'the editor holds the selected word').toBeVisible();
+  };
+  /** Note stats opened over the note, `act` with no click in it, then closed with Escape. */
+  const underStats = async (act: () => Promise<void>): Promise<void> => {
+    await more.click();
+    await ada.page.getByRole('menuitem', { name: 'Note stats', exact: true }).click();
+    await expect(stats, 'Note stats opens').toBeVisible();
+    await act();
+    await ada.page.keyboard.press('Escape');
+    await expect(stats, 'Escape closes Note stats, wherever the keys left the focus').toBeHidden();
+    await expect(more, 'closing Note stats gives the focus back to More actions').toBeFocused();
+  };
+
+  // A letter over a selected word, and a cut of it.
+  await expect(more, 'closing Note stats gives the focus back to More actions').toBeFocused();
+  await caretAtEnd(true);
+  await underStats(press('q', 'Control+x'));
+  expect(await noteNow(), 'a letter and a cut under Note stats leave the selected word in the note').toBe(all);
+  // An undo of her own last words, a word delete, and a paste of a word she copied from the note.
+  await caretAtEnd(true);
+  await ada.page.keyboard.press('Control+c');
+  await caretAtEnd();
+  await underStats(press('Control+z', 'Control+Backspace', 'Control+v'));
+  expect(await noteNow(), 'an undo, a word delete and a paste under Note stats leave the note as it was').toBe(all);
+  // After a caret key (WebKit then puts the focus in the note under the dialog): the keys the editor takes on keydown.
+  await caretAtEnd();
+  await underStats(press('ArrowLeft', 'Backspace', 'Delete', 'Control+Backspace'));
+  expect(await noteNow(), 'Backspace, Delete and a word delete after a caret key under Note stats leave the note as it was').toBe(all);
+  // Select-all, and Shift with a caret key, select nothing in the note behind the dialog (read while it is still open),
+  // so the next letter after it closes replaces nothing.
+  await caretAtEnd();
+  await underStats(async () => {
+    await ada.page.keyboard.press('Control+a');
+    expect(await collapsed(), 'select-all under Note stats selects nothing in the note behind it').toBe(true);
+  });
+  await caretAtEnd();
+  await underStats(async () => {
+    await ada.page.keyboard.press('Shift+ArrowLeft');
+    await ada.page.keyboard.press('Shift+Home');
+    expect(await collapsed(), 'Shift with a caret key under Note stats widens no selection in the note behind it').toBe(true);
+  });
+  // After a caret key (WebKit then puts the focus in the note under the dialog), Shift with a caret key and select-all
+  // aimed at the note itself select nothing in it either.
+  await caretAtEnd();
+  await underStats(async () => {
+    await ada.page.keyboard.press('ArrowLeft');
+    await ada.page.keyboard.press('Shift+ArrowLeft');
+    await ada.page.keyboard.press('Control+a');
+    expect(await collapsed(), 'after a caret key under Note stats, Shift with a caret key and select-all select nothing in the note').toBe(true);
+  });
+  expect(await noteNow()).toBe(all);
+  // Committed input-method text, sent through Chromium's protocol: a path no person is shown to reach (Chromium gives an
+  // input method no text field while the focus is on a button), aimed at the caret from the focused button.
+  if (browserName === 'chromium') {
+    const cdp = await ada.context.newCDPSession(ada.page);
+    await caretAtEnd();
+    await underStats(async () => {
+      await cdp.send('Input.insertText', { text: '日' });
+    });
+    expect(await noteNow(), "an input method's text under Note stats leaves the note as it was").toBe(all);
+    await cdp.detach();
+  }
+  // A real open menu: an undo, a forward delete of the selection, a cut and a word delete.
+  await caretAtEnd(true);
+  await more.click();
+  const menu = ada.page.getByRole('menu');
+  await expect(menu, 'More actions opens').toBeVisible();
+  await press('Control+z', 'Delete', 'Control+x', 'Control+Backspace')();
+  await expect(menu, 'none of them is a menu key: the menu is still open').toBeVisible();
+  await ada.page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(more, 'closing the menu gives the focus back to More actions').toBeFocused();
+  expect(await noteNow(), 'an undo, a delete and a cut under the More actions menu leave the note as it was').toBe(all);
+  // Nothing open, the focus on the top-bar button: a cut still takes the selected word, as it did before the rule (the
+  // rule is only for a covered note), and a paste in the note puts it back.
+  await caretAtEnd(true);
+  await more.focus();
+  await expect(more, 'the focus is on the top-bar button, the caret in the note').toBeFocused();
+  await ada.page.keyboard.press('Control+x');
+  await expect.poll(noteNow, { message: 'with nothing open a cut from the top bar still takes the selected word' }).not.toBe(all);
+  await caretAtEnd();
+  await ada.page.keyboard.press('Control+v');
+  await expect.poll(noteNow, { message: 'and a paste puts it back' }).toBe(all);
+  await ui.waitAcked(ada, docId);
 });
 
 test('j00-persist: one doc socket holds a bound note for 60 s with no remount @slow @p:col-6', async ({ actors }) => {
