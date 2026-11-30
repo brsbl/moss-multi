@@ -119,6 +119,56 @@ describe('title binding', () => {
     } finally { close(); }
   });
 
+  it('leaves no selection in a field nobody is in when a rebind keeps its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, field, close } = mount(doc);
+    const fresh = new Y.Doc();
+    writeField(fresh, 'title', 'Plan', 'seed');
+    try {
+      field.setOpen(false);
+      field.unbind();
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 4);
+      range.collapse(true);
+      selection?.addRange(range);
+      expect(document.activeElement, 'the field does not hold the focus').not.toBe(el);
+      field.bind('note', fresh);
+      field.setOpen(true);
+      expect(el.textContent).toBe('Plan');
+      const anchor = document.getSelection()?.anchorNode ?? null;
+      expect(anchor !== null && el.contains(anchor), 'no caret is left at the end of the title for keys to land at').toBe(false);
+    } finally { close(); fresh.destroy(); }
+  });
+
+  it('keeps the caret in a field that holds the focus when a rebind keeps its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, field, close } = mount(doc);
+    const fresh = new Y.Doc();
+    writeField(fresh, 'title', 'Plan', 'seed');
+    try {
+      el.tabIndex = 0;
+      el.focus();
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 2);
+      range.collapse(true);
+      selection?.addRange(range);
+      field.setOpen(false);
+      field.unbind();
+      field.bind('note', fresh);
+      field.setOpen(true);
+      expect(document.activeElement).toBe(el);
+      const after = document.getSelection();
+      expect(after?.anchorNode && el.contains(after.anchorNode)).toBe(true);
+      expect(after?.anchorOffset).toBe(2);
+    } finally { close(); fresh.destroy(); }
+  });
+
   it('renders a literal Untitled without treating it as a placeholder', () => {
     const doc = new Y.Doc();
     writeField(doc, 'title', 'Untitled', 'seed');
