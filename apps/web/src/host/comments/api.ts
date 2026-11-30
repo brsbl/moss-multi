@@ -95,6 +95,14 @@ export function dropFailed(docId: string, slot: DraftSlot, ids: Iterable<string>
 }
 
 /**
+ * Drops every draft of `slot`, failed or on its way: an edit box's text was handed back, so none of its saves is
+ * given to an edit box again, now or when it fails later.
+ */
+export function dropAll(docId: string, slot: DraftSlot): void {
+  for (const draft of held(docId, slot)) place(docId, slot, draft, true);
+}
+
+/**
  * Takes `slot`'s failed replies whose parent id no longer holds the record they were sent under out of the slot and
  * hands their text back (held.ts), so no box under another record is ever given them. Returns the ones still under it.
  */

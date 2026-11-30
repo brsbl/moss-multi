@@ -9,8 +9,8 @@ import { useSyncExternalStore } from 'react';
 import { knownRole, useDocRole, useKnownRole } from '../access.ts';
 import { terminalOf, useTerminal } from '../collab/terminal.ts';
 import {
-  carrying, createComment, deleteComment, draftOf, dropFailed, editComment, editNeedsSave, failedDrafts, failedUnder, onDraftFailed, reactTo,
-  replyTo, resolveThread, type Completion, type DraftSlot,
+  carrying, createComment, deleteComment, draftOf, dropAll, dropFailed, editComment, editNeedsSave, failedDrafts, failedUnder, onDraftFailed,
+  reactTo, replyTo, resolveThread, type Completion, type DraftSlot,
 } from './api.ts';
 import { handBack as hold, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
@@ -237,9 +237,13 @@ export function failedReplies(noteId: string, slot: DraftSlot): { id: string; te
 /**
  * A thread view hands its reply box's text and its edit's unsaved text back (held.ts). `rootId` is its first comment's
  * id as last shown and `offered` the failed replies the box was given: their text is in the box's, so they leave the
- * slot and are never offered or handed back again.
+ * slot and are never offered or handed back again. `editId` is the comment its edit mode was open on: its saves, failed
+ * or on their way, carry what the edit box held, so they leave too and Edit opened again starts from the stored text.
  */
-export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, rootId?: string, offered: Iterable<string> = []): boolean {
+export function handBack(
+  docId: string, cause: HeldCause, reply: string, edit: string, rootId?: string, offered: Iterable<string> = [], editId?: string,
+): boolean {
   if (rootId !== undefined) dropFailed(docId, `reply:${rootId}`, offered);
+  if (editId !== undefined) dropAll(docId, `edit:${editId}`);
   return hold(docId, cause, reply, edit);
 }
