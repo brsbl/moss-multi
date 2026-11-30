@@ -82,6 +82,16 @@ const principalNs = {
   }),
 };
 
+const searchNs = {
+  idFromName: (name: string) => ({ name, toString: () => name }),
+  get: () => new Proxy({}, {
+    get: (_target, method) => {
+      if (method === 'then') return undefined;
+      return async () => ({ results: [], backlinks: [], headings: [] });
+    },
+  }),
+};
+
 let env: Parameters<typeof handleApi>[1] & { BETTER_AUTH_SECRET: string; BETTER_AUTH_URL: string };
 let ada: TestUser;
 let docId: string;
@@ -90,8 +100,9 @@ let ips = 0;
 
 interface Row { method: string; path: string; body?: unknown }
 const HASH = '0'.repeat(64);
-/** Every route the DocDO re-checks on this layer: the five comment writes, history, and a suggestion's preview, accept, reject and withdraw. */
+/** Every route the DocDO re-checks: comments, history, suggestions and push. */
 const ROWS: Row[] = [
+  { method: 'GET', path: '/api/docs/:doc/comments' },
   { method: 'POST', path: '/api/docs/:doc/comments', body: { id: 'w1', text: 'hi', anchor: { quote: 'lazy dog' } } },
   { method: 'PATCH', path: '/api/docs/:doc/comments/c1', body: { text: 'edit' } },
   { method: 'POST', path: '/api/docs/:doc/comments/c1/resolve', body: { resolved: true } },
@@ -101,10 +112,13 @@ const ROWS: Row[] = [
   { method: 'POST', path: '/api/docs/:doc/versions', body: { name: 'w' } },
   { method: 'GET', path: '/api/docs/:doc/versions/:vid' },
   { method: 'POST', path: '/api/docs/:doc/versions/:vid/restore', body: {} },
+  { method: 'GET', path: '/api/docs/:doc/suggestions' },
   { method: 'GET', path: '/api/docs/:doc/suggestions/s1/preview' },
   { method: 'POST', path: '/api/docs/:doc/suggestions/s1/accept', body: { previewHash: HASH, digest: HASH } },
   { method: 'POST', path: '/api/docs/:doc/suggestions/s1/reject', body: {} },
   { method: 'POST', path: '/api/docs/:doc/suggestions/s1/withdraw', body: {} },
+  { method: 'POST', path: '/api/docs/:doc/push', body: { newText: 'x', baseHash: HASH } },
+  { method: 'POST', path: '/api/docs/:doc/push', body: { newText: 'x', baseHash: HASH, suggest: true } },
 ];
 
 /** The answer as `status error`: the JSON `error`, never the body. */
@@ -154,7 +168,10 @@ const sessionRows = async (sessionId: string) =>
 
 beforeAll(async () => {
   d1 = await migratedD1();
-  env = { DB: d1.db, BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: BASE, DocDO: docNs as never, PrincipalDO: principalNs as never };
+  env = {
+    DB: d1.db, ASSETS: d1.assets, BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: BASE,
+    DocDO: docNs as never, PrincipalDO: principalNs as never, SearchDO: searchNs as never,
+  };
   ada = await signedUpUser(env, 'ended-ada', 'Ada');
   docId = await insertDoc(d1.db, ada);
   await docs.get(docId).dobj.create({ folderId: ada.homeId, ownerId: ada.id, markdown: 'The quick brown fox jumps over the lazy dog' });
