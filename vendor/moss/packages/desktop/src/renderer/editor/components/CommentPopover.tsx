@@ -531,6 +531,8 @@ export function CommentPopover({
   replyTextRef.current = replyText;
   // moss-multi seam: comments: the failed replies, by id, whose text the reply box was given since it was last cleared
   const offeredRef = useRef(new Set<string>());
+  // moss-multi seam: comments (comments.md §12): the delete just confirmed hands the keyboard back to the reply box
+  const focusReplyOnCloseRef = useRef(false);
   const [replyImageUrls, setReplyImageUrls] = useState<string[]>([]);
   const [replyResetSignal, setReplyResetSignal] = useState(0);
   const [editFooterHost, setEditFooterHost] = useState<HTMLDivElement | null>(null);
@@ -959,12 +961,15 @@ export function CommentPopover({
     if (!deleteTarget) return;
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
+    // moss-multi seam: comments (comments.md §12): her own delete of the first comment keeps the thread open, under
+    // the reply promoted in its place, so the confirmation gives the keyboard back to the reply box as it closes
+    focusReplyOnCloseRef.current = shared && !closesThread && deleteTarget.id === root.id;
     onDelete(deleteTarget.id, deleteTarget.scope);
     setDeleteTarget(null);
     if (closesThread) {
       handleOpenChange(false);
     }
-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
+  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
 
   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
@@ -1359,6 +1364,14 @@ export function CommentPopover({
         cancelLabel="Cancel"
         variant="danger"
         onConfirm={handleDeleteConfirm}
+        onCloseAutoFocus={/* moss-multi seam: comments (comments.md §12): after her own delete of the first comment
+          the keyboard goes back to the reply box, which a reset rewrites with its own text and focuses */ shared ? (event: Event) => {
+          const toReply = focusReplyOnCloseRef.current;
+          focusReplyOnCloseRef.current = false;
+          if (!toReply || editingId) return;
+          event.preventDefault();
+          setReplyResetSignal(s => s + 1);
+        } : undefined}
       />
     </MentionScope>
   );

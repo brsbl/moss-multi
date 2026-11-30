@@ -81,7 +81,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
  export function CommentPopover({
    open,
    onOpenChange,
-@@ -500,8 +520,16 @@ export function CommentPopover({
+@@ -500,8 +520,18 @@ export function CommentPopover({
  }: CommentPopoverProps) {
    const [editingId, setEditingId] = useState<string | null>(null);
    const [editText, setEditText] = useState('');
@@ -95,10 +95,12 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
 +  replyTextRef.current = replyText;
 +  // moss-multi seam: comments: the failed replies, by id, whose text the reply box was given since it was last cleared
 +  const offeredRef = useRef(new Set<string>());
++  // moss-multi seam: comments (comments.md §12): the delete just confirmed hands the keyboard back to the reply box
++  const focusReplyOnCloseRef = useRef(false);
    const [replyImageUrls, setReplyImageUrls] = useState<string[]>([]);
    const [replyResetSignal, setReplyResetSignal] = useState(0);
    const [editFooterHost, setEditFooterHost] = useState<HTMLDivElement | null>(null);
-@@ -532,6 +560,8 @@ export function CommentPopover({
+@@ -532,6 +562,8 @@ export function CommentPopover({
  
    // Derive the thread: root + chronological child comments (flattened subtree).
    const root = useMemo(() => resolveThreadRoot(comment, commentsMap), [comment, commentsMap]);
@@ -107,7 +109,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    const replies = useMemo(() => {
      return collectCommentSubtreeIds(commentsMap, root.id)
        .filter(id => id !== root.id)
-@@ -541,6 +571,10 @@ export function CommentPopover({
+@@ -541,6 +573,10 @@ export function CommentPopover({
    }, [commentsMap, root.id]);
  
    const isResolvedThread = typeof root.resolvedAt === 'number';
@@ -118,7 +120,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    const lastCommentId = replies.at(-1)?.id ?? root.id;
    const isEditingLastComment = editingId === lastCommentId;
  
-@@ -643,6 +677,7 @@ export function CommentPopover({
+@@ -643,6 +679,7 @@ export function CommentPopover({
    }, []);
  
    const resetReplyComposer = useCallback(() => {
@@ -126,7 +128,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
      setReplyText('');
      setReplyImageUrls([]);
      setReplyResetSignal(s => s + 1);
-@@ -667,6 +702,31 @@ export function CommentPopover({
+@@ -667,6 +704,31 @@ export function CommentPopover({
      return () => releaseFocusLock();
    }, [releaseFocusLock]);
  
@@ -158,7 +160,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    useEffect(() => {
      setEditingId(null);
      setEditText('');
-@@ -678,11 +738,12 @@ export function CommentPopover({
+@@ -678,11 +740,12 @@ export function CommentPopover({
    const startEdit = useCallback(
      (target: NoteComment) => {
        pendingEditScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
@@ -173,7 +175,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    useLayoutEffect(() => {
-@@ -726,12 +787,28 @@ export function CommentPopover({
+@@ -726,12 +789,28 @@ export function CommentPopover({
        const existingUrls = target.imageUrls ?? (target.imageUrl ? [target.imageUrl] : []);
        const urlsChanged = JSON.stringify(editImageUrls) !== JSON.stringify(existingUrls);
        const hasContent = trimmedText.length > 0 || editImageUrls.length > 0;
@@ -204,7 +206,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    const handleCancelEdit = useCallback(() => {
-@@ -824,19 +901,59 @@ export function CommentPopover({
+@@ -824,29 +903,72 @@ export function CommentPopover({
        const text = (typeof currentText === 'string' ? currentText : replyText).trim();
        if (!onReply) return;
        if (!text && replyImageUrls.length === 0) return;
@@ -266,7 +268,21 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    const handleDeleteConfirm = useCallback(() => {
      if (!deleteTarget) return;
      const closesThread =
-@@ -935,7 +1052,7 @@ export function CommentPopover({
+       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
++    // moss-multi seam: comments (comments.md §12): her own delete of the first comment keeps the thread open, under
++    // the reply promoted in its place, so the confirmation gives the keyboard back to the reply box as it closes
++    focusReplyOnCloseRef.current = shared && !closesThread && deleteTarget.id === root.id;
+     onDelete(deleteTarget.id, deleteTarget.scope);
+     setDeleteTarget(null);
+     if (closesThread) {
+       handleOpenChange(false);
+     }
+-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
++  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
+ 
+   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
+   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
+@@ -935,7 +1057,7 @@ export function CommentPopover({
    if (!anchorRect) return null;
  
    return (
@@ -275,7 +291,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
        <Popover.Root open={open} onOpenChange={handleOpenChange}>
          <Popover.Anchor virtualRef={virtualRef} />
          <Popover.Portal>
-@@ -963,6 +1080,10 @@ export function CommentPopover({
+@@ -963,6 +1085,10 @@ export function CommentPopover({
                if (target?.closest?.('.comment-mark')) {
                  e.preventDefault();
                }
@@ -286,7 +302,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                const dialog = target?.closest?.('[role="dialog"]');
                if (dialog && !dialog.closest('[data-radix-popper-content-wrapper]')) {
                  e.preventDefault();
-@@ -1075,6 +1196,7 @@ export function CommentPopover({
+@@ -1075,6 +1201,7 @@ export function CommentPopover({
                        </TooltipContent>
                      </Tooltip>
                    )}
@@ -294,7 +310,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                    <Tooltip>
                      <TooltipTrigger asChild>
                        <button
-@@ -1090,6 +1212,7 @@ export function CommentPopover({
+@@ -1090,6 +1217,7 @@ export function CommentPopover({
                        Delete thread
                      </TooltipContent>
                    </Tooltip>
@@ -302,9 +318,18 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  </div>
                </div>
              </TooltipProvider>
-@@ -1236,7 +1359,7 @@ export function CommentPopover({
+@@ -1235,8 +1363,16 @@ export function CommentPopover({
+         cancelLabel="Cancel"
          variant="danger"
          onConfirm={handleDeleteConfirm}
++        onCloseAutoFocus={/* moss-multi seam: comments (comments.md §12): after her own delete of the first comment
++          the keyboard goes back to the reply box, which a reset rewrites with its own text and focuses */ shared ? (event: Event) => {
++          const toReply = focusReplyOnCloseRef.current;
++          focusReplyOnCloseRef.current = false;
++          if (!toReply || editingId) return;
++          event.preventDefault();
++          setReplyResetSignal(s => s + 1);
++        } : undefined}
        />
 -    </>
 +    </MentionScope>
