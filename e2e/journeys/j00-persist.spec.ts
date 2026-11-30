@@ -255,10 +255,8 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
   };
   /** The caret at the end of the body, with its last word selected when asked: what a cut or a typed letter would take. */
   const caretAtEnd = async (selectWord = false): Promise<void> => {
-    await expect(async () => {
-      await ui.body(ada, docId).click();
-      expect(await ui.body(ada, docId).evaluate((element) => element.contains(document.activeElement)), 'the body has the focus').toBe(true);
-    }).toPass({ timeout: 10_000 });
+    await ui.body(ada, docId).click();
+    expect(await ui.body(ada, docId).evaluate((element) => element.contains(document.activeElement)), 'one click puts the focus in the body').toBe(true);
     await ada.page.keyboard.press(ui.toEnd);
     if (selectWord) await ada.page.keyboard.press('Control+Shift+ArrowLeft');
   };
