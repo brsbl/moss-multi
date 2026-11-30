@@ -35,6 +35,50 @@ declare module '@moss-desktop/renderer/editor/utils/note-link-clipboard' {
   export function buildMossNoteLinkClipboardHtml(payload: MossNoteLinkClipboardPayload): string;
 }
 
+declare module '@moss-desktop/common/embed-iframe-policy' {
+  export type EmbedIframeRiskProfile = 'local-html-preview' | 'remote-oembed-preview' | 'remote-social-embed' | 'remote-video' | 'remote-webpage';
+  export function getEmbedIframePolicy(riskProfile: EmbedIframeRiskProfile): {
+    riskProfile: EmbedIframeRiskProfile;
+    sandbox: string;
+    referrerPolicy?: import('react').HTMLAttributeReferrerPolicy;
+    loading?: 'lazy' | 'eager';
+    allow?: string;
+    allowFullScreen?: boolean;
+  };
+}
+
+declare module '@moss-desktop/common/web-embed-url' {
+  export function resolveRemoteWebSurfaceUrl(text: string): string;
+}
+
+declare module '@moss-desktop/common/web-embed-preview' {
+  export type WebEmbedPreviewMetadata = Record<string, string | number | boolean | null>;
+  export interface WebEmbedPreviewDescriptor { normalizedUrl: string; urlHash: string; cacheKey: string }
+  export interface WebEmbedPreviewResult {
+    kind: 'web-embed-preview';
+    sourceKey: string;
+    sourceSignature: string;
+    cacheKey: string;
+    status: 'resolved' | 'fallback' | 'failed';
+    assetRelativePath?: string;
+    html?: string;
+    metadata?: WebEmbedPreviewMetadata;
+    generatedAt?: string;
+    expiresAt?: string;
+    errorCode?: string;
+  }
+  export function getWebEmbedPreviewDescriptor(url: string): WebEmbedPreviewDescriptor | null;
+  export function createWebEmbedFallbackMetadata(normalizedUrl: string, extras?: WebEmbedPreviewMetadata): WebEmbedPreviewMetadata;
+  export function createWebEmbedPreviewResult(input: {
+    descriptor: WebEmbedPreviewDescriptor;
+    status: WebEmbedPreviewResult['status'];
+    assetRelativePath?: string;
+    metadata?: WebEmbedPreviewMetadata;
+    generatedAt?: string;
+    expiresAt?: string;
+  }): WebEmbedPreviewResult;
+}
+
 declare module '@moss-desktop/renderer/editor/utils/editorUpdateTags' {
   export const DIRTY_TRACKER_DERIVED_TAGS: ReadonlySet<string>;
 }
@@ -47,6 +91,8 @@ declare module '@moss/shared/state/atoms' {
   export const activeFolderPathAtom: WritableAtom<string, [string], void>;
   export const revealFolderPathAtom: WritableAtom<null, [string | null | undefined], void>;
   export const hydrateNotesAtom: WritableAtom<null, [], Promise<void>>;
+  /** A note's record as moss's note store holds it (T9.54: the boot puts a share link's note there). */
+  export function mapNoteMetadataToNoteEntity(record: { id: string; title: string; createdAt: number; updatedAt: number }): object;
   export const splitTabNoteIdAtom: WritableAtom<string | null, [string | null], void>;
   export const openSplitTabAtom: WritableAtom<null, [string], void>;
   export const splitNavigateToNoteAtom: WritableAtom<null, [string], void>;
@@ -107,8 +153,11 @@ declare module '@moss/shared/components/ui/dropdown-menu' {
 
 // The notes list's context-menu item, which the folder "Share…" slot renders (T2.4).
 declare module '@moss/shared/components/ui/context-menu' {
-  import type { ComponentType, HTMLAttributes } from 'react';
-  export const ContextMenuItem: ComponentType<HTMLAttributes<HTMLDivElement> & { onSelect?: () => void }>;
+  import type { ComponentType, ForwardRefExoticComponent, HTMLAttributes, ReactElement, ReactNode, RefAttributes } from 'react';
+  export const ContextMenu: ComponentType<{ children: ReactNode }>;
+  export const ContextMenuTrigger: ForwardRefExoticComponent<{ render?: ReactElement } & RefAttributes<HTMLElement>>;
+  export const ContextMenuContent: ComponentType<HTMLAttributes<HTMLDivElement> & { onCloseAutoFocus?: (event: Event) => void }>;
+  export const ContextMenuItem: ComponentType<HTMLAttributes<HTMLDivElement> & { disabled?: boolean; onSelect?: (event: Event) => void }>;
 }
 
 declare module '@moss/shared/components/ui/input' {
@@ -122,6 +171,29 @@ declare module '@moss/shared/components/ui/label' {
 }
 
 // moss's modal frame (Settings' shell), which the Share dialog (T1.1) is built in.
+declare module '@moss-desktop/renderer/components/DialogDimOverlay' {
+  import type { ComponentType } from 'react';
+  export const DialogDimOverlay: ComponentType<{ className?: string }>;
+}
+
+declare module '@moss/shared/components/ui/use-note-pane-dialog-position' {
+  import type { CSSProperties } from 'react';
+  export function useNotePaneDialogPosition(options: { open: boolean; maxWidthPx: number }): CSSProperties | undefined;
+}
+
+// moss's dialog primitive, which the Share dialog's frame (ModalShell's) is built from.
+declare module '@moss/shared/primitives' {
+  import type { ComponentType, HTMLAttributes, ReactNode } from 'react';
+  export const Dialog: {
+    Root: ComponentType<{ children: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
+    Portal: ComponentType<{ children: ReactNode }>;
+    Content: ComponentType<HTMLAttributes<HTMLDivElement> & { 'data-remote-web-surface-blocking-dialog'?: string; onOpenAutoFocus?: (event: Event) => void }>;
+    Title: ComponentType<HTMLAttributes<HTMLHeadingElement>>;
+    Description: ComponentType<HTMLAttributes<HTMLParagraphElement>>;
+    Close: ComponentType<HTMLAttributes<HTMLButtonElement>>;
+  };
+}
+
 declare module '@moss-desktop/renderer/components/ModalShell' {
   import type { ComponentType, ReactNode } from 'react';
   export const ModalShell: ComponentType<{
@@ -152,6 +224,14 @@ declare module '@moss-desktop/renderer/editor/markdown/transformers' {
   }
   export function $collectTableLayoutMetadata(): LocalLayoutMetadata;
   export function $collectTabGroupLayoutMetadata(): Pick<LocalLayoutMetadata, 'tabGroupCount' | 'tabGroups'>;
+}
+
+// The module a substitute replaces, at the pin (A§2.1; vite.config.ts `substitutes`).
+declare module '@moss-pristine/asset-url' {
+  export const REMOTE_URL_PATTERN: RegExp;
+  export function normalizeLocalAssetPathForDisplay(src: string): string;
+  export function toDisplaySrc(src: string, noteId?: string | null): string;
+  export function fromDisplaySrc(src: string, currentNoteId?: string | null): string;
 }
 
 declare module '@moss-desktop/renderer/panels/notesPanelUtils' {

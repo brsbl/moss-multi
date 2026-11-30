@@ -44,6 +44,20 @@ describe('title binding', () => {
     } finally { close(); }
   });
 
+  it('refuses a bridge rename once the pane shows another note, leaving the bound doc unchanged', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Original', 'seed');
+    const { el, field, close } = mount(doc);
+    try {
+      expect(field.writeText('Bound rename'), 'the control: the bound note takes a bridge rename').toBe(true);
+      expect(readField(doc, 'title')).toBe('Bound rename');
+      field.show('another-note');
+      expect(field.writeText('Wrong note')).toBe(false);
+      expect(readField(doc, 'title')).toBe('Bound rename');
+      expect(el.textContent).toBe('Bound rename');
+    } finally { close(); }
+  });
+
   it('title undo removes only local typing, redo restores it, and closed titles cannot undo', () => {
     const doc = new Y.Doc();
     writeField(doc, 'title', 'Plan', 'seed');
@@ -62,6 +76,97 @@ describe('title binding', () => {
       field.setOpen(false); undo();
       expect(readField(doc, 'title')).toBe('Peer Plans');
     } finally { close(); }
+  });
+
+  it('leaves no selection in a field nobody is in when another origin changes its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, close } = mount(doc);
+    try {
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 2);
+      range.collapse(true);
+      selection?.addRange(range);
+      expect(document.activeElement, 'the field does not hold the focus').not.toBe(el);
+      doc.getText('title').insert(4, ' B');
+      expect(el.textContent).toBe('Plan B');
+      const anchor = document.getSelection()?.anchorNode ?? null;
+      expect(anchor !== null && el.contains(anchor), 'no caret is left in the field for keys to land at').toBe(false);
+    } finally { close(); }
+  });
+
+  it('keeps the caret, remapped, in a field that holds the focus when another origin changes its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, close } = mount(doc);
+    try {
+      el.tabIndex = 0;
+      el.focus();
+      expect(document.activeElement).toBe(el);
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 2);
+      range.collapse(true);
+      selection?.addRange(range);
+      doc.getText('title').insert(0, 'A ');
+      expect(el.textContent).toBe('A Plan');
+      const after = document.getSelection();
+      expect(after?.anchorNode && el.contains(after.anchorNode)).toBe(true);
+      expect(after?.anchorOffset, 'the caret moves with the text before it').toBe(4);
+    } finally { close(); }
+  });
+
+  it('leaves no selection in a field nobody is in when a rebind keeps its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, field, close } = mount(doc);
+    const fresh = new Y.Doc();
+    writeField(fresh, 'title', 'Plan', 'seed');
+    try {
+      field.setOpen(false);
+      field.unbind();
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 4);
+      range.collapse(true);
+      selection?.addRange(range);
+      expect(document.activeElement, 'the field does not hold the focus').not.toBe(el);
+      field.bind('note', fresh);
+      field.setOpen(true);
+      expect(el.textContent).toBe('Plan');
+      const anchor = document.getSelection()?.anchorNode ?? null;
+      expect(anchor !== null && el.contains(anchor), 'no caret is left at the end of the title for keys to land at').toBe(false);
+    } finally { close(); fresh.destroy(); }
+  });
+
+  it('keeps the caret in a field that holds the focus when a rebind keeps its text', () => {
+    const doc = new Y.Doc();
+    writeField(doc, 'title', 'Plan', 'seed');
+    const { el, field, close } = mount(doc);
+    const fresh = new Y.Doc();
+    writeField(fresh, 'title', 'Plan', 'seed');
+    try {
+      el.tabIndex = 0;
+      el.focus();
+      const selection = document.getSelection();
+      selection?.removeAllRanges();
+      const range = document.createRange();
+      range.setStart(el.firstChild ?? el, 2);
+      range.collapse(true);
+      selection?.addRange(range);
+      field.setOpen(false);
+      field.unbind();
+      field.bind('note', fresh);
+      field.setOpen(true);
+      expect(document.activeElement).toBe(el);
+      const after = document.getSelection();
+      expect(after?.anchorNode && el.contains(after.anchorNode)).toBe(true);
+      expect(after?.anchorOffset).toBe(2);
+    } finally { close(); fresh.destroy(); }
   });
 
   it('renders a literal Untitled without treating it as a placeholder', () => {
