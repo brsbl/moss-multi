@@ -21,17 +21,18 @@ const keepFocus = (event: { preventDefault(): void }) => event.preventDefault();
 
 /**
  * One payload's actions: Copy (said only once the clipboard took it), Show text, and Dismiss, which drops only it.
- * With `keep`, a press does not take the focus.
+ * A `held` text's press does not take the focus, and once its text shows it has only Copy and Dismiss: it says no word
+ * beyond those (comments.md §12).
  */
-function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel, keep = false }: {
+function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel, held = false }: {
   text: string; onDismiss: () => void; copy: Copy; onCopy: (copy: Copy) => void; shown: boolean; onShow: (shown: boolean) => void;
-  copyLabel: string; keep?: boolean;
+  copyLabel: string; held?: boolean;
 }): ReactNode {
   const failed = () => {
     onCopy('failed');
     onShow(true);
   };
-  const onMouseDown = keep ? keepFocus : undefined;
+  const onMouseDown = held ? keepFocus : undefined;
   return (
     <>
       <button
@@ -49,9 +50,11 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
       >
         {copy === 'copied' ? 'Copied' : copyLabel}
       </button>
-      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onMouseDown={onMouseDown} onClick={() => onShow(!shown)}>
-        {shown ? 'Hide text' : 'Show text'}
-      </button>
+      {held && shown ? null : (
+        <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onMouseDown={onMouseDown} onClick={() => onShow(!shown)}>
+          {shown ? 'Hide text' : 'Show text'}
+        </button>
+      )}
       <button type="button" className={NOTICE_DISMISS} onMouseDown={onMouseDown} onClick={onDismiss}>
         Dismiss
       </button>
@@ -59,11 +62,14 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
   );
 }
 
-/** A payload's full text as typed, selectable so it can be copied by hand when the clipboard refuses. */
-function PayloadText({ text, copy }: { text: string; copy: Copy }): ReactNode {
+/**
+ * A payload's full text as typed, selectable so it can be copied by hand when the clipboard refuses; `refused` says so
+ * (a held text's refusal only shows its text).
+ */
+function PayloadText({ text, refused }: { text: string; refused: boolean }): ReactNode {
   return (
     <>
-      {copy === 'failed' ? <p role="alert" className="mb-1 text-xs text-ink-muted">Couldn’t copy. Select the text to copy it.</p> : null}
+      {refused ? <p role="alert" className="mb-1 text-xs text-ink-muted">Couldn’t copy. Select the text to copy it.</p> : null}
       <pre className="max-h-40 w-full max-w-xl select-text overflow-auto whitespace-pre-wrap break-words rounded bg-surface-canvas px-2 py-1.5 font-sans text-xs text-ink-default">
         {text}
       </pre>
@@ -85,13 +91,13 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   const [shown, setShown] = useState<Record<string, boolean>>({});
   if (payloads.length === 0 && held.length === 0 && !full) return null;
   const copyOf = (key: string): Copy => copies[key] ?? 'idle';
-  const actions = (key: string, text: string, onDismiss: () => void, copyLabel: string, keep = false): ReactNode => (
+  const actions = (key: string, text: string, onDismiss: () => void, copyLabel: string, isHeld = false): ReactNode => (
     <PayloadActions
       text={text}
       onDismiss={onDismiss}
       copy={copyOf(key)}
       copyLabel={copyLabel}
-      keep={keep}
+      held={isHeld}
       onCopy={(copy) => setCopies((all) => ({ ...all, [key]: copy }))}
       shown={shown[key] ?? false}
       onShow={(next) => setShown((all) => ({ ...all, [key]: next }))}
@@ -104,7 +110,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   // One text a comment thread could not keep, and nothing else: its own sentence.
   if (held.length === 1 && payloads.length === 0 && !full) {
     const only = held[0];
-    const detail = shown[heldKey(only)] ? <PayloadText text={shownText(only.text)} copy={copyOf(heldKey(only))} /> : undefined;
+    const detail = shown[heldKey(only)] ? <PayloadText text={shownText(only.text)} refused={false} /> : undefined;
     return (
       <Banner {...{ [SUGGEST_UNSAVED_ATTR]: '', [COMMENT_HELD_ATTR]: only.kind, role: 'alert' }} icon={icon} action={<>{heldActions(only, 'Copy what wasn’t saved')}{extra}</>} detail={detail}>
         {heldNotice(only)}
@@ -128,7 +134,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   if (payloads.length === 1 && held.length === 0) {
     const only = payloads[0];
     const key = payloadKey(only);
-    const detail = shown[key] ? <PayloadText text={textOf(only)} copy={copyOf(key)} /> : undefined;
+    const detail = shown[key] ? <PayloadText text={textOf(only)} refused={copyOf(key) === 'failed'} /> : undefined;
     return <Banner {...attrs} icon={icon} action={<>{actions(key, textOf(only), dropPayload(only), 'Copy what wasn’t saved')}{extra}</>} detail={detail}>{message}</Banner>;
   }
   const list = (
@@ -141,7 +147,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
               <span className="text-ink-faint">Suggestion {index + 1} · {timeOf(payload.at)}</span>
               {actions(key, textOf(payload), dropPayload(payload), 'Copy')}
             </div>
-            {shown[key] ? <PayloadText text={textOf(payload)} copy={copyOf(key)} /> : null}
+            {shown[key] ? <PayloadText text={textOf(payload)} refused={copyOf(key) === 'failed'} /> : null}
           </li>
         );
       })}
@@ -156,7 +162,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
             {shown[key] ? (
               <>
                 <p className="text-xs text-ink-muted">{heldNotice(entry)}</p>
-                <PayloadText text={shownText(entry.text)} copy={copyOf(key)} />
+                <PayloadText text={shownText(entry.text)} refused={false} />
               </>
             ) : null}
           </li>
