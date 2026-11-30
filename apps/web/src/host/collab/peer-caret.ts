@@ -250,14 +250,14 @@ function $lineOf(node: LexicalNode): ElementNode | null {
 
 /**
  * An offset in a line as a point: the text leaf that holds it (the earlier at a boundary), else the line's start or
- * end; null when a leaf that is not text holds it.
+ * end; null when a leaf that is not text holds it, or when such leaves lie between it and the next text leaf.
  */
 function $pointAt(line: ElementNode, offset: number): Point | null {
   let rest = offset;
   for (const leaf of $leaves(line)) {
     const size = leaf.getTextContentSize();
-    if ($isTextNode(leaf) && rest <= size) return { key: leaf.getKey(), offset: rest };
-    if (rest < size) return null;
+    if ($isTextNode(leaf) && rest <= size) return rest < 0 ? null : { key: leaf.getKey(), offset: rest };
+    if (rest > 0 && rest < size) return null;
     rest -= size;
   }
   return { key: line.getKey(), offset: offset === 0 ? 0 : line.getChildrenSize() };
