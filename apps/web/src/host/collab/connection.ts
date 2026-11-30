@@ -57,6 +57,8 @@ export interface DocConnection {
   synced: boolean;
   /** The first sync is past its deadline. */
   retrying: boolean;
+  /** The session holds writes the server has not acknowledged. */
+  unacked: boolean;
 }
 
 const views = new Map<string, { owner: object; view: DocConnection }>();
@@ -76,7 +78,7 @@ export function publishConnection(docId: string, owner: object, view: DocConnect
 }
 
 const sameView = (a: DocConnection, b: DocConnection): boolean =>
-  a.connection === b.connection && a.synced === b.synced && a.retrying === b.retrying;
+  a.connection === b.connection && a.synced === b.synced && a.retrying === b.retrying && a.unacked === b.unacked;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);

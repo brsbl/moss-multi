@@ -2577,6 +2577,9 @@ export class DocDO extends YServer<SyncEnv> {
       if (connection.id === except?.id) continue;
       const attachment = attachmentOf(connection);
       if (attachment && attachment.kind !== 'anonymous') closed.push({ principalId: attachment.principalId, shareToken: attachment.shareToken });
+      // What the note took from this socket is acked before it hears the note is gone, so its window knows which of
+      // its last edits were saved (T9.58d).
+      this.#acks.flush(connection);
       this.sendCustomMessage(connection, JSON.stringify(event));
       connection.close(CLOSE.deleted, 'deleted');
     }

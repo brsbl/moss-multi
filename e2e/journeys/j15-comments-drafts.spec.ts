@@ -630,7 +630,13 @@ test('j15-comments: Cmd+Shift+A on a selected code block opens a block composer 
   // ArrowDown from the end of the paragraph above selects the block itself (a click beside it does not keep it
   // selected, as in Moss at the pin; e2e/parity/block-click.spec.ts).
   const above = 'A second line for the peer.';
-  await ui.body(ada, id).locator('p', { hasText: above }).click();
+  // No click on the paragraph: the body takes the keyboard focus and the editor puts the caret. Lexical marks a pointer
+  // press and takes the next selectionchange as the click's own (lexical 0.48.0, onPointerDown and
+  // onDocumentSelectionChange). ArrowDown came about 30 ms after the click, sometimes before that event; the driver's
+  // key then focused the page again, Chromium put a caret at the top of the note (the block's selection leaves the DOM
+  // none), and Lexical took that caret for the click's and dropped the block's selection. No person presses a key
+  // about 30 ms after a click, and a person's keys do not focus the page again.
+  await ui.body(ada, id).focus();
   await select(ada, id, above, above.length);
   await ada.page.keyboard.press('ArrowDown');
   await expect(code.locator('.editor-block-selection-outline'), 'ArrowDown from the paragraph above selects the block').toBeVisible();
