@@ -42,12 +42,10 @@ export function lostUnder(led: Stamped | undefined, now: Stamped | undefined, co
 }
 
 /**
- * Whether a delete confirmation opened on the comment `opened` may still delete: the records still hold a comment
- * under its id.
+ * Whether a delete confirmation opened on the comment `opened` may still delete: the record under its id is still that
+ * record. A comment written again under its id, even by the same author, is another record, so the confirmation closes.
  */
-export function stillConfirming(opened: Stamped, now: Stamped | undefined): boolean {
-  return now !== undefined && now.id === opened.id;
-}
+export const stillConfirming = (opened: Stamped, now: Stamped | undefined): boolean => sameRecord(opened, now);
 
 interface Threaded extends Stamped { parentId?: string }
 

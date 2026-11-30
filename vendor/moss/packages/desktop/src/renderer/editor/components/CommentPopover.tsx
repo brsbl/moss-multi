@@ -58,8 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, submitted,
-  useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, stillConfirming,
+  submitted, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -543,6 +543,8 @@ export function CommentPopover({
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     scope: CommentDeletionScope;
+    // moss-multi seam: comments (comments.md §12): the record it was opened on, so it never deletes another under that id
+    opened: NoteComment;
   } | null>(null);
   const [showBottomFade, setShowBottomFade] = useState(false);
   const [isScrolling, setIsScrolling] = useState(false);
@@ -730,9 +732,10 @@ export function CommentPopover({
     resetReplyComposer();
     setDeleteTarget(null);
   });
-  // moss-multi seam: comments: a delete confirmation never stays open on a comment the records no longer hold
+  // moss-multi seam: comments: a delete confirmation never stays open on a comment that is no longer the record it was
+  // opened on, gone or written again under its id
   useEffect(() => {
-    if (shared && deleteTarget && !commentsMap[deleteTarget.id]) setDeleteTarget(null);
+    if (shared && deleteTarget && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) setDeleteTarget(null);
   }, [commentsMap, deleteTarget, shared]);
 
   useEffect(() => {
@@ -964,6 +967,11 @@ export function CommentPopover({
 
   const handleDeleteConfirm = useCallback(() => {
     if (!deleteTarget) return;
+    // moss-multi seam: comments: Confirm deletes only the record the confirmation was opened on
+    if (shared && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) {
+      setDeleteTarget(null);
+      return;
+    }
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
     // moss-multi seam: comments (comments.md §12): her own delete of the first comment keeps the thread open, under
@@ -974,7 +982,7 @@ export function CommentPopover({
     if (closesThread) {
       handleOpenChange(false);
     }
-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
+  }, [commentsMap, deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
 
   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
@@ -1214,7 +1222,7 @@ export function CommentPopover({
                         type="button"
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-panel hover:text-accent-terracotta focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15"
                         aria-label="Delete thread"
-                        onClick={() => setDeleteTarget({ id: root.id, scope: 'thread' })}
+                        onClick={() => setDeleteTarget({ id: root.id, scope: 'thread', opened: root })}
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                       </button>
@@ -1252,7 +1260,7 @@ export function CommentPopover({
                 onEditImageAttach={handleEditImageAttach}
                 onEditImageRemove={handleEditImageRemove}
                 onOpenEditImage={openEditLightbox}
-                onDelete={() => setDeleteTarget({ id: root.id, scope: 'comment' })}
+                onDelete={() => setDeleteTarget({ id: root.id, scope: 'comment', opened: root })}
                 onSendToAgent={
                   onSendToAgent ? () => onSendToAgent(root, [root, ...replies]) : undefined
                 }
@@ -1284,7 +1292,7 @@ export function CommentPopover({
                   onEditImageAttach={handleEditImageAttach}
                   onEditImageRemove={handleEditImageRemove}
                   onOpenEditImage={openEditLightbox}
-                  onDelete={() => setDeleteTarget({ id: reply.id, scope: 'comment' })}
+                  onDelete={() => setDeleteTarget({ id: reply.id, scope: 'comment', opened: reply })}
                   onSendToAgent={
                     onSendToAgent ? () => onSendToAgent(reply, [root, ...replies]) : undefined
                   }
