@@ -46,6 +46,9 @@ import { COMMENT_CANCEL_BUTTON_CLASS, CommentTextInput } from './CommentTextInpu
 import { CommentTextContent } from './CommentTextContent';
 import { getCommentAuthorDisplay } from '../utils/comment-author-display';
 import { stripCommentMentionMarkers } from '../utils/comment-mentions';
+// moss-multi seam: comments (comments.md §12): a hand-back reads the reply box's editor as it stands
+import { serializeCommentEditor } from '../utils/comment-mentions';
+import type { LexicalEditor } from 'lexical';
 import { acquireExternalEditorFocusLock } from '../../utils/external-editor-focus-lock';
 import { formatRelativeTime } from '../../panels/notesPanelUtils';
 import { useAtomValue, useSetAtom } from 'jotai';
@@ -501,6 +504,16 @@ function withFailed(current: string, text: string): string {
   return kept ? `${kept}\n\n${text}` : text;
 }
 
+// moss-multi seam: comments (comments.md §12): the text of the comment box inside `box` as its editor holds it this
+// instant, a key it has not committed yet included; null when there is no such editor
+function boxText(box: HTMLElement | null): string | null {
+  const field = box?.querySelector('[contenteditable="true"]') as (HTMLElement & { __lexicalEditor?: LexicalEditor }) | null;
+  const editor = field?.__lexicalEditor;
+  if (!editor) return null;
+  editor.update(() => {}, { discrete: true });
+  return serializeCommentEditor(editor, { preserveMentionIds: true });
+}
+
 export function CommentPopover({
   open,
   onOpenChange,
@@ -539,6 +552,7 @@ export function CommentPopover({
   if (seenRef.current.reply !== replyText) replyTypedRef.current = replyText;
   if (seenRef.current.edit !== editText) editTypedRef.current = editText;
   seenRef.current = { reply: replyText, edit: editText };
+  const replyComposerRef = useRef<HTMLDivElement | null>(null);
   const onReplyTyped = useCallback((text: string) => {
     replyTypedRef.current = text;
     setReplyText(text);
@@ -734,7 +748,8 @@ export function CommentPopover({
     if (!cause) return;
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
     const unsaved = edited && editNeedsSave(noteId, edited.id, editTypedRef.current.trim(), edited.text) ? editTypedRef.current : '';
-    if (!handBack(noteId, cause, replyTypedRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
+    const reply = boxText(replyComposerRef.current) ?? replyTypedRef.current;
+    if (!handBack(noteId, cause, reply, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
@@ -1323,6 +1338,7 @@ export function CommentPopover({
                 <div className="comment-reply-region-inner relative">
                   <div
                     data-comment-reply-composer="true"
+                    ref={replyComposerRef /* moss-multi seam: comments */}
                     aria-hidden={editingId ? true : undefined}
                     inert={editingId ? true : undefined}
                     className={cn(
