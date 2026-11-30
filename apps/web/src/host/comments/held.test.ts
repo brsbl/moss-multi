@@ -1,7 +1,7 @@
 // Text typed in a comment thread is handed back, never moved (comments.md §12). The rule compares one record with
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
 import { expect, it } from 'vitest';
-import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, type Stamped } from './held.ts';
+import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, type Stamped } from './held.ts';
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
 const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
@@ -114,4 +114,13 @@ it('a thread deleted whole closes, and an id used again for another thread is ne
   expect(followOpen(before, records(), 'a'), 'gone whole').toBe('close');
   expect(followOpen(before, records(rec('a', { seq: 9, createdAt: 300, author: 'cara' })), 'a'), 'the first comment id used again').toBe('close');
   expect(followOpen(before, records(rec('b', { seq: 9, createdAt: 300, author: 'cara' })), 'a'), "a reply's id used again").toBe('close');
+});
+
+it('a delete confirmation follows the record it was opened on, not its id', () => {
+  const reply = rec('b', { parentId: 'a', seq: 2, createdAt: 101 });
+  expect(stillConfirming(reply, { ...reply, text: 'edited', updatedAt: 150 } as Rec), 'an edit keeps it').toBe(true);
+  expect(stillConfirming(reply, undefined), 'the reply deleted closes it').toBe(false);
+  // Deleted in her other window, and another comment written under the same id by the same author.
+  const written = rec('b', { parentId: 'a', seq: 5, createdAt: 140 });
+  expect(stillConfirming(reply, written), 'the confirmation is closed: Confirm cannot send for another record').toBe(false);
 });

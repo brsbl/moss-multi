@@ -40,6 +40,14 @@ export function lostUnder(led: Stamped | undefined, now: Stamped | undefined, co
   return null;
 }
 
+/**
+ * Whether a delete confirmation opened on the comment `opened` may still delete: the records still hold a comment
+ * under its id.
+ */
+export function stillConfirming(opened: Stamped, now: Stamped | undefined): boolean {
+  return now !== undefined && now.id === opened.id;
+}
+
 interface Threaded extends Stamped { parentId?: string }
 
 /**
