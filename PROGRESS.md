@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 52% done** (165 of 317 planned tasks verified)
+**Overall: 52% done** (166 of 318 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 85 / 82 | in progress |
-| M4 Comments | Moss's full comment experience as CRDT data | 26 / 26 | in progress |
+| M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 2 / 5 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
@@ -188,7 +188,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T9.60-m3 verified (sections c and a): the embeddable editor's navigation leg now waits after each Run until the block has stopped or taken its content's height, so its press on the next block no longer lands in the middle of the block above collapsing, and a Run that was lost now fails the leg; the WebKit registers leg whose co-editor's block move did not show is recorded as the engine's network process going silent.
 - 2026-11-30 — T9.58i-m3 verified (section d, two parts): after a refused write no caret is left in the closed note or in a title nobody is in, so keys typed without a click no longer land at the top of the note or its title in WebKit; a note moved to Trash while someone types says "Your last change was not saved." exactly when the copy in Trash lacks their last change.
 - 2026-11-30 — T9.58j-m3 verified (section e, the guard): while Note stats, Settings, a confirmation, the image preview or a menu such as More actions is open over a note, keys, a cut, a paste or an undo pressed without a click no longer change the note behind it; Escape still closes the dialog, and with nothing open every key and cut acts on the note as before.
-- 2026-11-30 — T4.ZA: comments now run on m3 with T9.60 section c (the editor's navigation leg that waits for each HTML block to take its Run), T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved) and T9.58j (keys under a dialog or a menu leave the note behind it unchanged), beside this layer's T9.60 section b and T9.61's offered-back reply.
+- 2026-11-30 — T4.ZA verified: comments now run on m3 with T9.60 section c (the editor's navigation leg that waits for each HTML block to take its Run), T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved) and T9.58j (keys under a dialog or a menu leave the note behind it unchanged), beside this layer's T9.60 section b and T9.61's offered-back reply.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
