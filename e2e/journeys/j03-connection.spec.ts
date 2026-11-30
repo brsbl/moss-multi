@@ -365,6 +365,10 @@ test('j03-connection: a refused write rebinds fresh and a deleted doc locks in p
   const body = ui.body(bea, docId);
   await body.click();
   await body.press('End');
+  // The last word on his clipboard, for the paste after the refusal.
+  for (let i = 0; i < 'sentence'.length; i += 1) await body.press('Shift+ArrowLeft');
+  await body.press('ControlOrMeta+c');
+  await body.press('End');
   sever.blackhole();
   await bea.page.keyboard.insertText(' rejected change');
   await expect(body).toContainText('rejected change');
@@ -374,6 +378,9 @@ test('j03-connection: a refused write rebinds fresh and a deleted doc locks in p
   await expect.poll(() => bodyText(bea, docId), { timeout: RECOVER_TIMEOUT }).toBe('The server keeps this sentence');
   await ui.waitBodyLive(bea, docId);
   await ui.expectNoRemount(bea, docId, 'refusal replaces the binding, not the editor');
+  // No click: the closed body held no caret, so WebKit edited at the start of the emptied note (not durable text).
+  for (const key of ['Delete', 'q', 'ControlOrMeta+v']) await bea.page.keyboard.press(key);
+  expect(await bodyText(bea, docId), 'keys pressed after a refused write and no click change nothing in the note').toBe('The server keeps this sentence');
   await ui.typeBody(bea, docId, ' and writing works again');
   await ui.waitAcked(bea, docId, ACK_TIMEOUT);
   await expect.poll(() => bodyText(shared.ada, docId)).toBe('The server keeps this sentence and writing works again');

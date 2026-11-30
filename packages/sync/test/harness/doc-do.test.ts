@@ -645,6 +645,29 @@ describe('RPC', () => {
     expect((await connect(woken, { role: 'editor' })).closed?.code, 'a woken doc remembers the hold').toBe(CLOSE.deleted);
   });
 
+  it('trash(hold) inside an ack window sends the waiting ack before doc-deleted, so the window knows its write was kept', async () => {
+    const opened = await start(openDoc());
+    const editor = await editorOn(opened);
+    vi.advanceTimersByTime(250);
+    await editor.pump();
+    const acks = () => editor.events.filter((e) => e.t === 'ack').length;
+    const acksBefore = acks();
+    await typeTitle(editor, 'kept in Trash');
+    expect(acks(), 'no ack yet: the write waits in its 250 ms window').toBe(acksBefore);
+    const before = editor.events.length;
+    await opened.dobj.trash('hold-1');
+    await editor.pump();
+    const heard = editor.events.slice(before).filter((e) => e.t === 'ack' || e.t === 'doc-deleted');
+    expect(heard.map((e) => e.t), 'the waiting ack, then the doc is gone').toEqual(['ack', 'doc-deleted']);
+    const ack = heard[0];
+    const acked = Y.decodeStateVector(base64ToBytes(ack?.t === 'ack' ? ack.sv : ''));
+    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(editor.doc))) {
+      expect(acked.get(client) ?? 0, 'the ack covers the write').toBeGreaterThanOrEqual(clock);
+    }
+    expect(opened.dobj.document.getText('title').toString()).toBe('kept in Trash');
+    expect(editor.closed?.code).toBe(CLOSE.deleted);
+  });
+
   it('settle(hold) applies D1: a committed trash stays closed after a wake, and a restore committed in D1 reopens with the content intact', async () => {
     const d1 = liveness();
     const opened = await start(openDoc());
