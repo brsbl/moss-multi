@@ -236,6 +236,21 @@ test('j17-history: a first named checkpoint from the empty state and one from th
   await closeHistory(ada, id);
   expect(await bodyText(ada, id), 'the live note was never touched by the view').toContain('Ben was here.');
   expect(await bodyText(ada, id)).not.toContain('nope');
+
+  // T9.58e (DEVIATIONS 43): History stands over the note, which stays mounted under it: no key pressed there changes
+  // the note behind it. Ada types, selects a word and opens History with the caret still in the note.
+  // The note leads with an image, so she clicks in its last line, not wherever a click on the body lands.
+  await ui.body(ada, id).getByText('A second line for the peer.').click();
+  await ada.page.keyboard.press(ui.toEnd);
+  await ada.page.keyboard.type(' Ada types here.');
+  ada.typed({ docId: id, field: 'body', text: ' Ada types here.', ordered: true });
+  await ui.waitAcked(ada, id);
+  const behind = await bodyText(ada, id);
+  await ada.page.keyboard.press('Control+Shift+ArrowLeft');
+  await openHistory(ada, id);
+  for (const key of ['q', 'Control+x', 'Control+z']) await ada.page.keyboard.press(key);
+  await closeHistory(ada, id);
+  expect(await bodyText(ada, id), 'a letter, a cut and an undo under History leave the note behind it as it was').toBe(behind);
 });
 
 test('j17-history: a restore while the peer types keeps the peer\'s insert and the comment\'s anchor @p:mean-3 @evidence', async ({ actors, stack }) => {
