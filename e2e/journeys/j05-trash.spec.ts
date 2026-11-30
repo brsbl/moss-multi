@@ -174,6 +174,24 @@ test('j05-trash: Ada trashes a note while Ben types; everything in Ben goes iner
   await trashFromSidebar(ada, docId, ben);
   await expectTerminalInPlace(ben, docId, new RegExp(`^${BODY}`));
   await typing;
+  // Ben's locked window against the copy in Trash: it is ahead when it shows characters the copy does not have, and
+  // then, and only then, it says his last change was not saved.
+  const origin = new URL(ada.page.url()).origin;
+  // The doc closes its sockets before the trash commits, so the copy is read once the trash is in Ada's Trash.
+  const copy = { markdown: '' };
+  await expect.poll(async () => {
+    const kept = await ada.context.request.get(`${origin}/api/trash/${docId}`);
+    if (kept.status() === 200) copy.markdown = ((await kept.json()) as { markdown: string }).markdown;
+    return kept.status();
+  }, { message: 'Ada reads the copy in Trash', timeout: PEER_MS }).toBe(200);
+  const inTrash = copy.markdown.replace(/\n+$/, '');
+  const locked = await ui.fieldText(ben, docId, 'body');
+  expect(locked.startsWith(inTrash), 'the copy in Trash is what Ben\u2019s window shows, or the start of it').toBe(true);
+  const ahead = locked !== inTrash;
+  test.info().annotations.push({ type: 'trash ahead', description: JSON.stringify({ ahead, unsaved: locked.length - inTrash.length }) });
+  expect(await ui.pane(ben, docId).getAttribute(SYNC_UNACKED_ATTR), 'the unsaved mark is set exactly when the window is ahead of Trash').toBe(ahead ? '1' : '0');
+  expect(await banner(ben, docId).textContent(), 'the notice says the last change was not saved exactly when it was not')
+    .toBe(ahead ? 'This note was moved to Trash. Your last change was not saved.' : TRASH_COPY.peerTrashed);
   const opened = docSockets(ben, docId).length;
   await expectNoKeystrokeLands(ben, docId);
 
