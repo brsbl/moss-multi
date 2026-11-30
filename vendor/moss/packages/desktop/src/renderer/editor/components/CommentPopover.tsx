@@ -58,7 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, isMine, onDraftFailed, submitted, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, submitted,
+  useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -534,6 +535,24 @@ export function CommentPopover({
   replyTextRef.current = replyText;
   // moss-multi seam: comments: the failed replies, by id, whose text the reply box was given since it was last cleared
   const offeredRef = useRef(new Set<string>());
+  // moss-multi seam: comments (comments.md §12): each box's text as its editor last committed it. React's state can
+  // trail the editor by a key, so a hand-back takes these, and a key typed just before it is not lost
+  const replyTypedRef = useRef(replyText);
+  const editTypedRef = useRef(editText);
+  const seenRef = useRef({ reply: replyText, edit: editText });
+  if (seenRef.current.reply !== replyText) replyTypedRef.current = replyText;
+  if (seenRef.current.edit !== editText) editTypedRef.current = editText;
+  seenRef.current = { reply: replyText, edit: editText };
+  const onReplyTyped = useCallback((text: string) => {
+    replyTypedRef.current = text;
+    setReplyText(text);
+  }, []);
+  const onEditTyped = useCallback((text: string) => {
+    editTypedRef.current = text;
+    setEditText(text);
+  }, []);
+  // moss-multi seam: comments (comments.md §12): the delete just confirmed hands the keyboard back to the reply box
+  const focusReplyOnCloseRef = useRef(false);
   const [replyImageUrls, setReplyImageUrls] = useState<string[]>([]);
   const [replyResetSignal, setReplyResetSignal] = useState(0);
   const [editFooterHost, setEditFooterHost] = useState<HTMLDivElement | null>(null);
@@ -705,6 +724,31 @@ export function CommentPopover({
   useEffect(() => {
     return () => releaseFocusLock();
   }, [releaseFocusLock]);
+
+  // moss-multi seam: comments (comments.md §12): on a bound note, once the thread's first comment is no longer the
+  // record it was at the previous commit, or the person can no longer comment, the reply box's text and an edit's
+  // unsaved text go to the person (host/comments/held.ts) and the boxes are cleared, in this commit, before any effect
+  // can close or re-point the thread. Nothing of moss's is skipped: the reset below still runs.
+  const shownRef = useRef({ rootId: root.id, commentsMap, commentable: threadCommentable });
+  useLayoutEffect(() => {
+    const shown = shownRef.current;
+    shownRef.current = { rootId: root.id, commentsMap, commentable: threadCommentable };
+    if (!shared) return;
+    const cause = lostUnder(shown.commentsMap[shown.rootId], commentsMap[shown.rootId], shown.commentable, threadCommentable);
+    if (!cause) return;
+    const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
+    const unsaved = edited && editNeedsSave(noteId, edited.id, editTypedRef.current.trim(), edited.text) ? editTypedRef.current : '';
+    if (!handBack(noteId, cause, replyTypedRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
+    setEditingId(null);
+    setEditText('');
+    setEditImageUrls([]);
+    resetReplyComposer();
+    setDeleteTarget(null);
+  });
+  // moss-multi seam: comments: a delete confirmation never stays open on a comment the records no longer hold
+  useEffect(() => {
+    if (shared && deleteTarget && !commentsMap[deleteTarget.id]) setDeleteTarget(null);
+  }, [commentsMap, deleteTarget, shared]);
 
   useEffect(() => {
     setEditingId(null);
@@ -937,12 +981,15 @@ export function CommentPopover({
     if (!deleteTarget) return;
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
+    // moss-multi seam: comments (comments.md §12): her own delete of the first comment keeps the thread open, under
+    // the reply promoted in its place, so the confirmation gives the keyboard back to the reply box as it closes
+    focusReplyOnCloseRef.current = shared && !closesThread && deleteTarget.id === root.id;
     onDelete(deleteTarget.id, deleteTarget.scope);
     setDeleteTarget(null);
     if (closesThread) {
       handleOpenChange(false);
     }
-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
+  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
 
   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
@@ -1057,6 +1104,10 @@ export function CommentPopover({
                 return;
               }
               if (target?.closest?.('.comment-mark')) {
+                e.preventDefault();
+              }
+              // moss-multi seam: comments: a press on text this thread handed back, or its controls, is not a click away
+              if (heldControl(target)) {
                 e.preventDefault();
               }
               const dialog = target?.closest?.('[role="dialog"]');
@@ -1208,7 +1259,7 @@ export function CommentPopover({
                 editFooterPortalTarget={
                   editingId === root.id && isEditingLastComment ? editFooterHost : null
                 }
-                onEditTextChange={setEditText}
+                onEditTextChange={onEditTyped /* moss-multi seam: comments */}
                 onStartEdit={() => startEdit(root)}
                 onCancelEdit={handleCancelEdit}
                 onSaveEdit={text => handleSave(root, text)}
@@ -1240,7 +1291,7 @@ export function CommentPopover({
                   editFooterPortalTarget={
                     editingId === reply.id && isEditingLastComment ? editFooterHost : null
                   }
-                  onEditTextChange={setEditText}
+                  onEditTextChange={onEditTyped /* moss-multi seam: comments */}
                   onStartEdit={() => startEdit(reply)}
                   onCancelEdit={handleCancelEdit}
                   onSaveEdit={text => handleSave(reply, text)}
@@ -1285,7 +1336,7 @@ export function CommentPopover({
                   >
                     <CommentTextInput
                       value={replyText}
-                      onChange={setReplyText}
+                      onChange={onReplyTyped /* moss-multi seam: comments */}
                       onSubmit={handleReplySubmit}
                       submitDisabled={!replyText.trim() && replyImageUrls.length === 0}
                       placeholder="Reply..."
@@ -1333,6 +1384,14 @@ export function CommentPopover({
         cancelLabel="Cancel"
         variant="danger"
         onConfirm={handleDeleteConfirm}
+        onCloseAutoFocus={/* moss-multi seam: comments (comments.md §12): after her own delete of the first comment
+          the keyboard goes back to the reply box, which a reset rewrites with its own text and focuses */ shared ? (event: Event) => {
+          const toReply = focusReplyOnCloseRef.current;
+          focusReplyOnCloseRef.current = false;
+          if (!toReply || editingId) return;
+          event.preventDefault();
+          setReplyResetSignal(s => s + 1);
+        } : undefined}
       />
     </MentionScope>
   );

@@ -6,6 +6,7 @@ import { BOTTOM_REGION_ATTR, NOTICE_BAND_ATTR } from '@moss-multi/protocol/dom-c
 import { useState, type ReactNode } from 'react';
 import { RestoreNoticeBand } from '../history/HistoryView.tsx';
 import { arrangeNotices, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
+import { useHeld } from '../comments/held.ts';
 import { RefusalAnnouncer, useRefusalMessage } from '../surfaces/RefusalAnnouncer.tsx';
 import { BOTTOM_REGION } from './bottom-row.ts';
 import { NoticeCard, PendingCue, useNotice } from './ConnectionNotice.tsx';
@@ -28,6 +29,8 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
   const notice = useNotice(docId);
   const cue = useCue(docId);
   const payloads = useUnsaved(docId);
+  // Text a comment thread could not keep is offered back in the same card (comments.md §12).
+  const held = useHeld(docId);
   const noRoom = useNoSuggestionRoom(docId);
   const restore = useRestoreNotice(docId);
   // What the reader opened, for this note only: another note starts closed, and its payloads are all still there.
@@ -37,17 +40,17 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
   const outdated = notice?.terminal === 'outdated';
   const arranged = arrangeNotices({
     terminal: notice !== null && notice.terminal !== null && !outdated,
-    unsaved: payloads.length > 0 || noRoom !== null,
+    unsaved: payloads.length > 0 || held.length > 0 || noRoom !== null,
     outage: notice !== null && notice.terminal === null,
     restore: restore !== null,
     update: outdated,
     trashNotice,
   });
   // Recovery is offered only for text this window really holds.
-  const recover = arranged.recover && payloads.length > 0;
+  const recover = arranged.recover && payloads.length + held.length > 0;
   const extra = recover || arranged.restoreDetails ? (
     <>
-      {recover ? <Disclose open={open.recover} onToggle={() => toggle('recover')}>Recover unsaved text ({payloads.length})</Disclose> : null}
+      {recover ? <Disclose open={open.recover} onToggle={() => toggle('recover')}>Recover unsaved text ({payloads.length + held.length})</Disclose> : null}
       {arranged.restoreDetails ? <Disclose open={open.restore} onToggle={() => toggle('restore')}>Restore details</Disclose> : null}
     </>
   ) : undefined;

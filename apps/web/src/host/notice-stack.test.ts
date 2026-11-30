@@ -35,4 +35,10 @@ describe('T9.41 one notice leads the pane\'s bottom region, in precedence order'
     expect(arrange({ trashNotice: true, terminal: true, unsaved: true })).toEqual({ lead: 'unsaved', recover: false, restoreDetails: false });
     expect(arrange({ trashNotice: true, terminal: true }).lead).toBe(null);
   });
+
+  it('text a comment thread could not keep is unsaved work: it leads an outage, and a terminal notice offers to recover it (T9.61)', () => {
+    const held = { unsaved: true };
+    expect(arrange({ ...held, outage: true, restore: true })).toEqual({ lead: 'unsaved', recover: false, restoreDetails: true });
+    expect(arrange({ ...held, terminal: true })).toMatchObject({ lead: 'terminal', recover: true });
+  });
 });

@@ -362,3 +362,11 @@ declare module '@moss/shared/primitives' {
     Close: ComponentType<HTMLAttributes<HTMLButtonElement>>;
   };
 }
+
+declare module '@moss-desktop/renderer/editor/utils/comment-mentions' {
+  /** A comment's stored text in plain runs and mentions, each mention's `value` as a person reads it. */
+  export const splitCommentMentionSegments: (text: string) => (
+    | { type: 'text'; value: string }
+    | { type: 'mention'; value: string; mentionType: 'folder' | 'note' | 'person'; mentionId?: string }
+  )[];
+}

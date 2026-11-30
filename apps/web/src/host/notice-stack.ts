@@ -25,7 +25,7 @@ export type NoticeKind = 'terminal' | 'unsaved' | 'outage' | 'restore' | 'update
 export interface NoticeInputs {
   /** The note is closed for good here: deleted, access ended, the session ended, unavailable or at its limit. */
   terminal: boolean;
-  /** Text a closed suggestion could not keep, or the note's no-room notice. */
+  /** Text a closed suggestion or a comment thread could not keep (comments.md §12), or the note's no-room notice. */
   unsaved: boolean;
   /** The note is out of touch: its connection is lost or its first sync is late. */
   outage: boolean;
