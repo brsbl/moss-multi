@@ -106,7 +106,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
     const only = held[0];
     const detail = shown[heldKey(only)] ? <PayloadText text={shownText(only.text)} copy={copyOf(heldKey(only))} /> : undefined;
     return (
-      <Banner {...{ [COMMENT_HELD_ATTR]: only.kind, role: 'alert' }} icon={icon} action={<>{heldActions(only, 'Copy what wasn’t saved')}{extra}</>} detail={detail}>
+      <Banner {...{ [SUGGEST_UNSAVED_ATTR]: '', [COMMENT_HELD_ATTR]: only.kind, role: 'alert' }} icon={icon} action={<>{heldActions(only, 'Copy what wasn’t saved')}{extra}</>} detail={detail}>
         {heldNotice(only)}
       </Banner>
     );
@@ -119,7 +119,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
       : payloads.length > 1
         ? `${payloads.length} suggestions were closed while you typed, so those changes were not saved.`
         : 'This suggestion was closed while you typed, so your last changes were not saved.';
-  const attrs = { ...(payloads.length > 0 || full ? { [SUGGEST_UNSAVED_ATTR]: '' } : {}), role: 'alert' };
+  const attrs = { [SUGGEST_UNSAVED_ATTR]: '', role: 'alert' };
   const dropPayload = (payload: UnsavedPayload) => () => dismissUnsaved(docId, payload.id);
   if (payloads.length === 0 && held.length === 0) {
     const dismiss = <button type="button" className={NOTICE_DISMISS} onClick={() => dismissUnsaved(docId)}>Dismiss</button>;

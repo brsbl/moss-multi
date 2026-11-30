@@ -129,6 +129,7 @@ export const EDIT_MODES = ['edit', 'suggest', 'review'] as const;
 export type EditMode = (typeof EDIT_MODES)[number];
 export const SUGGEST_CHIP_ATTR = 'data-suggest-chip';
 export const SUGGEST_TOGGLE_ATTR = 'data-suggest-toggle';
+/** The card offering back unsaved text: a closed suggestion's, and a comment thread's (COMMENT_HELD_ATTR) beside it. */
 export const SUGGEST_UNSAVED_ATTR = 'data-suggest-unsaved';
 export const SUGGEST_MARK_ATTR = 'data-suggest-mark';
 /** The band at the canvas's bottom while someone who can edit or suggest is in Review. */
