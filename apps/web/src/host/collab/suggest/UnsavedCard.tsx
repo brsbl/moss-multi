@@ -21,8 +21,7 @@ const keepFocus = (event: { preventDefault(): void }) => event.preventDefault();
 
 /**
  * One payload's actions: Copy (said only once the clipboard took it), Show text, and Dismiss, which drops only it.
- * A `held` text's press does not take the focus, and once its text shows it has only Copy and Dismiss: it says no word
- * beyond those (comments.md §12).
+ * A `held` text's press does not take the focus (comments.md §12).
  */
 function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel, held = false }: {
   text: string; onDismiss: () => void; copy: Copy; onCopy: (copy: Copy) => void; shown: boolean; onShow: (shown: boolean) => void;
@@ -50,11 +49,9 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
       >
         {copy === 'copied' ? 'Copied' : copyLabel}
       </button>
-      {held && shown ? null : (
-        <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onMouseDown={onMouseDown} onClick={() => onShow(!shown)}>
-          {shown ? 'Hide text' : 'Show text'}
-        </button>
-      )}
+      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onMouseDown={onMouseDown} onClick={() => onShow(!shown)}>
+        {shown ? 'Hide text' : 'Show text'}
+      </button>
       <button type="button" className={NOTICE_DISMISS} onMouseDown={onMouseDown} onClick={onDismiss}>
         Dismiss
       </button>
@@ -62,10 +59,7 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
   );
 }
 
-/**
- * A payload's full text as typed, selectable so it can be copied by hand when the clipboard refuses; `refused` says so
- * (a held text's refusal only shows its text).
- */
+/** A payload's full text as typed, selectable so it can be copied by hand when the clipboard refuses; `refused` says so. */
 function PayloadText({ text, refused }: { text: string; refused: boolean }): ReactNode {
   return (
     <>
@@ -110,7 +104,8 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   // One text a comment thread could not keep, and nothing else: its own sentence.
   if (held.length === 1 && payloads.length === 0 && !full) {
     const only = held[0];
-    const detail = shown[heldKey(only)] ? <PayloadText text={shownText(only.text)} refused={false} /> : undefined;
+    const key = heldKey(only);
+    const detail = shown[key] ? <PayloadText text={shownText(only.text)} refused={copyOf(key) === 'failed'} /> : undefined;
     return (
       <Banner {...{ [SUGGEST_UNSAVED_ATTR]: '', [COMMENT_HELD_ATTR]: only.kind, role: 'alert' }} icon={icon} action={<>{heldActions(only, 'Copy what wasn’t saved')}{extra}</>} detail={detail}>
         {heldNotice(only)}
@@ -162,7 +157,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
             {shown[key] ? (
               <>
                 <p className="text-xs text-ink-muted">{heldNotice(entry)}</p>
-                <PayloadText text={shownText(entry.text)} refused={false} />
+                <PayloadText text={shownText(entry.text)} refused={copyOf(key) === 'failed'} />
               </>
             ) : null}
           </li>
