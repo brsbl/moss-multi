@@ -2,7 +2,7 @@
 // The "+ Note" opening guard (A§9, R2): from the click until a live field takes focus, a key aimed at nothing is
 // consumed and announced, however long the create takes; only a bind that never follows a finished create gives the
 // page its keys back.
-import { BODY_BINDING_ATTR, OVERLAY_SURFACE_ATTR } from '@moss-multi/protocol/dom-contract';
+import { BODY_BINDING_ATTR, EDITOR_PANE_ATTR, HISTORY_VIEW_ATTR, OVERLAY_SURFACE_ATTR } from '@moss-multi/protocol/dom-contract';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as openingGuard from './opening-guard.ts';
 import { armOpeningGuard, OPENING_NOTE } from './opening-guard.ts';
@@ -177,6 +177,39 @@ describe('the covered-note guard (T9.58e)', () => {
     } finally {
       uninstall();
       for (const element of [field, button, input, dialog, portal]) element.remove();
+    }
+  });
+
+  it('drops what is aimed at a live note while History stands in its pane, and nothing once it has gone', () => {
+    const uninstall = installCoveredNoteGuard();
+    const pane = document.createElement('div');
+    pane.setAttribute(EDITOR_PANE_ATTR, '');
+    const field = document.createElement('div');
+    field.setAttribute(BODY_BINDING_ATTR, 'live');
+    field.tabIndex = 0;
+    const inner = document.createElement('p');
+    inner.textContent = 'words';
+    field.appendChild(inner);
+    pane.appendChild(field);
+    const other = document.createElement('div');
+    other.setAttribute(EDITOR_PANE_ATTR, '');
+    const history = document.createElement('div');
+    history.setAttribute(HISTORY_VIEW_ATTR, 'ready');
+    document.body.appendChild(pane);
+    document.body.appendChild(other);
+    try {
+      other.appendChild(history);
+      expect(aim(edit('beforeinput'), inner), 'History in the other pane covers nothing here').toEqual(THROUGH);
+      pane.appendChild(history);
+      for (const type of EDITS) expect(aim(edit(type), inner), `${type} under History`).toEqual(DROPPED);
+      field.focus();
+      expect(aim(key('z', { ctrlKey: true }), field), 'undo in the note under History').toEqual(KEPT);
+      history.remove();
+      expect(aim(edit('beforeinput'), inner), 'History gone').toEqual(THROUGH);
+    } finally {
+      uninstall();
+      pane.remove();
+      other.remove();
     }
   });
 });
