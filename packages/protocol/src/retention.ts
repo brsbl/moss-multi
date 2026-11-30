@@ -13,6 +13,8 @@ export const TRASH_COPY = {
   trashedNote: `This note is in Trash. You can restore it ${restorable}.`,
   /** A collaborator's open copy of a note its owner moved to Trash. */
   peerTrashed: 'This note was moved to Trash.',
+  /** The same, when that copy holds writes the server never acknowledged. */
+  peerTrashedUnsaved: 'This note was moved to Trash. Your last change was not saved.',
   /** Confirming a folder's trash: its notes come back to the top of its vault, never into the trashed folder. */
   trashFolder: (name: string, vault: string | null) => `Move “${name}” and all its notes to Trash? You can restore the notes ${restorable}. `
     + `They go back to ${vault === null ? 'the top of their vault' : `“${vault}”`}, not into this folder.`,

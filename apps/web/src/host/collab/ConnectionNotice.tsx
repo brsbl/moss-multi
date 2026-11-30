@@ -80,9 +80,10 @@ export function useNotice(docId: string | null): { kind: ConnectionBanner; termi
   const ended = useSessionEnded();
   const terminal = useTerminal(docId) ?? (ended ? 'session-ended' : null);
   const busy = useSuggestBusy(docId);
+  const unacked = useUnacked(docId);
   const kind = terminal ?? (view?.retrying ? 'retrying' : view?.synced && view.connection === 'offline' ? 'offline' : busy ? 'suggest-busy' : null);
   if (!kind) return null;
-  const message = terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
+  const message = terminal === 'deleted' && unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
     ? 'Still connecting… Your note will open when sync finishes.'
     : 'Connection lost. Your edits are kept in this window and will sync when the connection returns.');
   return { kind, terminal, message };
