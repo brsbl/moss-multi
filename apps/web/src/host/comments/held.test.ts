@@ -82,4 +82,5 @@ it('the text is shown and copied as a person reads it: a mention as its name', (
   const stored = 'can you check ⁣@person:Ben Ito⁢p_0123⁤ and ⁣@A note⁤?';
   expect(shownText(stored)).toBe('can you check @Ben Ito and @A note?');
   expect(shownText('plain\ntext ')).toBe('plain\ntext ');
+  expect(shownText('typed in WebKit'), 'a space WebKit left as a no-break space reads as the space typed').toBe('typed in WebKit');
 });

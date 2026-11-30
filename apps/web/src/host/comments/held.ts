@@ -101,9 +101,12 @@ const BECAUSE: Record<HeldCause, Record<HeldKind, string>> = {
 /** The one sentence an offered text is shown under. */
 export const heldNotice = (entry: Pick<HeldText, 'cause' | 'kind'>): string => BECAUSE[entry.cause][entry.kind];
 
-/** The text as a person reads it: a mention as its "@Name", without the marks and the id the stored form carries. */
+/**
+ * The text as a person reads it: a mention as its "@Name", without the marks and the id the stored form carries, and
+ * each space as a space (WebKit's editing can leave a typed space in a reply box as a no-break space).
+ */
 export function shownText(text: string): string {
-  return splitCommentMentionSegments(text).map((segment) => segment.value).join('');
+  return splitCommentMentionSegments(text).map((segment) => segment.value).join('').replace(/ /g, ' ');
 }
 
 /**
