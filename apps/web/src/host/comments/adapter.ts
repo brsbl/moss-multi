@@ -9,9 +9,10 @@ import { useSyncExternalStore } from 'react';
 import { knownRole, useDocRole, useKnownRole } from '../access.ts';
 import { terminalOf, useTerminal } from '../collab/terminal.ts';
 import {
-  carrying, createComment, deleteComment, draftOf, editComment, editNeedsSave, failedDrafts, onDraftFailed, reactTo, replyTo, resolveThread,
-  type Completion, type DraftSlot,
+  carrying, createComment, deleteComment, draftOf, dropFailed, editComment, editNeedsSave, failedDrafts, failedUnder, onDraftFailed, reactTo,
+  replyTo, resolveThread, type Completion, type DraftSlot,
 } from './api.ts';
+import { handBack as hold, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
 import {
   commentsAtPoint, isShared, noteBound, painterOf, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint, trackCommentHover,
@@ -20,7 +21,7 @@ import { myPrincipalId } from './people.ts';
 
 export { commentsAtPoint, isShared as bound, setActive, setHover, subscribePaint, trackCommentHover };
 export { carrying, editNeedsSave, onDraftFailed };
-export { followOpen, handBack, heldControl, lostUnder } from './held.ts';
+export { followOpen, heldControl, lostUnder } from './held.ts';
 export type { Completion, DraftSlot };
 
 /** Whether an editor in this tab is bound to `noteId`, as React state (a binding's start and end both repaint). */
@@ -219,12 +220,26 @@ export function submitted(noteId: string, slot: DraftSlot): Promise<Completion> 
  * thread's failed replies together, a comment's latest failed edit. Null when none failed.
  */
 export function failedDraftText(noteId: string, slot: DraftSlot): string | null {
-  const failed = failedDrafts(noteId, slot);
+  const failed = slot.startsWith('reply:') ? failedUnder(noteId, slot) : failedDrafts(noteId, slot);
   if (!failed.length) return null;
   return slot.startsWith('edit:') ? failed.at(-1)!.text : failed.map((draft) => draft.text).join('\n\n');
 }
 
-/** `slot`'s failed submits, oldest first, by proposed id, for a reply box to take back each one once. */
+/**
+ * `slot`'s failed submits, oldest first, by proposed id, for a reply box to take back each one once: only those whose
+ * thread's first comment is still the record they were sent under. The others are handed back to the person here and
+ * leave the slot, so a box under another record with the same id is never given them (comments.md §12).
+ */
 export function failedReplies(noteId: string, slot: DraftSlot): { id: string; text: string }[] {
-  return failedDrafts(noteId, slot).map(({ id, text }) => ({ id, text }));
+  return failedUnder(noteId, slot).map(({ id, text }) => ({ id, text }));
+}
+
+/**
+ * A thread view hands its reply box's text and its edit's unsaved text back (held.ts). `rootId` is its first comment's
+ * id as last shown and `offered` the failed replies the box was given: their text is in the box's, so they leave the
+ * slot and are never offered or handed back again.
+ */
+export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, rootId?: string, offered: Iterable<string> = []): boolean {
+  if (rootId !== undefined) dropFailed(docId, `reply:${rootId}`, offered);
+  return hold(docId, cause, reply, edit);
 }

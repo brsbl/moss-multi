@@ -2,11 +2,14 @@
 // doc's model, under the id the composer proposed, until the server's record arrives over the doc socket. An
 // `anchor-pending` answer means the server lacks an item the selection names (an edit not yet acked): the call waits
 // for this tab's acks and retries, at most 3 times. Any other refusal drops the pending comment and says why, and the
-// submit stays as a draft (its text, proposed id and anchor, parent or comment) for the composer to retry.
+// submit stays as a draft (its text, proposed id and anchor, parent or comment) for the composer to retry. A reply
+// whose thread is gone, or whose parent id holds another record than the one it was sent under, is not kept for any
+// reply box: its text is offered back to the person (held.ts).
 import type { Anchor } from '@moss-multi/core/anchor-frame';
 import type { Doc } from 'yjs';
 import { shareToken } from '../media/web-asset-url.ts';
 import { refuseInput } from '../refusal.ts';
+import { handBack, sameRecord, type Stamped } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor, type CommentRecord } from './model.ts';
 import { myPrincipalId } from './people.ts';
@@ -69,7 +72,43 @@ export type DraftSlot = 'root' | `reply:${string}` | `edit:${string}`;
  * A bound composer's submit, kept until the server takes it: its text, the id it proposed (the edited comment's for an
  * edit), and the minted anchor or the parent. A failure marks it `failed` and keeps it for a retry.
  */
-export interface Draft { id: string; text: string; anchor?: Minted; parentId?: string; failed?: string; done: Promise<Completion> }
+export interface Draft {
+  id: string; text: string; anchor?: Minted; parentId?: string; failed?: string; done: Promise<Completion>;
+  /** A reply's: the record under `parentId` when it was sent (comments.md §12), to tell it from another one later. */
+  under?: { doc: Doc; record: Stamped | undefined };
+}
+
+/**
+ * Whether a reply draft's parent id still holds the record the reply was sent under. Any other draft, and a reply sent
+ * where the doc showed no record under that id, has nothing to compare and is taken as still under it.
+ */
+export function stillUnder(draft: Draft): boolean {
+  if (!draft.under?.record || draft.parentId === undefined) return true;
+  const now = modelFor(draft.under.doc).record(draft.parentId);
+  return sameRecord(draft.under.record, now && { id: draft.parentId, ...now });
+}
+
+/** Drops `slot`'s failed drafts that `ids` names: their text has gone somewhere else (handed back with a box's text). */
+export function dropFailed(docId: string, slot: DraftSlot, ids: Iterable<string>): void {
+  const names = new Set(ids);
+  for (const draft of failedDrafts(docId, slot)) if (names.has(draft.id)) place(docId, slot, draft, true);
+}
+
+/**
+ * Takes `slot`'s failed replies whose parent id no longer holds the record they were sent under out of the slot and
+ * hands their text back (held.ts), so no box under another record is ever given them. Returns the ones still under it.
+ */
+export function failedUnder(docId: string, slot: DraftSlot): Draft[] {
+  const kept: Draft[] = [];
+  for (const draft of failedDrafts(docId, slot)) {
+    if (stillUnder(draft)) kept.push(draft);
+    else {
+      place(docId, slot, draft, true);
+      handBack(docId, 'deleted', draft.text, '');
+    }
+  }
+  return kept;
+}
 
 /** Each slot's submits, oldest first: in flight, or failed and kept until a retry or a later submit replaces them. */
 const drafts = new Map<string, Draft[]>();
@@ -121,7 +160,12 @@ function submit(
   place(docId, slot, entry);
   entry.done = write().then((result) => {
     if (result.ok) place(docId, slot, entry, true);
-    else {
+    else if (entry.parentId !== undefined && (result.error === 'parent-missing' || !stillUnder(entry))) {
+      // A reply whose thread is gone, or whose parent id now holds another record: its text goes back to the person
+      // (held.ts), and no reply box is told of it.
+      place(docId, slot, entry, true);
+      handBack(docId, 'deleted', entry.text, '');
+    } else {
       entry.failed = result.error;
       for (const listener of [...(failureListeners.get(draftKey(docId, slot)) ?? [])]) listener();
     }
@@ -142,7 +186,8 @@ async function send(docId: string, doc: Doc, id: string, body: Record<string, un
       continue;
     }
     model.dropPending(id);
-    refuseInput(REFUSED[result.error ?? ''] ?? FAILED);
+    // A reply refused because its thread is gone is offered back in one sentence of its own (held.ts) instead.
+    if (!(body.parentId !== undefined && result.error === 'parent-missing')) refuseInput(REFUSED[result.error ?? ''] ?? FAILED);
     return { ok: false, error: result.error ?? 'failed' };
   }
 }
@@ -194,8 +239,10 @@ export function replyTo(docId: string, doc: Doc, parentId: string, text: string)
   const holds = carried.get(draftKey(docId, slot)) ?? new Set<string>();
   const failed = failedDrafts(docId, slot).filter((draft) => draft.text === text);
   const id = (failed.find((draft) => holds.has(draft.id)) ?? failed[0])?.id ?? crypto.randomUUID();
+  const parent = modelFor(doc).record(parentId);
+  const under = { doc, record: parent && { id: parentId, author: parent.author, seq: parent.seq, createdAt: parent.createdAt } };
   modelFor(doc).addPending(id, pendingRecord(text, parentId));
-  submit(docId, slot, { id, text, parentId }, () => send(docId, doc, id, { text, parentId }), (old) => old.id === id || holds.has(old.id));
+  submit(docId, slot, { id, text, parentId, under }, () => send(docId, doc, id, { text, parentId }), (old) => old.id === id || holds.has(old.id));
   return id;
 }
 

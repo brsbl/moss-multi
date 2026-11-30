@@ -8,8 +8,10 @@ import { createEditor } from 'lexical';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { rememberRole } from '../access.ts';
-import { carrying, editNeedsSave, failedDraftText, failedReplies, mutate, onDraftFailed, submitted } from './adapter.ts';
+import { refusalMessage, subscribeRefusal } from '../refusal.ts';
+import { carrying, editNeedsSave, failedDraftText, failedReplies, handBack, mutate, onDraftFailed, submitted } from './adapter.ts';
 import { createComment, draftOf } from './api.ts';
+import { heldNotice, heldOf } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor } from './model.ts';
 import { bindCommentPaint, markShared } from './paint.ts';
@@ -358,4 +360,110 @@ it('a reply replaces only the failed replies its box carries, so one whose text 
   expect(await submitted('doc-carry', 'reply:p1')).toEqual({ ok: true });
   expect(failedReplies('doc-carry', 'reply:p1').map((draft) => draft.text)).toEqual(['ready']);
   expect(server.landed.has(thanks!.id), 'the exact resubmit reused its id').toBe(true);
+});
+
+// T9.61 part D: a failed or refused reply belongs to the record it was sent under (comments.md §12).
+/** Writes the server's record `c:<id>` into the doc, as the DocDO's frame would. */
+function writeRecord(doc: Y.Doc, id: string, record: { author: string; text: string; createdAt: number; seq: number; parentId?: string }): void {
+  doc.getMap('comments').set(`c:${id}`, { updatedAt: record.createdAt, source: 'user', reactions: {}, ...record });
+}
+
+/** The refusals announced while `run` runs. */
+async function refusalsDuring(run: () => Promise<unknown>): Promise<string[]> {
+  const seen: string[] = [];
+  const stop = subscribeRefusal(() => seen.push(refusalMessage()));
+  try {
+    await run();
+  } finally {
+    stop();
+  }
+  // A notice still showing the same words from before is not announced again; it is read as it stands.
+  return [...seen, refusalMessage()];
+}
+
+it('a reply the server refuses because its thread is gone is handed back once, quietly, and leaves no draft', async () => {
+  const { doc, editor } = boundEditor('doc-gone');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  server.mode = 'refuse:parent-missing';
+  let told = 0;
+  const stop = onDraftFailed('doc-gone', 'reply:r1', () => { told += 1; });
+  const refusals = await refusalsDuring(async () => {
+    mutate(editor, { type: 'reply', parentId: 'r1', text: 'Too late' });
+    expect(await submitted('doc-gone', 'reply:r1')).toEqual({ ok: false, error: 'parent-missing' });
+  });
+  stop();
+  expect(heldOf('doc-gone').map(({ kind, cause, text }) => ({ kind, cause, text })), 'the text is offered back once').toEqual([
+    { kind: 'reply', cause: 'deleted', text: 'Too late' },
+  ]);
+  expect(heldNotice(heldOf('doc-gone')[0]!)).toBe('The comment you were replying to was deleted, so your reply was not added.');
+  expect(draftOf('doc-gone', 'reply:r1'), 'no draft of it is left').toBeUndefined();
+  expect(told, 'no box is given it').toBe(0);
+  expect(refusals, 'one event, one sentence').not.toContain('That thread is gone, so the reply was not added.');
+  expect(failedReplies('doc-gone', 'reply:r1')).toEqual([]);
+});
+
+it('a reply that fails for another reason after the record it was sent under is gone, or another, is handed back', async () => {
+  for (const [docId, change] of [['doc-gone-2', 'gone'], ['doc-taken', 'another']] as const) {
+    const { doc, editor } = boundEditor(docId);
+    writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+    let open = () => {};
+    server.gate = new Promise((resolve) => { open = resolve; });
+    server.mode = 'network-before';
+    let told = 0;
+    const stop = onDraftFailed(docId, 'reply:r1', () => { told += 1; });
+    mutate(editor, { type: 'reply', parentId: 'r1', text: `Sent under the first, ${change}` });
+    const answer = submitted(docId, 'reply:r1')!;
+    if (change === 'gone') doc.getMap('comments').delete('c:r1');
+    else writeRecord(doc, 'r1', { author: 'cara', text: 'Unrelated', createdAt: 300, seq: 9 });
+    const refusals = await refusalsDuring(async () => {
+      open();
+      expect(await answer).toEqual({ ok: false, error: 'network' });
+    });
+    stop();
+    server.gate = null;
+    expect(heldOf(docId).map((entry) => entry.text), `${change}: the text is offered back once`).toEqual([`Sent under the first, ${change}`]);
+    expect(draftOf(docId, 'reply:r1'), `${change}: no draft of it is left`).toBeUndefined();
+    expect(told, `${change}: no box is given it`).toBe(0);
+    expect(refusals, `${change}: the failure's own notice still shows`).toContain("Your comment couldn't be saved. Try again.");
+  }
+});
+
+it('a failed reply is given only to a box under the record it was sent under; under another record it is handed back', async () => {
+  const { doc, editor } = boundEditor('doc-reused');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Failed under the first' });
+  expect(await submitted('doc-reused', 'reply:r1')).toEqual({ ok: false, error: 'network' });
+  // An edit, a resolve, a reaction keep the record: the box under it is given the reply.
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First, edited', createdAt: 100, seq: 1 });
+  expect(failedReplies('doc-reused', 'reply:r1').map((draft) => draft.text), 'the same record is given it').toEqual(['Failed under the first']);
+  expect(heldOf('doc-reused')).toEqual([]);
+  // The id written again for another record: the box under it gets nothing, and the text is handed back once.
+  doc.getMap('comments').delete('c:r1');
+  writeRecord(doc, 'r1', { author: 'cara', text: 'Unrelated', createdAt: 300, seq: 9 });
+  expect(failedReplies('doc-reused', 'reply:r1'), 'another record is given nothing').toEqual([]);
+  expect(failedDraftText('doc-reused', 'reply:r1')).toBeNull();
+  expect(heldOf('doc-reused').map((entry) => entry.text), 'the text is offered back once').toEqual(['Failed under the first']);
+  expect(draftOf('doc-reused', 'reply:r1'), 'and dropped from the slot').toBeUndefined();
+  expect(failedReplies('doc-reused', 'reply:r1')).toEqual([]);
+  expect(heldOf('doc-reused'), 'never twice').toHaveLength(1);
+});
+
+it('a box whose text is handed back forgets the failed replies it was given, so none is offered or handed back again', async () => {
+  const { doc, editor } = boundEditor('doc-forget');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  server.mode = 'network-before';
+  for (const text of ['given to the box', 'not given']) {
+    mutate(editor, { type: 'reply', parentId: 'r1', text });
+    await submitted('doc-forget', 'reply:r1');
+  }
+  const [given] = failedReplies('doc-forget', 'reply:r1');
+  // The box held the given reply's text with more typed after it, and the thread's first comment went.
+  expect(handBack('doc-forget', 'deleted', 'given to the box\n\nand more', '', 'r1', [given!.id])).toBe(true);
+  doc.getMap('comments').delete('c:r1');
+  expect(heldOf('doc-forget').map((entry) => entry.text), 'the box text once').toEqual(['given to the box\n\nand more']);
+  expect(failedReplies('doc-forget', 'reply:r1'), 'the reply it was not given is handed back on its own').toEqual([]);
+  expect(heldOf('doc-forget').map((entry) => entry.text), 'and the given one is not handed back a second time').toEqual([
+    'given to the box\n\nand more', 'not given',
+  ]);
 });
