@@ -110,6 +110,8 @@ const DELETED_REPLY = 'The comment you were replying to was deleted, so your rep
 const DELETED_EDIT = 'A comment in this thread was deleted while you were editing, so your changes were not saved.';
 const READ_ONLY_REPLY = 'You can’t comment on this note now, so your reply was not added.';
 const THREAD_GONE = 'That thread is gone, so the reply was not added.';
+/** A space and then letters: what leg 1 types first into an emptied box and into a box at rest. */
+const FIRST_KEYS = ' then these words';
 
 /** The open thread's reply box. */
 const replyBox = (actor: Actor) => thread(actor).locator('[data-comment-reply-composer] [contenteditable="true"]');
@@ -259,15 +261,18 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await expect(thread(ben).getByText('The oldest reply'), 'Ben: the thread stays open under the earlier reply').toBeVisible();
   await expect(replyBox(ben), 'Ben: the text is in one place: the reply box is empty').toHaveText('');
   await expect(replyBox(ben), 'Ben: the reply box keeps the keyboard').toBeFocused();
-  await ben.page.keyboard.type('typed after');
-  await expect(replyBox(ben), 'Ben: the next keys land in the reply box').toHaveText('typed after');
-  await notInNote(ben, id, 'typed after');
+  // The first keys after the hand-back are a space and then letters: the control below types the same keys into a
+  // box at rest.
+  await ben.page.keyboard.type(FIRST_KEYS);
+  await expect(replyBox(ben), 'Ben: the next keys land in the reply box').toContainText(FIRST_KEYS.trim());
+  const afterHandBack = (await replyBox(ben).textContent()) ?? '';
+  await notInNote(ben, id, FIRST_KEYS.trim());
   await expect(held(ada), 'Ada typed nothing: she is offered nothing').toHaveCount(0);
 
   // He takes it back himself. A press on the offer is not a click away: the thread stays open with its box.
   await copyBack(ben, offer, 'Ben has not sent this');
   await expect(thread(ben).getByText('The oldest reply'), 'Ben: Copy leaves the thread open').toBeVisible();
-  await expect(replyBox(ben), 'Ben: and what he typed since stays in its box').toHaveText('typed after');
+  await expect(replyBox(ben), 'Ben: and what he typed since stays in its box').toHaveText(afterHandBack);
   await expect(replyBox(ben), 'Ben: and the keyboard stays in the box').toBeFocused();
   // His own keys, in the thread he chose, stand in for the paste (the clipboard here is the recorded one).
   await ben.page.keyboard.press('ControlOrMeta+a');
@@ -280,6 +285,23 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   await offer.getByRole('button', { name: 'Dismiss' }).click();
   await expect(held(ben), 'Ben: Dismiss removes it').toHaveCount(0);
   await expect(thread(ben).getByText('The oldest reply'), 'Ben: Dismiss leaves the thread open too').toBeVisible();
+
+  // The control: in the same thread at rest, reopened by hand with nothing typed, the same keys go into its empty reply
+  // box. The box the hand-back emptied must hold what this box holds. And this box must not keep the space typed first
+  // into it: if it did, a space lost across a hand-back (below) would be this change's, not the box's.
+  await ben.page.keyboard.press('Escape');
+  await expect(thread(ben), 'Ben: Escape closes the thread').toHaveCount(0);
+  await openThread(ben, id, 'The oldest reply');
+  await expect(replyBox(ben), 'Ben: the thread at rest opens with an empty box').toHaveText('');
+  await expect(replyBox(ben), 'Ben: and its box has the focus').toBeFocused();
+  await ben.page.keyboard.type(FIRST_KEYS);
+  await expect(replyBox(ben), 'Ben: the keys reach the box at rest').toContainText(FIRST_KEYS.trim());
+  const firstAtRest = (await replyBox(ben).textContent()) ?? '';
+  test.info().annotations.push({ type: 'space-first', description: JSON.stringify({ keys: FIRST_KEYS, afterHandBack, atRest: firstAtRest }) });
+  expect(firstAtRest, 'Ben: the premise: an empty reply box at rest does not keep a space typed first into it').not.toMatch(/^\s/);
+  expect(afterHandBack, 'Ben: the control: the box the hand-back emptied holds what a box at rest holds for a space and letters').toBe(firstAtRest);
+  await notInNote(ben, id, FIRST_KEYS.trim());
+  await expect(held(ben), 'Ben: nothing is offered back for a box at rest').toHaveCount(0);
 
   // A second note: he types one sentence at a person's pace across her delete. Every character is in one place.
   const second = await sharedNote(actors, stack.baseUrl);
@@ -314,7 +336,9 @@ test("j15-social: a reply being typed when the thread's first comment is deleted
   const atRest = (await replyBox(cal).textContent()) ?? '';
   test.info().annotations.push({ type: 'typing-across', description: JSON.stringify({ before, after, keysAfter, atRest }) });
   expect(after, 'Cal: the box emptied by the hand-back holds what a box at rest holds for the same keys').toBe(atRest);
-  if (!keysAfter.startsWith(' ')) expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
+  // Every key but a space typed first into the emptied box is exactly where it was typed.
+  if (keysAfter.startsWith(' ')) expect(after.trim(), 'Cal: the box holds every key typed after the delete but its first space, each once').toBe(keysAfter.trim());
+  else expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
 });
 
 test("j15-social: an edit of one's own reply being typed when the thread's first comment is deleted is offered back @p:mean-1", async ({ actors, stack }) => {
