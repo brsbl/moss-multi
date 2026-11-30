@@ -222,6 +222,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-29 — T9.58g-m3 verified (section c, the import half): the converter's linear-time test for its 17 hostile shapes now counts the work V8 does instead of comparing two clock readings, with one wide time ceiling per shape beside the count, so a slow moment on a shared runner no longer fails it.
 - 2026-11-29 — T9.58h-m3 verified: Share opens with the caret in its email field on a wide screen, so an address typed at once lands in the field and never in the note behind it; with a coarse pointer or at phone width the focus stays on Close as before.
 - 2026-11-29 — T4.Z verified: comments now run on m3 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings) and T9.58h (Share opening with the caret in its email field on a wide screen), beside this layer's section a and the test fix of section b.
+- 2026-11-29 — T5.Z: suggestions now run on m4 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401, now also by a suggestion's preview, accept, reject and withdraw) and the test fix of section b.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
