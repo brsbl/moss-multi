@@ -106,7 +106,7 @@ export const heldNotice = (entry: Pick<HeldText, 'cause' | 'kind'>): string => B
  * each space as a space (WebKit's editing can leave a typed space in a reply box as a no-break space).
  */
 export function shownText(text: string): string {
-  return splitCommentMentionSegments(text).map((segment) => segment.value).join('').replace(/ /g, ' ');
+  return splitCommentMentionSegments(text).map((segment) => segment.value).join('').replace(/\u00a0/g, ' ');
 }
 
 /**
