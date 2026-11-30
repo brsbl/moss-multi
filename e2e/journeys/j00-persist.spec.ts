@@ -259,7 +259,10 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
     await ui.body(ada, docId).click();
     expect(await ui.body(ada, docId).evaluate((element) => element.contains(document.activeElement)), 'one click puts the focus in the body').toBe(true);
     await ada.page.keyboard.press(ui.toEnd);
-    if (selectWord) await ada.page.keyboard.press('Control+Shift+ArrowLeft');
+    if (!selectWord) return;
+    await ada.page.keyboard.press('Control+Shift+ArrowLeft');
+    // The editor has taken the selection (its selection bar shows) before a copy, a cut or a surface acts on it.
+    await expect(ada.page.getByRole('button', { name: 'Add link', exact: true }), 'the editor holds the selected word').toBeVisible();
   };
   /** Note stats opened over the note, `act` with no click in it, then closed with Escape. */
   const underStats = async (act: () => Promise<void>): Promise<void> => {
