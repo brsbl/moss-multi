@@ -161,6 +161,11 @@ const recordCopies = (actor: Actor) => actor.page.evaluate(() => {
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
 });
 const copies = (actor: Actor) => actor.page.evaluate(() => (window as unknown as { __copies: string[] }).__copies);
+/** A clipboard that refuses every write, as a browser without the permission does. */
+const refuseCopies = (actor: Actor) => actor.page.evaluate(() => {
+  const writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+});
 
 /** The text an offer holds, as the person reads it. */
 async function offeredText(offer: Locator): Promise<string> {
@@ -722,11 +727,18 @@ test('j15-social: several texts offered back share one card, each with its own C
   await expect(card, 'Ben: one card says it once for both').toContainText(SEVERAL);
   await expect(ben.page.getByText(DELETED_REPLY), 'Ben: a row says why only once it is opened').toHaveCount(0);
   const rows = held(ben);
+  await refuseCopies(ben);
   for (const [index, n] of [[0, 'one'], [1, 'two']] as const) {
-    await expect(rows.nth(index), `Ben: row ${index + 1} is labelled as a reply`).toContainText(/^Reply · /);
-    await rows.nth(index).getByRole('button', { name: 'Show text' }).click();
-    await expect(rows.nth(index), `Ben: row ${index + 1} says why`).toContainText(DELETED_REPLY);
-    expect(await rows.nth(index).locator('pre').textContent(), `Ben: row ${index + 1} holds its own text`).toBe(`Reply ${n} not sent`);
+    const row = rows.nth(index);
+    await expect(row, `Ben: row ${index + 1} is labelled as a reply`).toContainText(/^Reply · /);
+    // The first row is opened with Show text; the second by a Copy the clipboard refuses, which shows its text to select.
+    if (index === 0) await row.getByRole('button', { name: 'Show text' }).click();
+    else await row.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(row.locator('pre'), `Ben: row ${index + 1} shows its text`).toBeVisible();
+    await expect(row, `Ben: row ${index + 1} says why`).toContainText(DELETED_REPLY);
+    expect(await row.locator('pre').textContent(), `Ben: row ${index + 1} holds its own text`).toBe(`Reply ${n} not sent`);
+    expect(await row.getByRole('button').allTextContents(), `Ben: row ${index + 1}, opened, offers only Copy and Dismiss`).toEqual(['Copy', 'Dismiss']);
+    await expect(row, `Ben: row ${index + 1} says nothing more than why`).toHaveText(new RegExp(`^Reply · .*CopyDismiss${DELETED_REPLY}Reply ${n} not sent$`));
   }
   await rows.nth(0).getByRole('button', { name: 'Dismiss' }).click();
   await expect(held(ben), 'Ben: Dismiss drops only its row').toHaveCount(1);
