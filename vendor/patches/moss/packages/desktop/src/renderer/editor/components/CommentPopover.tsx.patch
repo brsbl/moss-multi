@@ -127,7 +127,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
      setReplyText('');
      setReplyImageUrls([]);
      setReplyResetSignal(s => s + 1);
-@@ -667,6 +708,31 @@ export function CommentPopover({
+@@ -667,6 +708,32 @@ export function CommentPopover({
      return () => releaseFocusLock();
    }, [releaseFocusLock]);
  
@@ -144,7 +144,8 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
 +    if (!cause) return;
 +    const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
 +    const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
-+    if (!handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
++    const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
++    if (!handed && !editingId && !deleteTarget) return;
 +    setEditingId(null);
 +    setEditText('');
 +    setEditImageUrls([]);
@@ -159,7 +160,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    useEffect(() => {
      setEditingId(null);
      setEditText('');
-@@ -678,11 +744,12 @@ export function CommentPopover({
+@@ -678,11 +745,12 @@ export function CommentPopover({
    const startEdit = useCallback(
      (target: NoteComment) => {
        pendingEditScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
@@ -174,7 +175,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    useLayoutEffect(() => {
-@@ -726,12 +793,28 @@ export function CommentPopover({
+@@ -726,12 +794,28 @@ export function CommentPopover({
        const existingUrls = target.imageUrls ?? (target.imageUrl ? [target.imageUrl] : []);
        const urlsChanged = JSON.stringify(editImageUrls) !== JSON.stringify(existingUrls);
        const hasContent = trimmedText.length > 0 || editImageUrls.length > 0;
@@ -205,7 +206,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
    );
  
    const handleCancelEdit = useCallback(() => {
-@@ -824,29 +907,72 @@ export function CommentPopover({
+@@ -824,29 +908,72 @@ export function CommentPopover({
        const text = (typeof currentText === 'string' ? currentText : replyText).trim();
        if (!onReply) return;
        if (!text && replyImageUrls.length === 0) return;
@@ -281,7 +282,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
  
    const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
    const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
-@@ -935,7 +1061,7 @@ export function CommentPopover({
+@@ -935,7 +1062,7 @@ export function CommentPopover({
    if (!anchorRect) return null;
  
    return (
@@ -290,7 +291,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
        <Popover.Root open={open} onOpenChange={handleOpenChange}>
          <Popover.Anchor virtualRef={virtualRef} />
          <Popover.Portal>
-@@ -963,6 +1089,10 @@ export function CommentPopover({
+@@ -963,6 +1090,10 @@ export function CommentPopover({
                if (target?.closest?.('.comment-mark')) {
                  e.preventDefault();
                }
@@ -301,7 +302,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                const dialog = target?.closest?.('[role="dialog"]');
                if (dialog && !dialog.closest('[data-radix-popper-content-wrapper]')) {
                  e.preventDefault();
-@@ -1075,6 +1205,7 @@ export function CommentPopover({
+@@ -1075,6 +1206,7 @@ export function CommentPopover({
                        </TooltipContent>
                      </Tooltip>
                    )}
@@ -309,7 +310,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                    <Tooltip>
                      <TooltipTrigger asChild>
                        <button
-@@ -1090,6 +1221,7 @@ export function CommentPopover({
+@@ -1090,6 +1222,7 @@ export function CommentPopover({
                        Delete thread
                      </TooltipContent>
                    </Tooltip>
@@ -317,7 +318,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  </div>
                </div>
              </TooltipProvider>
-@@ -1235,8 +1367,16 @@ export function CommentPopover({
+@@ -1235,8 +1368,16 @@ export function CommentPopover({
          cancelLabel="Cancel"
          variant="danger"
          onConfirm={handleDeleteConfirm}

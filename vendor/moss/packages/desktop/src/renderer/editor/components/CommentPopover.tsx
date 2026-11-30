@@ -722,7 +722,8 @@ export function CommentPopover({
     if (!cause) return;
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
     const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
-    if (!handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
+    const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
+    if (!handed && !editingId && !deleteTarget) return;
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
