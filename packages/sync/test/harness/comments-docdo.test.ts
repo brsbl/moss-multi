@@ -1091,7 +1091,23 @@ describe('a comment write leaves no await between its last socket check and the 
     gone.add('ada');
     await opened.dobj.recheck({ principalIds: ['ada'] });
     resume!();
-    expect(await write).toMatchObject({ ok: false });
+    expect(await write).toMatchObject({ ok: false, status: 403 });
+    expect(json(opened)['c:r9'], 'nothing landed').toBeUndefined();
+    expect(ben.closed, 'the kept socket stays').toBeNull();
+  });
+
+  it('an actor whose session ends while the sockets are validated, D1 still listing it, is unauthenticated, and nothing lands', async () => {
+    const opened = await opening();
+    const ben = await connect(opened, who('ben', 'viewer'));
+    await ben.hello();
+    epoch = 'e2';
+    pause = 'ben';
+    const write = opened.dobj.createComment({ actor: ADA, author: 'ada', id: 'r9', text: 'signed out meanwhile', parentId: 'c1' });
+    await until(() => resume !== null);
+    // Sign-out tells the doc before the session row goes: the DocDO knows the session ended, D1 still lists it.
+    await opened.dobj.recheck({ sessions: ['sess-ada'] });
+    resume!();
+    expect(await write).toMatchObject({ ok: false, status: 401 });
     expect(json(opened)['c:r9'], 'nothing landed').toBeUndefined();
     expect(ben.closed, 'the kept socket stays').toBeNull();
   });
