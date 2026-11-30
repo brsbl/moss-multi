@@ -230,13 +230,21 @@ async function answeredThread(actors: Actors, baseUrl: string): Promise<Note & {
   return { ...note, ben, benPrincipal, root };
 }
 
+/**
+ * Moss's delete confirmation of one comment. Its content carries no dialog role here (the confirmation's cancel-focus
+ * seam passes `role` through even when it is unset), so it is found by Moss's blocking-dialog mark and its title.
+ */
+const deleteConfirmation = (actor: Actor) =>
+  actor.page.locator('[data-remote-web-surface-blocking-dialog]').filter({ has: actor.page.getByRole('heading', { name: 'Delete comment?' }) });
+
 /** The author deletes the comment `text` through Moss's actions menu and its confirmation. */
 async function deleteThroughMenu(actor: Actor, text: string): Promise<void> {
   await message(actor, text).getByRole('button', { name: /^Comment actions for / }).click();
   await expect(actor.page.getByRole('menu'), `${actor.label}: the actions menu opens`).toBeVisible();
   await actor.page.getByRole('menuitem', { name: /^Delete / }).click();
-  await actor.page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(actor.page.getByRole('dialog', { name: 'Delete comment?' }), `${actor.label}: the confirmation closes`).toHaveCount(0);
+  await expect(deleteConfirmation(actor), `${actor.label}: the confirmation opens`).toBeVisible();
+  await deleteConfirmation(actor).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(deleteConfirmation(actor), `${actor.label}: the confirmation closes`).toHaveCount(0);
 }
 
 test("j15-social: a reply being typed when the thread's first comment is deleted is offered back to its typist @p:mean-1", async ({ actors, stack }) => {
@@ -507,6 +515,8 @@ test("j15-social: a reply sent as its thread's first comment is deleted is offer
   ben.expectReconnects(4, id);
   severOf(ben).reset();
   await remove(ada, id, origin, first);
+  // The server refuses the reply: its thread is gone (parent-missing).
+  ben.expectHttp(409, `/api/docs/${id}/comments`);
   await ben.page.keyboard.press(SUBMIT);
   await offeredBack(ben, 'reply', DELETED_REPLY, typed, 'what was sent is offered back, once');
   await expect(message(ben, typed), 'Ben: the pending reply leaves the thread').toHaveCount(0);
@@ -601,7 +611,7 @@ test("j15-social: in the author's second window an unsaved edit of a deleted fir
   await post(ben, id, origin, { text: 'Ben answers too', parentId: confirmRoot });
   const confirmReply = await post(ada, id, origin, { text: 'Her own reply', parentId: confirmRoot });
   await openById(other, confirmRoot, 'Ben answers too');
-  const confirmation = other.page.getByRole('dialog', { name: 'Delete comment?' });
+  const confirmation = deleteConfirmation(other);
   await message(other, 'Another first comment').getByRole('button', { name: /^Comment actions for / }).click();
   await expect(other.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
   await other.page.getByRole('menuitem', { name: /^Delete / }).click();
