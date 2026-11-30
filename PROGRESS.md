@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 61% done** (199 of 321 planned tasks verified)
+**Overall: 62% done** (200 of 321 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -9,7 +9,7 @@
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 85 / 82 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
-| M5 Suggestions | Suggest mode, vetting, accept/reject | 35 / 34 | in progress |
+| M5 Suggestions | Suggest mode, vetting, accept/reject | 36 / 34 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
 | M8 Ship | Everything on a permanent staging URL with demo content | 0 / 5 | |
@@ -230,6 +230,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T9.58j-m3 verified (section e, the guard): while Note stats, Settings, a confirmation, the image preview or a menu such as More actions is open over a note, keys, a cut, a paste or an undo pressed without a click no longer change the note behind it; Escape still closes the dialog, and with nothing open every key and cut acts on the note as before.
 - 2026-11-30 — T4.ZA verified: comments now run on m3 with T9.60 section c (the editor's navigation leg that waits for each HTML block to take its Run), T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved) and T9.58j (keys under a dialog or a menu leave the note behind it unchanged), beside this layer's T9.60 section b and T9.61's offered-back reply.
 - 2026-11-30 — T5.ZA: suggestions now run on m4 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved, also in this layer's connection notice), T9.58j (keys under a dialog or a menu leave the note behind it unchanged) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band, each copying only its own text, and whose texts make a reload or a closed tab ask first until they are dismissed.
+- 2026-11-30 — T5.ZA verified: on suggestions, a reply typed while its thread's first comment is deleted is offered back in a band beside a closed suggestion's unsaved-text band, each Copy copies only its own text, and a reload or a closed tab asks first while either is shown.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
