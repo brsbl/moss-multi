@@ -22,8 +22,9 @@ import { noteEntityAtom } from '@moss/shared/state/note-atoms';
 import { LINK_ROLES, SHARE_ROLES, type LinkRole, type Role, type ShareRole } from '@moss-multi/protocol/roles';
 import { useStore } from 'jotai';
 import { Check, ChevronDown, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useDocRole } from '../access.ts';
+import { NARROW_QUERY } from '../viewport.ts';
 import { sessionFetch, useSessionEnded } from '../session-fetch.ts';
 import { useTerminal } from '../collab/terminal.ts';
 import { UNTITLED } from '../collab/title-binding.ts';
@@ -301,13 +302,17 @@ function SubHeading({ children, action }: { children: string; action?: ReactNode
   );
 }
 
+const COARSE_POINTER = '(pointer: coarse)';
+
 /**
  * Moss's ModalShell (Settings' 480 px linen dialog), its header naming the place instead of a micro label: the first line
  * a person sees is "Note “Packing list”", and it stays put while the list under it scrolls (T9.46). The dialog's
  * accessible name stays its title.
  */
-function ShareShell({ open, onOpenChange, title, description, kind, named, children }: {
-  open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; kind: string; named: string | null; children: ReactNode;
+function ShareShell({ open, onOpenChange, title, description, kind, named, first, children }: {
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; kind: string; named: string | null;
+  /** What takes the caret as the dialog opens: the email field, so what is typed next is typed there. */
+  first: RefObject<HTMLInputElement | null>; children: ReactNode;
 }): ReactNode {
   const position = useNotePaneDialogPosition({ open, maxWidthPx: 480 });
   return (
@@ -317,6 +322,13 @@ function ShareShell({ open, onOpenChange, title, description, kind, named, child
         <Dialog.Content
           data-remote-web-surface-blocking-dialog="true"
           style={position}
+          onOpenAutoFocus={(event) => {
+            // A phone-width window or a coarse pointer (a phone held sideways, a tablet) keeps the focus on Close: a
+            // focused field raises the keyboard over the dialog.
+            if (!first.current || window.matchMedia(NARROW_QUERY).matches || window.matchMedia(COARSE_POINTER).matches) return;
+            event.preventDefault();
+            first.current.focus();
+          }}
           className="fixed left-1/2 top-1/2 z-dialog-content flex max-h-modal w-full max-w-modal -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-linen shadow-lg outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95"
         >
           <Dialog.Description className="sr-only">{description}</Dialog.Description>
@@ -347,6 +359,7 @@ function ShareDialog({ target, open, onOpenChange }: { target: ShareTarget; open
   const [links, setLinks] = useState<ShareLink[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
+  const emailField = useRef<HTMLInputElement>(null);
   const [access, setAccess] = useState<ShareRole>('editor');
   const [linkAccess, setLinkAccess] = useState<LinkRole>('viewer');
   const [pending, setPending] = useState(false);
@@ -505,12 +518,13 @@ function ShareDialog({ target, open, onOpenChange }: { target: ShareTarget; open
   const statusInvite = status?.invite ? invites.find((invite) => invite.email === status.invite) : undefined;
 
   return (
-    <ShareShell open={open} onOpenChange={onOpenChange} title={title} description={description} kind={kind} named={named}>
+    <ShareShell open={open} onOpenChange={onOpenChange} title={title} description={description} kind={kind} named={named} first={emailField}>
       <div className="space-y-2">
         <span className={SECTION_LABEL}>Invite people</span>
         <form aria-label="Share with a person" onSubmit={share} className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <Input
+              ref={emailField}
               type="text"
               aria-label="Email or agent ID"
               placeholder="Email address"
