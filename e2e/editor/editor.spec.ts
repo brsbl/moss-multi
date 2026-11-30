@@ -176,6 +176,22 @@ async function runBlock(page: Page, index = 0) {
   await viewport.frameLocator('iframe[title="HTML preview (interactive)"]').getByRole('button', { name: 'Run' }).click();
 }
 
+/**
+ * The `index`th block has taken its Run: moss's static frame runs it too, and either stops it (it tried to leave) or
+ * reports its size, at which the block takes its content's height and every block below it moves. Until then a
+ * press on a block below can lose its release to another block (and a lost Run would leave a probe unrun).
+ */
+async function ranBlock(page: Page, index: number, height: number) {
+  const viewport = body(page).locator('[data-moss-html-preview-viewport]').nth(index);
+  const stopped = viewport.frameLocator('iframe[title="HTML preview"]').getByText('This block tried to open another page');
+  await expect
+    .poll(async () => (await stopped.isVisible()) || Math.round((await viewport.boundingBox())!.height) !== height, {
+      intervals: [25],
+      message: `block ${index} neither stopped nor took its content's height`,
+    })
+    .toBe(true);
+}
+
 const files = (page: Page) => page.evaluate(() => window.editorFixture.files());
 
 // T0.6's goldens are the headless converter's export. Desktop's editor writes them byte for byte except in three
@@ -831,7 +847,11 @@ test.describe('embeddable editor', () => {
     server.collector.hits.length = 0;
     await mountNote(page, note);
     await expect(body(page).locator('[data-moss-html-preview-viewport] iframe')).toHaveCount(probes.length, { timeout: 10_000 });
-    for (let index = 0; index < probes.length; index++) await runBlock(page, index);
+    for (let index = 0; index < probes.length; index++) {
+      const height = Math.round((await body(page).locator('[data-moss-html-preview-viewport]').nth(index).boundingBox())!.height);
+      await runBlock(page, index);
+      await ranBlock(page, index, height);
+    }
     await page.waitForTimeout(4_000);
     expect(server.collector.hits).toEqual([]);
     // A frame whose block tried to load another page is torn down, in both of moss's layers.

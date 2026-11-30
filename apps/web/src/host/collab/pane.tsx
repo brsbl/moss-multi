@@ -260,6 +260,11 @@ function closeRoot(root: HTMLElement | null, state: BindingState): void {
   }
   const focused = root.ownerDocument.activeElement;
   if (focused instanceof HTMLElement && root.contains(focused)) focused.blur();
+  // A body closed for a binding holds no caret: WebKit types at a selection left in an editable root nobody focused.
+  if (state === 'unbound') {
+    const selection = root.ownerDocument.getSelection();
+    if (selection?.anchorNode && root.contains(selection.anchorNode)) selection.removeAllRanges();
+  }
   root.removeAttribute('tabindex');
   root.setAttribute('aria-disabled', 'true');
 }
