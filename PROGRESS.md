@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 96% done** (319 of 330 planned tasks verified)
+**Overall: 96% done** (321 of 331 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -13,7 +13,7 @@
 | M6 History | Versions, view, diff, identity-preserving restore | 23 / 23 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 29 / 29 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 22 / 23 | |
-| M9 Polish | Understand every control without help: fixes found by using the whole product | 53 / 48 | |
+| M9 Polish | Understand every control without help: fixes found by using the whole product | 54 / 49 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
@@ -357,6 +357,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-29 — T7.Z verified: agent sync, Bot presence and the watch daemon now run on m6 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401, now also by push, push as a suggestion and the comments and suggestions lists) and the test fix of section b.
 - 2026-11-29 — T8.Z verified: the staging build now runs on m7 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401 on every route of the sign-out window test) and the test fix of section b, whose wait for the actions menu m8 already had, so the leg holds one copy of it.
 - 2026-11-29 — T9.Z: the polish build now runs on m8 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h in this layer's form (Share's own frame focuses the email field on a wide screen; the `j21-quiet-shell` leg holds the assertion) and section a (a session that ended inside sign-out is answered 401 on every route of the sign-out window test); the test fix of section b changes nothing here, because this layer's non-author leg has no actions menu to open.
+- 2026-11-29 — T9.Z verified: the polish build now runs on m8 with its sixth batch of test-run fixes; Share opens with the caret in its email field on a wide screen, so an address typed at once lands there and never in the note, a session that ended inside sign-out is answered 401, and the connection leg and the import's linear-time test fail only on a real regression.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
