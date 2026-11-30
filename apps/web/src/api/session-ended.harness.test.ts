@@ -88,13 +88,18 @@ let docId: string;
 let ips = 0;
 
 interface Row { method: string; path: string; body?: unknown }
-/** Every route the DocDO re-checks on this layer: the five comment writes. */
+const HASH = '0'.repeat(64);
+/** Every route the DocDO re-checks on this layer: the five comment writes and a suggestion's preview, accept, reject and withdraw. */
 const ROWS: Row[] = [
   { method: 'POST', path: '/api/docs/:doc/comments', body: { id: 'w1', text: 'hi', anchor: { quote: 'lazy dog' } } },
   { method: 'PATCH', path: '/api/docs/:doc/comments/c1', body: { text: 'edit' } },
   { method: 'POST', path: '/api/docs/:doc/comments/c1/resolve', body: { resolved: true } },
   { method: 'POST', path: '/api/docs/:doc/comments/c1/reactions', body: { emoji: '👍', on: true } },
   { method: 'DELETE', path: '/api/docs/:doc/comments/c1' },
+  { method: 'GET', path: '/api/docs/:doc/suggestions/s1/preview' },
+  { method: 'POST', path: '/api/docs/:doc/suggestions/s1/accept', body: { previewHash: HASH, digest: HASH } },
+  { method: 'POST', path: '/api/docs/:doc/suggestions/s1/reject', body: {} },
+  { method: 'POST', path: '/api/docs/:doc/suggestions/s1/withdraw', body: {} },
 ];
 
 /** The answer as `status error`: the JSON `error`, never the body. */
@@ -154,7 +159,7 @@ beforeAll(async () => {
 afterAll(() => d1?.dispose());
 
 describe('a session the DocDO knows has ended', () => {
-  it('is answered 401 unauthenticated, never 403, by every comment write inside sign-out (a title rename, accepted there, is not asked)', async () => {
+  it('is answered 401 unauthenticated, never 403, by every route the DocDO re-checks inside sign-out (a title rename, accepted there, is not asked)', async () => {
     const cookie = await signIn(ada);
     const sessionId = await join(cookie);
     const answers: string[] = [];
