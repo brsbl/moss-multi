@@ -531,6 +531,22 @@ export function CommentPopover({
   replyTextRef.current = replyText;
   // moss-multi seam: comments: the failed replies, by id, whose text the reply box was given since it was last cleared
   const offeredRef = useRef(new Set<string>());
+  // moss-multi seam: comments (comments.md §12): each box's text as its editor last committed it. React's state can
+  // trail the editor by a key, so a hand-back takes these, and a key typed just before it is not lost
+  const replyTypedRef = useRef(replyText);
+  const editTypedRef = useRef(editText);
+  const seenRef = useRef({ reply: replyText, edit: editText });
+  if (seenRef.current.reply !== replyText) replyTypedRef.current = replyText;
+  if (seenRef.current.edit !== editText) editTypedRef.current = editText;
+  seenRef.current = { reply: replyText, edit: editText };
+  const onReplyTyped = useCallback((text: string) => {
+    replyTypedRef.current = text;
+    setReplyText(text);
+  }, []);
+  const onEditTyped = useCallback((text: string) => {
+    editTypedRef.current = text;
+    setEditText(text);
+  }, []);
   // moss-multi seam: comments (comments.md §12): the delete just confirmed hands the keyboard back to the reply box
   const focusReplyOnCloseRef = useRef(false);
   const [replyImageUrls, setReplyImageUrls] = useState<string[]>([]);
@@ -717,8 +733,8 @@ export function CommentPopover({
     const cause = lostUnder(shown.commentsMap[shown.rootId], commentsMap[shown.rootId], shown.commentable, threadCommentable);
     if (!cause) return;
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
-    const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
-    if (!handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
+    const unsaved = edited && editNeedsSave(noteId, edited.id, editTypedRef.current.trim(), edited.text) ? editTypedRef.current : '';
+    if (!handBack(noteId, cause, replyTypedRef.current, unsaved, shown.rootId, offeredRef.current) && !editingId && !deleteTarget) return;
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
@@ -1239,7 +1255,7 @@ export function CommentPopover({
                 editFooterPortalTarget={
                   editingId === root.id && isEditingLastComment ? editFooterHost : null
                 }
-                onEditTextChange={setEditText}
+                onEditTextChange={onEditTyped /* moss-multi seam: comments */}
                 onStartEdit={() => startEdit(root)}
                 onCancelEdit={handleCancelEdit}
                 onSaveEdit={text => handleSave(root, text)}
@@ -1271,7 +1287,7 @@ export function CommentPopover({
                   editFooterPortalTarget={
                     editingId === reply.id && isEditingLastComment ? editFooterHost : null
                   }
-                  onEditTextChange={setEditText}
+                  onEditTextChange={onEditTyped /* moss-multi seam: comments */}
                   onStartEdit={() => startEdit(reply)}
                   onCancelEdit={handleCancelEdit}
                   onSaveEdit={text => handleSave(reply, text)}
@@ -1316,7 +1332,7 @@ export function CommentPopover({
                   >
                     <CommentTextInput
                       value={replyText}
-                      onChange={setReplyText}
+                      onChange={onReplyTyped /* moss-multi seam: comments */}
                       onSubmit={handleReplySubmit}
                       submitDisabled={!replyText.trim() && replyImageUrls.length === 0}
                       placeholder="Reply..."
