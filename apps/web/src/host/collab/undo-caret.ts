@@ -102,7 +102,7 @@ function $restoreCaret(binding: Binding, caret: Caret | null, entries: Entries):
   else block?.selectPrevious();
 }
 
-/** A point Lexical can hold, or null: its node gone, or its offset past the node's end. */
+/** A point Lexical can hold, or null: its node gone, or its offset below zero or past the node's end. */
 export function $point(key: string | null, offset: number): [string, number, 'text' | 'element'] | null {
   if (key === null) return null;
   let node = $getNodeByKey(key);
@@ -113,7 +113,7 @@ export function $point(key: string | null, offset: number): [string, number, 'te
     offset = node.getIndexWithinParent();
     node = parent;
   }
-  if ($isRootNode(node)) return null;
+  if ($isRootNode(node) || offset < 0) return null;
   if ($isTextNode(node)) return offset <= node.getTextContentSize() ? [node.getKey(), offset, 'text'] : null;
   return $isElementNode(node) && offset <= node.getChildrenSize() ? [node.getKey(), offset, 'element'] : null;
 }
