@@ -1,13 +1,13 @@
 # moss-multi progress
 
-**Overall: 43% done** (135 of 307 planned tasks verified)
+**Overall: 44% done** (136 of 308 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 83 / 80 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 84 / 81 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 0 / 5 | |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 0 / 5 | |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
@@ -155,6 +155,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-29 — T9.58g-m3 verified (section c, the import half): the converter's linear-time test for its 17 hostile shapes now counts the work V8 does instead of comparing two clock readings, with one wide time ceiling per shape beside the count, so a slow moment on a shared runner no longer fails it.
 - 2026-11-29 — T9.58h-m3 verified: Share opens with the caret in its email field on a wide screen, so an address typed at once lands in the field and never in the note behind it; with a coarse pointer or at phone width the focus stays on Close as before.
 - 2026-11-30 — T9.60-m3 verified (sections c and a): the embeddable editor's navigation leg now waits after each Run until the block has stopped or taken its content's height, so its press on the next block no longer lands in the middle of the block above collapsing, and a Run that was lost now fails the leg; the WebKit registers leg whose co-editor's block move did not show is recorded as the engine's network process going silent.
+- 2026-11-30 — T9.58i-m3 verified (section d, two parts): after a refused write no caret is left in the closed note or in a title nobody is in, so keys typed without a click no longer land at the top of the note or its title in WebKit; a note moved to Trash while someone types says "Your last change was not saved." exactly when the copy in Trash lacks their last change.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
