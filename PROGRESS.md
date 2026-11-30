@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 51% done** (159 of 311 planned tasks verified)
+**Overall: 51% done** (160 of 312 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 82 / 79 | in progress |
-| M4 Comments | Moss's full comment experience as CRDT data | 23 / 23 | in progress |
+| M4 Comments | Moss's full comment experience as CRDT data | 24 / 24 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 2 / 5 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
@@ -182,7 +182,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-29 — T9.58-m3 verified (section d): the connection leg moves its note to Trash for real instead of faking the deletion at the proxy, and checks that nothing reopens for one workspace-push window after the lock, so it no longer fails when a push lands right after the trash.
 - 2026-11-29 — T9.58g-m3 verified (section c, the import half): the converter's linear-time test for its 17 hostile shapes now counts the work V8 does instead of comparing two clock readings, with one wide time ceiling per shape beside the count, so a slow moment on a shared runner no longer fails it.
 - 2026-11-29 — T9.58h-m3 verified: Share opens with the caret in its email field on a wide screen, so an address typed at once lands in the field and never in the note behind it; with a coarse pointer or at phone width the focus stays on Close as before.
-- 2026-11-29 — T4.Z: comments now run on m3 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings) and T9.58h (Share opening with the caret in its email field on a wide screen), beside this layer's section a and the test fix of section b.
+- 2026-11-29 — T4.Z verified: comments now run on m3 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings) and T9.58h (Share opening with the caret in its email field on a wide screen), beside this layer's section a and the test fix of section b.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
