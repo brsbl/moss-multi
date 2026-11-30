@@ -90,6 +90,12 @@ export const OVERLAY_SURFACE_ATTR = 'data-overlay-surface';
  */
 export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
 
+/**
+ * Text a person typed in a comment thread that the thread could not keep, offered back to them until they dismiss it:
+ * `reply` or `edit`. A press inside it is not a click away from the open thread.
+ */
+export const COMMENT_HELD_ATTR = 'data-comment-held';
+
 /** moss's own floating selection toolbar. */
 export const FLOATING_TOOLBAR_ATTR = 'data-floating-selection-toolbar';
 
