@@ -190,6 +190,29 @@ test('j08 vault: a granted co-owner of Ada\'s vault can share it, but gets no cr
 test('j08 link: a viewer link opened signed out reads at viewer and offers sign-in, which returns to the same note @p:ppl-2@2 @evidence', async ({ actors, browserName }) => {
   const ada = await openShell(actors, 'ada');
   const docId = await noteWithText(ada);
+  // With a coarse pointer (a phone, a phone held sideways) Share opens with the focus on Close: a focused field would
+  // raise the keyboard over the dialog (T9.58e).
+  for (const viewport of [{ width: 390, height: 844, mobile: true }, { width: 844, height: 390, mobile: true }]) {
+    const touch = await actors.sameAs(ada, { label: `ada-touch-${viewport.width}`, viewport, path: `/d/${docId}` });
+    await ui.waitOpen(touch, docId, 'live');
+    const shown = await ui.openShare(touch, docId);
+    await expect(shown.getByRole('button', { name: 'Close', exact: true }), `${touch.label}: with a coarse pointer Share opens with the focus on Close`).toBeFocused();
+    await touch.page.keyboard.press('Escape');
+    await expect(shown).toBeHidden();
+    await touch.page.close();
+  }
+  // Share opens with the caret in its email field: an address typed with no click in the dialog lands there, the note
+  // behind it is unchanged, and closing Share gives the focus back to its button (T9.58e).
+  const first = await ui.openShare(ada, docId);
+  const address = first.getByLabel('Email or agent ID', { exact: true });
+  await expect(address, 'Share opens with the caret in its email field').toBeFocused();
+  await ada.page.keyboard.type('cy@example.invalid');
+  await expect(address, 'an address typed with no click in the dialog is in the email field').toHaveValue('cy@example.invalid');
+  expect(await ui.fieldText(ada, docId, 'body'), 'and the note behind Share is as it was').toBe(TEXT);
+  await address.fill('');
+  await ada.page.keyboard.press('Escape');
+  await expect(first, 'Escape closes Share').toBeHidden();
+  await expect(ui.pane(ada, docId).getByRole('button', { name: 'Share', exact: true }), "closing Share gives the focus back to the pane's Share button").toBeFocused();
   const dialog = await ui.openShare(ada, docId);
   const url = await ui.createLink(dialog, 'Can view');
   expect(new URL(url).pathname).toBe(`/d/${docId}`);
