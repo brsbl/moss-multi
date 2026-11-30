@@ -253,7 +253,8 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
   const press = (...keys: string[]) => async (): Promise<void> => {
     for (const key of keys) await ada.page.keyboard.press(key);
   };
-  /** The caret at the end of the body, with its last word selected when asked: what a cut or a typed letter would take. */
+  /** The caret at the end of the body, with its last word selected when asked: what a cut or a typed letter would take.
+   *  Called once the last surface has given the focus back, so nothing moves the focus after the click. */
   const caretAtEnd = async (selectWord = false): Promise<void> => {
     await ui.body(ada, docId).click();
     expect(await ui.body(ada, docId).evaluate((element) => element.contains(document.activeElement)), 'one click puts the focus in the body').toBe(true);
@@ -268,9 +269,11 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
     await act();
     await ada.page.keyboard.press('Escape');
     await expect(stats, 'Escape closes Note stats, wherever the keys left the focus').toBeHidden();
+    await expect(more, 'closing Note stats gives the focus back to More actions').toBeFocused();
   };
 
   // A letter over a selected word, and a cut of it.
+  await expect(more, 'closing Note stats gives the focus back to More actions').toBeFocused();
   await caretAtEnd(true);
   await underStats(press('q', 'Control+x'));
   expect(await noteNow(), 'a letter and a cut under Note stats leave the selected word in the note').toBe(all);
@@ -327,6 +330,7 @@ test('j00-persist: Copy markdown and Note stats read the bound body as it is now
   await expect(menu, 'none of them is a menu key: the menu is still open').toBeVisible();
   await ada.page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
+  await expect(more, 'closing the menu gives the focus back to More actions').toBeFocused();
   expect(await noteNow(), 'an undo, a delete and a cut under the More actions menu leave the note as it was').toBe(all);
   // Nothing open, the focus on the top-bar button: a cut still takes the selected word, as it did before the rule (the
   // rule is only for a covered note), and a paste in the note puts it back.
