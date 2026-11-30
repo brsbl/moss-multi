@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 67% done** (215 of 317 planned tasks verified)
+**Overall: 67% done** (216 of 318 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -10,7 +10,7 @@
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 82 / 79 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 24 / 24 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 35 / 34 | in progress |
-| M6 History | Versions, view, diff, identity-preserving restore | 22 / 22 | in progress |
+| M6 History | Versions, view, diff, identity-preserving restore | 23 / 23 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
 | M8 Ship | Everything on a permanent staging URL with demo content | 0 / 5 | |
 
@@ -246,7 +246,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-29 — T9.58h-m3 verified: Share opens with the caret in its email field on a wide screen, so an address typed at once lands in the field and never in the note behind it; with a coarse pointer or at phone width the focus stays on Close as before.
 - 2026-11-29 — T4.Z verified: comments now run on m3 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings) and T9.58h (Share opening with the caret in its email field on a wide screen), beside this layer's section a and the test fix of section b.
 - 2026-11-29 — T5.Z verified: suggestions now run on m4 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401, now also by a suggestion's preview, accept, reject and withdraw) and the test fix of section b.
-- 2026-11-29 — T6.Z: history now runs on m5 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401, now also by history's list, save, read and restore) and the test fix of section b.
+- 2026-11-29 — T6.Z verified: history now runs on m5 with T9.58 section d (the connection leg that trashes its note for real), T9.58g (the import's linear-time test that counts work instead of comparing clock readings), T9.58h (Share opening with the caret in its email field on a wide screen), section a (a session that ended inside sign-out is answered 401, now also by history's list, save, read and restore) and the test fix of section b.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
@@ -488,6 +488,10 @@ On the way up:
 ## Follow-ups (P2)
 
 Parked from the M0 checker and critic passes, each with the task that owns it.
+
+### From T6.Z's checker (b29417e, 2026-11-29)
+
+- T6.Z (Restack m6 on the sixth batch of test-run fixes) checker P2: the full lane's second attempt re-ran every job of the run, not only the failed ones; the first attempt was red only in WebKit workspace's Save as PDF leg (`export.spec.ts:46`, 'Target crashed'), a known infrastructure entry, so the re-run was licensed and re-running every job is stricter evidence; only the record's wording ("failed jobs re-run once") was inaccurate.
 
 ### From T5.S16's checker (d612cb5, 2026-11-27)
 
