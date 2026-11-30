@@ -1,0 +1,85 @@
+// Text typed in a comment thread is handed back, never moved (comments.md §12). The rule compares one record with
+// itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
+import { expect, it } from 'vitest';
+import { dismissHeld, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, type Stamped } from './held.ts';
+
+const UNWRITTEN = Number.MAX_SAFE_INTEGER;
+const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
+
+it('a record is the same record through an edit, a reaction, a resolve and a promotion, which keep its marks', () => {
+  const edited = { ...root(), text: 'edited', updatedAt: 200 };
+  const reacted = { ...root(), reactions: { '👍': ['ben'] } };
+  const resolved = { ...root(), resolvedAt: 150 };
+  const promoted = { ...root(), parentId: undefined };
+  for (const now of [edited, reacted, resolved, promoted]) expect(sameRecord(root(), now)).toBe(true);
+});
+
+it('a record that is gone, or written again under its deleted id, is not the same record', () => {
+  expect(sameRecord(root(), undefined)).toBe(false);
+  expect(sameRecord(root(), root({ seq: 9 })), 'another write order').toBe(false);
+  expect(sameRecord(root(), root({ createdAt: 101 })), 'the same write order after the DocDO restarted').toBe(false);
+  expect(sameRecord(root(), root({ author: 'cara' })), 'another author').toBe(false);
+  expect(sameRecord(root(), root({ id: 'b' }))).toBe(false);
+});
+
+it("this window's own comment, shown before the server wrote it, is the same record once written, never under another author", () => {
+  expect(sameRecord(root({ seq: UNWRITTEN, createdAt: 99 }), root())).toBe(true);
+  expect(sameRecord(root({ seq: undefined, createdAt: 99 }), root())).toBe(true);
+  expect(sameRecord(root({ seq: UNWRITTEN }), root({ author: 'cara' }))).toBe(false);
+  expect(sameRecord(root({ seq: UNWRITTEN }), undefined), 'a refused comment is gone').toBe(false);
+});
+
+it('nothing is taken while the first comment is still the same record and the person can comment', () => {
+  expect(lostUnder(root(), root(), true, true)).toBe(null);
+  expect(lostUnder(root(), { ...root(), text: 'edited' } as Stamped, true, true)).toBe(null);
+  expect(lostUnder(root(), root(), false, false), 'a viewer from the start has nothing to lose').toBe(null);
+  expect(lostUnder(root(), root(), false, true), 'raised to comment').toBe(null);
+});
+
+it('the texts are taken when the first comment is gone, whatever took its place', () => {
+  expect(lostUnder(root(), undefined, true, true)).toBe('deleted');
+  expect(lostUnder(root(), root({ seq: 9 }), true, true), 'the id used again').toBe('deleted');
+  expect(lostUnder(root(), undefined, true, false), 'gone and lowered at once').toBe('deleted');
+});
+
+it('the view showed no record of its first comment, so nothing is taken twice', () => {
+  expect(lostUnder(undefined, undefined, true, true)).toBe(null);
+  expect(lostUnder(undefined, root(), true, true)).toBe(null);
+});
+
+it('the texts are taken when the person can no longer comment', () => {
+  expect(lostUnder(root(), root(), true, false)).toBe('read-only');
+  expect(lostUnder(undefined, undefined, true, false)).toBe('read-only');
+});
+
+it('a handed-back text is kept once, per note, as typed, until it is dismissed; a blank text is not kept', () => {
+  expect(handBack('doc-1', 'deleted', '   ', ''), 'nothing to take').toBe(false);
+  expect(heldOf('doc-1')).toEqual([]);
+  expect(handBack('doc-1', 'deleted', ' a reply\n\non two lines ', 'an edit')).toBe(true);
+  expect(handBack('doc-2', 'read-only', 'elsewhere', '')).toBe(true);
+  expect(heldOf('doc-1').map(({ kind, cause, text }) => ({ kind, cause, text }))).toEqual([
+    { kind: 'edit', cause: 'deleted', text: 'an edit' },
+    { kind: 'reply', cause: 'deleted', text: ' a reply\n\non two lines ' },
+  ]);
+  const [edit, reply] = heldOf('doc-1');
+  dismissHeld('doc-1', edit!.id);
+  expect(heldOf('doc-1'), 'Dismiss drops only its own text').toEqual([reply]);
+  expect(heldOf('doc-2').map((entry) => entry.text), "another note's text is its own").toEqual(['elsewhere']);
+  dismissHeld('doc-1', reply!.id);
+  dismissHeld('doc-2', heldOf('doc-2')[0]!.id);
+  expect(heldOf('doc-1')).toEqual([]);
+  expect(heldOf('doc-2')).toEqual([]);
+});
+
+it('each cause and kind has its one sentence', () => {
+  expect(heldNotice({ cause: 'deleted', kind: 'reply' })).toBe('The comment you were replying to was deleted, so your reply was not added.');
+  expect(heldNotice({ cause: 'deleted', kind: 'edit' })).toBe('A comment in this thread was deleted while you were editing, so your changes were not saved.');
+  expect(heldNotice({ cause: 'read-only', kind: 'reply' })).toBe('You can’t comment on this note now, so your reply was not added.');
+  expect(heldNotice({ cause: 'read-only', kind: 'edit' })).toBe('You can’t comment on this note now, so your changes to your comment were not saved.');
+});
+
+it('the text is shown and copied as a person reads it: a mention as its name', () => {
+  const stored = 'can you check ⁣@person:Ben Ito⁢p_0123⁤ and ⁣@A note⁤?';
+  expect(shownText(stored)).toBe('can you check @Ben Ito and @A note?');
+  expect(shownText('plain\ntext ')).toBe('plain\ntext ');
+});

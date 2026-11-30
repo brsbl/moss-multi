@@ -58,7 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, isMine, onDraftFailed, submitted, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, submitted,
+  useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { CommentReactions, QuickReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -702,6 +703,31 @@ export function CommentPopover({
     return () => releaseFocusLock();
   }, [releaseFocusLock]);
 
+  // moss-multi seam: comments (comments.md §12): on a bound note, once the thread's first comment is no longer the
+  // record it was at the previous commit, or the person can no longer comment, the reply box's text and an edit's
+  // unsaved text go to the person (host/comments/held.ts) and the boxes are cleared, in this commit, before any effect
+  // can close or re-point the thread. Nothing of moss's is skipped: the reset below still runs.
+  const shownRef = useRef({ rootId: root.id, commentsMap, commentable: threadCommentable });
+  useLayoutEffect(() => {
+    const shown = shownRef.current;
+    shownRef.current = { rootId: root.id, commentsMap, commentable: threadCommentable };
+    if (!shared) return;
+    const cause = lostUnder(shown.commentsMap[shown.rootId], commentsMap[shown.rootId], shown.commentable, threadCommentable);
+    if (!cause) return;
+    const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
+    const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
+    if (!handBack(noteId, cause, replyTextRef.current, unsaved) && !editingId && !deleteTarget) return;
+    setEditingId(null);
+    setEditText('');
+    setEditImageUrls([]);
+    resetReplyComposer();
+    setDeleteTarget(null);
+  });
+  // moss-multi seam: comments: a delete confirmation never stays open on a comment the records no longer hold
+  useEffect(() => {
+    if (shared && deleteTarget && !commentsMap[deleteTarget.id]) setDeleteTarget(null);
+  }, [commentsMap, deleteTarget, shared]);
+
   useEffect(() => {
     setEditingId(null);
     setEditText('');
@@ -1053,6 +1079,10 @@ export function CommentPopover({
                 return;
               }
               if (target?.closest?.('.comment-mark')) {
+                e.preventDefault();
+              }
+              // moss-multi seam: comments: a press on text this thread handed back, or its controls, is not a click away
+              if (heldControl(target)) {
                 e.preventDefault();
               }
               const dialog = target?.closest?.('[role="dialog"]');
