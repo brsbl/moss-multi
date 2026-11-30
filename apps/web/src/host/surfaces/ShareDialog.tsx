@@ -7,13 +7,16 @@
 // context menu (FolderMenuItems) and the vault switcher open it through `openShare`. Each person's (and invite's)
 // access has glyphdown's role select and Remove button; lowering or removing someone closes their open windows through
 // the one kick path (T2.5).
-import { ModalShell } from '@moss-desktop/renderer/components/ModalShell';
+import { DialogDimOverlay } from '@moss-desktop/renderer/components/DialogDimOverlay';
+import { useNotePaneDialogPosition } from '@moss/shared/components/ui/use-note-pane-dialog-position';
+import { Dialog } from '@moss/shared/primitives';
 import { Button } from '@moss/shared/components/ui/button';
 import { Input } from '@moss/shared/components/ui/input';
 import { LINK_ROLES, SHARE_ROLES, type LinkRole, type Role, type ShareRole } from '@moss-multi/protocol/roles';
 import { UserPlus, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useDocRole } from '../access.ts';
+import { NARROW_QUERY } from '../viewport.ts';
 import { useTerminal } from '../collab/terminal.ts';
 import { heldRead, isLeaveCancelled, leaveAwareSend } from '../leave.ts';
 
@@ -173,12 +176,58 @@ function titles(target: ShareTarget): { title: string; description: string } {
   return { title: 'Share folder', description: `Share every note in “${target.name}” with people by email, or with anyone who has a link.` };
 }
 
+const COARSE_POINTER = '(pointer: coarse)';
+
+/**
+ * Moss's ModalShell (Settings' 480 px linen dialog), its markup copied here so the dialog can be told where the caret
+ * goes as it opens: ModalShell passes no focus handler through.
+ */
+function ShareShell({ open, onOpenChange, title, description, first, children }: {
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string;
+  /** What takes the caret as the dialog opens: the email field, so what is typed next is typed there. */
+  first: RefObject<HTMLInputElement | null>; children: ReactNode;
+}): ReactNode {
+  const position = useNotePaneDialogPosition({ open, maxWidthPx: 480 });
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <DialogDimOverlay />
+        <Dialog.Content
+          data-remote-web-surface-blocking-dialog="true"
+          style={position}
+          onOpenAutoFocus={(event) => {
+            // A phone-width window or a coarse pointer (a phone held sideways, a tablet) keeps the focus on Close: a
+            // focused field raises the keyboard over the dialog.
+            if (!first.current || window.matchMedia(NARROW_QUERY).matches || window.matchMedia(COARSE_POINTER).matches) return;
+            event.preventDefault();
+            first.current.focus();
+          }}
+          className="fixed left-1/2 top-1/2 z-dialog-content flex max-h-modal w-full max-w-modal -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-linen shadow-lg outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"
+        >
+          <Dialog.Description className="sr-only">{description}</Dialog.Description>
+          <div className="flex shrink-0 items-center justify-between px-4 pb-2 pt-4">
+            <Dialog.Title className="text-micro font-medium uppercase tracking-wider text-ink-faint">{title}</Dialog.Title>
+            <Dialog.Close className="rounded-full p-1 text-ink-faint/60 transition-colors hover:bg-border-subtle hover:text-ink-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15">
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span className="sr-only">Close</span>
+            </Dialog.Close>
+          </div>
+          <div className="space-y-6 overflow-y-auto px-6 pb-8 pt-2 [&::-webkit-scrollbar-thumb:hover]:bg-ink-default/20 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-ink-default/10 [&::-webkit-scrollbar-track]:bg-surface-transparent [&::-webkit-scrollbar]:w-1">
+            {children}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function ShareDialog({ target, open, onOpenChange }: { target: ShareTarget; open: boolean; onOpenChange: (open: boolean) => void }): ReactNode {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invites, setInvites] = useState<PendingInvite[]>([]);
   const [links, setLinks] = useState<ShareLink[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
+  const emailField = useRef<HTMLInputElement>(null);
   const [access, setAccess] = useState<ShareRole>('editor');
   const [linkAccess, setLinkAccess] = useState<LinkRole>('viewer');
   const [pending, setPending] = useState(false);
@@ -320,11 +369,12 @@ function ShareDialog({ target, open, onOpenChange }: { target: ShareTarget; open
   }
 
   return (
-    <ModalShell open={open} onOpenChange={onOpenChange} title={title} description={description}>
+    <ShareShell open={open} onOpenChange={onOpenChange} title={title} description={description} first={emailField}>
       <div className="space-y-2">
         <span className={SECTION_LABEL}>Invite people</span>
         <form aria-label="Share with a person" onSubmit={share} className={`${CARD} space-y-3`}>
           <Input
+            ref={emailField}
             type="text"
             aria-label="Email or agent ID"
             placeholder="name@example.com or your agent’s ID"
@@ -444,7 +494,7 @@ function ShareDialog({ target, open, onOpenChange }: { target: ShareTarget; open
           <StatusLine status={status} where="links" />
         </div>
       </div>
-    </ModalShell>
+    </ShareShell>
   );
 }
 
