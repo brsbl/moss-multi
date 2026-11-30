@@ -467,3 +467,33 @@ it('a box whose text is handed back forgets the failed replies it was given, so 
     'given to the box\n\nand more', 'not given',
   ]);
 });
+
+/** The thread view's hand-back, given the comment its edit mode was open on as its last argument. */
+const handBackEditing = handBack as (
+  docId: string, cause: 'deleted', reply: string, edit: string, rootId: string, offered: string[], editId: string,
+) => boolean;
+
+it('an unsaved edit handed back leaves no save of it for its comment, so Edit opened again starts from the stored text', async () => {
+  const { doc, editor } = boundEditor('doc-edit-held');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  writeRecord(doc, 'r2', { author: 'ben', text: 'His reply', createdAt: 200, seq: 2, parentId: 'r1' });
+  // His save fails and edit mode keeps the words; then the thread's first comment goes and they are handed back.
+  server.mode = 'network-before';
+  mutate(editor, { type: 'edit', id: 'r2', text: 'Words not saved' });
+  expect(await submitted('doc-edit-held', 'edit:r2')).toEqual({ ok: false, error: 'network' });
+  expect(handBackEditing('doc-edit-held', 'deleted', '', 'Words not saved', 'r1', [], 'r2')).toBe(true);
+  expect(failedDraftText('doc-edit-held', 'edit:r2'), 'the failed save is not given to an edit box again').toBeNull();
+  expect(heldOf('doc-edit-held').map((entry) => entry.text), 'the words are in one place').toEqual(['Words not saved']);
+
+  // A save still on its way at the hand-back, that fails after it, is not given to an edit box either.
+  let open = () => {};
+  server.gate = new Promise((resolve) => { open = resolve; });
+  mutate(editor, { type: 'edit', id: 'r2', text: 'Words on their way' });
+  const answer = submitted('doc-edit-held', 'edit:r2')!;
+  expect(handBackEditing('doc-edit-held', 'deleted', '', 'Words on their way', 'r1', [], 'r2')).toBe(true);
+  open();
+  expect(await answer).toEqual({ ok: false, error: 'network' });
+  server.gate = null;
+  expect(failedDraftText('doc-edit-held', 'edit:r2'), 'the save that failed late is not given to an edit box').toBeNull();
+  expect(heldOf('doc-edit-held').map((entry) => entry.text), 'each text once').toEqual(['Words not saved', 'Words on their way']);
+});
