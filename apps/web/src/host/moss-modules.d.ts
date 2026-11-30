@@ -356,7 +356,7 @@ declare module '@moss/shared/primitives' {
   export const Dialog: {
     Root: ComponentType<{ children: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
     Portal: ComponentType<{ children: ReactNode }>;
-    Content: ComponentType<HTMLAttributes<HTMLDivElement> & { 'data-remote-web-surface-blocking-dialog'?: string }>;
+    Content: ComponentType<HTMLAttributes<HTMLDivElement> & { 'data-remote-web-surface-blocking-dialog'?: string; onOpenAutoFocus?: (event: Event) => void }>;
     Title: ComponentType<HTMLAttributes<HTMLHeadingElement>>;
     Description: ComponentType<HTMLAttributes<HTMLParagraphElement>>;
     Close: ComponentType<HTMLAttributes<HTMLButtonElement>>;
