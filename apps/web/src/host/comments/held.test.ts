@@ -1,7 +1,7 @@
 // Text typed in a comment thread is handed back, never moved (comments.md §12). The rule compares one record with
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
 import { expect, it } from 'vitest';
-import { dismissHeld, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, type Stamped } from './held.ts';
+import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, type Stamped } from './held.ts';
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
 const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
@@ -83,4 +83,35 @@ it('the text is shown and copied as a person reads it: a mention as its name', (
   expect(shownText(stored)).toBe('can you check @Ben Ito and @A note?');
   expect(shownText('plain\ntext ')).toBe('plain\ntext ');
   expect(shownText('typed\u00a0in WebKit'), 'a space WebKit left as a no-break space reads as the space typed').toBe('typed in WebKit');
+});
+
+type Rec = Stamped & { parentId?: string; resolvedAt?: number };
+const rec = (id: string, over: Partial<Rec> = {}): Rec => ({ id, author: 'ada', seq: 1, createdAt: 100, ...over });
+const records = (...list: Rec[]): Record<string, Rec> => Object.fromEntries(list.map((r) => [r.id, r]));
+
+it('an open thread stays while the comment it is open on is the same record, or was not shown', () => {
+  const reply = rec('b', { parentId: 'a', seq: 2, author: 'ben' });
+  const before = records(rec('a'), reply);
+  expect(followOpen(before, records(rec('a', { resolvedAt: 120 }), reply), 'a'), 'a resolve keeps it').toBe(null);
+  expect(followOpen(records(), before, 'a'), 'the previous records did not have it').toBe(null);
+});
+
+it('a root deleted with replies is followed to its oldest reply that is still the same record', () => {
+  const before = records(rec('a'), rec('c', { parentId: 'a', seq: 3, createdAt: 101 }), rec('b', { parentId: 'a', seq: 2, createdAt: 101, author: 'ben' }));
+  const promoted = rec('b', { seq: 2, createdAt: 101, author: 'ben' });
+  expect(followOpen(before, records(promoted, rec('c', { parentId: 'b', seq: 3, createdAt: 101 })), 'a')).toBe(promoted);
+});
+
+it('a reply deleted is followed to its parent while that is still the same record', () => {
+  const before = records(rec('a'), rec('b', { parentId: 'a', seq: 2 }));
+  const after = records(rec('a'));
+  expect(followOpen(before, after, 'b')).toBe(after.a);
+  expect(followOpen(before, records(rec('a', { seq: 7 })), 'b'), 'the parent written again is another record').toBe('close');
+});
+
+it('a thread deleted whole closes, and an id used again for another thread is never followed', () => {
+  const before = records(rec('a'), rec('b', { parentId: 'a', seq: 2, author: 'ben' }));
+  expect(followOpen(before, records(), 'a'), 'gone whole').toBe('close');
+  expect(followOpen(before, records(rec('a', { seq: 9, createdAt: 300, author: 'cara' })), 'a'), 'the first comment id used again').toBe('close');
+  expect(followOpen(before, records(rec('b', { seq: 9, createdAt: 300, author: 'cara' })), 'a'), "a reply's id used again").toBe('close');
 });

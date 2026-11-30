@@ -20,7 +20,7 @@ import { myPrincipalId } from './people.ts';
 
 export { commentsAtPoint, isShared as bound, setActive, setHover, subscribePaint, trackCommentHover };
 export { carrying, editNeedsSave, onDraftFailed };
-export { handBack, heldControl, lostUnder } from './held.ts';
+export { followOpen, handBack, heldControl, lostUnder } from './held.ts';
 export type { Completion, DraftSlot };
 
 /** Whether an editor in this tab is bound to `noteId`, as React state (a binding's start and end both repaint). */

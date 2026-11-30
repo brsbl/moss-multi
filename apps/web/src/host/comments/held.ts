@@ -40,6 +40,30 @@ export function lostUnder(led: Stamped | undefined, now: Stamped | undefined, co
   return null;
 }
 
+interface Threaded extends Stamped { parentId?: string }
+
+/**
+ * Where an open thread goes when the records change, `activeId` being the comment it is open on: null to stay (that
+ * comment is still the record it was, or the previous records did not have it), else the oldest reply it had that is
+ * still the same record (a root delete promotes it under its own id), else its parent if that is still the same
+ * record, else 'close'. Every step compares a record with itself, so a record written again under an id it had, as
+ * another comment, is never followed.
+ */
+export function followOpen<T extends Threaded>(
+  previous: Readonly<Record<string, T>>, now: Readonly<Record<string, T>>, activeId: string,
+): T | 'close' | null {
+  const was = previous[activeId];
+  if (!was || sameRecord(was, now[activeId])) return null;
+  const order = (c: T) => c.seq ?? 0;
+  const reply = Object.values(previous)
+    .filter((c) => c.parentId === activeId && sameRecord(c, now[c.id]))
+    .sort((a, b) => a.createdAt - b.createdAt || order(a) - order(b))[0];
+  if (reply) return now[reply.id]!;
+  const parent = was.parentId === undefined ? undefined : previous[was.parentId];
+  if (parent && sameRecord(parent, now[parent.id])) return now[parent.id]!;
+  return 'close';
+}
+
 const held = new Map<string, HeldText[]>();
 const listeners = new Set<() => void>();
 const NONE: HeldText[] = [];
