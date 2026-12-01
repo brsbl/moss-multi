@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 82% done** (275 of 333 planned tasks verified)
+**Overall: 82% done** (276 of 334 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -12,7 +12,7 @@
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 36 / 34 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 24 / 24 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 30 / 30 | in progress |
-| M8 Ship | Everything on a permanent staging URL with demo content | 22 / 23 | |
+| M8 Ship | Everything on a permanent staging URL with demo content | 23 / 24 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
@@ -306,6 +306,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T7.ZA: agent sync, Bot presence and the watch daemon now run on m6 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved), T9.58j (keys under a dialog or a menu leave the note behind it unchanged, also under Version history) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band and makes a reload or a closed tab ask first.
 - 2026-11-30 — T7.ZA verified: with agent sync, Bot presence and the watch daemon, a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, keys typed under a dialog, a menu or Version history leave the note behind it unchanged, and a note moved to Trash says whether its last change was saved.
 - 2026-11-30 — T8.ZA: the staging build now runs on m7 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved, also in this layer's connection notice), T9.58j (keys under a dialog or a menu leave the note behind it unchanged, also under Version history) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band and makes a reload or a closed tab ask first.
+- 2026-11-30 — T8.ZA verified: on the staging build, a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, keys typed under a dialog, a menu or Version history leave the note behind it unchanged, and a note moved to Trash says whether its last change was saved.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
