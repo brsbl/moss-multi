@@ -47,7 +47,10 @@ import { $isTabPanelNode } from '../nodes/TabPanelNode';
 import { EDITOR_UPDATE_TAGS } from '../utils/editorUpdateTags';
 // moss-multi seam: comments (comments.md §12): anchors, hits and writes go through the adapter
 // on a bound note only; an unbound editor (file-backed) keeps moss's own path below each seam
-import { anchorTarget, bound, commentsOnDecorator, detachedRect, mutate, setActive, trackCommentHover, useCanComment } from '@moss-multi/host/comments/adapter';
+import {
+  anchorTarget, bound, commentsOnDecorator, detachedRect, followOpen, mutate, setActive, trackCommentHover, useCanComment,
+} from '@moss-multi/host/comments/adapter';
+import { useLayoutEffect } from 'react';
 import { hidden } from '@moss-multi/host/affordances';
 
 interface CommentUIWrapperProps {
@@ -586,19 +589,18 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
   // moss-multi seam: comments: the DocDO's write order (`seq` on the projected record) breaks a same-second tie
   const writeOrder = (c: NoteComment) => (c as NoteComment & { seq?: number }).seq ?? 0;
   // moss-multi seam: comments (comments.md §12): a peer's delete arrives as records; an open thread whose comment is
-  // gone follows its promoted reply (the oldest that is still here) or its root, and closes when the thread is gone.
+  // no longer the record it was opened on follows its promoted reply (the oldest still the same record) or its parent,
+  // and closes otherwise (host/comments/held.ts). In the commit, after the thread view handed its text back, so no key
+  // falls between the two.
   const previousCommentsMapRef = useRef(commentsMap);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = previousCommentsMapRef.current;
     previousCommentsMapRef.current = commentsMap;
     const active = activeCommentState.comment;
-    if (!bound(editor) || !active || commentsMap[active.id] || !previous[active.id]) return;
-    const next = Object.values(previous)
-      .filter((c) => c.parentId === active.id && commentsMap[c.id])
-      .sort((a, b) => a.createdAt - b.createdAt || writeOrder(a) - writeOrder(b))
-      .map((c) => commentsMap[c.id])[0] ?? (active.parentId ? commentsMap[active.parentId] : undefined);
-    if (next) setActiveComment((state) => ({ ...state, comment: next }));
-    else handlePopoverOpenChange(false);
+    if (!bound(editor) || !active) return;
+    const next = followOpen(previous, commentsMap, active.id);
+    if (next === 'close') handlePopoverOpenChange(false);
+    else if (next) setActiveComment((state) => ({ ...state, comment: next }));
   }, [activeCommentState.comment, commentsMap, editor, handlePopoverOpenChange, setActiveComment]);
 
   // Handle comment update - update atom (persists on next content save)

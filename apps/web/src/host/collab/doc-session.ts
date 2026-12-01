@@ -838,8 +838,8 @@ export class DocSession {
 
   #publish(): void {
     if (this.#disposed) return;
-    const { connection, synced, retrying } = this.#state;
-    publishConnection(this.docId, this, { connection, synced, retrying });
+    const { connection, synced, retrying, unacked } = this.#state;
+    publishConnection(this.docId, this, { connection, synced, retrying, unacked });
   }
 
   /** Folds a link event into the connection state. */

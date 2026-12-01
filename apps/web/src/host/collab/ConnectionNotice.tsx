@@ -54,7 +54,7 @@ export function ConnectionNotice({ docId }: { docId: string | null }) {
   const terminal = useTerminal(docId);
   const busy = useSuggestBusy(docId);
   const kind = terminal ?? (view?.retrying ? 'retrying' : view?.synced && view.connection === 'offline' ? 'offline' : busy ? 'suggest-busy' : null);
-  const message = terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
+  const message = terminal === 'deleted' && view?.unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
     ? 'Still connecting… Your note will open when sync finishes.'
     : 'Connection lost. Your edits are kept in this window and will sync when the connection returns.');
   const retry = (run: (id: string) => void) => <button type="button" className="underline" onClick={() => { if (docId) run(docId); }}>Retry</button>;
