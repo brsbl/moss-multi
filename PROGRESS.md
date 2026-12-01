@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 97% done** (331 of 340 planned tasks verified)
+**Overall: 97% done** (332 of 340 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -13,7 +13,7 @@
 | M6 History | Versions, view, diff, identity-preserving restore | 24 / 24 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 30 / 30 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 23 / 24 | |
-| M9 Polish | Understand every control without help: fixes found by using the whole product | 54 / 49 | |
+| M9 Polish | Understand every control without help: fixes found by using the whole product | 55 / 49 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
@@ -373,6 +373,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T8.ZA: the staging build now runs on m7 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved, also in this layer's connection notice), T9.58j (keys under a dialog or a menu leave the note behind it unchanged, also under Version history) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band and makes a reload or a closed tab ask first.
 - 2026-11-30 — T8.ZA verified: on the staging build, a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, keys typed under a dialog, a menu or Version history leave the note behind it unchanged, and a note moved to Trash says whether its last change was saved.
 - 2026-11-30 — T9.ZA: the polish build now runs on m8 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved, read here from the note's unacknowledged writes), T9.58j (keys under a dialog, a menu or Version history leave the note behind it unchanged) and T9.61's offered-back reply, which on this layer is a row of the unsaved card beside a closed suggestion's text, not a band, and makes a reload or a closed tab ask first.
+- 2026-11-30 — T9.ZA verified: on the polish build, a reply typed while its thread's first comment is deleted is offered back as a row of the unsaved card and the thread stays open, keys under Settings, Note stats, a menu or Version history leave the note behind it unchanged, and a note moved to Trash under a typist says whether its last change was saved.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
@@ -2237,3 +2238,5 @@ Local browser verification remains assigned to the independent checker under the
 - T9.60-m3 (The full test run fails only on a real regression, part 7) checker P2: its entries called three settled decisions open; corrected in the T9.60c and T9.60a sections.
 - T9.60-m3 (The full test run fails only on a real regression, part 7) checker P2: the T9.60a cause named which frame request was absent from the stack's log; corrected to one of the two.
 - T9.58j-m3 (Keys under a dialog or a menu leave the note behind it unchanged) checker P2: the sentence that an Escape pressed under the dialog reaches the dialog every time held for `m9` only (on `m3`, with the guard, 15 of 20 Escapes still reached the note); corrected in the T9.58e section to begin "On `m9`, with the guard".
+- T9.ZA (Restack m9 on the fixes of 2026-11-30) checker P2: attempt 2 of the full lane re-ran every job instead of only the failed one (the one red job was a licensed known failure, re-run once); later re-runs should re-run only failed jobs.
+- T9.ZA (Restack m9 on the fixes of 2026-11-30) checker P2: under Note stats the focus sits on Close, so a Space closes the dialog and returns the focus to the note with its selection kept, and the next letters replace the selected word (Escape gives the focus to More actions instead; not from this merge).
