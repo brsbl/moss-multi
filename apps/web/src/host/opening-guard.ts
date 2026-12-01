@@ -3,7 +3,7 @@
 // nowhere. The App seam arms this as "+ Note" runs: the trigger is blurred, and until a live field takes focus every
 // printable key, Space, Enter and Backspace aimed at no editable is consumed and announced as "Opening note…".
 
-import { BODY_BINDING_ATTR, TITLE_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
+import { BODY_BINDING_ATTR, EDITOR_PANE_ATTR, HISTORY_VIEW_ATTR, OVERLAY_SURFACE_ATTR, TITLE_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { refuseInput, settleRefusal } from './refusal.ts';
 
 export const OPENING_NOTE = 'Opening note…';
@@ -78,4 +78,75 @@ export function installBackspaceGuard(): () => void {
   };
   window.addEventListener('keydown', guard, true);
   return () => window.removeEventListener('keydown', guard, true);
+}
+
+/** Moss marks every blocking dialog with this, and reads it the same way to take its web surfaces out from under one,
+ * skipping one that is aria-hidden (RemoteWebSurface). */
+const BLOCKING_DIALOG = '[data-remote-web-surface-blocking-dialog="true"]';
+/** An open menu of Moss's menu primitives (More actions, a row's menu): its portal carries the overlay seam. */
+const OPEN_MENU = `[${OVERLAY_SURFACE_ATTR}] [role="menu"][data-state="open"]`;
+
+/** The keys that move the caret; with Shift they widen the selection. */
+const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
+const isSelectAll = (event: KeyboardEvent): boolean =>
+  (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a';
+
+/** Whether a dialog or a menu is open over `field` without holding it, or History stands in its pane in its place. */
+function isCovered(field: Element): boolean {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_DIALOG)) {
+    if (dialog.dataset.state !== 'closed' && dialog.getAttribute('aria-hidden') !== 'true' && !dialog.contains(field)) return true;
+  }
+  for (const menu of document.querySelectorAll(OPEN_MENU)) {
+    if (!menu.contains(field)) return true;
+  }
+  // The History view takes the pane and the note stays mounted under it, hidden (HistoryView).
+  return field.closest(`[${EDITOR_PANE_ATTR}]`)?.querySelector(`[${HISTORY_VIEW_ATTR}]`) != null;
+}
+
+/** The live note field `node` is in, when a dialog or a menu is open over it. */
+function coveredField(node: EventTarget | Node | null): Element | null {
+  const element = node instanceof Element ? node : node instanceof Node ? node.parentElement : null;
+  const field = element?.closest(LIVE_FIELD) ?? null;
+  return field && isCovered(field) ? field : null;
+}
+
+/**
+ * While a dialog, a menu or History is open over a note, no key changes the note behind it (T9.58e; DEVIATIONS 43).
+ * The surface takes the focus and the note keeps its caret. WebKit goes on editing where the caret is, and a caret key
+ * there puts the focus in the note under the surface. A cut is aimed at the caret and an undo at the page's last undo entry, in
+ * every engine; both arrive at the note and are caught by their target. So, for a live field that is covered and only
+ * then:
+ *  - an edit aimed at it, by its target or (from a control that is no text field) by the caret, is dropped;
+ *  - a key aimed at it is kept from the editor, which edits on keydown. Its browser action is left alone (an edit
+ *    follows as a beforeinput and is dropped), except a caret key and select-all, which are cancelled. Escape is the
+ *    surface's;
+ *  - select-all, and Shift with a caret key, aimed at it by the caret from a control that is no text field, are
+ *    cancelled, so nothing in the note is selected unseen.
+ * Nothing is said, and with nothing open nothing is touched: a key after the surface has closed does what it did.
+ */
+export function installCoveredNoteGuard(): () => void {
+  const byCaret = (event: Event): Element | null =>
+    isEditable(event.target) ? null : coveredField(document.getSelection()?.anchorNode ?? null);
+  const onEdit = (event: Event): void => {
+    if (!coveredField(event.target) && !byCaret(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (coveredField(event.target)) {
+      if (event.key === 'Escape') return;
+      event.stopImmediatePropagation();
+      if (CARET_KEYS.has(event.key) || isSelectAll(event)) event.preventDefault();
+      return;
+    }
+    if ((isSelectAll(event) || (event.shiftKey && CARET_KEYS.has(event.key))) && byCaret(event)) event.preventDefault();
+  };
+  const edits = ['beforeinput', 'paste', 'cut'] as const;
+  for (const type of edits) window.addEventListener(type, onEdit, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  return () => {
+    for (const type of edits) window.removeEventListener(type, onEdit, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+  };
 }
