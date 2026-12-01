@@ -100,6 +100,12 @@ export const OVERLAY_SURFACE_ATTR = 'data-overlay-surface';
  */
 export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
 
+/**
+ * Text a person typed in a comment thread that the thread could not keep, offered back to them until they dismiss it:
+ * `reply` or `edit`. A press inside it is not a click away from the open thread.
+ */
+export const COMMENT_HELD_ATTR = 'data-comment-held';
+
 /** moss's own floating selection toolbar. */
 export const FLOATING_TOOLBAR_ATTR = 'data-floating-selection-toolbar';
 
@@ -123,6 +129,7 @@ export const EDIT_MODES = ['edit', 'suggest', 'review'] as const;
 export type EditMode = (typeof EDIT_MODES)[number];
 export const SUGGEST_CHIP_ATTR = 'data-suggest-chip';
 export const SUGGEST_TOGGLE_ATTR = 'data-suggest-toggle';
+/** The card offering back unsaved text: a closed suggestion's, and a comment thread's (COMMENT_HELD_ATTR) beside it. */
 export const SUGGEST_UNSAVED_ATTR = 'data-suggest-unsaved';
 export const SUGGEST_MARK_ATTR = 'data-suggest-mark';
 /** The band at the canvas's bottom while someone who can edit or suggest is in Review. */

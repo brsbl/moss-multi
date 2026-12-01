@@ -85,6 +85,8 @@ export const GROUPS = {
   // Reactions, mentions, edit and delete, and the comment bell; sharing with an agent; the comments guard's raw
   // frames and offline comments (meaning's WebKit shard is full).
   social: ['j15-social', 'j08-agents', 'j15-comments-guard', 'j15-comments-offline'],
+  // Text typed in a comment thread that the thread could not keep, offered back to its typist.
+  heldText: ['j15-held-text'],
   // Suggest mode and the suggestions server.
   suggest: ['j16'],
   // A suggester's connection dropping and returning: what is refused, the cooldown, and where the text is afterwards;

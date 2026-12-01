@@ -187,4 +187,14 @@ export class AckCoalescer<Socket extends object> {
     if (entry) clearTimeout(entry.timer);
     this.pending.delete(socket);
   }
+
+  /** Sends the socket's pending ack now, before its window closes: the socket is about to be closed (T9.58d). */
+  flush(socket: Socket): void {
+    const due = this.pending.get(socket);
+    if (!due) return;
+    clearTimeout(due.timer);
+    this.pending.delete(socket);
+    const payloads = new Map([...due.payloads].map(([id, { sv, deletes: sets }]) => [id, { sv, deletes: Y.mergeDeleteSets(sets) }] as const));
+    this.send(socket, Y.mergeDeleteSets(due.deletes), payloads);
+  }
 }
