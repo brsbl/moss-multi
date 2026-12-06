@@ -302,6 +302,8 @@ const ORDER_STRONG = 0.5;
 const ORDER_CLEAR = 2 / 3;
 /** Today's measure of shared start and end at or over which a rival that today's measure prefers defers the anchor. */
 const ORDER_TODAY_RIVAL = 0.25;
+/** ...when that rival also shares at least this much of its words (a shared last word alone does not defer). */
+const ORDER_TODAY_RIVAL_WORDS = 1 / 3;
 
 /** FNV-1a over a word's code units. */
 function wordHash(word: string): number {
@@ -350,11 +352,11 @@ function orderShared(a: Float64Array, b: Float64Array): number {
  * How alike two blocks of one kind are, in [0, 1], the same read from either side: the larger of the share of word
  * characters they have in common (twice the shared over both) and today's measure of shared start and end.
  */
-function orderLikeness(a: OrderBag, b: OrderBag, textA: string, textB: string): { like: number; shared: number; ends: number } {
+function orderLikeness(a: OrderBag, b: OrderBag, textA: string, textB: string): { like: number; shared: number; ends: number; words: number } {
   const shared = orderShared(a.keys, b.keys);
   const words = a.chars + b.chars > 0 ? (2 * shared) / (a.chars + b.chars) : 0;
   const ends = likeness(textA, textB);
-  return { like: Math.max(words, ends), shared, ends };
+  return { like: Math.max(words, ends), shared, ends, words };
 }
 
 /** Whether the old text keeps every word it had in the new one (up to CORRECTED_WORDS of them with a changed ending). */
@@ -414,6 +416,8 @@ function orderPairs(
   const shared = new Float64Array(m * n);
   /** The likeness of pairs whose old block keeps every word it had, as it was (-1 for the others). */
   const likeEvery = new Float64Array(m * n).fill(-1);
+  /** Today's measure of pairs that also share a third of their words (-1 for the others). */
+  const endsWordy = new Float64Array(m * n).fill(-1);
   for (let i = 0; i < m; i++) {
     for (let j = 0; j < n; j++) {
       if (idsL[i] !== idsT[j]) continue;
@@ -422,6 +426,7 @@ function orderPairs(
       const measured = orderLikeness(a, b, textL(i), textT(j));
       like[i * n + j] = measured.like;
       ends[i * n + j] = measured.ends;
+      if (measured.words >= ORDER_TODAY_RIVAL_WORDS) endsWordy[i * n + j] = measured.ends;
       shared[i * n + j] = measured.shared;
       if (a.chars > 0 && measured.shared === a.chars) likeEvery[i * n + j] = measured.like;
     }
@@ -447,8 +452,8 @@ function orderPairs(
   };
   const likeInRow = tops(like, m, n, (i, k) => i * n + k);
   const likeInCol = tops(like, n, m, (j, k) => k * n + j);
-  const endsInRow = tops(ends, m, n, (i, k) => i * n + k);
-  const endsInCol = tops(ends, n, m, (j, k) => k * n + j);
+  const endsInRow = tops(endsWordy, m, n, (i, k) => i * n + k);
+  const endsInCol = tops(endsWordy, n, m, (j, k) => k * n + j);
   const everyInRow = tops(likeEvery, m, n, (i, k) => i * n + k);
   const everyInCol = tops(likeEvery, n, m, (j, k) => k * n + j);
   const found: OrderAnchor[] = [];
@@ -465,7 +470,7 @@ function orderPairs(
         const rivalEvery = Math.max(everyInRow(i, cell), everyInCol(j, cell));
         if (!keepsEvery || rivalLike >= own || rivalEvery >= ORDER_CLEAR * own) continue;
       }
-      // ...and no rival is preferred by today's own measure while recognisably alike by it.
+      // ...and no rival is preferred by today's own measure while recognisably alike by it and by its words.
       const rival = Math.max(endsInRow(i, cell), endsInCol(j, cell));
       if (rival >= ORDER_TODAY_RIVAL && rival > ends[cell]!) continue;
       found.push({ i, j, like: own, shared: shared[cell]!, every: 0 });
