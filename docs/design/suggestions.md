@@ -141,6 +141,7 @@ Ruling 16 says reject and withdraw remove only the suggester's own items and kee
 
 - A record that fails G5 or G7 on the client preview or at accept is badged, cannot be accepted, and offers "Copy suggested text", decoded from its ops bytes, so nothing is silent.
 - A record whose preview has no hunks (a split and its undo) is auto-rejected by `onSave` with `resolvedBy:'system'`.
+- The server's check stores that it checked a record at its `updatedAt` before it previews it, so a reset in the preview never runs it again until the record changes.
 - The default export is the body: clean, with no pending inserts, so a pull-then-push can never accept a suggestion by accident. `?view=working` exports the composite of all valid open records. No marker ever enters any `.md`.
 
 ## 5. Client

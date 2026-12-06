@@ -1788,7 +1788,9 @@ export class DocDO extends YServer<SyncEnv> {
 
   /**
    * Each open record idle since its last check gets its preview, which rejects an empty one, at most IDLE_BATCH per
-   * alarm: past that the check re-arms at once, so frames run between batches. The rest come due later.
+   * alarm: past that the check re-arms at once, so frames run between batches. The rest come due later. A record is
+   * previewed only once storage has confirmed it checked at its `updatedAt`, so a reset in the preview never runs it
+   * again until the record changes. Each record's meta is read after the awaits before it.
    */
   async #checkIdle(now: number): Promise<void> {
     let next: number | null = null;
@@ -1810,6 +1812,10 @@ export class DocDO extends YServer<SyncEnv> {
       }
       previews += 1;
       this.#idleChecked.set(id, meta.updatedAt);
+      this.#store?.setMeta('idle-checked', JSON.stringify(Object.fromEntries(this.#idleChecked)));
+      await this.ctx.storage.sync();
+      const current = readMeta(this.document, id);
+      if (current?.status !== 'open' || current.updatedAt !== meta.updatedAt) continue;
       await this.#resetPoint('idle-preview');
       reviewPreview(this.document, id, { now });
     }
