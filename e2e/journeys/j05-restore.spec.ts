@@ -280,6 +280,7 @@ test('j05-restore: a click on the row of a Trash view whose read failed reads th
   await expect(editorRoot(ada, docId), 'a click on the row reads the note again').toContainText(BODY, { timeout: BIND_TIMEOUT });
   expect(reads.seen, 'one more read').toBeGreaterThan(refused);
   await expect(editorRoot(ada, docId), 'read-only').toHaveAttribute('contenteditable', 'false');
+  await expect(ui.title(ada, docId), 'with its title').toHaveText(TITLE);
   await expect(ada.page.getByText(TRASH_COPY.trashedNote, { exact: true }), 'the 30-day promise').toBeVisible();
   await expect(ui.pane(ada, docId), 'the error is gone').not.toContainText(MISSING);
 });
