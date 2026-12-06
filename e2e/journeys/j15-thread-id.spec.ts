@@ -328,6 +328,9 @@ test("j15-thread-id: an unsaved edit of one's own reply stays when the thread's 
   await ben.page.keyboard.press(SUBMIT);
   await expect(editBox(ben), 'Ben: Save closes edit mode').toHaveCount(0, { timeout: PEER_TIMEOUT });
   await expect(message(ben, 'His words at the head'), 'Ben: his words are saved').toHaveCount(1);
+  // Ada's first thread is still open over the line; she closes it to reach the other one.
+  await ada.page.keyboard.press('Escape');
+  await expect(thread(ada), 'Ada: Escape closes the thread').toHaveCount(0);
   await openById(ada, lead, 'His words at the head');
   await expect(message(ada, 'His words at the head'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
 });
@@ -436,7 +439,7 @@ test('j15-thread-id: a reply typed while cut off stays in its box when a reply a
   severOf(ben).restore();
   await expect(gutterOf(ben, two), 'Ben: the second promoted reply leads').toBeVisible({ timeout: 30_000 });
   await expect(thread(ben).getByText('Promoted once'), 'Ben: the first promoted reply is gone').toHaveCount(0);
-  await expect(thread(ben).getByText('Promoted twice'), 'Ben: the thread goes on under the second promoted reply').toBeVisible();
+  await expect(thread(ben).getByText('Promoted twice', { exact: true }), 'Ben: the thread goes on under the second promoted reply').toBeVisible();
   await expect(replyBox(ben), 'Ben: the reply stays in its box').toHaveText(twice);
   await expect(replyBox(ben), 'Ben: and keeps the keyboard').toBeFocused();
   await nothingSaid(ben, benSaid);
