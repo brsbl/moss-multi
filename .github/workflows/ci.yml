@@ -207,7 +207,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^past the', '^200k of mixed', '^scattered edits']
+        # T9.65: `<notes> @ <actions>` measures the actions on the notes at the cap, two at most an entry.
+        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^past the', '^200k of mixed', '^scattered edits',
+          '^text cap @ ^(preview|accept)$',
+          '^text cap @ ^(version|restore)$',
+          '^text cap @ ^push$',
+          '^structure cap: .* one-line @ ^(preview|accept)$',
+          '^structure cap: .* one-line @ ^(version|restore)$',
+          '^structure cap: .* one-line @ ^push$',
+          '^structure cap: the largest table @ ^(preview|accept)$',
+          '^structure cap: the largest table @ ^(version|restore)$',
+          '^structure cap: the largest table @ ^push$',
+          '^structure ceiling: the largest table @ ^(preview|accept)$',
+          '^structure ceiling: the largest table @ ^(version|restore)$',
+          '^structure ceiling: the largest table @ ^push$']
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6

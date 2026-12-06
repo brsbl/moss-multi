@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '../packages/protocol/src/limits.ts';
-import { call, gcEvents, request, memoryProblems, NEED_RUNS, PHASE_LIMIT_MB, phaseFigures, reliableCap, REST_LIMIT_MB, smallestCap, stateAllowance, STRUCT_BOUNDS, STRUCT_CEILING } from './measure-memory.mjs';
+import { ACTIONS, actionProblems, call, editLine, gcEvents, leftBy, request, memoryProblems, NEED_RUNS, PHASE_LIMIT_MB, phaseFigures, reliableCap, REST_LIMIT_MB, smallestCap, stateAllowance, STRUCT_BOUNDS, STRUCT_CEILING } from './measure-memory.mjs';
 
 const LOG = [
   '[123:0x7f00]     1200 ms: Scavenge 30.5 (40.0) -> 22.1 (41.0) MB, pooled: 0 MB, 3.10 / 0.00 ms  (average mu = 1.000, current mu = 1.000) allocation failure;',
@@ -265,5 +265,49 @@ describe('requests to workerd', () => {
     const failure = await request(`http://127.0.0.1:${port}`, '/grow-table?doc=d').catch((error) => error);
     expect(failure.message).toBe('/grow-table?doc=d: fetch failed (ECONNREFUSED)');
     expect(failure.cause).toBeInstanceOf(TypeError);
+  });
+});
+
+describe('actionProblems: the actions on a note at the cap (T9.65)', () => {
+  const note = (name, actions, ceiling = false) => ({ name, ceiling, actions });
+  const action = (name, need, extra = {}) => ({ name, need, verdict: { ok: true }, left: [], ...extra });
+
+  it('measures preview, accept, version, restore and push', () => {
+    expect(ACTIONS).toEqual(['preview', 'accept', 'version', 'restore', 'push']);
+  });
+
+  it('holds each action to 86.4 MB at the cap and 96 MB at the ceiling', () => {
+    expect(actionProblems([note('cap', [action('accept', 86), action('push', 70)]), note('ceiling', [action('restore', 96, { verdict: { ok: false } })], true)])).toEqual([]);
+    expect(actionProblems([note('cap', [action('accept', 87)]), note('ceiling', [action('restore', 97)], true)])).toEqual([
+      'cap: the accept needs 87 MB, over 86.4 MB',
+      'ceiling: the restore needs 97 MB, over 96.0 MB',
+    ]);
+  });
+
+  it('fails an action over the isolate, one not measured, one refused at the cap, and a run that left the note changed', () => {
+    expect(actionProblems([note('n', [
+      action('preview', null),
+      { name: 'version', error: 'out of time' },
+      action('push', 60, { verdict: { ok: false, reason: 'too-large' } }),
+      action('restore', 60, { left: [{ cap: 50, left: 'as before' }, { cap: 52, left: 'as after it' }, { cap: 54, left: 'NEITHER' }] }),
+    ])])).toEqual([
+      'n: the preview needs over 128 MB',
+      'n: the version was not measured (out of time)',
+      'n: the push was not admitted ({"ok":false,"reason":"too-large"})',
+      'n: the restore under 54 MB left the note NEITHER',
+    ]);
+  });
+
+  it('reads a note after a failed run as before, as after the action, or neither', () => {
+    const at = (structs, versions) => ({ structs, chars: 10, export: 'e', versions, records: [] });
+    expect(leftBy(at(10, 'named 1'), at(10, 'named 1'), at(12, 'named 2'))).toBe('as before');
+    expect(leftBy(at(12, 'named 2'), at(10, 'named 1'), at(12, 'named 2'))).toBe('as after it');
+    expect(leftBy(at(11, 'named 1'), at(10, 'named 1'), at(12, 'named 2'))).toBe('NEITHER');
+    expect(leftBy({ error: 'gone' }, at(10, 'x'), null)).toBe('unreadable (gone)');
+  });
+
+  it('edits one letter of a line counted from the end', () => {
+    expect(editLine('Alpha one.\nBeta two.\nGamma.', 1)).toBe('Alpha one.\nBeta twx.\nGamma.');
+    expect(editLine('| a | b |\nPlain words.', 0, /^[A-Z][a-z ]+\.$/)).toBe('| a | b |\nPlain wordx.');
   });
 });

@@ -3,11 +3,16 @@
 import { $getRoot, $isElementNode, $parseSerializedNode, type LexicalNode, type SerializedLexicalNode } from 'lexical';
 import { getServerByName, routePartykitRequest } from 'partyserver';
 import * as Y from 'yjs';
+import { toBase64 } from 'lib0/buffer';
 import { docLimitOf, encodePartyPrincipal, isDocCapError, TRUSTED } from '@moss-multi/protocol/sync';
+import { sha256Hex } from '../src/doc/bases.ts';
+import type { VersionBlobs } from '../src/doc/versions.ts';
 import { DocDO, type SearchFeed } from '../src/doc-do.ts';
 import { structCount } from '../src/note-size.ts';
 import type { PayloadWork } from '../src/payloads.ts';
+import { captureRestoreBase } from '../src/restore-base.ts';
 import { importBody, phases, serverWrite } from '../src/server-doc.ts';
+import { readMeta, recordIds } from '../src/suggest/records.ts';
 import { structsPerBlock, type StructsPerBlock } from './structs-per-block.ts';
 import { textHash } from './text-hash.ts';
 import { IMPORT_BUDGET_SPENT, linearImportStats } from '@moss-desktop/renderer/editor/markdown/linear-import';
@@ -26,6 +31,55 @@ interface Fed {
   marks: string[];
 }
 const fedTo = new Map<string, Fed>();
+
+/**
+ * Where spilled versions go once a measured action asks for it (`MeasuredDocDO.spills`): a table in the note's own
+ * SQLite, so a version saved in one workerd is read by the next one started on a copy of its storage. Bodies are kept
+ * as bytes, outside the JS heap, as a bucket keeps them. Null until then.
+ */
+let spillSql: SqlStorage | null = null;
+const SPILL_CHUNK_BYTES = 1024 * 1024;
+const spillStore = (sql: SqlStorage): VersionBlobs => ({
+  put: async (key, body) => {
+    const bytes = new TextEncoder().encode(body);
+    sql.exec('DELETE FROM measure_spills WHERE key = ?', key);
+    for (let idx = 0, at = 0; at < bytes.byteLength || idx === 0; idx += 1, at += SPILL_CHUNK_BYTES) {
+      sql.exec('INSERT INTO measure_spills (key, idx, data) VALUES (?, ?, ?)', key, idx, bytes.slice(at, at + SPILL_CHUNK_BYTES).buffer);
+    }
+  },
+  get: async (key) => {
+    const rows = sql.exec<{ data: ArrayBuffer }>('SELECT data FROM measure_spills WHERE key = ? ORDER BY idx', key).toArray();
+    if (rows.length === 0) return null;
+    const whole = new Uint8Array(rows.reduce((sum, row) => sum + row.data.byteLength, 0));
+    let at = 0;
+    for (const row of rows) {
+      whole.set(new Uint8Array(row.data), at);
+      at += row.data.byteLength;
+    }
+    return new TextDecoder().decode(whole);
+  },
+  delete: async (keys) => {
+    for (const key of keys) sql.exec('DELETE FROM measure_spills WHERE key = ?', key);
+  },
+});
+
+/** Who the measured actions act as: an editor, taken as passed since the measurement Worker installs no access check. */
+const reviewerOf = (id: string) => ({ id, role: 'editor' });
+
+/** What a note holds, for the harness to compare it before and after a measured action (scripts/measure-memory.mjs). */
+interface Fingerprint {
+  structs: number;
+  chars: number;
+  /** The state vector, each client's clock in client order, hashed. */
+  sv: string;
+  stateBytes: number;
+  /** The export's length and hash. */
+  export: string;
+  /** How many versions of each kind the note holds. */
+  versions: string;
+  /** Each suggestion record's status. */
+  records: string[];
+}
 
 /** The first run of the body's text, inside nested elements (a table's cells), never in a payload. */
 function firstRun(type: Y.XmlText, depth = 0): Y.Item | null {
@@ -54,8 +108,106 @@ export class MeasuredDocDO extends DocDO {
     },
   });
 
+  /** Spilled versions, once `spills` has run in this workerd; none before, as the DocDO without a bucket. */
+  static override versionBlobs = (): VersionBlobs | null => (spillSql ? spillStore(spillSql) : null);
+
   work(): PayloadWork {
     return { ...this.payloadWork };
+  }
+
+  /** Gives versions a place to spill from here on (see `spillSql`). */
+  spills(): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS measure_spills (key TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, idx))');
+    spillSql = sql;
+  }
+
+  /** The note's pending alarm, or null. */
+  async alarmAt(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
+
+  /** The save y-partyserver debounces, now and with no edit: the compaction, the search feed, the activity version. */
+  async settleSave(): Promise<void> {
+    await this.noteSize();
+    await this.onSave();
+  }
+
+  /** A pull (A§17): the export, stored as a push base under its hash. */
+  async measuredPull(): Promise<{ hash: string; markdown: string }> {
+    const markdown = await this.pullMarkdown();
+    return { hash: await sha256Hex(markdown), markdown };
+  }
+
+  /** A CLI or agent push through the DocDO's own `push`; with `suggest`, the same push recorded as a suggestion. */
+  async measuredPush(newText: string, baseHash: string, suggest: boolean, who: string): Promise<unknown> {
+    this.spills();
+    return this.push({ newText, baseHash, suggest, reviewer: reviewerOf(who) });
+  }
+
+  /** A named version through `saveVersion`: the capture every auto version runs, its spill and its row. */
+  async measuredVersion(name: string, who: string): Promise<unknown> {
+    this.spills();
+    return this.saveVersion({ name, reviewer: reviewerOf(who) });
+  }
+
+  /** A suggestion's preview through `previewSuggestion`; the hunks are counted, not returned. */
+  async measuredPreview(id: string): Promise<unknown> {
+    this.spills();
+    const preview = await this.previewSuggestion({ id, reviewer: reviewerOf('measure') });
+    if (preview.ok && 'hunks' in preview) return { ok: true, hunks: preview.hunks.length, hash: preview.hash, digest: preview.digest, closed: preview.closed ?? false };
+    return preview;
+  }
+
+  /** An accept through `acceptSuggestion`, naming the hash and digest a preview gave; with neither, it previews first. */
+  async measuredAccept(id: string, previewHash: string, digest: string): Promise<unknown> {
+    this.spills();
+    const reviewer = reviewerOf('measure');
+    if (!previewHash || !digest) {
+      const preview = await this.previewSuggestion({ id, reviewer });
+      if (!(preview.ok && 'hunks' in preview)) return { ok: false, reason: 'not-previewed', preview };
+      previewHash = preview.hash;
+      digest = preview.digest;
+    }
+    return this.acceptSuggestion({ id, reviewer, previewHash, digest });
+  }
+
+  /**
+   * The base a restorer's client holds when it opens Restore: the note's state vector and each named payload's
+   * (captureRestoreBase on a client that holds them all).
+   */
+  async restoreBase(): Promise<{ note: string; payloads: Record<string, string> }> {
+    const { payloads } = await this.snapshotForDuplicate();
+    const held: Record<string, string> = {};
+    for (const [id, state] of payloads) held[id] = toBase64(Y.encodeStateVectorFromUpdate(state));
+    return { note: captureRestoreBase(this.document).note, payloads: held };
+  }
+
+  /** A restore of version `id` through `restoreVersion`, from `base` (restoreBase's answer, as JSON) or the note's own. */
+  async measuredRestore(id: string, base: string): Promise<unknown> {
+    this.spills();
+    await this.noteSize();
+    const held = base ? (JSON.parse(base) as { note: string; payloads: Record<string, string> }) : captureRestoreBase(this.document);
+    return this.restoreVersion({ id, base: { ...held, age: 0 }, reviewer: reviewerOf('measure') });
+  }
+
+  /** What the note holds now (see Fingerprint). Reads only. */
+  async fingerprint(): Promise<Fingerprint> {
+    const size = await this.noteSize();
+    const clocks = [...Y.decodeStateVector(Y.encodeStateVector(this.document))].sort(([a], [b]) => a - b);
+    const listed = await this.listVersions({ reviewer: reviewerOf('measure') });
+    const kinds = new Map<string, number>();
+    if (listed.ok) for (const version of listed.versions) kinds.set(version.kind, (kinds.get(version.kind) ?? 0) + 1);
+    const records = recordIds(this.document).map((id) => `${id}:${readMeta(this.document, id)?.status ?? 'unreadable'}`).sort();
+    const markdown = await this.exportMarkdown();
+    return {
+      ...size,
+      sv: textHash(clocks.map(([client, clock]) => `${client}:${clock}`).join(',')),
+      stateBytes: Y.encodeStateAsUpdate(this.document).byteLength,
+      export: textHash(markdown),
+      versions: listed.ok ? [...kinds].sort().map(([kind, count]) => `${kind} ${count}`).join(', ') || 'none' : `unlisted (${listed.reason})`,
+      records,
+    };
   }
 
   #held: Y.Doc | null = null;
@@ -295,6 +447,27 @@ export default {
     if (url.pathname === '/grow-table') {
       const structs = await (await getServerByName(env.DocDO, docId)).growTable(Number(url.searchParams.get('structs')));
       return Response.json({ structs });
+    }
+    if (url.pathname.startsWith('/w/')) {
+      // Real server-side actions on an existing note, through the DocDO's own methods (scripts/measure-memory.mjs). Each
+      // answers 200 with the method's verdict, so a refusal is never mistaken for an action that ran out of heap.
+      const stub = await getServerByName(env.DocDO, docId);
+      const param = (name: string) => url.searchParams.get(name) ?? '';
+      const action = url.pathname.slice('/w/'.length);
+      if (action === 'settle') {
+        await stub.settleSave();
+        return Response.json({ ok: true });
+      }
+      if (action === 'alarm') return Response.json({ alarm: await stub.alarmAt() });
+      if (action === 'pull') return Response.json(await stub.measuredPull());
+      if (action === 'push') return Response.json(await stub.measuredPush(await request.text(), param('hash'), url.searchParams.has('suggest'), param('who') || 'measure'));
+      if (action === 'version') return Response.json(await stub.measuredVersion(param('name') || 'measured', param('who') || 'measure'));
+      if (action === 'preview') return Response.json(await stub.measuredPreview(param('id')));
+      if (action === 'accept') return Response.json(await stub.measuredAccept(param('id'), param('hash'), param('digest')));
+      if (action === 'restore-base') return Response.json(await stub.restoreBase());
+      if (action === 'restore') return Response.json(await stub.measuredRestore(param('id'), request.method === 'POST' ? await request.text() : ''));
+      if (action === 'fingerprint') return Response.json(await stub.fingerprint());
+      return new Response('not found', { status: 404 });
     }
     if (url.pathname === '/scatter') {
       const stub = await getServerByName(env.DocDO, docId);

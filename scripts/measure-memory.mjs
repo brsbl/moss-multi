@@ -18,6 +18,8 @@
 // with that limit, and a 200 KB note's structs are reported over 100,000 scattered edits. Prints markdown tables (and
 // appends them to $GITHUB_STEP_SUMMARY), writes the figures to .cache/measure/memory.json, and exits non-zero when a note
 // misses a budget. Linux needs `stdbuf` (coreutils; macOS has its own) so workerd's GC lines arrive as they happen.
+// With `<notes> @ <actions>` in MEASURE_MEMORY_CASES, the actions of T9.65 (preview, accept, version, restore, push) are
+// measured instead on the notes that have them (measureActions).
 // Environment: MEASURE_MEMORY_CASES (a regular expression over the notes' names), MEASURE_MEMORY_PORT (the first port,
 // 9910), MEASURE_MEMORY_NEEDS=0 (skip the bisection, and the verdict with it), MEASURE_MEMORY_V8_FLAGS (extra V8 flags
 // for the traced run) and MEASURE_MEMORY_DUMP (a file for the traced run's GC log).
@@ -78,13 +80,16 @@ async function cases() {
   const items = Math.floor((STRUCT_CAP - 24) / 6);
   const deleted = 'then one-character deletions to the cap and its headroom';
   return [
-    { name: `text cap: ${atText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: atText.markdown, budget: true, cap: 'text', chars: atText.chars },
-    { name: `structure cap: ${lines.toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines), budget: true, cap: 'structure', block: 'paragraph' },
+    { name: `text cap: ${atText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: atText.markdown, budget: true, cap: 'text', chars: atText.chars, actions: true },
+    {
+      name: `structure cap: ${lines.toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines), budget: true, cap: 'structure', block: 'paragraph',
+      actions: true, actionsMarkdown: notes.numberedLines(lines - ACTION_ROOM / 5),
+    },
     { name: `structure cap: ${items.toLocaleString('en-US')} list items`, markdown: notes.flatList(items), budget: true, cap: 'structure', block: 'list item' },
-    { name: 'structure cap: the largest table an import takes, grown to the cap', make: (rows) => notes.table(rows), budget: true, cap: 'structure', block: 'table row', grow: true },
+    { name: 'structure cap: the largest table an import takes, grown to the cap', make: (rows) => notes.table(rows), budget: true, cap: 'structure', block: 'table row', grow: true, actions: true },
     { name: `structure ceiling: ${lines.toLocaleString('en-US')} one-line paragraphs, ${deleted}`, markdown: notes.numberedLines(lines), budget: true, cap: 'ceiling', ceiling: true },
     { name: `structure ceiling: ${items.toLocaleString('en-US')} list items, ${deleted}`, markdown: notes.flatList(items), budget: true, cap: 'ceiling', ceiling: true },
-    { name: `structure ceiling: the largest table an import takes, grown to the cap, ${deleted}`, make: (rows) => notes.table(rows), budget: true, cap: 'ceiling', grow: true, ceiling: true },
+    { name: `structure ceiling: the largest table an import takes, grown to the cap, ${deleted}`, make: (rows) => notes.table(rows), budget: true, cap: 'ceiling', grow: true, ceiling: true, actions: true },
     { name: `past the text cap: ${pastText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: pastText.markdown, refused: 'text' },
     { name: `past the structure cap: ${(lines + 2).toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines + 2), refused: 'structure' },
     { name: '200k of mixed markdown', markdown: notes.mixedMarkdown(200_000) },
@@ -646,6 +651,277 @@ async function measureNeeds(markdown, port, guess, { grow = false, ceiling = fal
   return needs;
 }
 
+/** Structs left under the cap in a note built for the actions, so the setup's push and suggestion are admitted. */
+export const ACTION_ROOM = 500;
+/** The actions measured on a note at the cap (T9.65): each needs its heap bisected like a phase, up to the isolate. */
+export const ACTIONS = ['preview', 'accept', 'version', 'restore', 'push'];
+/** When the actions' measurement stops starting runs, so the report still prints inside the job's time. */
+const ACTIONS_DEADLINE = Date.now() + Number(process.env.MEASURE_MEMORY_MINUTES ?? 21) * 60_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** `text` with one lowercase letter changed, in the `back`-th line from its end that holds one (and matches `only`). */
+export function editLine(text, back, only = null) {
+  const lines = text.split('\n');
+  let seen = 0;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const at = lines[i].search(/[a-z](?=[^a-z]*$)/);
+    if (at < 0 || (only && !only.test(lines[i]))) continue;
+    if (seen++ < back) continue;
+    lines[i] = `${lines[i].slice(0, at)}${lines[i][at] === 'x' ? 'y' : 'x'}${lines[i].slice(at + 1)}`;
+    return lines.join('\n');
+  }
+  throw new Error(`the note has no line ${back} from its end to edit`);
+}
+
+/** A line of prose and nothing else, the only lines a one-character edit lands in where a note also holds markup. */
+const PLAIN_LINE = /^[A-Z][a-z ]+\.$/;
+
+/**
+ * One action against a fresh workerd on `storage`, under a heap cap of `cap` MB (null: none). Returns whether it was
+ * answered and what it answered (the method's verdict); when it was not, whether workerd ran out of heap.
+ */
+async function attemptAction(port, storage, cap, run) {
+  const out = { cap, completed: false };
+  let server;
+  try {
+    server = await startWorkerd(port, cap === null ? [] : [`--max-heap-size=${cap}`], storage);
+  } catch (error) {
+    out.error = `workerd did not serve: ${String(error.message).split('\n')[0]}`;
+    out.outOfHeap = OUT_OF_HEAP.test(error.message) || /exited before it served/.test(error.message);
+    return out;
+  }
+  const started = Date.now();
+  try {
+    const body = await run(server.origin);
+    out.ms = Date.now() - started;
+    out.completed = server.child.exitCode === null;
+    try {
+      out.verdict = JSON.parse(body);
+    } catch {
+      out.verdict = body.slice(0, 200);
+    }
+  } catch (error) {
+    out.ms = Date.now() - started;
+    out.error = String(error.message).split('\n')[0];
+    const exited = /: HTTP \d/.test(error.message) ? false : await new Promise((resolve) => {
+      if (server.child.exitCode !== null || server.child.signalCode !== null) return resolve(true);
+      const timer = setTimeout(() => resolve(server.child.exitCode !== null || server.child.signalCode !== null), 10_000);
+      server.child.once('close', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    out.outOfHeap = exited && (OUT_OF_HEAP.test(server.logs.value) || CRASH_SIGNALS.has(server.child.signalCode) || server.child.exitCode >= 128);
+    if (!out.outOfHeap) out.tail = server.logs.value.slice(-1_500);
+  } finally {
+    await stopWorkerd(server.child);
+  }
+  return out;
+}
+
+/** What the note in `storage` holds, read by a fresh workerd with no heap cap (the measurement Worker's Fingerprint). */
+async function fingerprintOf(port, storage) {
+  let server;
+  try {
+    server = await startWorkerd(port, [], storage);
+    return JSON.parse(await call(server.origin, `/w/fingerprint?doc=${NEED_DOC}`));
+  } catch (error) {
+    return { error: String(error.message).split('\n')[0] };
+  } finally {
+    if (server) await stopWorkerd(server.child);
+  }
+}
+
+/**
+ * What an action that did not complete left of the note: whether its body (structs, characters, export), versions and
+ * suggestion records read as before the action or as after a completed one. Anything else is a note left changed.
+ */
+export function leftBy(now, before, after) {
+  if (!now || now.error) return `unreadable (${now?.error ?? 'no answer'})`;
+  const same = (other) => Boolean(other) && ['structs', 'chars', 'export', 'versions', 'records'].every((key) => JSON.stringify(now[key]) === JSON.stringify(other[key]));
+  return same(before) ? 'as before' : same(after) ? 'as after it' : 'NEITHER';
+}
+
+/**
+ * The actions on a note at the cap or the ceiling, each through the DocDO's own method (T9.65). The note is built and
+ * saved by a workerd with no heap cap, ACTION_ROOM structs under the cap, with what the actions need beside it: a named
+ * version, one landed push after it, a pull (the push base) and, on a second copy, a suggestion pushed with `suggest` and
+ * previewed, left until the idle check has run; a note at the ceiling is then taken there by deletions. Each action
+ * then runs in fresh workerds on copies of that storage: once with no cap (its verdict and the note after it), then
+ * under bisected caps up to the isolate's ISOLATE_LIMIT_MB (its need, NEED_RUNS of NEED_RUNS; over it, null). After
+ * every run that does not complete, the storage it ran on is read back: it must hold the note as before or as after.
+ */
+async function measureActions(note, port, wanted) {
+  const { name, markdown, grow = false, ceiling = false } = note;
+  const plainOnly = note.mixed ? PLAIN_LINE : null;
+  const doc = NEED_DOC;
+  const storage = (kind) => join(OUT, 'state', `actions-${port}-${kind}`);
+  const fresh = (kind) => {
+    rmSync(storage(kind), { recursive: true, force: true });
+    mkdirSync(storage(kind), { recursive: true });
+    return storage(kind);
+  };
+  const copyOf = (kind) => {
+    const copy = fresh('probe');
+    cpSync(storage(kind), copy, { recursive: true });
+    return copy;
+  };
+  const json = async (origin, path, init) => JSON.parse(await call(origin, path, init));
+  const say = (text) => console.error(`measure-memory:   ${text}`);
+  /** Waits for the note's pending alarm (the suggestions' idle check) to run, so no probe wakes into it. */
+  const quiet = async (origin) => {
+    const deadline = Date.now() + 90_000;
+    for (;;) {
+      const { alarm } = await json(origin, `/w/alarm?doc=${doc}`);
+      if (alarm === null) return 'none pending';
+      if (alarm > deadline) return 'one pending later, left';
+      if (Date.now() > deadline) return 'one still pending after 90 s';
+      await sleep(2_000);
+    }
+  };
+  const result = { name, ceiling, setup: {}, before: {}, actions: [] };
+  const { setup } = result;
+  let base;
+  let restoreBase;
+  const writer = await startWorkerd(port, [], fresh('plain'));
+  try {
+    await call(writer.origin, `/create?lean&doc=${doc}`, { method: 'POST', body: markdown });
+    if (grow) setup.grown = (await json(writer.origin, `/grow-table?doc=${doc}&structs=${STRUCT_CAP - ACTION_ROOM}`)).structs;
+    await call(writer.origin, `/w/settle?doc=${doc}`);
+    setup.version = await json(writer.origin, `/w/version?doc=${doc}&name=measured`);
+    const first = await json(writer.origin, `/w/pull?doc=${doc}`);
+    setup.landed = await json(writer.origin, `/w/push?doc=${doc}&hash=${first.hash}`, { method: 'POST', body: editLine(first.markdown, 0, plainOnly) });
+    base = await json(writer.origin, `/w/pull?doc=${doc}`);
+    await call(writer.origin, `/w/settle?doc=${doc}`);
+    await sleep(SAVE_WAIT_MS);
+    setup.alarm = await quiet(writer.origin);
+    restoreBase = await json(writer.origin, `/w/restore-base?doc=${doc}`);
+  } finally {
+    await stopWorkerd(writer.child);
+  }
+  const suggesting = ['preview', 'accept'].some((action) => wanted(action));
+  if (suggesting) {
+    cpSync(storage('plain'), fresh('suggested'), { recursive: true });
+    const suggester = await startWorkerd(port, [], storage('suggested'));
+    try {
+      setup.suggestion = await json(suggester.origin, `/w/push?doc=${doc}&hash=${base.hash}&suggest&who=measure-s1`, { method: 'POST', body: editLine(base.markdown, 2, plainOnly) });
+      if (setup.suggestion.suggestionId) setup.preview = await json(suggester.origin, `/w/preview?doc=${doc}&id=${setup.suggestion.suggestionId}`);
+      await call(suggester.origin, `/w/settle?doc=${doc}`);
+      await sleep(SAVE_WAIT_MS);
+      setup.suggestedAlarm = await quiet(suggester.origin);
+    } finally {
+      await stopWorkerd(suggester.child);
+    }
+  }
+  if (ceiling) {
+    // The ceiling is reached last, by deletions as an editor makes them, on each copy the actions run on.
+    for (const kind of suggesting ? ['plain', 'suggested'] : ['plain']) {
+      const server = await startWorkerd(port, [], storage(kind));
+      try {
+        setup[`deletions ${kind}`] = await deleteToCeiling(server.origin, doc);
+        await call(server.origin, `/w/settle?doc=${doc}`);
+        await sleep(SAVE_WAIT_MS);
+      } finally {
+        await stopWorkerd(server.child);
+      }
+    }
+  }
+  say(`built: ${JSON.stringify(setup).slice(0, 1_500)}`);
+  result.before.plain = await fingerprintOf(port, copyOf('plain'));
+  if (suggesting) result.before.suggested = await fingerprintOf(port, copyOf('suggested'));
+  say(`before: ${JSON.stringify(result.before).slice(0, 800)}`);
+  const s1 = setup.suggestion?.suggestionId;
+  const versionId = setup.version?.version?.id;
+  const get = (path) => (origin) => call(origin, path);
+  const runs = {
+    push: { on: 'plain', run: (origin) => call(origin, `/w/push?doc=${doc}&hash=${base.hash}`, { method: 'POST', body: editLine(base.markdown, 6, plainOnly) }) },
+    version: { on: 'plain', run: get(`/w/version?doc=${doc}&name=probe&who=measure-v`) },
+    restore: { on: 'plain', run: (origin) => call(origin, `/w/restore?doc=${doc}&id=${versionId}`, { method: 'POST', body: JSON.stringify(restoreBase) }), needs: versionId },
+    preview: { on: 'suggested', run: get(`/w/preview?doc=${doc}&id=${s1}`), needs: s1 },
+    accept: { on: 'suggested', run: get(`/w/accept?doc=${doc}&id=${s1}&hash=${encodeURIComponent(setup.preview?.hash ?? '')}&digest=${encodeURIComponent(setup.preview?.digest ?? '')}`), needs: s1 },
+  };
+  for (const action of ACTIONS.filter(wanted)) {
+    const { on, run, ...rest } = runs[action];
+    const entry = { name: action, left: [] };
+    result.actions.push(entry);
+    try {
+      if ('needs' in rest && !rest.needs) throw new Error('the setup did not leave what it runs on');
+      const before = result.before[on];
+      const uncapped = await attemptAction(port, copyOf(on), null, run);
+      say(`[${action}] with no heap cap: ${uncapped.completed ? `answered ${JSON.stringify(uncapped.verdict).slice(0, 300)} in ${uncapped.ms} ms` : `did not complete: ${uncapped.error}`}`);
+      if (!uncapped.completed) throw new Error(`with no heap cap it did not complete: ${uncapped.error}${uncapped.tail ? `\n${uncapped.tail}` : ''}`);
+      entry.verdict = uncapped.verdict;
+      entry.ms = uncapped.ms;
+      const after = await fingerprintOf(port, storage('probe'));
+      entry.after = after;
+      entry.need = await reliableCap(async (cap) => {
+        if (cap > ISOLATE_LIMIT_MB) return false;
+        if (Date.now() > ACTIONS_DEADLINE) throw new Error(`out of time at ${cap} MB`);
+        const probe = await attemptAction(port, copyOf(on), cap, run);
+        say(`[${action}] under ${cap} MB: ${probe.completed ? 'fits' : probe.outOfHeap ? 'out of heap' : `failed: ${probe.error}`}`);
+        if (!probe.completed && !probe.outOfHeap) throw new Error(`under ${cap} MB it failed without running out of heap: ${probe.error}${probe.tail ? `\n${probe.tail}` : ''}`);
+        if (!probe.completed) {
+          const left = leftBy(await fingerprintOf(port, storage('probe')), before, after);
+          entry.left.push({ cap, left });
+        }
+        return probe.completed;
+      }, (before?.structs ?? 0) / 1_000 + 20, HEAP_BUDGET_MB);
+      say(`[${action}] needs ${entry.need === null ? `over ${ISOLATE_LIMIT_MB}` : entry.need} MB`);
+    } catch (error) {
+      entry.error = String(error.message).split('\n')[0];
+      console.error(`measure-memory:  ${action} was not measured: ${error.message}`);
+    }
+  }
+  for (const kind of ['plain', 'suggested', 'probe']) rmSync(storage(kind), { recursive: true, force: true });
+  return result;
+}
+
+/**
+ * Every way the actions measured miss a budget (empty when they meet them): each action's need, held to PHASE_LIMIT_MB
+ * on a note at the cap and HEAP_BUDGET_MB at the ceiling, and over the isolate's ISOLATE_LIMIT_MB not found at all; on
+ * a note at the cap each must also have been admitted; and a run that did not complete must leave the note as it was,
+ * or as the action leaves it.
+ */
+export function actionProblems(results) {
+  const problems = [];
+  for (const result of results) {
+    const limit = result.ceiling ? HEAP_BUDGET_MB : PHASE_LIMIT_MB;
+    for (const entry of result.actions) {
+      const label = `${result.name}: the ${entry.name}`;
+      if (entry.error) {
+        problems.push(`${label} was not measured (${entry.error})`);
+        continue;
+      }
+      if (!result.ceiling && entry.verdict?.ok !== true) problems.push(`${label} was not admitted (${JSON.stringify(entry.verdict).slice(0, 200)})`);
+      if (entry.need === null) problems.push(`${label} needs over ${ISOLATE_LIMIT_MB} MB`);
+      else if (typeof entry.need !== 'number') problems.push(`${label}'s need is unknown`);
+      else if (entry.need > limit) problems.push(`${label} needs ${entry.need} MB, over ${limit.toFixed(1)} MB`);
+      for (const { cap, left } of entry.left ?? []) if (left !== 'as before' && left !== 'as after it') problems.push(`${label} under ${cap} MB left the note ${left}`);
+    }
+  }
+  return problems;
+}
+
+/** The actions' report: one row an action. */
+function actionsReport(results) {
+  const lines = [
+    '### Actions on a note at the cap (T9.65)',
+    '',
+    `Each action runs through the DocDO's own method in a fresh workerd on a copy of the saved note's storage. Need: the smallest \`--max-heap-size\` (to ${NEED_STEP_MB} MB) it completes under in ${NEED_RUNS} of ${NEED_RUNS}, the wake included, searched up to the isolate's ${ISOLATE_LIMIT_MB} MB. Held to ${PHASE_LIMIT_MB.toFixed(1)} MB at the cap and ${HEAP_BUDGET_MB} MB at the ceiling. A run that did not complete must leave the note as before or as after the action.`,
+    '',
+    '| Note | Structs | Action | Answer with no cap | Need | Runs that did not complete |',
+    '| --- | --- | --- | --- | --- | --- |',
+  ];
+  for (const result of results) {
+    for (const entry of result.actions) {
+      const need = entry.error ? `not measured: ${entry.error}` : entry.need === null ? `over ${ISOLATE_LIMIT_MB} MB` : `${entry.need} MB`;
+      const left = (entry.left ?? []).map(({ cap, left }) => `${cap} MB: ${left}`).join('; ') || 'none';
+      lines.push(`| ${result.name} | ${result.before.plain?.structs?.toLocaleString('en-US') ?? '?'} | ${entry.name} | \`${(JSON.stringify(entry.verdict) ?? 'none').slice(0, 120)}\` | ${need} | ${left} |`);
+    }
+  }
+  return lines.join('\n');
+}
+
 /** The state bytes a note's text and structs may encode to, as STATE_CAP_BYTES is derived (A§5.1): SP2 for the lean layout. */
 export const stateAllowance = ({ chars, structs }) => chars * 3 + structs * STATE_BYTES_PER_STRUCT;
 
@@ -728,8 +1004,12 @@ async function main() {
   const notes = [];
   const edited = [];
   let port = Number(process.env.MEASURE_MEMORY_PORT ?? 9910);
-  // MEASURE_MEMORY_CASES (a regular expression) measures only the notes it matches.
-  const only = process.env.MEASURE_MEMORY_CASES ? new RegExp(process.env.MEASURE_MEMORY_CASES) : null;
+  // MEASURE_MEMORY_CASES (a regular expression) measures only the notes it matches; `<notes> @ <actions>` measures the
+  // actions (ACTIONS) the second matches on the notes that have them, instead of the phases.
+  const [casesPattern, actionsPattern] = (process.env.MEASURE_MEMORY_CASES ?? '').split(' @ ');
+  const only = casesPattern ? new RegExp(casesPattern) : null;
+  const acting = actionsPattern ? new RegExp(actionsPattern) : null;
+  const acted = [];
   // MEASURE_MEMORY_NEEDS=0 skips the per-phase heap-cap bisection.
   const bisect = process.env.MEASURE_MEMORY_NEEDS !== '0';
   for (const note of (await cases()).filter(({ name }) => !only || only.test(name))) {
@@ -747,6 +1027,13 @@ async function main() {
       note.markdown = note.make(note.rows);
       console.error(`measure-memory: the largest table an import takes has ${note.rows} rows`);
     }
+    if (acting) {
+      if (!note.actions) continue;
+      console.error(`measure-memory: ${name}`);
+      acted.push(await measureActions({ ...note, markdown: note.actionsMarkdown ?? note.markdown }, port, (action) => acting.test(action)));
+      port += 1;
+      continue;
+    }
     const { markdown } = note;
     // Untraced first: its figures (the note at rest among them) bound the bisection's searches.
     const plain = await measureNote(markdown, port, [], { wake: true, grow, ceiling, refused });
@@ -761,6 +1048,18 @@ async function main() {
     notes.push({ ...note, make: undefined, markdown: undefined, budget, block, markdownBytes: Buffer.byteLength(markdown), measured, plain, needs });
     const at = (run, phase) => `${run.phases[phase]?.highMb ?? '?'}/${run.phases[phase]?.liveMb ?? '?'}`;
     console.error(`measure-memory: ${name} done: ${refused ? `refused ${plain.refused}` : `at rest ${rest} MB; untraced high/live create ${at(plain, 'create')}, export ${at(plain, 'export')}, wake ${at(plain, 'wake')}`}; size ${JSON.stringify(plain.size)}; deletions ${JSON.stringify(plain.deletions ?? null)}; needs ${JSON.stringify(needs)}`);
+  }
+  if (acting) {
+    const report = actionsReport(acted);
+    console.log(report);
+    console.log(`measure-memory: actions JSON ${JSON.stringify(acted)}`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
+    const problems = acted.length ? actionProblems(acted) : ['no note with actions matched'];
+    if (problems.length > 0) {
+      console.error(`measure-memory: ${problems.join('; ')}`);
+      process.exitCode = 1;
+    }
+    return;
   }
   const mb = (value) => (typeof value === 'number' ? `${value.toFixed(1)} MB` : '?');
   const figures = (phase) => (phase ? `${mb(phase.highMb)} / ${mb(phase.liveMb)}` : '');
