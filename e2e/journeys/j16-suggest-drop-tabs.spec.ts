@@ -1,9 +1,10 @@
 // j16-suggest-drop, more than one window of the person: a second Suggest window open before the cut, opened after an
 // idle or a typed cut while a suggestion is in flight, and a third idle Suggest window. Nothing honest is refused, and
-// the window the person's others leave no room for shows the note read-only and says why. The probe is
-// e2e/lib/suggest-drop.ts.
-// journey-legs: 11 (the shard budget counts them; scripts/ci/journeys.mjs)
-import { CONNECTION_BANNER_ATTR } from '../lib/contract.ts';
+// the window the person's others leave no room for shows the note read-only and says why, also while it holds text a
+// closed suggestion could not keep (T9.56). The probe is e2e/lib/suggest-drop.ts.
+// journey-legs: 12 (the shard budget counts them; scripts/ci/journeys.mjs)
+import { BODY_BINDING_ATTR, CONNECTION_BANNER_ATTR, SUGGEST_UNSAVED_ATTR } from '../lib/contract.ts';
+import { BIND_TIMEOUT } from '../lib/suggest.ts';
 import { begin, caretEnd, draftLines, pause, ROLES, START, typeAcrossCut, until } from '../lib/suggest-drop.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
@@ -143,5 +144,80 @@ test('j16-suggest-drop three-tabs suggester: three idle Suggest windows of one p
     expect.soft(live.ok, 'the third window suggests once another is closed').toBe(true);
     expect.soft(live.value.banners.filter((banner) => banner.startsWith('suggest-busy:')), 'the notice is gone').toEqual([]);
     expect.soft(probe.refusals().length, 'still at most one refusal').toBeLessThanOrEqual(1);
+  });
+});
+
+test('j16-suggest-drop busy-with-card suggester: a Suggest window that holds offered-back text and is refused its first lease says why, offers Retry, and still offers the text back', async ({ actors }, testInfo) => {
+  test.setTimeout(240_000);
+  // A drop the server saw: his leases expire, so his other windows can take every one while he is down.
+  const probe = await begin(actors, testInfo, 'busy-with-card', 'suggester', 'seen');
+  await probe.run(async () => {
+    const { ada, ben, docId } = probe;
+    await probe.enterSuggest(ben);
+    await caretEnd(ben, docId, START.one);
+    await probe.type(ben, 'Aa1', 'one', { counted: false });
+    await probe.settle(ben, 'Aa1');
+    probe.cut();
+    await probe.type(ben, 'Dd4', 'one', { counted: false });
+    await pause(300);
+    // The owner rejects the suggestion he is typing into; two more of his windows open the note for suggesting.
+    const origin = new URL(ada.page.url()).origin;
+    const listed = (await (await ada.context.request.get(`/api/docs/${docId}/suggestions`)).json()) as { suggestions: { id: string }[] };
+    expect(listed.suggestions.length, 'his suggestion is open').toBe(1);
+    expect((await ada.context.request.post(`/api/docs/${docId}/suggestions/${listed.suggestions[0].id}/reject`, { headers: { origin }, data: {} })).status(), 'the owner rejects it').toBe(200);
+    const ben2 = await probe.second('ben-2');
+    await probe.enterSuggest(ben2);
+    const ben3 = await probe.second('ben-3');
+    await probe.enterSuggest(ben3);
+    probe.up();
+
+    // Back online: the closed suggestion's text is kept, and the rebuilt window is refused its first lease.
+    const busy = ui.pane(ben, docId).locator(`[${CONNECTION_BANNER_ATTR}="suggest-busy"]`);
+    const retry = busy.getByRole('button', { name: 'Retry', exact: true });
+    const card = ben.page.locator(`[${SUGGEST_UNSAVED_ATTR}]`).first();
+    const show = card.getByRole('button', { name: 'Show text', exact: true });
+    // PROBE (throwaway, never merged): labelled shots of each step at 1440 and 390 wide, light and dark. The app takes
+    // its theme from prefers-color-scheme through matchMedia's change event, which WebKit delivers after the emulation
+    // call returns, so each shot waits for html[data-theme] to show the scheme and for the colour transitions to end.
+    const snap = async (name: string) => {
+      const page = ben.page;
+      const html = page.locator('html');
+      await expect(ui.body(ben, docId), `${name}: the note's text is on the page`).toContainText(START.one);
+      for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme });
+          await expect(html, `${name}: the page is ${theme}`).toHaveAttribute('data-theme', theme);
+          await pause(700);
+          await page.screenshot({ path: testInfo.outputPath(`r4-T9.56j-before-${testInfo.project.name}-${name}-${width}-${theme}.png`) });
+        }
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expect(html).toHaveAttribute('data-theme', 'light');
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await pause(400);
+    };
+    // Before the change: the refused window shows only the card, with no notice and no Retry on the page.
+    await expect(show, 'the card is up').toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => probe.refusals(), { message: 'the first lease is refused', timeout: 30_000 }).toEqual(['lease-cap (ben)']);
+    await expect(ui.body(ben, docId), 'the note is read-only').toHaveAttribute(BODY_BINDING_ATTR, 'readonly');
+    await pause(1_000);
+    expect(await busy.count(), 'no refused-window notice is drawn').toBe(0);
+    expect(await ben.page.getByRole('button', { name: 'Retry', exact: true }).count(), 'no Retry on the page').toBe(0);
+    await snap('1-refused-holding-text');
+    await show.click();
+    await expect(card.locator('pre'), 'the text is offered back whole').toHaveText(`${START.one} Aa1 Dd4`);
+    await snap('2-show-text-pressed');
+    // With another window closed, nothing changes: the window does not start suggesting by itself.
+    await ben2.page.close();
+    await pause(12_000);
+    await expect(ui.body(ben, docId), 'still read-only 12 s after another window closed').toHaveAttribute(BODY_BINDING_ATTR, 'readonly');
+    expect(await ben.page.getByRole('button', { name: 'Retry', exact: true }).count(), 'still no Retry').toBe(0);
+    await snap('3-another-window-closed-12s');
+    // Dismiss is the only way forward shown: the card and its text go, and only then does the notice with Retry appear.
+    await card.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await expect(busy, 'the notice appears once the card is dismissed').toContainText(BUSY, { timeout: 30_000 });
+    await expect(retry, 'with Retry').toBeVisible();
+    await snap('4-dismissed-notice-with-retry');
   });
 });
