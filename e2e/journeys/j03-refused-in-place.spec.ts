@@ -122,6 +122,25 @@ async function caretAt(actor: Actor, docId: string, text: string, offset: number
 /** The block of the typing line, by its start. */
 const typingLine = (actor: Actor, docId: string) => ui.body(actor, docId).locator('p').filter({ hasText: TYPING }).first();
 
+/** The caret at the very end of the typing line (End goes only to the end of a wrapped line's visual row). */
+async function caretAtLineEnd(actor: Actor, docId: string): Promise<void> {
+  await typingLine(actor, docId).evaluate((line) => {
+    (line.closest('[contenteditable]') as HTMLElement | null)?.focus();
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let last: Node | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) last = node;
+    if (!last) throw new Error('no text in the typing line');
+    const range = document.createRange();
+    range.setStart(last, (last.textContent ?? '').length);
+    range.collapse(true);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    line.scrollIntoView({ block: 'center' });
+  });
+  await actor.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 /** A note near its text limit, opened in `actor`, with the typing line filled so that `room` characters are left. */
 async function openNearLimit(actor: Actor, stack: Stack, room: number): Promise<string> {
   const docId = await importNote(actor, stack, 'At the limit', nearLimit(TEXT_CHAR_CAP - 600));
@@ -170,13 +189,16 @@ test.describe('j03-refused-in-place', () => {
     expect(before.scrollTop ?? 0, 'the typing line is half way down the note').toBeGreaterThan(1_000);
     await refusedPaste(ada, docId);
     const after = await place(ada, docId);
-    expect((await recorded(ada)).states, 'the note never closed').toEqual([]);
-    expect(after.where, 'the keyboard is still in the note').toBe('body');
-    expect({ block: after.block, offset: after.offset }, 'the caret is where it was before the paste').toEqual({ block: before.block, offset: before.offset });
-    expect(Math.abs((after.scrollTop ?? 0) - (before.scrollTop ?? 0)), 'the note is scrolled where it was').toBeLessThanOrEqual(4);
+    console.log(`J03RIP-1 ${JSON.stringify({ engine: test.info().project.name, before: { ...before, block: before.block?.slice(-12) }, after: { ...after, block: after.block?.slice(-12) }, states: (await recorded(ada)).states })}`);
+    expect.soft((await recorded(ada)).states, 'the note never closed').toEqual([]);
+    expect.soft(after.where, 'the keyboard is still in the note').toBe('body');
+    expect.soft({ block: after.block, offset: after.offset }, 'the caret is where it was before the paste').toEqual({ block: before.block, offset: before.offset });
+    expect.soft(Math.abs((after.scrollTop ?? 0) - (before.scrollTop ?? 0)), 'the note is scrolled where it was').toBeLessThanOrEqual(4);
     await ada.page.keyboard.type('XYZ', { delay: 150 });
     await ui.waitAcked(ada, docId, ACK_TIMEOUT);
-    expect((await typingLine(ada, docId).textContent())?.endsWith('pXYZ'), 'XYZ is at the end of the typing line').toBe(true);
+    const typed1 = ((await typingLine(ada, docId).textContent()) ?? '').slice(-8);
+    console.log(`J03RIP-1-XYZ ${JSON.stringify({ engine: test.info().project.name, tail: typed1 })}`);
+    expect.soft(typed1.endsWith('pXYZ'), `XYZ is at the end of the typing line: ${JSON.stringify(typed1)}`).toBe(true);
 
     // 2. In each kind of line: the caret, the refused paste, then one key.
     const shapes: { name: string; at: () => Promise<void>; then?: () => Promise<void> }[] = [
@@ -202,14 +224,13 @@ test.describe('j03-refused-in-place', () => {
       const want = start.block === null || start.offset === null ? null : `${start.block.slice(0, start.offset)}X${start.block.slice(start.offset)}`;
       if (typed.block !== want) failures.push(`${shape.name}: the line reads ${JSON.stringify(typed.block)}, not ${JSON.stringify(want)}`);
     }
-    expect(failures, 'in every kind of line the key lands where she typed it').toEqual([]);
-    expect((await recorded(ada)).states, 'the note never closed').toEqual([]);
+    console.log(`J03RIP-2 ${JSON.stringify({ engine: test.info().project.name, failures })}`);
+    expect.soft(failures, 'in every kind of line the key lands where she typed it').toEqual([]);
+    expect.soft((await recorded(ada)).states, 'the note never closed').toEqual([]);
 
     // 3. Typing at the limit at a person's pace: the keys that fit stay, in order; the rest are taken back with the notice.
     const line = typingLine(ada, docId);
-    await line.scrollIntoViewIfNeeded();
-    await line.click();
-    await ada.page.keyboard.press('End');
+    await caretAtLineEnd(ada, docId);
     const left = TEXT_CHAR_CAP - (await bodyLength(ada, docId));
     if (left > 10) await ada.page.keyboard.insertText('r'.repeat(left - 10));
     await ui.waitAcked(ada, docId, ACK_TIMEOUT);
@@ -221,14 +242,60 @@ test.describe('j03-refused-in-place', () => {
     const end = (await line.textContent()) ?? '';
     const seen = await recorded(ada);
     console.log(`J03RIP ${JSON.stringify({ engine: test.info().project.name, tail: end.slice(-14), inPlace: seen.inPlace - refusalsBefore, states: seen.states })}`);
-    expect(end.endsWith(`r${letters.slice(0, 10)}`), `the ten keys that fit end the line: ${JSON.stringify(end.slice(-14))}`).toBe(true);
-    expect(seen.states, 'the note never closed').toEqual([]);
-    expect(seen.inPlace - refusalsBefore, 'keys past the limit were refused').toBeGreaterThan(0);
+    expect.soft(end.endsWith(`r${letters.slice(0, 10)}`), `the ten keys that fit end the line: ${JSON.stringify(end.slice(-14))}`).toBe(true);
+    expect.soft(seen.states, 'the note never closed').toEqual([]);
+    expect.soft(seen.inPlace - refusalsBefore, 'keys past the limit were refused in place').toBeGreaterThan(0);
+
+    // 4. Two keys fit, a third does not, and a Backspace follows at once: it was aimed at the third key.
+    await caretAtLineEnd(ada, docId);
+    await ada.page.keyboard.press('Backspace');
+    await ada.page.keyboard.press('Backspace');
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT);
+    const kept = letters.slice(0, 8);
+    await ada.page.keyboard.type('efg', { delay: 60 });
+    await ada.page.keyboard.press('Backspace');
+    await ada.page.waitForTimeout(1_500);
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT);
+    const quick = ((await line.textContent()) ?? '').slice(-12);
+    console.log(`J03RIP-BACKSPACE ${JSON.stringify({ engine: test.info().project.name, tail: quick, want: `${kept}ef` })}`);
 
     // What the server kept is what her window shows.
     const mine = await ui.fieldText(ada, docId, 'body');
-    expect(mine.includes('qqq'), 'no paste in her window').toBe(false);
-    expect(await savedText(actors, ada, docId), 'the saved note is her window').toBe(mine);
+    expect.soft(mine.includes('qqq'), 'no paste in her window').toBe(false);
+    expect.soft(await savedText(actors, ada, docId), 'the saved note is her window').toBe(mine);
+    expect.soft(quick.endsWith(`${kept}ef`), `a Backspace aimed at a key taken back removes nothing she typed before it: ${JSON.stringify(quick)}`).toBe(true);
+  });
+
+  test('j03-refused-in-place: probe, an input method composing past the text limit (Chromium, through its protocol) @p:col-4', async ({ actors, stack }) => {
+    test.skip(test.info().project.name !== 'chromium', 'composition is driven through the Chromium protocol');
+    test.setTimeout(600_000);
+    actors.solo('one person composing in her own note at its size limit; a second window of hers reads what was saved');
+    const owner = await actors.principal('ada');
+    const ada = await actors.session(owner, { label: 'ada' });
+    const docId = await openNearLimit(ada, stack, 2);
+    ada.expectReconnects(40, docId);
+    await record(ada, docId);
+    await caretAtLineEnd(ada, docId);
+    const cdp = await ada.context.newCDPSession(ada.page);
+    const steps: unknown[] = [];
+    for (const text of ['か', 'かな', 'かなに', 'かなにぬ']) {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+      await ada.page.waitForTimeout(400);
+      steps.push({ text, tail: ((await typingLine(ada, docId).textContent()) ?? '').slice(-6), seen: await recorded(ada) });
+    }
+    await cdp.send('Input.insertText', { text: 'かなにぬ' });
+    await ada.page.waitForTimeout(1_500);
+    await ui.waitBodyLive(ada, docId, LOAD_TIMEOUT);
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT).catch(() => undefined);
+    const committed = ((await typingLine(ada, docId).textContent()) ?? '').slice(-6);
+    await ada.page.keyboard.type('X');
+    await ada.page.waitForTimeout(1_000);
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT).catch(() => undefined);
+    const after = { tail: ((await typingLine(ada, docId).textContent()) ?? '').slice(-6), place: await place(ada, docId), seen: await recorded(ada) };
+    const mine = await ui.fieldText(ada, docId, 'body');
+    const saved = await savedText(actors, ada, docId);
+    console.log(`J03RIP-IME ${JSON.stringify({ engine: test.info().project.name, steps, committed, after: { ...after, place: { ...after.place, block: after.place.block?.slice(-8) } }, savedIsWindow: saved === mine })}`);
+    expect.soft(saved, 'the saved note is her window').toBe(mine);
   });
 
   test('j03-refused-in-place: a co-editor typing through her refused paste keeps every key where he typed it, and her next keys land at her caret @p:col-4', async ({ actors, stack }) => {
@@ -264,10 +331,10 @@ test.describe('j03-refused-in-place', () => {
     const opening = await ui.body(ada, docId).locator('p').filter({ hasText: 'Opening line.' }).first().textContent();
     const seen = await recorded(ada);
     console.log(`J03RIP-PEER ${JSON.stringify({ engine: test.info().project.name, opening, before, after, inPlace: seen.inPlace, states: seen.states })}`);
-    expect(seen.states, 'her note never closed').toEqual([]);
-    expect({ block: after.block, offset: after.offset }, 'her caret is where it was before the paste').toEqual({ block: before.block, offset: before.offset });
-    expect(opening, 'every key he typed is in his line, in order').toBe(`Opening line.${his}`);
-    expect((await typingLine(ada, docId).textContent())?.endsWith('pXYZ'), 'her XYZ is at the end of her line').toBe(true);
-    expect((await ui.fieldText(ben, docId, 'body')).includes('qqq'), 'nothing of her paste reached him').toBe(false);
+    expect.soft(seen.states, 'her note never closed').toEqual([]);
+    expect.soft({ block: after.block, offset: after.offset }, 'her caret is where it was before the paste').toEqual({ block: before.block, offset: before.offset });
+    expect.soft(opening, 'every key he typed is in his line, in order').toBe(`Opening line.${his}`);
+    expect.soft((await typingLine(ada, docId).textContent())?.endsWith('pXYZ'), 'her XYZ is at the end of her line').toBe(true);
+    expect.soft((await ui.fieldText(ben, docId, 'body')).includes('qqq'), 'nothing of her paste reached him').toBe(false);
   });
 });
