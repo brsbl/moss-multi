@@ -17,8 +17,11 @@ import { signIn } from '../lib/principals.ts';
 import type { Stack } from '../lib/stack.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
-/** The most one-line paragraphs a create takes: 5 structs each, beside a few for the note itself (A§10.11). */
-const LINES = 9_998;
+/**
+ * The most one-line paragraphs a create takes: 5 structs each, beside a few for the note itself (A§10.11); 10,000 are
+ * refused. With 9,998 the woken note has room for one more line.
+ */
+const LINES = 9_999;
 const OPEN_MS = 180_000;
 
 // Playwright's trace snapshots the whole DOM on every action: thousands of paragraphs per step.
@@ -64,7 +67,10 @@ test('j01-limit: a note at the text limit refuses a typed character with the sen
 
   // The refused frame closes Ada's doc socket, and her pane binds again.
   ada.expectReconnects(1, docId);
-  await paragraph(ada, docId, third).click();
+  // Prose repeats, so the third paragraph is found by its place.
+  const thirdLine = () => ui.body(ada, docId).locator('p').nth(2);
+  await expect(thirdLine(), 'the third paragraph').toHaveText(third);
+  await thirdLine().click();
   await ada.page.keyboard.press('End');
   await ada.page.keyboard.type('x');
   await expect(refusal(ada), 'the band says to continue in a new note').toHaveText(TEXT_NOTICE, { timeout: 60_000 });
@@ -74,7 +80,7 @@ test('j01-limit: a note at the text limit refuses a typed character with the sen
 
   // Ten characters at the end of the same paragraph, selected and deleted.
   const shortened = third.slice(0, -10);
-  await paragraph(ada, docId, third).click();
+  await thirdLine().click();
   await ada.page.keyboard.press('End');
   for (let i = 0; i < 10; i += 1) await ada.page.keyboard.press('Shift+ArrowLeft');
   await ada.page.keyboard.press('Backspace');
