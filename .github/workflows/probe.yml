@@ -1,0 +1,154 @@
+# PROBE (T9.64 certain-only design): a throwaway branch's own jobs; never merged.
+name: probe
+on:
+  push:
+    branches: ['x/T9.64-certain-*']
+permissions:
+  contents: read
+env:
+  CI: 'true'
+  NO_COLOR: '1'
+jobs:
+  table:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fixed cases, X1 to X8, the answer key, ruling 21, and the pinned seeds
+        env:
+          PROBE_CONFIGS: 'stock,stock:gated,certain:diff,certain:gated,ruled:gated'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-TABLE|PROBE-SEEDS' > "$RUNNER_TEMP/table.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/table.log" || true
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ['20261129', '7919', '104729']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Ordinary arrangements over prose, with short dropped lines
+        env:
+          PROBE_CONFIGS: 'stock,certain:gated,ruled:gated'
+          PROBE_CORPUS_N: '14'
+          PROBE_CORPUS_SEED: ${{ matrix.seed }}
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-CORPUS' > "$RUNNER_TEMP/corpus.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/corpus.log" || true
+  docdo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Comments, a second client, restore, push and suggestion through the DocDO
+        run: |
+          pnpm exec vitest run --project sync-harness packages/sync/test/harness/zz-probe-pairing-do.test.ts > "$RUNNER_TEMP/docdo.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/docdo.log" || true
+  heap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: ['gaps-3435x60', 'edit-half-3435x60', 'ordinary', 'big-blocks', 'same-start']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: CPU and heap of a restore and a push at the size limit, in workerd
+        env:
+          PROBE_HEAP_SHAPES: ${{ matrix.shape }}
+          PROBE_HEAP_CONFIGS: 'stock,stock:gated,certain:gated'
+          PROBE_HEAP_ONCE: 'gaps-3435x60:stock,gaps-3435x60:stock:gated'
+          PROBE_HEAP_NEED: ${{ matrix.shape == 'gaps-3435x60' && '0' || '1' }}
+        run: |
+          node scripts/zz-probe-heap.mjs > "$RUNNER_TEMP/heap.log" 2>&1 || true
+          grep -E "PROBE-" "$RUNNER_TEMP/heap.log" || tail -n 60 "$RUNNER_TEMP/heap.log"
+  need-gaps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The heap the design needs on the full gaps (the code as it is takes two minutes a try there)
+        env:
+          PROBE_HEAP_SHAPES: 'gaps-3435x60'
+          PROBE_HEAP_CONFIGS: 'certain:gated'
+          PROBE_HEAP_RUNS: '1'
+          PROBE_HEAP_NEED: '1'
+        run: |
+          node scripts/zz-probe-heap.mjs > "$RUNNER_TEMP/heap.log" 2>&1 || true
+          grep -E "PROBE-" "$RUNNER_TEMP/heap.log" || tail -n 60 "$RUNNER_TEMP/heap.log"
+  rate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ['1', '501']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The property's rate under the design, 500 seeds, as the suite runs it and with every edited block checked
+        env:
+          PROBE_CONFIGS: 'certain:gated'
+          PROBE_RATE_FROM: ${{ matrix.from }}
+          PROBE_RATE_SEEDS: '500'
+          PROBE_RATE_VARIANTS: 'suite,widened'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-RATE' > "$RUNNER_TEMP/rate.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/rate.log" || true
+  rate-other:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The two wider generators (shared words; letter and swap edits), 300 seeds, as it is and under the design
+        env:
+          PROBE_CONFIGS: 'stock,certain:gated'
+          PROBE_RATE_FROM: '1'
+          PROBE_RATE_SEEDS: '300'
+          PROBE_RATE_VARIANTS: 'widened,shared,hard'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-RATE' > "$RUNNER_TEMP/rate.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/rate.log" || true
