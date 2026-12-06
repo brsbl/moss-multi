@@ -88,6 +88,8 @@ export const GROUPS = {
   censusEdges: ['j16-census-edges'],
   // Text typed in a comment thread that the thread could not keep, offered back to its typist.
   heldText: ['j15-held-text'],
+  // What a closed suggestion offers back, character for character.
+  unsavedExact: ['j16-unsaved-exact'],
 };
 
 /**

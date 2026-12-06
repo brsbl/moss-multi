@@ -4,7 +4,10 @@
 // falls back to the body when binding C throws; a record closed under the author offers back every unacked block,
 // and typing after the remount lands. Payload edits travel per payload doc under the lease and stay proposals.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { $createRangeSelection, $getRoot, $setSelection } from 'lexical';
+import { $createListItemNode, $createListNode } from '@lexical/list';
+import {
+  $createLineBreakNode, $createParagraphNode, $createRangeSelection, $createTextNode, $getRoot, $setSelection, type LexicalNode,
+} from 'lexical';
 import * as Y from 'yjs';
 import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
@@ -755,6 +758,106 @@ describe('T5.S14 an accept that keeps never loses typing still in flight @p:mean
       expect(m.fork.closed, 'input closes').toBe(true);
       expect(refusals[0].unsaved.join('\n'), 'the typed text is offered back where it was typed').toContain('itemLOST b');
       expect(refusals[0].unsaved.filter((text) => !text.includes('LOST')), 'and the block is not offered again without it').toEqual([]);
+    } finally {
+      m.dispose();
+    }
+  });
+});
+
+describe('T9.93 what a refusal offers back is each block once, as it stands @p:mean-2', () => {
+  const paragraph = (text: string) => (text ? $createParagraphNode().append($createTextNode(text)) : $createParagraphNode());
+  /** New blocks after the note's last, in order. */
+  const appended = (...blocks: (() => LexicalNode)[]) => () => {
+    let last = $getRoot().getLastChildOrThrow();
+    for (const make of blocks) {
+      const block = make();
+      last.insertAfter(block);
+      last = block;
+    }
+  };
+  /**
+   * `steps` while the author's record is open and their frames are on the wire; another of the author's windows then
+   * withdraws the record. Returns what the one refusal offers back.
+   */
+  function offeredBack(steps: Step[]): string[] {
+    const live = seededBody();
+    const link = wire(live);
+    const m = mount(live, link);
+    try {
+      m.act(() => select('Hello', 24).insertText(' One.'));
+      link.deliver(m.fork);
+      const [record] = recordIds(live);
+      for (const step of steps) m.act(step);
+      expect(link.outbox.length, 'the frames are on the wire').toBeGreaterThan(0);
+      expect(link.ingest.withdraw({ ...link.who, connection: 'c2' }, record)).toMatchObject({ ok: true });
+      link.deliver(m.fork);
+      const refusals = m.events.filter((event): event is Extract<ForkEvent, { type: 'refused' }> => event.type === 'refused');
+      expect(refusals, 'one refusal for the window').toHaveLength(1);
+      return refusals[0].unsaved;
+    } finally {
+      m.dispose();
+    }
+  }
+
+  it('two paragraphs with the same words are both offered back, each in its place', () => {
+    expect(offeredBack([appended(() => paragraph('Same line.'), () => paragraph('Same line.'))])).toEqual(['Same line.', 'Same line.']);
+  });
+
+  it('an empty paragraph typed between two others is offered back as an empty text in its place', () => {
+    expect(offeredBack([appended(() => paragraph('Before.'), () => paragraph(''), () => paragraph('After.'))])).toEqual(['Before.', '', 'After.']);
+  });
+
+  it("a line break reads as a line break, list items one per line, a link's words in their line", () => {
+    const unsaved = offeredBack([
+      () => select(' now', 5).insertText(' Yes'),
+      appended(
+        () => $createParagraphNode().append($createTextNode('a'), $createLineBreakNode(), $createTextNode('b')),
+        () => $createListNode('bullet').append($createListItemNode().append($createTextNode('x')), $createListItemNode().append($createTextNode('y'))),
+      ),
+    ]);
+    expect(unsaved).toEqual(['Go to the site now. Yes', 'a\nb', 'x\ny']);
+  });
+
+  it('a paragraph merged into the one before it gives no line of its own', () => {
+    expect(offeredBack([() => select('join tail', 0).deleteCharacter(true)])).toEqual(['Join head.join tail.']);
+  });
+
+  it('a refusal whose blocks hold only empty paragraphs offers nothing', () => {
+    expect(offeredBack([appended(() => paragraph(''), () => paragraph(''))])).toEqual([]);
+  });
+
+  it('a block read before and after a rescue with the same words is offered once', () => {
+    const live = seededBody();
+    const link = wire(live);
+    const m = mount(live, link);
+    try {
+      // T5.S14's list: a merge undone, so "item b" is a restored copy that an accept that keeps removes.
+      m.act(() => {
+        const selection = $createRangeSelection();
+        selection.anchor.set(textNode('item a').getKey(), 'item a'.length, 'text');
+        selection.focus.set(textNode('item b').getKey(), 0, 'text');
+        $setSelection(selection);
+        selection.removeText();
+      });
+      m.act('undo');
+      m.act(() => select('join tail', 10).insertText(' Q'));
+      link.deliver(m.fork);
+      const [record] = recordIds(live);
+      // In flight when the editor accepts: a letter typed and taken back inside the copy (beneath what the accept
+      // removes), and the same in "item a" (not beneath it), so the list is read before the accept and after it.
+      m.act(() => select('item b', 4).insertText('Z'));
+      m.act(() => select('itemZ b', 4, 5).removeText());
+      m.act(() => select('item a', 6).insertText('Z'));
+      m.act(() => select('item aZ', 6, 7).removeText());
+      expect(m.fork.owes).toBe(true);
+      const preview = previewRecord(live, record);
+      if (!preview.ok) throw new Error(`preview refused: ${preview.reason}`);
+      expect(acceptRecord(live, record, { previewHash: preview.hash, digest: preview.digest }, EDITOR)).toEqual({ ok: true });
+      const refusals = m.events.filter((event): event is Extract<ForkEvent, { type: 'refused' }> => event.type === 'refused');
+      expect(refusals, 'refused once').toHaveLength(1);
+      const list = refusals[0].unsaved.filter((text) => text.includes('item a'));
+      expect(list, 'the list is offered once').toHaveLength(1);
+      expect(list[0].replace(/\n/g, ''), 'with both items').toBe('item aitem b');
     } finally {
       m.dispose();
     }
