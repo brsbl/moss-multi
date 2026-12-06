@@ -550,6 +550,23 @@ const CASES: Case[] = [
   })),
 ];
 
+
+/**
+ * T9.64: the answer key, strict: for each case, where each block that must stay sits after the write (live index to
+ * target index). Right means every one of them holds its own item there. H, S, K and J2 are decided by ruling 20.
+ */
+const KEEP_AT: Record<string, Record<number, number>> = {
+  'seed A': { 4: 2 }, 'seed B': { 1: 0 }, 'seed C': { 2: 0 }, C1: { 3: 0 }, C2: { 2: 0 }, C3: { 1: 0 }, C4: { 1: 0, 2: 1 },
+  R1: { 1: 0 }, 'R1 control': { 0: 0 }, R2: { 2: 0 }, P3: { 2: 0 }, 'P3 control': { 0: 0 }, H: { 1: 0 }, 'H control': { 0: 0, 1: 1 },
+  S: { 2: 1 }, U: { 1: 1 }, U2: { 1: 1 }, E: { 1: 2 }, T: { 0: 0, 1: 1 }, W: { 1: 1 }, N: { 1: 1 }, K: { 0: 1 }, X: { 1: 1 },
+  L1: { 1: 1 }, L2: { 1: 1 }, L3: { 1: 1 }, L4: { 1: 1 }, L5: { 1: 1 }, L6: { 1: 1 }, B1: { 1: 1 }, B2: { 1: 1 },
+  D1: { 1: 0 }, D1r: { 0: 1 }, D1p: { 1: 0 }, D2: { 1: 0 }, D3: { 1: 0, 2: 1 }, D6: { 0: 1 }, D6m: { 1: 0 }, D6t: { 0: 1 }, D7: { 0: 1 },
+  D8: { 0: 1 }, D9: { 2: 0 }, D9b: { 2: 0 }, V1: { 0: 0, 1: 1 }, J1: { 0: 1 }, J2: { 0: 1 }, J3: { 1: 0 },
+  X1: { 1: 0 }, X2: { 1: 0 }, X3: { 0: 0 }, X4: { 1: 0 }, X5: { 0: 1 }, X6: { 1: 0 }, X7: { 1: 0 }, X8: { 0: 1 },
+  Q1: { 1: 1 }, Q2: { 1: 1 }, Q3: { 1: 1 }, Q4: { 1: 1 }, Q5: { 1: 1 }, Q6: { 1: 1 }, Q7: { 1: 1 }, Q8: { 1: 1 }, Q9: { 1: 1 },
+};
+const keyOf = (name: string): Record<number, number> | undefined => KEEP_AT[name.split(':')[0]!.replace(/ \(.*\)$/, '')];
+
 function $textWith(node: LexicalNode, needle: string): TextNode | null {
   if ($isTextNode(node)) return node.getTextContent().includes(needle) ? node : null;
   if ($isElementNode(node)) for (const child of node.getChildren()) {
@@ -665,6 +682,7 @@ function runCase(test: Case, form: 'restore' | 'push', config: Config): Record<s
       created: targetBlocks.map((json, i) => (items.includes(now[i]!) ? null : `${i}:${String(json.type)}[${plain(json).slice(0, 48)}]`)).filter((entry) => entry !== null),
       editedKept: test.edited.map((index) => !items[index]!.deleted),
       keeps: test.keep ? (test.keep.every((index) => !items[index]!.deleted) ? 'right' : 'WRONG') : 'no rule',
+      keepsAt: (() => { const at = keyOf(test.name); return at ? (Object.entries(at).every(([l, t]) => now.indexOf(items[Number(l)]!) === t) ? 'right' : 'WRONG') : 'no rule'; })(),
       anchors: resolved,
       peers,
       converged, ...(mergeError ? { mergeError } : {}),
@@ -718,11 +736,11 @@ describe('PROBE T9.58f pairing: fixed cases', () => {
   it('PROBE-TABLE: every fixed case under every pairing, as a restore and as a push', () => {
     const wanted = (process.env.PROBE_CASES || '').split(',').filter(Boolean);
     // T9.64: the answer key, printed: the live blocks (by index) that must keep their item for a case to be right.
-    say('KEY-RULE', 'A row is right when every live block listed in keep still has its own Yjs item after the write (the block that must stay is paired, not recreated). keep is the one right answer, or ruling 20 where two blocks compete (H, S, K, J2).');
+    say('KEY-RULE', 'keepsAt: a row is right when every live block of keepAt holds its own Yjs item at the target index keepAt gives it (paired with its own target, not recreated and not paired with another block). keeps (the field of the last round): only that the item survives. Ruling 20 decides H, S, K and J2.');
     const r21: Record<string, number> = {};
     for (const test of CASES.filter((entry) => !wanted.length || wanted.some((prefix) => entry.name.startsWith(prefix)))) {
       say('CASE', { case: test.name.split(':')[0], name: test.name, before: test.before, after: test.after });
-      say('KEY', { case: test.name.split(':')[0], keep: test.keep ?? null, keepText: (test.keep ?? []).map((i) => test.before.split('\n\n')[i]?.slice(0, 60)), edited: test.edited });
+      say('KEY', { case: test.name.split(':')[0], keepAt: keyOf(test.name) ?? null, keep: test.keep ?? null, keepText: (test.keep ?? []).map((i) => test.before.split('\n\n')[i]?.slice(0, 60)), edited: test.edited });
       for (const form of FORMS) {
         const byConfig = new Map<string, Record<string, unknown>>();
         for (const config of CONFIGS) {
@@ -753,7 +771,7 @@ describe('PROBE T9.58f pairing: fixed cases', () => {
           r21[`${form} ${name} lost`] = (r21[`${form} ${name} lost`] ?? 0) + lost.size;
           r21[`${form} ${name} newly lost`] = (r21[`${form} ${name} newly lost`] ?? 0) + newly.length;
           r21[`${form} ${name} newly lost from a block kept today`] = (r21[`${form} ${name} newly lost from a block kept today`] ?? 0) + newly.filter((n) => n.blockKeptToday).length;
-          say('R21', { case: test.name.split(':')[0], form, config: name, markers: peers.length, lost: [...lost], newlyLost: newly, savedVsToday: saved, keeps: row.keeps, todayKeeps: base?.keeps });
+          say('R21', { case: test.name.split(':')[0], form, config: name, markers: peers.length, lost: [...lost], newlyLost: newly, savedVsToday: saved, keepsAt: row.keepsAt, todayKeepsAt: base?.keepsAt });
         }
       }
     }
