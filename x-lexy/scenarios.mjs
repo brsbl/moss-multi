@@ -233,6 +233,46 @@ export const SCENARIOS = [
     next: 'Closing line.',
   },
   {
+    id: '2c',
+    title: 'Ada presses Enter, then types "Alpha" (two undo steps); Ben types in the line; Ada presses Undo once (her word goes, the line stays)',
+    init: (env) => [para(env, 'Intro line.'), para(env, 'Closing line.')],
+    pre: [
+      (env) => {
+        block(env, 0).selectEnd();
+        env.L.$getSelection().insertParagraph();
+      },
+      (env) => {
+        block(env, 1).selectEnd();
+        env.L.$getSelection().insertText('Alpha');
+      },
+    ],
+    ben: (env) => block(env, 1).selectEnd(),
+    ada: 'undo',
+    home: 'Alpha',
+    prev: 'Intro line.',
+    next: 'Closing line.',
+  },
+  {
+    id: '2d',
+    title: 'The same, and Ada presses Undo twice (her word, then her line)',
+    init: (env) => [para(env, 'Intro line.'), para(env, 'Closing line.')],
+    pre: [
+      (env) => {
+        block(env, 0).selectEnd();
+        env.L.$getSelection().insertParagraph();
+      },
+      (env) => {
+        block(env, 1).selectEnd();
+        env.L.$getSelection().insertText('Alpha');
+      },
+    ],
+    ben: (env) => block(env, 1).selectEnd(),
+    ada: 'undo2',
+    home: 'Alpha',
+    prev: 'Intro line.',
+    next: 'Closing line.',
+  },
+  {
     id: '3',
     title: 'Ada turns the paragraph into a heading (h2), caret in it',
     init: three,
@@ -346,9 +386,12 @@ export async function runScenario(env, sc, order) {
     ben.clearUndo();
 
     if (sc.pre) {
-      ada.stopCapturing();
-      ada.editor.update(() => sc.pre(env), { discrete: true });
-      await flush();
+      // Each step is its own update and its own undo step.
+      for (const step of [].concat(sc.pre)) {
+        ada.stopCapturing();
+        ada.editor.update(() => step(env), { discrete: true });
+        await flush();
+      }
       await settle(env, ada, ben);
     }
     res.start = render(snapshot(env, ada));
@@ -370,8 +413,11 @@ export async function runScenario(env, sc, order) {
 
     // Ada's change, on her copy, unseen by Ben.
     ada.stopCapturing();
-    if (sc.ada === 'undo') ada.undo();
-    else ada.editor.update(() => sc.ada(env), { discrete: true });
+    if (sc.ada === 'undo' || sc.ada === 'undo2') {
+      ada.undo();
+      await flush();
+      if (sc.ada === 'undo2') ada.undo();
+    } else ada.editor.update(() => sc.ada(env), { discrete: true });
     await flush();
     res.adaAfterOwn = render(snapshot(env, ada));
     res.benAfterTyping = render(snapshot(env, ben));
@@ -447,7 +493,7 @@ export async function runAll(env) {
   for (const r of results) {
     const problems = [r.error ? `ERROR ${r.error}` : '', ...(r.errors || []), ...(r.warnings || [])].filter(Boolean).join('; ');
     console.log(
-      `| ${r.case} | ${r.order} | ${cell(r.adaAfterOwn)} | ${cell(r.benAfterTyping)} | ${cell(r.ada)} | ${r.ada === r.ben ? 'yes' : `NO: ${cell(r.ben)}`} | ${r.ada === r.fresh ? 'yes' : `NO: ${cell(r.fresh)}`} | ${cell(r.bens)} | ${cell(r.nextKey)} | ${cell(problems)} |`,
+      `| ${r.case} | ${r.order} | ${cell(r.adaAfterOwn)} | ${cell(r.benAfterTyping)} | ${cell(r.ada)} | ${r.error ? 'n/a' : r.ada === r.ben ? 'yes' : `NO: ${cell(r.ben)}`} | ${r.error ? 'n/a' : r.ada === r.fresh ? 'yes' : `NO: ${cell(r.fresh)}`} | ${cell(r.bens)} | ${cell(r.nextKey)} | ${cell(problems)} |`,
     );
   }
   const bad = results.filter((r) => r.error).length;
