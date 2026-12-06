@@ -115,6 +115,8 @@ export const GROUPS = {
   censusBlocks: ['j16-census-blocks'],
   censusNested: ['j16-census-nested'],
   censusEdges: ['j16-census-edges'],
+  // What a closed suggestion offers back, character for character.
+  unsavedExact: ['j16-unsaved-exact'],
 };
 
 /**
