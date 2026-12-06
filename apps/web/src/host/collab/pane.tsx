@@ -217,7 +217,7 @@ class PaneBinding implements SuggestPane {
   #caret: CaretMark | null = null;
   #refused: Refused | null = null;
   /** The caret's way back into the fresh binding, until the editor holds it and its root is editable. */
-  #place: { mark: PlaceMark | null; scroll: boolean; tries: number; focus: boolean } | null = null;
+  #place: { mark: PlaceMark | null; scroll: boolean; tries: number; focus: boolean; refused?: Refused } | null = null;
   readonly #mountListeners = new Set<() => void>();
 
   #role: Role | null;
@@ -542,20 +542,29 @@ class PaneBinding implements SuggestPane {
   }
 
   /**
-   * The person acted: Esc, an arrow key or a press outside the note gives the caret back where they were; a press in
-   * the note, or the focus moving elsewhere, leaves the keyboard where they put it. Nothing held is typed back.
+   * The person acted. Esc, an arrow key or a press outside the note asks for the caret back where they were: keys are
+   * still held until it is placed, so none goes to the page meanwhile. A press in the note, or the focus moving
+   * elsewhere, ends the hold, and the keyboard stays where they put it. Nothing held is typed back.
    */
   #released(editor: LexicalEditor, refused: Refused, how: Release): void {
     refused.released = how;
     x958debug.released = how;
     const give = how === 'key' || how === 'pointer-elsewhere';
-    if (refused.title) {
-      if (give) this.#fields?.title.release(true);
-      else this.#fields?.title.release(false);
-    } else if (give && refused.unsaved !== null && refused.marks && this.#session) {
-      this.#place = { mark: choosePlace(this.#mount?.doc ?? this.#session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
+    if (!give) {
+      refused.hold?.stop();
+      this.#place = null;
+      if (refused.title) this.#fields?.title.release(false);
+    } else if (refused.title) {
+      this.#fields?.title.whenPlaced(() => {
+        refused.hold?.stop();
+        this.#offer(refused);
+      });
+      this.#fields?.title.release(true);
+    } else if (refused.unsaved !== null && refused.marks && this.#session) {
+      this.#place = { mark: choosePlace(this.#mount?.doc ?? this.#session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true, refused };
       this.placeBack(editor);
-    } else if (!give) this.#place = null;
+    }
+    // With no place to go back to (the keyboard was in a field inside the body), the hold goes on until a press.
     this.#offer(refused);
     if (refused.unsaved !== null) this.#refused = null;
   }
@@ -576,7 +585,7 @@ class PaneBinding implements SuggestPane {
       // The person acted while the note was closed: the caret goes back now if they asked for it.
       const give = refused.released === 'key' || refused.released === 'pointer-elsewhere';
       if (give && refused.marks) {
-        this.#place = { mark: choosePlace(this.#mount?.doc ?? session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
+        this.#place = { refused, mark: choosePlace(this.#mount?.doc ?? session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
         queueMicrotask(() => this.placeBack(editor));
       }
       this.#offer(refused);
@@ -615,12 +624,18 @@ class PaneBinding implements SuggestPane {
     const nowhere = !active || active === doc?.body;
     if (this.#state.bodyState !== 'live' || (place.focus && !nowhere) || (place.tries += 1) > 40) {
       x958debug.gaveUp = { body: this.#state.bodyState, nowhere, tries: place.tries, active: active?.tagName ?? null };
+      // A caret that cannot go back leaves the hold on: the person's next press ends it, and no key goes to the page.
       this.#place = null;
       return;
     }
     if (!(place.focus ? restorePlace(editor, place.mark, place.scroll) : revealPlace(editor, place.mark))) return;
     x958debug[place.focus ? 'placed' : 'revealed'] = place.tries;
     this.#place = null;
+    // The caret is where the person asked for it: from now on their keys go to the note.
+    if (place.refused?.hold?.on) {
+      place.refused.hold.stop();
+      this.#offer(place.refused);
+    }
   }
 
   /** The pane lets go of its editor: nothing is held any longer, and what was is offered back. */
