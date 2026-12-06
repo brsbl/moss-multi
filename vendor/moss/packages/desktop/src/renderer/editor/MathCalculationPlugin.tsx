@@ -1377,11 +1377,10 @@ export function MathCalculationPlugin({
       await Promise.all(notesToFetch.map(readWorkspaceFormulasForNote));
     }
 
-    if (requestId !== refreshRequestIdRef.current) {
-      return;
-    }
-
-    externalWorkspaceRef.current = getCachedWorkspaceFormulas(notesSnapshot);
+    // moss-multi seam: formula-index (A§11): a re-read of changed notes can end before a longer read of the vault, so a
+    // refresh that a newer one overtook still applies what it read, to the notes listed now.
+    const listed = requestId === refreshRequestIdRef.current ? notesSnapshot : workspaceFormulaNotesRef.current;
+    externalWorkspaceRef.current = getCachedWorkspaceFormulas(listed);
     recomputeEditorFormulas();
   }, [recomputeEditorFormulas]);
 
