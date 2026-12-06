@@ -7,7 +7,7 @@
 import { $createRangeSelection, $getRoot, $isParagraphNode, $isTextNode, $setSelection, type ParagraphNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
+import { STATE_BYTES_PER_STRUCT, STATE_CAP_BYTES, STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { CLOSE } from '@moss-multi/protocol/sync';
 import { DocDO, type DocLimits } from '../../src/doc-do.ts';
 import { withDeletes } from './crafted.ts';
@@ -71,10 +71,12 @@ async function expectRefused(doc: Opened, writer: LiveClient, peer: LiveClient, 
 }
 
 describe('the limits', () => {
-  it('are 1,020,000 characters of text and 165,000 structs (owner ruling 2026-10-28; coordinator ruling 2026-11-13)', () => {
+  it('are 1,020,000 characters of text and 50,000 structs, a note stored before that deleting down from 173,250, and the stored bytes kept at 17,025,000 (owner ruling 2026-12-06)', () => {
     expect(TEXT_CHAR_CAP).toBe(1_020_000);
-    expect(STRUCT_CAP).toBe(165_000);
-    expect(DocDO.limits).toMatchObject({ textCharCap: 1_020_000, structCap: 165_000 });
+    expect(STRUCT_CAP).toBe(50_000);
+    expect(DocDO.limits).toMatchObject({ textCharCap: 1_020_000, structCap: 50_000, structDeleteCeiling: 173_250 });
+    expect(STATE_CAP_BYTES).toBe(17_025_000);
+    expect(STATE_CAP_BYTES).toBeGreaterThanOrEqual((TEXT_CHAR_CAP * 3 + STRUCT_CAP * STATE_BYTES_PER_STRUCT) * 1.25);
   });
 });
 
@@ -322,7 +324,7 @@ async function deleteUntilRefused(doc: Opened, writer: LiveClient, peer: LiveCli
 
 describe('deletions (coordinator ruling 2)', () => {
   it('the headroom is 5% of the structure limit, one constant for deletions and for formats and properties', () => {
-    expect(STRUCT_HEADROOM).toBe(8_250);
+    expect(STRUCT_HEADROOM).toBe(2_500);
     expect(DocDO.limits).toMatchObject({ structHeadroom: STRUCT_HEADROOM });
   });
 
@@ -446,14 +448,29 @@ describe('deletions (coordinator ruling 2)', () => {
     } finally { ada.dispose(); ben.dispose(); }
   });
 
-  it('a note stored over the ceiling accepts a whole-block deletion and refuses a scattered one', async () => {
+  it('a note within the ceiling never reaches the earlier one: scattered deletions still stop at the cap and its headroom', async () => {
+    const { Doc, limits } = capped({ structHeadroom: 20, structDeleteCeiling: 1_000_000 });
+    const doc = await opened(Doc);
+    const ada = await LiveClient.open(doc, { id: 'ada' });
+    const ben = await LiveClient.open(doc, { id: 'ben' });
+    try {
+      ada.insertParagraph(`Long ${'abcdefghij'.repeat(40)}`);
+      await syncAll(ada, ben);
+      limits.structCap = (await doc.dobj.noteSize()).structs;
+      const landed = await deleteUntilRefused(doc, ada, ben, limits.structCap + 20, (n) => eraseAt(ada, 'Long', 400 - n * 9));
+      expect(landed).toBe(10);
+    } finally { ada.dispose(); ben.dispose(); }
+  });
+
+  it('a note stored past the ceiling, from before the limit was lowered, takes every deletion up to the earlier ceiling and refuses every write that grows it', async () => {
     const backing = new Backing();
     const first = await opened(DocDO, backing);
     await first.dobj.create({ folderId: 'folder', ownerId: 'owner', markdown: Array.from({ length: 30 }, (_, i) => `Line ${i} ${'w'.repeat(40)}`).join('\n\n') });
     const stored = (await first.dobj.noteSize()).structs;
     first.state.alive = false;
     vi.clearAllTimers();
-    const doc = await opened(capped({ structCap: stored - 40, structHeadroom: 20 }).Doc, backing);
+    const { Doc } = capped({ structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 30 });
+    const doc = await opened(Doc, backing);
     expect(await doc.dobj.exportMarkdown()).toContain('Line 29');
     const ada = await LiveClient.open(doc, { id: 'ada' });
     const ben = await LiveClient.open(doc, { id: 'ben' });
@@ -462,8 +479,57 @@ describe('deletions (coordinator ruling 2)', () => {
       await syncAll(ada, ben);
       expect(refusals(ada), 'a whole-block deletion lands').toEqual([]);
       expect(await doc.dobj.exportMarkdown()).not.toContain('Line 4 ');
-      await expectRefused(doc, ada, ben, 'structure', () => eraseAt(ada, 'Line 9 ', 20));
+      eraseAt(ada, 'Line 9 ', 30);
+      await syncAll(ada, ben);
+      expect(refusals(ada), 'a scattered deletion lands').toEqual([]);
+      expect(ben.paragraphs(), 'and reaches the peer').toContain(`Line 9 ${'w'.repeat(39)}`);
+      // Five deletions a line, each in the middle of a run: two structs each, until the earlier ceiling.
+      const landed = await deleteUntilRefused(doc, ada, ben, stored + 30, (n) => eraseAt(ada, `Line ${10 + Math.floor(n / 5)} `, 40 - (n % 5) * 6));
+      expect(landed, 'deletions land past the cap and its headroom').toBeGreaterThan(0);
     } finally { ada.dispose(); ben.dispose(); }
+    const cy = await LiveClient.open(doc, { id: 'cy' });
+    const dee = await LiveClient.open(doc, { id: 'dee' });
+    const eve = await LiveClient.open(doc, { id: 'eve' });
+    try {
+      await expectRefused(doc, cy, dee, 'structure', () => cy.appendToParagraph('Line 20 ', 'x'));
+      await expectRefused(doc, eve, dee, 'structure', () => eve.editor.update(() => {
+        const paragraph = $getRoot().getChildren().find((node) => $isParagraphNode(node) && node.getTextContent().startsWith('Line 21 '));
+        const text = $isParagraphNode(paragraph) ? paragraph.getFirstChild() : null;
+        if (!$isTextNode(text)) throw new Error('no paragraph Line 21');
+        const [, word] = text.splitText(8, 14);
+        if (!$isTextNode(word)) throw new Error('no word');
+        word.setFormat(1);
+      }, { discrete: true }));
+    } finally { cy.dispose(); dee.dispose(); eve.dispose(); }
+    await doc.dobj.onSave();
+    const woken = await start(wake(doc));
+    expect((await woken.dobj.noteSize()).structs).toBeLessThanOrEqual(stored + 30);
+    expect(await woken.dobj.exportMarkdown()).toContain('Line 29');
+  });
+
+  it('the same holds for a code block\'s text in a note stored past the ceiling: scattered deletions land up to the earlier ceiling, typing is refused', async () => {
+    const backing = new Backing();
+    const first = await opened(DocDO, backing);
+    await first.dobj.create({ folderId: 'folder', ownerId: 'owner', markdown: `Above.\n\n\`\`\`js\n${'abcdefghij'.repeat(40)}\n\`\`\`` });
+    const stored = (await first.dobj.noteSize()).structs;
+    first.state.alive = false;
+    vi.clearAllTimers();
+    const { Doc } = capped({ structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 20 });
+    const doc = await opened(Doc, backing);
+    const ada = await LiveClient.open(doc, { id: 'ada' });
+    const ben = await LiveClient.open(doc, { id: 'ben' });
+    try {
+      expect(ben.texts()).toEqual(['abcdefghij'.repeat(40)]);
+      const landed = await deleteUntilRefused(doc, ada, ben, stored + 20, (n) => ada.erase(0, 395 - n * 9, 1));
+      expect(landed).toBe(10);
+    } finally { ada.dispose(); ben.dispose(); }
+    const cy = await LiveClient.open(doc, { id: 'cy' });
+    const dee = await LiveClient.open(doc, { id: 'dee' });
+    try {
+      await expectRefused(doc, cy, dee, 'structure', () => cy.type(0, 0, 'z'));
+    } finally { cy.dispose(); dee.dispose(); }
+    await doc.dobj.onSave();
+    expect(await (await start(wake(doc))).dobj.exportMarkdown()).toContain('abcdefghij');
   });
 });
 

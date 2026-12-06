@@ -1,10 +1,11 @@
 // The note's limits at the real caps through POST /api/docs into the real DocDO in the Node harness (A§5.1; T3.B31c):
 // markdown holding 1,020,000 characters of text lands, and its export imports again whole (the pull and push round
-// trip); one character more is a JSON 413 naming the text limit, with no row left. A note of one-line paragraphs just
-// within the structure guard lands; one just past it is refused with the structure limit.
+// trip); one character more is a JSON 413 naming the text limit, with no row left. A note of one-line paragraphs, or of
+// mixed markdown, just within the structure guard lands; one just past it is refused with the structure limit.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DocDO } from '../../../../packages/sync/src/doc-do.ts';
 import { Backing, openDoc } from '../../../../packages/sync/test/harness/do-harness.ts';
+import { mixedMarkdownOfText } from '../../../../e2e/lib/large-notes.ts';
 import { migratedD1, type TestD1 } from '../test/d1.ts';
 import { BASE, SECRET, signedUpUser, unmeteredPrincipals, type TestUser } from '../test/principals.ts';
 import { handleApi } from './router.ts';
@@ -88,16 +89,28 @@ describe('the text limit, 1,020,000 characters', () => {
   });
 });
 
-describe('the structure limit, 165,000 structs', () => {
-  it('32,998 one-line paragraphs land; 33,000 are a 413 naming the structure limit', { timeout: 300_000 }, async () => {
-    const under = await create(lines(32_998));
+const STRUCTURE_REFUSAL = {
+  error: 'doc-cap', limit: 'structure', message: 'This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.',
+};
+
+describe('the structure limit, 50,000 structs', () => {
+  it('9,998 one-line paragraphs land; 10,000 are a 413 naming the structure limit', { timeout: 300_000 }, async () => {
+    const under = await create(lines(9_998));
     expect(under.status, await under.clone().text()).toBe(201);
     const before = await rows();
-    const over = await create(lines(33_000));
+    const over = await create(lines(10_000));
     expect(over.status).toBe(413);
-    expect(await over.json()).toEqual({
-      error: 'doc-cap', limit: 'structure', message: 'This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.',
-    });
+    expect(await over.json()).toEqual(STRUCTURE_REFUSAL);
+    expect(await rows()).toBe(before);
+  });
+
+  it('650,000 characters of mixed markdown land; 700,000 are a 413 naming the structure limit', { timeout: 300_000 }, async () => {
+    const under = await create(mixedMarkdownOfText(650_000).markdown);
+    expect(under.status, await under.clone().text()).toBe(201);
+    const before = await rows();
+    const over = await create(mixedMarkdownOfText(700_000).markdown);
+    expect(over.status).toBe(413);
+    expect(await over.json()).toEqual(STRUCTURE_REFUSAL);
     expect(await rows()).toBe(before);
   });
 });
