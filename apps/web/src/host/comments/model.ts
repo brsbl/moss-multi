@@ -22,6 +22,8 @@ export interface CommentRecord {
   resolvedAt?: number;
   resolvedBy?: CommentSource;
   reactions?: Record<string, string[]>;
+  /** The thread's own id, on a first comment (T9.66). */
+  thread?: string;
 }
 
 const itemOf = (value: string): Y.ID | null => {

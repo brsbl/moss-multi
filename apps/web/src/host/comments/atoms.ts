@@ -14,8 +14,8 @@ const COLOR: Record<CommentRecord['source'], number> = { user: 0, agent: 3, exte
 export const colorOf = (record: Pick<CommentRecord, 'source'>): number => COLOR[record.source] ?? 0;
 
 /**
- * moss's NoteComment plus what the web adds: `author`, `authorLabel`, `reactions`, `seq`, and `detached` and `quote`
- * on a root.
+ * moss's NoteComment plus what the web adds: `author`, `authorLabel`, `reactions`, `seq`, and `detached`, `quote` and
+ * `thread` on a root.
  */
 export interface ProjectedComment {
   id: string;
@@ -33,6 +33,8 @@ export interface ProjectedComment {
   reactions: Record<string, string[]>;
   detached?: boolean;
   quote?: string;
+  /** The thread's own id (T9.66), on a root whose record carries one. */
+  thread?: string;
 }
 
 /** A record's write order; a pending comment, not written yet, sorts after every written one. */
@@ -59,6 +61,7 @@ export function project(docId: string, model: CommentsModel): Record<string, Pro
       authorLabel: authorLabel(docId, record.author),
       reactions: record.reactions ?? {},
       ...(anchor ? { detached: anchor.status !== 'anchored', quote: anchor.quote } : {}),
+      ...(record.parentId === undefined && typeof record.thread === 'string' && record.thread ? { thread: record.thread } : {}),
     };
   }
   return out;

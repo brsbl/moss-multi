@@ -58,8 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, stillConfirming,
-  submitted, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, onDraftFailed, sameRecord, stillConfirming,
+  submitted, threadChange, threadOf, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { CommentReactions, QuickReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -688,9 +688,15 @@ export function CommentPopover({
     setReplyResetSignal(s => s + 1);
   }, []);
 
+  // moss-multi seam: comments (T9.66): the first comment the thread view followed by its thread id, for Moss's clearing
+  const followedRef = useRef<{ id: string; thread: string | undefined } | null>(null);
+  const liveRootRef = useRef(root); // moss-multi seam: comments: the root Moss's clearing reads
+  liveRootRef.current = root;
+
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       if (!nextOpen) {
+        followedRef.current = null; // moss-multi seam: comments
         releaseFocusLock();
         setEditingId(null);
         setEditText('');
@@ -708,16 +714,30 @@ export function CommentPopover({
   }, [releaseFocusLock]);
 
   // moss-multi seam: comments (comments.md §12): on a bound note, once the thread's first comment is no longer the
-  // record it was at the previous commit, or the person can no longer comment, the reply box's text and an edit's
-  // unsaved text go to the person (host/comments/held.ts) and the boxes are cleared, in this commit, before any effect
-  // can close or re-point the thread. Nothing of moss's is skipped: the reset below still runs.
+  // record it was at the previous commit, the view follows the first comment that carries its thread id now, keeping
+  // what is typed and saying nothing; an edit of a comment that is no longer the same record is handed back alone. When
+  // no first comment carries it, or the person can no longer comment, the reply box's text and an edit's unsaved text
+  // go to the person (host/comments/held.ts) and the boxes are cleared, in this commit, before any effect can close or
+  // re-point the thread. Nothing of moss's is skipped otherwise: the reset below still runs.
   const shownRef = useRef({ rootId: root.id, commentsMap, commentable: threadCommentable });
   useLayoutEffect(() => {
     const shown = shownRef.current;
     shownRef.current = { rootId: root.id, commentsMap, commentable: threadCommentable };
     if (!shared) return;
-    const cause = lostUnder(shown.commentsMap[shown.rootId], commentsMap[shown.rootId], shown.commentable, threadCommentable);
-    if (!cause) return;
+    const change = threadChange(shown.commentsMap[shown.rootId], commentsMap, shown.commentable, threadCommentable);
+    if (!change) return;
+    if ('follow' in change) {
+      followedRef.current = { id: change.follow.id, thread: threadOf(change.follow) };
+      const was = editingId ? shown.commentsMap[editingId] : undefined;
+      if (!editingId || !was || sameRecord(was, commentsMap[editingId])) return;
+      const unsaved = editNeedsSave(noteId, was.id, editTextRef.current.trim(), was.text) ? editTextRef.current : '';
+      handBack(noteId, 'deleted', '', unsaved, undefined, [], editingId);
+      setEditingId(null);
+      setEditText('');
+      setEditImageUrls([]);
+      return;
+    }
+    const cause = change.handBack;
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
     const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
     const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
@@ -735,6 +755,10 @@ export function CommentPopover({
   }, [commentsMap, deleteTarget, shared]);
 
   useEffect(() => {
+    // moss-multi seam: comments (T9.66): a thread the view followed by its thread id keeps what is typed in it
+    const followed = followedRef.current;
+    followedRef.current = null;
+    if (shared && followed && followed.id === root.id && followed.thread !== undefined && threadOf(liveRootRef.current) === followed.thread) return;
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
