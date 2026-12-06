@@ -30,7 +30,7 @@ index fec9618396d42209710d5badff31862a29d492ef..574105d3493a5e2a26b28c3555756a41
  export declare function createBindingV2__EXPERIMENTAL(editor: LexicalEditor, id: string, doc: Doc | null | undefined, docMap: Map<string, Doc>, options?: {
      excludedProperties?: ExcludedProperties;
 diff --git a/dist/LexicalYjs.dev.js b/dist/LexicalYjs.dev.js
-index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f7276bf4279 100644
+index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..e215b6b9e3b293aa77266e04bffb81b5db64dfff 100644
 --- a/dist/LexicalYjs.dev.js
 +++ b/dist/LexicalYjs.dev.js
 @@ -148,9 +148,10 @@ class CollabDecoratorNode {
@@ -59,9 +59,138 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    return collabNode;
  }
  
-@@ -311,9 +313,10 @@ class CollabTextNode {
+@@ -233,6 +235,11 @@ class CollabTextNode {
+   _text;
+   _type;
+   _normalized;
++  // moss-multi patch (T9.57) KEEP_AT_MERGE: text that stands in a block with no text node's map before it (its text
++  // node was deleted by someone who had not seen these characters) is read as a text node of its own with the class's
++  // default properties: "bare". It has no map, so its size is its text. Nothing is written for it until this client
++  // changes it; then it gets a map (adopt). Upstream deleted such text from the shared type, for everyone.
++  _bare;
+   constructor(map, text, parent, type) {
+     this._key = '';
+     this._map = map;
+@@ -240,6 +247,7 @@ class CollabTextNode {
+     this._text = text;
+     this._type = type;
+     this._normalized = false;
++    this._bare = false;
+   }
+   getPrevNode(nodeMap) {
+     if (nodeMap === null) {
+@@ -262,7 +270,7 @@ class CollabTextNode {
+     return this._key;
+   }
+   getSize() {
+-    return this._text.length + (this._normalized ? 0 : 1);
++    return this._text.length + (this._normalized || this._bare ? 0 : 1);
+   }
+   getOffset() {
+     const collabElementNode = this._parent;
+@@ -271,7 +279,7 @@ class CollabTextNode {
+   spliceText(index, delCount, newText) {
+     const collabElementNode = this._parent;
+     const xmlText = collabElementNode._xmlText;
+-    const offset = this.getOffset() + 1 + index;
++    const offset = this.getOffset() + (this._bare ? 0 : 1) + index;
+     if (delCount !== 0) {
+       xmlText.delete(offset, delCount);
+     }
+@@ -282,7 +290,12 @@ class CollabTextNode {
+   syncPropertiesAndTextFromLexical(binding, nextLexicalNode, prevNodeMap) {
+     const prevLexicalNode = this.getPrevNode(prevNodeMap);
+     const nextText = nextLexicalNode.__text;
+-    syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
++    if (this._bare) {
++      // moss-multi patch (T9.57): the first local change gives a bare text node its map, with every property.
++      this.adopt(binding, nextLexicalNode);
++    } else {
++      syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
++    }
+     if (prevLexicalNode !== null) {
+       const prevText = prevLexicalNode.__text;
+       if (prevText !== nextText) {
+@@ -298,7 +311,11 @@ class CollabTextNode {
+       // Concurrently removed from Lexical; nothing to sync.
+       return;
+     }
+-    $syncPropertiesFromYjs(binding, this._map, lexicalNode, keysChanged);
++    if (this._bare) {
++      $resetBareProperties(binding, lexicalNode);
++    } else {
++      $syncPropertiesFromYjs(binding, this._map, lexicalNode, keysChanged);
++    }
+     const collabText = this._text;
+     if (lexicalNode.__text !== collabText) {
+       lexicalNode.setTextContent(collabText);
+@@ -310,10 +327,74 @@ class CollabTextNode {
+       collabNodeMap.delete(this._key);
      }
    }
++  // moss-multi patch (T9.57): a map for a bare text node, written just before its text.
++  adopt(binding, lexicalNode) {
++    const parent = this._parent;
++    const offset = this.getOffset();
++    if (offset === -1) {
++      return;
++    }
++    const xmlText = parent._xmlText;
++    const map = new yjs.Map();
++    // Right before the first of its characters and after the deleted items that stand before them, so that a redo
++    // that restores those lands before this map and not between it and its text.
++    let item = xmlText._start;
++    let before = offset;
++    while (item !== null) {
++      if (!item.deleted && item.countable) {
++        if (before < item.length) {
++          break;
++        }
++        before -= item.length;
++      }
++      item = item.right;
++    }
++    const doc = binding.doc;
++    const transaction = doc._transaction;
++    if (item !== null && before === 0 && transaction !== null) {
++      const left = item.left;
++      new yjs.Item(yjs.createID(doc.clientID, yjs.getState(doc.store, doc.clientID)), left, left && left.lastId, item, item.id, xmlText, null, new yjs.ContentType(map)).integrate(transaction, 0);
++      if (xmlText._searchMarker) {
++        xmlText._searchMarker.length = 0;
++      }
++    } else {
++      xmlText.insertEmbed(offset, map);
++    }
++    this._map = map;
++    this._bare = false;
++    binding.collabNodesByType.set(map, this);
++    syncPropertiesFromLexical(binding, map, null, lexicalNode);
++  }
++}
++// moss-multi patch (T9.57): see CollabTextNode._bare.
++function createBareTextNode(text, parent) {
++  const collabNode = new CollabTextNode(null, text, parent, 'text');
++  collabNode._bare = true;
++  parent._hasBare = true;
++  return collabNode;
++}
++/** A bare text node reads as a fresh node of its class: every primitive property at its default. */
++function $resetBareProperties(binding, lexicalNode) {
++  const defaults = binding.nodeProperties.get(lexicalNode.__type);
++  if (defaults === undefined) {
++    return;
++  }
++  let writable;
++  for (const property of Object.keys(defaults)) {
++    const value = defaults[property];
++    if (property === '__type' || !isPrimitiveValue(value) || Object.is(lexicalNode[property], value)) {
++      continue;
++    }
++    if (writable === undefined) {
++      writable = lexicalNode.getWritable();
++    }
++    writable[property] = value;
++  }
  }
 -function $createCollabTextNode(map, text, parent, type) {
 +// moss-multi patch (T3.B31a): collab nodes are recorded through the binding's `collabNodesByType`.
@@ -72,7 +201,16 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    return collabNode;
  }
  
-@@ -380,6 +383,26 @@ class CollabElementNode {
+@@ -331,6 +412,8 @@ class CollabElementNode {
+     this._xmlText = xmlText;
+     this._type = type;
+     this._parent = parent;
++    // moss-multi patch (T9.57): whether a child may be a bare text node.
++    this._hasBare = false;
+   }
+   getPrevNode(nodeMap) {
+     if (nodeMap === null) {
+@@ -380,6 +463,26 @@ class CollabElementNode {
      const children = this._children;
      let currIndex = 0;
      let pendingSplitText = null;
@@ -99,7 +237,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      for (let i = 0; i < deltas.length; i++) {
        const delta = deltas[i];
        const insertDelta = delta.insert;
-@@ -394,10 +417,15 @@ class CollabElementNode {
+@@ -394,26 +497,47 @@ class CollabElementNode {
              nodeIndex,
              offset,
              length
@@ -118,25 +256,132 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
            } else if (node instanceof CollabTextNode) {
              const delCount = Math.min(deletionSize, length);
              const prevCollabNode = nodeIndex !== 0 ? children[nodeIndex - 1] : null;
-@@ -430,7 +458,7 @@ class CollabElementNode {
+             const nodeSize = node.getSize();
+-            if (offset === 0 && length === nodeSize) {
++            if (node._bare) {
++              // moss-multi patch (T9.57): a bare text node has no map; only its characters go, and it with its last.
++              node._text = spliceString(node._text, offset, delCount, '');
++              if (node._text.length === 0) {
++                children.splice(nodeIndex, 1);
++              }
++            } else if (offset === 0 && length === nodeSize) {
+               // Text node has been deleted.
+-              children.splice(nodeIndex, 1);
+               // If this was caused by an undo from YJS, there could be dangling text.
+               const danglingText = spliceString(node._text, offset, delCount - 1, '');
+-              if (danglingText.length > 0) {
+-                if (prevCollabNode instanceof CollabTextNode) {
++              if (danglingText.length > 0 && !(prevCollabNode instanceof CollabTextNode)) {
++                // moss-multi patch (T9.57) KEEP_AT_MERGE: no previous text node to merge into. Upstream deleted the
++                // text from the shared type here, for everyone; its deleter never saw it. It stays as a bare text
++                // node, in place when the node is plain text (the caret in it stays).
++                if (node._type === 'text') {
++                  binding.collabNodesByType.set(node._map, undefined);
++                  node._map = null;
++                  node._text = danglingText;
++                  node._bare = true;
++                  this._hasBare = true;
++                } else {
++                  children.splice(nodeIndex, 1, createBareTextNode(danglingText, this));
++                }
++              } else {
++                children.splice(nodeIndex, 1);
++                if (danglingText.length > 0) {
+                   // Merge the text node with previous.
+                   prevCollabNode._text += danglingText;
+-                } else {
+-                  // No previous text node to merge into, just delete the text.
+-                  this._xmlText.delete(offset, danglingText.length);
+                 }
+               }
+             } else {
+@@ -429,20 +553,17 @@ class CollabElementNode {
+         if (typeof insertDelta === 'string') {
            const {
              node,
-             offset
+-            offset
 -          } = getPositionFromElementAndOffset(this, currIndex, true);
+-          if (node instanceof CollabTextNode) {
++            nodeIndex,
++            offset,
++            start
 +          } = locate(currIndex, true);
-           if (node instanceof CollabTextNode) {
++          if (node instanceof CollabTextNode && (node._bare || currIndex > start)) {
              node._text = spliceString(node._text, offset, 0, insertDelta);
            } else {
-@@ -458,7 +486,7 @@ class CollabElementNode {
+-            // TODO: maybe we can improve this by keeping around a redundant
+-            // text node map, rather than removing all the text nodes, so there
+-            // never can be dangling text.
+-
+-            // We have a conflict where there was likely a CollabTextNode and
+-            // an Lexical TextNode too, but they were removed in a merge. So
+-            // let's just ignore the text and trigger a removal for it from our
+-            // shared type.
+-            this._xmlText.delete(offset, insertDelta.length);
++            // moss-multi patch (T9.57) KEEP_AT_MERGE: text with no text node's map before it (its text node was
++            // deleted by someone who had not seen it, or it stands before the next node's map). Upstream removed it
++            // from the shared type here, for everyone. It is read as a bare text node, and nothing is written.
++            children.splice(nodeIndex, 0, createBareTextNode(insertDelta, this));
+           }
+           currIndex += insertDelta.length;
+         } else {
+@@ -458,7 +579,12 @@ class CollabElementNode {
              node,
              nodeIndex,
              length
 -          } = getPositionFromElementAndOffset(this, currIndex, false);
 +          } = locate(currIndex, false);
++          // moss-multi patch (T9.57): a type that is inserted again (a block a late child revived) had a collab node
++          // before it was deleted; that one is stale.
++          if (binding.collabNodesByType.get(sharedType) !== undefined) {
++            binding.collabNodesByType.set(sharedType, undefined);
++          }
            const collabNode = $getOrInitCollabNodeFromSharedType(binding, sharedType, this);
            if (node instanceof CollabTextNode && length > 0 && length < node._text.length) {
              // Trying to insert in the middle of a text node; split the text.
-@@ -653,12 +681,22 @@ class CollabElementNode {
+@@ -476,6 +602,11 @@ class CollabElementNode {
+             // Found a text node to insert the pending text into.
+             collabNode._text = pendingSplitText + collabNode._text;
+             pendingSplitText = null;
++          } else if (pendingSplitText !== null) {
++            // moss-multi patch (T9.57): the text after a node inserted in the middle of a text node stays visible, bare,
++            // until a text node's map arrives before it.
++            children.splice(nodeIndex + 2, 0, createBareTextNode(pendingSplitText, this));
++            pendingSplitText = null;
+           }
+           currIndex += 1;
+         }
+@@ -483,6 +614,29 @@ class CollabElementNode {
+         throw new Error('Unexpected delta format');
+       }
+     }
++    // moss-multi patch (T9.57): text that directly follows a text node is that node's text, so a bare text node there
++    // (a map arrived before it) joins it, and hands it its Lexical node when the other has none yet.
++    if (this._hasBare) {
++      let bare = false;
++      for (let i = children.length - 1; i >= 0; i--) {
++        const child = children[i];
++        if (!(child instanceof CollabTextNode) || !child._bare) {
++          continue;
++        }
++        const before = i > 0 ? children[i - 1] : null;
++        if (before instanceof CollabTextNode) {
++          before._text += child._text;
++          if (before._key === '' && child._key !== '') {
++            before._key = child._key;
++            binding.collabNodeMap.set(before._key, before);
++          }
++          children.splice(i, 1);
++        } else {
++          bare = true;
++        }
++      }
++      this._hasBare = bare;
++    }
+   }
+   syncChildrenFromYjs(binding) {
+     // Now diff the children of the collab node with that of our existing Lexical node.
+@@ -653,12 +807,22 @@ class CollabElementNode {
      let nextChildrenSet;
      let prevIndex = 0;
      let nextIndex = 0;
@@ -160,7 +405,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
          prevIndex++;
          nextIndex++;
        } else {
-@@ -672,7 +710,7 @@ class CollabElementNode {
+@@ -672,7 +836,7 @@ class CollabElementNode {
          const prevHasNextKey = prevChildrenSet.has(nextKey);
          if (!nextHasPrevKey) {
            // Remove
@@ -169,7 +414,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
            prevIndex++;
          } else {
            // Create or replace
-@@ -680,13 +718,14 @@ class CollabElementNode {
+@@ -680,13 +844,14 @@ class CollabElementNode {
            const collabNode = $createCollabNodeFromLexicalNode(binding, nextChildNode, this);
            collabNodeMap.set(nextKey, collabNode);
            if (prevHasNextKey) {
@@ -186,7 +431,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
          }
        }
      }
-@@ -697,20 +736,36 @@ class CollabElementNode {
+@@ -697,20 +862,36 @@ class CollabElementNode {
          const key = nextChildren[nextIndex];
          const nextChildNode = lexical.$getNodeByKeyOrThrow(key);
          const collabNode = $createCollabNodeFromLexicalNode(binding, nextChildNode, this);
@@ -226,7 +471,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      if (collabNode instanceof CollabElementNode) {
        xmlText.insertEmbed(offset, collabNode._xmlText);
      } else if (collabNode instanceof CollabTextNode) {
-@@ -724,9 +779,13 @@ class CollabElementNode {
+@@ -724,9 +905,13 @@ class CollabElementNode {
      } else if (collabNode instanceof CollabDecoratorNode) {
        xmlText.insertEmbed(offset, collabNode._xmlElem);
      }
@@ -241,7 +486,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      const children = this._children;
      const child = children[index];
      if (child === undefined) {
-@@ -735,7 +794,6 @@ class CollabElementNode {
+@@ -735,7 +920,6 @@ class CollabElementNode {
        }
        return;
      }
@@ -249,7 +494,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      if (!(offset !== -1)) {
        formatDevErrorMessage(`splice: expected offset to be greater than zero`);
      }
-@@ -803,9 +861,10 @@ class CollabElementNode {
+@@ -803,9 +987,10 @@ class CollabElementNode {
      }
    }
  }
@@ -262,7 +507,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    return collabNode;
  }
  
-@@ -911,12 +970,22 @@ function createBaseBinding(editor, id, doc, docMap, excludedProperties) {
+@@ -911,12 +1096,22 @@ function createBaseBinding(editor, id, doc, docMap, excludedProperties) {
      editor,
      excludedProperties: excludedProperties || new Map(),
      id,
@@ -286,7 +531,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
  /** Options for {@link createYjsBinding}. */
  
  /**
-@@ -931,14 +1000,20 @@ function createYjsBinding({
+@@ -931,14 +1126,20 @@ function createYjsBinding({
    doc,
    docMap,
    excludedProperties,
@@ -309,7 +554,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      root
    };
  }
-@@ -1040,6 +1115,30 @@ function isExcludedProperty(name, node, binding) {
+@@ -1040,6 +1241,30 @@ function isExcludedProperty(name, node, binding) {
    const excludedProperties = binding.excludedProperties.get(nodeKlass);
    return excludedProperties != null && excludedProperties.has(name);
  }
@@ -340,7 +585,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
  function initializeNodeProperties(binding) {
    const {
      editor,
-@@ -1048,13 +1147,20 @@ function initializeNodeProperties(binding) {
+@@ -1048,13 +1273,20 @@ function initializeNodeProperties(binding) {
    editor.update(() => {
      editor._nodes.forEach(nodeInfo => {
        const node = new nodeInfo.klass();
@@ -361,7 +606,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      });
    });
  }
-@@ -1126,7 +1232,7 @@ parent) {
+@@ -1126,7 +1358,7 @@ parent) {
    let collabNode;
    if (lexical.$isElementNode(lexicalNode)) {
      const xmlText = new yjs.XmlText();
@@ -370,7 +615,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      collabNode.syncPropertiesFromLexical(binding, lexicalNode, null);
      collabNode.syncChildrenFromLexical(binding, lexicalNode, null, null, null);
      $seedHostSlots(binding, lexicalNode, collabNode, xmlText);
-@@ -1137,7 +1243,7 @@ parent) {
+@@ -1137,7 +1369,7 @@ parent) {
        formatDevErrorMessage(`Expected parent of a text node to be a collab element node`);
      } // TODO create a token text node for token, segmented nodes.
      const map = new yjs.Map();
@@ -379,7 +624,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      collabNode.syncPropertiesAndTextFromLexical(binding, lexicalNode, null);
    } else if (lexical.$isLineBreakNode(lexicalNode)) {
      if (!(parent instanceof CollabElementNode)) {
-@@ -1145,10 +1251,10 @@ parent) {
+@@ -1145,10 +1377,10 @@ parent) {
      }
      const map = new yjs.Map();
      map.set('__type', 'linebreak');
@@ -392,7 +637,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      collabNode.syncPropertiesFromLexical(binding, lexicalNode, null);
      $seedHostSlots(binding, lexicalNode, collabNode, xmlElem);
    } else {
-@@ -1186,7 +1292,7 @@ function decoratorHostsSlotSharedType(parent, sharedType) {
+@@ -1186,7 +1418,7 @@ function decoratorHostsSlotSharedType(parent, sharedType) {
    return false;
  }
  function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
@@ -401,7 +646,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    if (collabNode === undefined) {
      const registeredNodes = binding.editor._nodes;
      const type = getNodeTypeFromSharedType(sharedType);
-@@ -1203,7 +1309,7 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
+@@ -1203,7 +1435,7 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
        formatDevErrorMessage(`Expected parent to be a collab element node, or a collab decorator node hosting this shared type as a named slot`);
      }
      if (sharedType instanceof yjs.XmlText) {
@@ -410,7 +655,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      } else if (sharedType instanceof yjs.Map) {
        // Text and linebreak nodes can never be named-slot values (setSlot only
        // accepts non-inline elements/decorators), so their parent is always a
-@@ -1212,11 +1318,11 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
+@@ -1212,11 +1444,11 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
          formatDevErrorMessage(`Expected parent of a text or linebreak node to be a collab element node`);
        }
        if (type === 'linebreak') {
@@ -425,7 +670,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      }
    }
    return collabNode;
-@@ -1249,7 +1355,12 @@ function createLexicalNodeFromCollabNode(binding, collabNode, parentKey) {
+@@ -1249,7 +1481,12 @@ function createLexicalNodeFromCollabNode(binding, collabNode, parentKey) {
    return lexicalNode;
  }
  function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
@@ -439,7 +684,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    let writableNode;
    for (let i = 0; i < properties.length; i++) {
      const property = properties[i];
-@@ -1265,6 +1376,9 @@ function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
+@@ -1265,6 +1502,9 @@ function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
      // eslint-disable-next-line @typescript-eslint/no-explicit-any
      const prevValue = lexicalNode[property];
      let nextValue = sharedTypeGet(sharedType, property);
@@ -449,7 +694,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      if (prevValue !== nextValue) {
        if (nextValue instanceof yjs.Doc) {
          const yjsDocMap = binding.docMap;
-@@ -1357,6 +1471,7 @@ function syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexi
+@@ -1357,6 +1597,7 @@ function syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexi
  function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLexicalNode) {
    const properties = Object.keys(getDefaultNodeProperties(nextLexicalNode, binding));
    const EditorClass = binding.editor.constructor;
@@ -457,7 +702,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexicalNode);
    for (let i = 0; i < properties.length; i++) {
      const property = properties[i];
-@@ -1366,6 +1481,10 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
+@@ -1366,6 +1607,10 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
      // eslint-disable-next-line @typescript-eslint/no-explicit-any
      let nextValue = nextLexicalNode[property];
      if (prevValue !== nextValue) {
@@ -468,7 +713,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        if (nextValue instanceof EditorClass) {
          const yjsDocMap = binding.docMap;
          let prevDoc;
-@@ -1393,9 +1512,11 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
+@@ -1393,9 +1638,11 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
  function spliceString(str, index, delCount, newText) {
    return str.slice(0, index) + newText + str.slice(index + delCount);
  }
@@ -483,7 +728,17 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    const children = node._children;
    const childrenLength = children.length;
    for (; i < childrenLength; i++) {
-@@ -1414,7 +1535,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1405,7 +1652,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+     index += size;
+     const exceedsBoundary = boundaryIsEdge ? index >= offset : index > offset;
+     if (exceedsBoundary && child instanceof CollabTextNode) {
+-      let textOffset = offset - childOffset - 1;
++      // moss-multi patch (T9.57): a bare text node has no map before its text.
++      let textOffset = offset - childOffset - (child._bare ? 0 : 1);
+       if (textOffset < 0) {
+         textOffset = 0;
+       }
+@@ -1414,7 +1662,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
          length: diffLength,
          node: child,
          nodeIndex: i,
@@ -493,7 +748,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        };
      }
      if (index > offset) {
-@@ -1422,14 +1544,16 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1422,14 +1671,16 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
          length: 0,
          node: child,
          nodeIndex: i,
@@ -512,7 +767,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        };
      }
    }
-@@ -1437,7 +1561,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1437,7 +1688,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
      length: 0,
      node: null,
      nodeIndex: 0,
@@ -522,7 +777,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    };
  }
  function doesSelectionNeedRecovering(selection) {
-@@ -1465,32 +1590,30 @@ function syncWithTransaction(binding, fn) {
+@@ -1465,32 +1717,30 @@ function syncWithTransaction(binding, fn) {
    binding.doc.transact(fn, binding);
  }
  function $moveSelectionToPreviousNode(anchorNodeKey, currentEditorState) {
@@ -579,7 +834,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    }
  }
  
-@@ -1548,7 +1671,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
+@@ -1548,7 +1798,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
      }
      // An uninitialized shared type can only be materialized with a string
      // `__type` ($getOrInitCollabNodeFromSharedType's invariant).
@@ -588,7 +843,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        continue;
      }
      // A YMap value can only materialize a text/linebreak node — never a valid
-@@ -1561,7 +1684,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
+@@ -1561,7 +1811,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
      // already backs a slot (set under an earlier name in this very Y.Map) or
      // an attached node elsewhere; re-materializing it would repoint the collab
      // node away from that node. First name wins; later aliases are skipped.
@@ -597,7 +852,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      if (cachedCollab !== undefined) {
        const cachedNode = lexical.$getNodeByKey(cachedCollab._key);
        if (cachedNode !== null && (cachedNode.isAttached() || (lexical.$isElementNode(cachedNode) || lexical.$isDecoratorNode(cachedNode)) && cachedNode.getLatest().__slotHost !== null)) {
-@@ -1611,9 +1734,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
+@@ -1611,9 +1861,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
        // Mirror children removal (splice -> destroy): destroy the slot's collab
        // node before dropping it so its binding.collabNodeMap entry is cleared.
        // A value that was never materialized locally (e.g. skipped as invalid
@@ -609,7 +864,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        if (removedCollab !== undefined) {
          removedCollab.destroy(binding);
        }
-@@ -1634,9 +1757,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
+@@ -1634,9 +1884,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
        // above never destroys the departing value. Mirror children removal
        // here too: destroy the previous slot's collab node before overwriting
        // its Y.Map entry so its binding.collabNodeMap entry doesn't dangle. A
@@ -621,7 +876,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        if (prevCollab !== undefined) {
          prevCollab.destroy(binding);
        }
-@@ -1653,9 +1776,9 @@ function $destroySlotsShared(binding, slotsParent) {
+@@ -1653,9 +1903,9 @@ function $destroySlotsShared(binding, slotsParent) {
    if (slotsY instanceof yjs.Map) {
      for (const name of slotsY.keys()) {
        // A value never materialized locally (e.g. skipped as invalid remote
@@ -633,7 +888,26 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
        if (slotCollab !== undefined) {
          slotCollab.destroy(binding);
        }
-@@ -2972,8 +3095,8 @@ function getAnchorAndFocusCollabNodesForUserState(binding, userState) {
+@@ -2613,7 +2863,7 @@ function createRelativePosition(point, binding, assoc = 0) {
+     if (currentOffset === -1) {
+       return null;
+     }
+-    offset = currentOffset + 1 + offset;
++    offset = currentOffset + (collabNode._bare ? 0 : 1) + offset; // moss-multi patch (T9.57)
+   } else if (collabNode instanceof CollabElementNode && point.type === 'element') {
+     const parent = point.getNode();
+     if (!lexical.$isElementNode(parent)) {
+@@ -2624,7 +2874,8 @@ function createRelativePosition(point, binding, assoc = 0) {
+     let node = parent.getFirstChild();
+     while (node !== null && i++ < offset) {
+       if (lexical.$isTextNode(node)) {
+-        accumulatedOffset += node.getTextContentSize() + 1;
++        const textCollab = collabNodeMap.get(node.__key); // moss-multi patch (T9.57)
++        accumulatedOffset += node.getTextContentSize() + (textCollab !== undefined && textCollab._bare ? 0 : 1);
+       } else {
+         accumulatedOffset++;
+       }
+@@ -2972,8 +3223,8 @@ function getAnchorAndFocusCollabNodesForUserState(binding, userState) {
      const anchorAbsPos = createAbsolutePosition(anchorPos, binding);
      const focusAbsPos = createAbsolutePosition(focusPos, binding);
      if (anchorAbsPos !== null && focusAbsPos !== null) {
@@ -644,7 +918,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      }
    }
    return {
-@@ -2999,8 +3122,8 @@ function $getAnchorAndFocusForUserState(binding, userState) {
+@@ -2999,8 +3250,8 @@ function $getAnchorAndFocusForUserState(binding, userState) {
      };
    }
    if (isBindingV1(binding)) {
@@ -655,7 +929,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
      return {
        anchorKey: anchorCollabNode !== null ? anchorCollabNode.getKey() : null,
        anchorOffset,
-@@ -3068,8 +3191,8 @@ function $setPoint(point, key, offset) {
+@@ -3068,8 +3319,8 @@ function $setPoint(point, key, offset) {
  }
  function getCollabNodeAndOffset(
  // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -666,7 +940,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
    if (collabNode === undefined) {
      return [null, 0];
    }
-@@ -3412,7 +3535,7 @@ function syncYjsChangesToLexical(binding, provider, events, isFromUndoManger, sy
+@@ -3412,7 +3663,7 @@ function syncYjsChangesToLexical(binding, provider, events, isFromUndoManger, sy
          const content = struct.content;
          const type = content.type;
          if (type) {
@@ -675,10 +949,33 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..0b816e19769d43a6fc6e8cc376009f72
            if (collabNode !== undefined && binding.collabNodeMap.get(collabNode._key) === collabNode) {
              binding.collabNodeMap.delete(collabNode._key);
            }
+@@ -3461,8 +3712,11 @@ function $handleNormalizationMergeConflicts(binding, normalizedNodes) {
+           continue;
+         }
+         const parent = collabNode._parent;
+-        collabNode._normalized = true;
+-        parent._xmlText.delete(offset, 1);
++        // moss-multi patch (T9.57): a bare text node has no map to remove.
++        if (!collabNode._bare) {
++          collabNode._normalized = true;
++          parent._xmlText.delete(offset, 1);
++        }
+         removedNodes.push(collabNode);
+       }
+     }
 diff --git a/dist/LexicalYjs.dev.mjs b/dist/LexicalYjs.dev.mjs
-index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077863b43f5 100644
+index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..097a421d77fe1fdf9204788910f540ac6525b1b5 100644
 --- a/dist/LexicalYjs.dev.mjs
 +++ b/dist/LexicalYjs.dev.mjs
+@@ -7,7 +7,7 @@
+  */
+ 
+ import { $isDecoratorNode, $getNodeByKey, $isLineBreakNode, $isTextNode, $getSelection, $isRangeSelection, $isElementNode, $createChildrenArray, $getNodeByKeyOrThrow, $removeFromParent, isLexicalEditor, createEditor, $getSlotNames, $getSlot, $removeSlot, $setSlot, $isRootNode, $getWritableNodeState, getDeclaredSlots, $getRoot, RootNode, ElementNode, TextNode, $getState, createState, getRootOwnerDocument, setDOMStyleObject, isDOMShadowRoot, COLLABORATION_TAG, HISTORIC_TAG, $addUpdateTag, SKIP_SCROLL_INTO_VIEW_TAG, $createParagraphNode, createCommand } from 'lexical';
+-import { XmlText, XmlElement, Map as Map$1, Doc, typeListToArraySnapshot, Snapshot, typeMapGetAllSnapshot, isDeleted, XmlHook, ContentString, ContentFormat, emptySnapshot, PermanentUserData, iterateDeletedStructs, snapshot, createAbsolutePositionFromRelativePosition, createRelativePositionFromTypeIndex, compareRelativePositions, Item, YMapEvent, YTextEvent, YXmlEvent, UndoManager } from 'yjs';
++import { XmlText, XmlElement, Map as Map$1, Doc, typeListToArraySnapshot, Snapshot, typeMapGetAllSnapshot, isDeleted, XmlHook, ContentString, ContentFormat, emptySnapshot, PermanentUserData, iterateDeletedStructs, snapshot, createAbsolutePositionFromRelativePosition, createRelativePositionFromTypeIndex, compareRelativePositions, Item, ContentType, createID, getState, YMapEvent, YTextEvent, YXmlEvent, UndoManager } from 'yjs';
+ import { createDOMRange, createRectsFromDOMRange } from '@lexical/selection';
+ 
+ /**
 @@ -146,9 +146,10 @@ class CollabDecoratorNode {
      }
    }
@@ -705,9 +1002,138 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    return collabNode;
  }
  
-@@ -309,9 +311,10 @@ class CollabTextNode {
+@@ -231,6 +233,11 @@ class CollabTextNode {
+   _text;
+   _type;
+   _normalized;
++  // moss-multi patch (T9.57) KEEP_AT_MERGE: text that stands in a block with no text node's map before it (its text
++  // node was deleted by someone who had not seen these characters) is read as a text node of its own with the class's
++  // default properties: "bare". It has no map, so its size is its text. Nothing is written for it until this client
++  // changes it; then it gets a map (adopt). Upstream deleted such text from the shared type, for everyone.
++  _bare;
+   constructor(map, text, parent, type) {
+     this._key = '';
+     this._map = map;
+@@ -238,6 +245,7 @@ class CollabTextNode {
+     this._text = text;
+     this._type = type;
+     this._normalized = false;
++    this._bare = false;
+   }
+   getPrevNode(nodeMap) {
+     if (nodeMap === null) {
+@@ -260,7 +268,7 @@ class CollabTextNode {
+     return this._key;
+   }
+   getSize() {
+-    return this._text.length + (this._normalized ? 0 : 1);
++    return this._text.length + (this._normalized || this._bare ? 0 : 1);
+   }
+   getOffset() {
+     const collabElementNode = this._parent;
+@@ -269,7 +277,7 @@ class CollabTextNode {
+   spliceText(index, delCount, newText) {
+     const collabElementNode = this._parent;
+     const xmlText = collabElementNode._xmlText;
+-    const offset = this.getOffset() + 1 + index;
++    const offset = this.getOffset() + (this._bare ? 0 : 1) + index;
+     if (delCount !== 0) {
+       xmlText.delete(offset, delCount);
+     }
+@@ -280,7 +288,12 @@ class CollabTextNode {
+   syncPropertiesAndTextFromLexical(binding, nextLexicalNode, prevNodeMap) {
+     const prevLexicalNode = this.getPrevNode(prevNodeMap);
+     const nextText = nextLexicalNode.__text;
+-    syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
++    if (this._bare) {
++      // moss-multi patch (T9.57): the first local change gives a bare text node its map, with every property.
++      this.adopt(binding, nextLexicalNode);
++    } else {
++      syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
++    }
+     if (prevLexicalNode !== null) {
+       const prevText = prevLexicalNode.__text;
+       if (prevText !== nextText) {
+@@ -296,7 +309,11 @@ class CollabTextNode {
+       // Concurrently removed from Lexical; nothing to sync.
+       return;
+     }
+-    $syncPropertiesFromYjs(binding, this._map, lexicalNode, keysChanged);
++    if (this._bare) {
++      $resetBareProperties(binding, lexicalNode);
++    } else {
++      $syncPropertiesFromYjs(binding, this._map, lexicalNode, keysChanged);
++    }
+     const collabText = this._text;
+     if (lexicalNode.__text !== collabText) {
+       lexicalNode.setTextContent(collabText);
+@@ -308,10 +325,74 @@ class CollabTextNode {
+       collabNodeMap.delete(this._key);
      }
    }
++  // moss-multi patch (T9.57): a map for a bare text node, written just before its text.
++  adopt(binding, lexicalNode) {
++    const parent = this._parent;
++    const offset = this.getOffset();
++    if (offset === -1) {
++      return;
++    }
++    const xmlText = parent._xmlText;
++    const map = new Map$1();
++    // Right before the first of its characters and after the deleted items that stand before them, so that a redo
++    // that restores those lands before this map and not between it and its text.
++    let item = xmlText._start;
++    let before = offset;
++    while (item !== null) {
++      if (!item.deleted && item.countable) {
++        if (before < item.length) {
++          break;
++        }
++        before -= item.length;
++      }
++      item = item.right;
++    }
++    const doc = binding.doc;
++    const transaction = doc._transaction;
++    if (item !== null && before === 0 && transaction !== null) {
++      const left = item.left;
++      new Item(createID(doc.clientID, getState(doc.store, doc.clientID)), left, left && left.lastId, item, item.id, xmlText, null, new ContentType(map)).integrate(transaction, 0);
++      if (xmlText._searchMarker) {
++        xmlText._searchMarker.length = 0;
++      }
++    } else {
++      xmlText.insertEmbed(offset, map);
++    }
++    this._map = map;
++    this._bare = false;
++    binding.collabNodesByType.set(map, this);
++    syncPropertiesFromLexical(binding, map, null, lexicalNode);
++  }
++}
++// moss-multi patch (T9.57): see CollabTextNode._bare.
++function createBareTextNode(text, parent) {
++  const collabNode = new CollabTextNode(null, text, parent, 'text');
++  collabNode._bare = true;
++  parent._hasBare = true;
++  return collabNode;
++}
++/** A bare text node reads as a fresh node of its class: every primitive property at its default. */
++function $resetBareProperties(binding, lexicalNode) {
++  const defaults = binding.nodeProperties.get(lexicalNode.__type);
++  if (defaults === undefined) {
++    return;
++  }
++  let writable;
++  for (const property of Object.keys(defaults)) {
++    const value = defaults[property];
++    if (property === '__type' || !isPrimitiveValue(value) || Object.is(lexicalNode[property], value)) {
++      continue;
++    }
++    if (writable === undefined) {
++      writable = lexicalNode.getWritable();
++    }
++    writable[property] = value;
++  }
  }
 -function $createCollabTextNode(map, text, parent, type) {
 +// moss-multi patch (T3.B31a): collab nodes are recorded through the binding's `collabNodesByType`.
@@ -718,7 +1144,16 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    return collabNode;
  }
  
-@@ -378,6 +381,26 @@ class CollabElementNode {
+@@ -329,6 +410,8 @@ class CollabElementNode {
+     this._xmlText = xmlText;
+     this._type = type;
+     this._parent = parent;
++    // moss-multi patch (T9.57): whether a child may be a bare text node.
++    this._hasBare = false;
+   }
+   getPrevNode(nodeMap) {
+     if (nodeMap === null) {
+@@ -378,6 +461,26 @@ class CollabElementNode {
      const children = this._children;
      let currIndex = 0;
      let pendingSplitText = null;
@@ -745,7 +1180,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      for (let i = 0; i < deltas.length; i++) {
        const delta = deltas[i];
        const insertDelta = delta.insert;
-@@ -392,10 +415,15 @@ class CollabElementNode {
+@@ -392,26 +495,47 @@ class CollabElementNode {
              nodeIndex,
              offset,
              length
@@ -764,25 +1199,132 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
            } else if (node instanceof CollabTextNode) {
              const delCount = Math.min(deletionSize, length);
              const prevCollabNode = nodeIndex !== 0 ? children[nodeIndex - 1] : null;
-@@ -428,7 +456,7 @@ class CollabElementNode {
+             const nodeSize = node.getSize();
+-            if (offset === 0 && length === nodeSize) {
++            if (node._bare) {
++              // moss-multi patch (T9.57): a bare text node has no map; only its characters go, and it with its last.
++              node._text = spliceString(node._text, offset, delCount, '');
++              if (node._text.length === 0) {
++                children.splice(nodeIndex, 1);
++              }
++            } else if (offset === 0 && length === nodeSize) {
+               // Text node has been deleted.
+-              children.splice(nodeIndex, 1);
+               // If this was caused by an undo from YJS, there could be dangling text.
+               const danglingText = spliceString(node._text, offset, delCount - 1, '');
+-              if (danglingText.length > 0) {
+-                if (prevCollabNode instanceof CollabTextNode) {
++              if (danglingText.length > 0 && !(prevCollabNode instanceof CollabTextNode)) {
++                // moss-multi patch (T9.57) KEEP_AT_MERGE: no previous text node to merge into. Upstream deleted the
++                // text from the shared type here, for everyone; its deleter never saw it. It stays as a bare text
++                // node, in place when the node is plain text (the caret in it stays).
++                if (node._type === 'text') {
++                  binding.collabNodesByType.set(node._map, undefined);
++                  node._map = null;
++                  node._text = danglingText;
++                  node._bare = true;
++                  this._hasBare = true;
++                } else {
++                  children.splice(nodeIndex, 1, createBareTextNode(danglingText, this));
++                }
++              } else {
++                children.splice(nodeIndex, 1);
++                if (danglingText.length > 0) {
+                   // Merge the text node with previous.
+                   prevCollabNode._text += danglingText;
+-                } else {
+-                  // No previous text node to merge into, just delete the text.
+-                  this._xmlText.delete(offset, danglingText.length);
+                 }
+               }
+             } else {
+@@ -427,20 +551,17 @@ class CollabElementNode {
+         if (typeof insertDelta === 'string') {
            const {
              node,
-             offset
+-            offset
 -          } = getPositionFromElementAndOffset(this, currIndex, true);
+-          if (node instanceof CollabTextNode) {
++            nodeIndex,
++            offset,
++            start
 +          } = locate(currIndex, true);
-           if (node instanceof CollabTextNode) {
++          if (node instanceof CollabTextNode && (node._bare || currIndex > start)) {
              node._text = spliceString(node._text, offset, 0, insertDelta);
            } else {
-@@ -456,7 +484,7 @@ class CollabElementNode {
+-            // TODO: maybe we can improve this by keeping around a redundant
+-            // text node map, rather than removing all the text nodes, so there
+-            // never can be dangling text.
+-
+-            // We have a conflict where there was likely a CollabTextNode and
+-            // an Lexical TextNode too, but they were removed in a merge. So
+-            // let's just ignore the text and trigger a removal for it from our
+-            // shared type.
+-            this._xmlText.delete(offset, insertDelta.length);
++            // moss-multi patch (T9.57) KEEP_AT_MERGE: text with no text node's map before it (its text node was
++            // deleted by someone who had not seen it, or it stands before the next node's map). Upstream removed it
++            // from the shared type here, for everyone. It is read as a bare text node, and nothing is written.
++            children.splice(nodeIndex, 0, createBareTextNode(insertDelta, this));
+           }
+           currIndex += insertDelta.length;
+         } else {
+@@ -456,7 +577,12 @@ class CollabElementNode {
              node,
              nodeIndex,
              length
 -          } = getPositionFromElementAndOffset(this, currIndex, false);
 +          } = locate(currIndex, false);
++          // moss-multi patch (T9.57): a type that is inserted again (a block a late child revived) had a collab node
++          // before it was deleted; that one is stale.
++          if (binding.collabNodesByType.get(sharedType) !== undefined) {
++            binding.collabNodesByType.set(sharedType, undefined);
++          }
            const collabNode = $getOrInitCollabNodeFromSharedType(binding, sharedType, this);
            if (node instanceof CollabTextNode && length > 0 && length < node._text.length) {
              // Trying to insert in the middle of a text node; split the text.
-@@ -651,12 +679,22 @@ class CollabElementNode {
+@@ -474,6 +600,11 @@ class CollabElementNode {
+             // Found a text node to insert the pending text into.
+             collabNode._text = pendingSplitText + collabNode._text;
+             pendingSplitText = null;
++          } else if (pendingSplitText !== null) {
++            // moss-multi patch (T9.57): the text after a node inserted in the middle of a text node stays visible, bare,
++            // until a text node's map arrives before it.
++            children.splice(nodeIndex + 2, 0, createBareTextNode(pendingSplitText, this));
++            pendingSplitText = null;
+           }
+           currIndex += 1;
+         }
+@@ -481,6 +612,29 @@ class CollabElementNode {
+         throw new Error('Unexpected delta format');
+       }
+     }
++    // moss-multi patch (T9.57): text that directly follows a text node is that node's text, so a bare text node there
++    // (a map arrived before it) joins it, and hands it its Lexical node when the other has none yet.
++    if (this._hasBare) {
++      let bare = false;
++      for (let i = children.length - 1; i >= 0; i--) {
++        const child = children[i];
++        if (!(child instanceof CollabTextNode) || !child._bare) {
++          continue;
++        }
++        const before = i > 0 ? children[i - 1] : null;
++        if (before instanceof CollabTextNode) {
++          before._text += child._text;
++          if (before._key === '' && child._key !== '') {
++            before._key = child._key;
++            binding.collabNodeMap.set(before._key, before);
++          }
++          children.splice(i, 1);
++        } else {
++          bare = true;
++        }
++      }
++      this._hasBare = bare;
++    }
+   }
+   syncChildrenFromYjs(binding) {
+     // Now diff the children of the collab node with that of our existing Lexical node.
+@@ -651,12 +805,22 @@ class CollabElementNode {
      let nextChildrenSet;
      let prevIndex = 0;
      let nextIndex = 0;
@@ -806,7 +1348,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
          prevIndex++;
          nextIndex++;
        } else {
-@@ -670,7 +708,7 @@ class CollabElementNode {
+@@ -670,7 +834,7 @@ class CollabElementNode {
          const prevHasNextKey = prevChildrenSet.has(nextKey);
          if (!nextHasPrevKey) {
            // Remove
@@ -815,7 +1357,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
            prevIndex++;
          } else {
            // Create or replace
-@@ -678,13 +716,14 @@ class CollabElementNode {
+@@ -678,13 +842,14 @@ class CollabElementNode {
            const collabNode = $createCollabNodeFromLexicalNode(binding, nextChildNode, this);
            collabNodeMap.set(nextKey, collabNode);
            if (prevHasNextKey) {
@@ -832,7 +1374,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
          }
        }
      }
-@@ -695,20 +734,36 @@ class CollabElementNode {
+@@ -695,20 +860,36 @@ class CollabElementNode {
          const key = nextChildren[nextIndex];
          const nextChildNode = $getNodeByKeyOrThrow(key);
          const collabNode = $createCollabNodeFromLexicalNode(binding, nextChildNode, this);
@@ -872,7 +1414,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      if (collabNode instanceof CollabElementNode) {
        xmlText.insertEmbed(offset, collabNode._xmlText);
      } else if (collabNode instanceof CollabTextNode) {
-@@ -722,9 +777,13 @@ class CollabElementNode {
+@@ -722,9 +903,13 @@ class CollabElementNode {
      } else if (collabNode instanceof CollabDecoratorNode) {
        xmlText.insertEmbed(offset, collabNode._xmlElem);
      }
@@ -887,7 +1429,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      const children = this._children;
      const child = children[index];
      if (child === undefined) {
-@@ -733,7 +792,6 @@ class CollabElementNode {
+@@ -733,7 +918,6 @@ class CollabElementNode {
        }
        return;
      }
@@ -895,7 +1437,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      if (!(offset !== -1)) {
        formatDevErrorMessage(`splice: expected offset to be greater than zero`);
      }
-@@ -801,9 +859,10 @@ class CollabElementNode {
+@@ -801,9 +985,10 @@ class CollabElementNode {
      }
    }
  }
@@ -908,7 +1450,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    return collabNode;
  }
  
-@@ -909,12 +968,22 @@ function createBaseBinding(editor, id, doc, docMap, excludedProperties) {
+@@ -909,12 +1094,22 @@ function createBaseBinding(editor, id, doc, docMap, excludedProperties) {
      editor,
      excludedProperties: excludedProperties || new Map(),
      id,
@@ -932,7 +1474,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
  /** Options for {@link createYjsBinding}. */
  
  /**
-@@ -929,14 +998,20 @@ function createYjsBinding({
+@@ -929,14 +1124,20 @@ function createYjsBinding({
    doc,
    docMap,
    excludedProperties,
@@ -955,7 +1497,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      root
    };
  }
-@@ -1038,6 +1113,30 @@ function isExcludedProperty(name, node, binding) {
+@@ -1038,6 +1239,30 @@ function isExcludedProperty(name, node, binding) {
    const excludedProperties = binding.excludedProperties.get(nodeKlass);
    return excludedProperties != null && excludedProperties.has(name);
  }
@@ -986,7 +1528,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
  function initializeNodeProperties(binding) {
    const {
      editor,
-@@ -1046,13 +1145,20 @@ function initializeNodeProperties(binding) {
+@@ -1046,13 +1271,20 @@ function initializeNodeProperties(binding) {
    editor.update(() => {
      editor._nodes.forEach(nodeInfo => {
        const node = new nodeInfo.klass();
@@ -1007,7 +1549,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      });
    });
  }
-@@ -1124,7 +1230,7 @@ parent) {
+@@ -1124,7 +1356,7 @@ parent) {
    let collabNode;
    if ($isElementNode(lexicalNode)) {
      const xmlText = new XmlText();
@@ -1016,7 +1558,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      collabNode.syncPropertiesFromLexical(binding, lexicalNode, null);
      collabNode.syncChildrenFromLexical(binding, lexicalNode, null, null, null);
      $seedHostSlots(binding, lexicalNode, collabNode, xmlText);
-@@ -1135,7 +1241,7 @@ parent) {
+@@ -1135,7 +1367,7 @@ parent) {
        formatDevErrorMessage(`Expected parent of a text node to be a collab element node`);
      } // TODO create a token text node for token, segmented nodes.
      const map = new Map$1();
@@ -1025,7 +1567,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      collabNode.syncPropertiesAndTextFromLexical(binding, lexicalNode, null);
    } else if ($isLineBreakNode(lexicalNode)) {
      if (!(parent instanceof CollabElementNode)) {
-@@ -1143,10 +1249,10 @@ parent) {
+@@ -1143,10 +1375,10 @@ parent) {
      }
      const map = new Map$1();
      map.set('__type', 'linebreak');
@@ -1038,7 +1580,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      collabNode.syncPropertiesFromLexical(binding, lexicalNode, null);
      $seedHostSlots(binding, lexicalNode, collabNode, xmlElem);
    } else {
-@@ -1184,7 +1290,7 @@ function decoratorHostsSlotSharedType(parent, sharedType) {
+@@ -1184,7 +1416,7 @@ function decoratorHostsSlotSharedType(parent, sharedType) {
    return false;
  }
  function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
@@ -1047,7 +1589,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    if (collabNode === undefined) {
      const registeredNodes = binding.editor._nodes;
      const type = getNodeTypeFromSharedType(sharedType);
-@@ -1201,7 +1307,7 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
+@@ -1201,7 +1433,7 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
        formatDevErrorMessage(`Expected parent to be a collab element node, or a collab decorator node hosting this shared type as a named slot`);
      }
      if (sharedType instanceof XmlText) {
@@ -1056,7 +1598,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      } else if (sharedType instanceof Map$1) {
        // Text and linebreak nodes can never be named-slot values (setSlot only
        // accepts non-inline elements/decorators), so their parent is always a
-@@ -1210,11 +1316,11 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
+@@ -1210,11 +1442,11 @@ function $getOrInitCollabNodeFromSharedType(binding, sharedType, parent) {
          formatDevErrorMessage(`Expected parent of a text or linebreak node to be a collab element node`);
        }
        if (type === 'linebreak') {
@@ -1071,7 +1613,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      }
    }
    return collabNode;
-@@ -1247,7 +1353,12 @@ function createLexicalNodeFromCollabNode(binding, collabNode, parentKey) {
+@@ -1247,7 +1479,12 @@ function createLexicalNodeFromCollabNode(binding, collabNode, parentKey) {
    return lexicalNode;
  }
  function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
@@ -1085,7 +1627,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    let writableNode;
    for (let i = 0; i < properties.length; i++) {
      const property = properties[i];
-@@ -1263,6 +1374,9 @@ function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
+@@ -1263,6 +1500,9 @@ function $syncPropertiesFromYjs(binding, sharedType, lexicalNode, keysChanged) {
      // eslint-disable-next-line @typescript-eslint/no-explicit-any
      const prevValue = lexicalNode[property];
      let nextValue = sharedTypeGet(sharedType, property);
@@ -1095,7 +1637,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      if (prevValue !== nextValue) {
        if (nextValue instanceof Doc) {
          const yjsDocMap = binding.docMap;
-@@ -1355,6 +1469,7 @@ function syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexi
+@@ -1355,6 +1595,7 @@ function syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexi
  function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLexicalNode) {
    const properties = Object.keys(getDefaultNodeProperties(nextLexicalNode, binding));
    const EditorClass = binding.editor.constructor;
@@ -1103,7 +1645,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    syncNodeStateFromLexical(binding, sharedType, prevLexicalNode, nextLexicalNode);
    for (let i = 0; i < properties.length; i++) {
      const property = properties[i];
-@@ -1364,6 +1479,10 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
+@@ -1364,6 +1605,10 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
      // eslint-disable-next-line @typescript-eslint/no-explicit-any
      let nextValue = nextLexicalNode[property];
      if (prevValue !== nextValue) {
@@ -1114,7 +1656,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        if (nextValue instanceof EditorClass) {
          const yjsDocMap = binding.docMap;
          let prevDoc;
-@@ -1391,9 +1510,11 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
+@@ -1391,9 +1636,11 @@ function syncPropertiesFromLexical(binding, sharedType, prevLexicalNode, nextLex
  function spliceString(str, index, delCount, newText) {
    return str.slice(0, index) + newText + str.slice(index + delCount);
  }
@@ -1129,7 +1671,17 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    const children = node._children;
    const childrenLength = children.length;
    for (; i < childrenLength; i++) {
-@@ -1412,7 +1533,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1403,7 +1650,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+     index += size;
+     const exceedsBoundary = boundaryIsEdge ? index >= offset : index > offset;
+     if (exceedsBoundary && child instanceof CollabTextNode) {
+-      let textOffset = offset - childOffset - 1;
++      // moss-multi patch (T9.57): a bare text node has no map before its text.
++      let textOffset = offset - childOffset - (child._bare ? 0 : 1);
+       if (textOffset < 0) {
+         textOffset = 0;
+       }
+@@ -1412,7 +1660,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
          length: diffLength,
          node: child,
          nodeIndex: i,
@@ -1139,7 +1691,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        };
      }
      if (index > offset) {
-@@ -1420,14 +1542,16 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1420,14 +1669,16 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
          length: 0,
          node: child,
          nodeIndex: i,
@@ -1158,7 +1710,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        };
      }
    }
-@@ -1435,7 +1559,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
+@@ -1435,7 +1686,8 @@ function getPositionFromElementAndOffset(node, offset, boundaryIsEdge) {
      length: 0,
      node: null,
      nodeIndex: 0,
@@ -1168,7 +1720,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    };
  }
  function doesSelectionNeedRecovering(selection) {
-@@ -1463,32 +1588,30 @@ function syncWithTransaction(binding, fn) {
+@@ -1463,32 +1715,30 @@ function syncWithTransaction(binding, fn) {
    binding.doc.transact(fn, binding);
  }
  function $moveSelectionToPreviousNode(anchorNodeKey, currentEditorState) {
@@ -1225,7 +1777,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    }
  }
  
-@@ -1546,7 +1669,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
+@@ -1546,7 +1796,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
      }
      // An uninitialized shared type can only be materialized with a string
      // `__type` ($getOrInitCollabNodeFromSharedType's invariant).
@@ -1234,7 +1786,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        continue;
      }
      // A YMap value can only materialize a text/linebreak node — never a valid
-@@ -1559,7 +1682,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
+@@ -1559,7 +1809,7 @@ function $syncSlotsFromYjsShared(binding, slotsParent, lexicalNode, ownerCollab)
      // already backs a slot (set under an earlier name in this very Y.Map) or
      // an attached node elsewhere; re-materializing it would repoint the collab
      // node away from that node. First name wins; later aliases are skipped.
@@ -1243,7 +1795,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      if (cachedCollab !== undefined) {
        const cachedNode = $getNodeByKey(cachedCollab._key);
        if (cachedNode !== null && (cachedNode.isAttached() || ($isElementNode(cachedNode) || $isDecoratorNode(cachedNode)) && cachedNode.getLatest().__slotHost !== null)) {
-@@ -1609,9 +1732,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
+@@ -1609,9 +1859,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
        // Mirror children removal (splice -> destroy): destroy the slot's collab
        // node before dropping it so its binding.collabNodeMap entry is cleared.
        // A value that was never materialized locally (e.g. skipped as invalid
@@ -1255,7 +1807,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        if (removedCollab !== undefined) {
          removedCollab.destroy(binding);
        }
-@@ -1632,9 +1755,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
+@@ -1632,9 +1882,9 @@ function $syncSlotsFromLexicalShared(binding, slotsParent, nextLexicalNode, prev
        // above never destroys the departing value. Mirror children removal
        // here too: destroy the previous slot's collab node before overwriting
        // its Y.Map entry so its binding.collabNodeMap entry doesn't dangle. A
@@ -1267,7 +1819,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        if (prevCollab !== undefined) {
          prevCollab.destroy(binding);
        }
-@@ -1651,9 +1774,9 @@ function $destroySlotsShared(binding, slotsParent) {
+@@ -1651,9 +1901,9 @@ function $destroySlotsShared(binding, slotsParent) {
    if (slotsY instanceof Map$1) {
      for (const name of slotsY.keys()) {
        // A value never materialized locally (e.g. skipped as invalid remote
@@ -1279,7 +1831,26 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
        if (slotCollab !== undefined) {
          slotCollab.destroy(binding);
        }
-@@ -2970,8 +3093,8 @@ function getAnchorAndFocusCollabNodesForUserState(binding, userState) {
+@@ -2611,7 +2861,7 @@ function createRelativePosition(point, binding, assoc = 0) {
+     if (currentOffset === -1) {
+       return null;
+     }
+-    offset = currentOffset + 1 + offset;
++    offset = currentOffset + (collabNode._bare ? 0 : 1) + offset; // moss-multi patch (T9.57)
+   } else if (collabNode instanceof CollabElementNode && point.type === 'element') {
+     const parent = point.getNode();
+     if (!$isElementNode(parent)) {
+@@ -2622,7 +2872,8 @@ function createRelativePosition(point, binding, assoc = 0) {
+     let node = parent.getFirstChild();
+     while (node !== null && i++ < offset) {
+       if ($isTextNode(node)) {
+-        accumulatedOffset += node.getTextContentSize() + 1;
++        const textCollab = collabNodeMap.get(node.__key); // moss-multi patch (T9.57)
++        accumulatedOffset += node.getTextContentSize() + (textCollab !== undefined && textCollab._bare ? 0 : 1);
+       } else {
+         accumulatedOffset++;
+       }
+@@ -2970,8 +3221,8 @@ function getAnchorAndFocusCollabNodesForUserState(binding, userState) {
      const anchorAbsPos = createAbsolutePosition(anchorPos, binding);
      const focusAbsPos = createAbsolutePosition(focusPos, binding);
      if (anchorAbsPos !== null && focusAbsPos !== null) {
@@ -1290,7 +1861,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      }
    }
    return {
-@@ -2997,8 +3120,8 @@ function $getAnchorAndFocusForUserState(binding, userState) {
+@@ -2997,8 +3248,8 @@ function $getAnchorAndFocusForUserState(binding, userState) {
      };
    }
    if (isBindingV1(binding)) {
@@ -1301,7 +1872,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
      return {
        anchorKey: anchorCollabNode !== null ? anchorCollabNode.getKey() : null,
        anchorOffset,
-@@ -3066,8 +3189,8 @@ function $setPoint(point, key, offset) {
+@@ -3066,8 +3317,8 @@ function $setPoint(point, key, offset) {
  }
  function getCollabNodeAndOffset(
  // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1312,7 +1883,7 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
    if (collabNode === undefined) {
      return [null, 0];
    }
-@@ -3410,7 +3533,7 @@ function syncYjsChangesToLexical(binding, provider, events, isFromUndoManger, sy
+@@ -3410,7 +3661,7 @@ function syncYjsChangesToLexical(binding, provider, events, isFromUndoManger, sy
          const content = struct.content;
          const type = content.type;
          if (type) {
@@ -1321,6 +1892,20 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..4d973ece154258e430fb402bc3f49077
            if (collabNode !== undefined && binding.collabNodeMap.get(collabNode._key) === collabNode) {
              binding.collabNodeMap.delete(collabNode._key);
            }
+@@ -3459,8 +3710,11 @@ function $handleNormalizationMergeConflicts(binding, normalizedNodes) {
+           continue;
+         }
+         const parent = collabNode._parent;
+-        collabNode._normalized = true;
+-        parent._xmlText.delete(offset, 1);
++        // moss-multi patch (T9.57): a bare text node has no map to remove.
++        if (!collabNode._bare) {
++          collabNode._normalized = true;
++          parent._xmlText.delete(offset, 1);
++        }
+         removedNodes.push(collabNode);
+       }
+     }
 diff --git a/dist/LexicalYjs.prod.js b/dist/LexicalYjs.prod.js
 index 2018b4c286a87642f41ff976809f20e840c84454..a7df4fc2a997a8f4f9ed379fc80388d63495963e 100644
 --- a/dist/LexicalYjs.prod.js
