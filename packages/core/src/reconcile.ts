@@ -195,16 +195,16 @@ function sharesWords(a: Float64Array, b: Float64Array, enough: number): boolean 
 }
 
 /**
- * Whether two blocks certainly share nothing: under a quarter of the smaller one's word characters are words of the
- * other, and their shared start and end are under a quarter of the longer text. Two empty texts are alike.
+ * Whether two blocks certainly share nothing: the words they share are under a third of the larger one's word
+ * characters, and their shared start and end are under a third of the longer text. So a short line whose words all
+ * reappear in a long paragraph shares nothing with it, and two empty texts are alike.
  */
 function unrelated(a: () => Words, b: () => Words, textA: string, textB: string): boolean {
   const longer = Math.max(textA.length, textB.length);
-  if (longer === 0 || sharedEnds(textA, textB) * 4 >= longer) return false;
+  if (longer === 0 || sharedEnds(textA, textB) * 3 >= longer) return false;
   const wordsA = a();
   const wordsB = b();
-  const smaller = Math.min(wordsA.chars, wordsB.chars);
-  return smaller === 0 || !sharesWords(wordsA.keys, wordsB.keys, smaller / 4);
+  return Math.min(wordsA.chars, wordsB.chars) === 0 || !sharesWords(wordsA.keys, wordsB.keys, Math.max(wordsA.chars, wordsB.chars) / 3);
 }
 
 /** What a pair is worth: today's weight, in the second channel when the two blocks certainly share nothing, else in the first. */
