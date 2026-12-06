@@ -2,7 +2,9 @@
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
 import { expect, it } from 'vitest';
 import { unsavedHere } from '../collab/unacked.ts';
-import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, type Stamped } from './held.ts';
+import {
+  dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, threadChange, threadHead, threadOf, type Stamped,
+} from './held.ts';
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
 const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
@@ -86,7 +88,7 @@ it('the text is shown and copied as a person reads it: a mention as its name', (
   expect(shownText('typed\u00a0in WebKit'), 'a space WebKit left as a no-break space reads as the space typed').toBe('typed in WebKit');
 });
 
-type Rec = Stamped & { parentId?: string; resolvedAt?: number };
+type Rec = Stamped & { parentId?: string; resolvedAt?: number; thread?: string };
 const rec = (id: string, over: Partial<Rec> = {}): Rec => ({ id, author: 'ada', seq: 1, createdAt: 100, ...over });
 const records = (...list: Rec[]): Record<string, Rec> => Object.fromEntries(list.map((r) => [r.id, r]));
 
@@ -135,4 +137,74 @@ it('a delete confirmation follows the record it was opened on, not its id', () =
   // Deleted in her other window, and another comment written under the same id by the same author.
   const written = rec('b', { parentId: 'a', seq: 5, createdAt: 140 });
   expect(stillConfirming(reply, written), 'the confirmation is closed: Confirm cannot send for another record').toBe(false);
+});
+
+// T9.66: a thread's own id, on its first comment, says which first comment leads the same thread now.
+const T = 'thread-1';
+
+it('the head of a thread is the one first comment carrying its id', () => {
+  expect(threadOf(rec('a', { thread: T }))).toBe(T);
+  expect(threadOf(rec('a'))).toBeUndefined();
+  expect(threadOf(rec('a', { thread: '' })), 'an empty id is none').toBeUndefined();
+  expect(threadHead(undefined, records(rec('a', { thread: T }))), 'no id: no head').toBeUndefined();
+  expect(threadHead(T, records(rec('a', { thread: 'other' }))), 'none carries it').toBeUndefined();
+  const head = rec('b', { thread: T, seq: 2 });
+  expect(threadHead(T, records(rec('a', { thread: 'other' }), head))).toBe(head);
+  expect(threadHead(T, records(rec('a', { thread: T }), head)), 'two carry it: no head').toBeUndefined();
+  expect(threadHead(T, records(rec('b', { parentId: 'a', thread: T }))), 'a reply is never a head').toBeUndefined();
+});
+
+it('a thread view keeps its texts while its first comment is the same record, and follows the thread id when it is not', () => {
+  const led = rec('a', { thread: T });
+  expect(threadChange(led, records(led), true, true)).toBe(null);
+  expect(threadChange(undefined, records(), true, true), 'nothing was shown').toBe(null);
+  const promoted = rec('b', { thread: T, seq: 2, author: 'ben' });
+  expect(threadChange(led, records(promoted), true, true), 'promoted: followed').toEqual({ follow: promoted });
+  expect(threadChange(led, records(promoted), false, false), 'a viewer from the start follows too').toEqual({ follow: promoted });
+});
+
+it('while the old and the new first comment both carry the id (a catch-up in pieces), nothing changes until the old leaves', () => {
+  const led = rec('a', { thread: T });
+  const promoted = rec('b', { thread: T, seq: 2 });
+  expect(threadChange(led, records(led, promoted), true, true)).toBe(null);
+  expect(threadChange(led, records(promoted), true, true)).toEqual({ follow: promoted });
+});
+
+it('a record under the same id carrying another thread id, or none, is not followed under that id', () => {
+  const led = rec('a', { thread: T });
+  expect(threadChange(led, records(rec('a', { thread: 'other', seq: 9, createdAt: 300 })), true, true)).toEqual({ handBack: 'deleted' });
+  expect(threadChange(led, records(rec('a', { seq: 9, createdAt: 300 })), true, true)).toEqual({ handBack: 'deleted' });
+  const promoted = rec('b', { thread: T, seq: 2 });
+  expect(threadChange(led, records(rec('a', { thread: 'other', seq: 9, createdAt: 300 }), promoted), true, true), 'the thread lives on elsewhere').toEqual({ follow: promoted });
+});
+
+it('a first comment that never had an id always gets lostUnder\'s answer', () => {
+  const led = rec('a');
+  const promoted = rec('b', { seq: 2 });
+  for (const [now, could, can] of [[records(promoted), true, true], [records(), true, true], [records(led), true, false], [records(led), true, true], [records(promoted), true, false]] as const) {
+    const answer = threadChange(led, now, could, can);
+    const cause = lostUnder(led, now[led.id], could, can);
+    expect(answer).toEqual(cause ? { handBack: cause } : null);
+  }
+});
+
+it('deleted and lowered in one commit hands back as read-only when the thread lives on, as deleted when it does not', () => {
+  const led = rec('a', { thread: T });
+  expect(threadChange(led, records(rec('b', { thread: T, seq: 2 })), true, false)).toEqual({ handBack: 'read-only' });
+  expect(threadChange(led, records(), true, false)).toEqual({ handBack: 'deleted' });
+  expect(threadChange(led, records(led), true, false), 'lowered alone').toEqual({ handBack: 'read-only' });
+});
+
+it('an open thread follows its thread id to a head it never saw, promoted twice, and past its old id given to another thread', () => {
+  const before = records(rec('a', { thread: T }));
+  const unseen = rec('n', { thread: T, seq: 5, author: 'ada' });
+  expect(followOpen(before, records(unseen), 'a'), 'a head it never saw').toBe(unseen);
+  const twice = rec('m', { thread: T, seq: 6 });
+  const was = records(rec('a', { thread: T }), rec('b', { parentId: 'a', seq: 2 }), rec('m', { parentId: 'a', seq: 6 }));
+  expect(followOpen(was, records(twice), 'a'), 'promoted twice').toBe(twice);
+  const reused = rec('a', { thread: 'other', seq: 9, createdAt: 300, author: 'cara' });
+  const kept = rec('b', { thread: T, seq: 2 });
+  expect(followOpen(records(rec('a', { thread: T }), rec('b', { parentId: 'a', seq: 2 })), records(reused, kept), 'a'), 'its old id given to another thread').toBe(kept);
+  expect(followOpen(records(rec('a', { thread: T }), rec('b', { parentId: 'a', seq: 2 })), records(reused, kept), 'b'), 'open on a reply that now leads').toBe(null);
+  expect(followOpen(before, records(rec('x', { thread: 'other' })), 'a'), 'no head: as before').toBe('close');
 });

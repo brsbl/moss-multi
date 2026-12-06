@@ -20,6 +20,9 @@ export interface HeldText { id: number; kind: HeldKind; cause: HeldCause; text: 
  */
 export interface Stamped { id: string; createdAt: number; author?: string; seq?: number }
 
+/** A comment as a thread reads it: its first comment carries the thread's id (T9.66). */
+interface Threaded extends Stamped { parentId?: string; thread?: string }
+
 /** A comment this window proposed and the server has not written yet carries no write order (atoms.ts). */
 const unwritten = (comment: Stamped): boolean => comment.seq === undefined || comment.seq === Number.MAX_SAFE_INTEGER;
 
@@ -41,26 +44,65 @@ export function lostUnder(led: Stamped | undefined, now: Stamped | undefined, co
   return null;
 }
 
+/** The id a thread's first comment carries (T9.66), or undefined. */
+export function threadOf(comment: object | undefined): string | undefined {
+  const thread = (comment as { thread?: unknown } | undefined)?.thread;
+  return typeof thread === 'string' && thread.length > 0 ? thread : undefined;
+}
+
+/**
+ * The one first comment in `comments` that carries the thread id `thread`; undefined when `thread` is undefined, when
+ * none carries it, or when two do (a catch-up cut into pieces, until its last piece removes the old one).
+ */
+export function threadHead<T extends Threaded>(thread: string | undefined, comments: Readonly<Record<string, T>>): T | undefined {
+  if (thread === undefined) return undefined;
+  let head: T | undefined;
+  for (const comment of Object.values(comments)) {
+    if (comment.parentId !== undefined || threadOf(comment) !== thread) continue;
+    if (head) return undefined;
+    head = comment;
+  }
+  return head;
+}
+
+/**
+ * What a thread view does with its texts when the records change (T9.66), `led` being its first comment as the previous
+ * commit's records had it: null to keep them; `follow` when that comment is no longer the same record but the first
+ * comment that now carries its thread id leads the same thread, and the person can still comment; else `handBack`, with
+ * the cause lostUnder gives. Only the server's thread id says that two first comments are one thread.
+ */
+export function threadChange<T extends Threaded>(
+  led: T | undefined, now: Readonly<Record<string, T>>, could: boolean, can: boolean,
+): { follow: T } | { handBack: HeldCause } | null {
+  const lowered = could && !can;
+  if (!led || sameRecord(led, now[led.id])) return lowered ? { handBack: 'read-only' } : null;
+  const head = threadHead(threadOf(led), now);
+  if (!head) return { handBack: 'deleted' };
+  return lowered ? { handBack: 'read-only' } : { follow: head };
+}
+
 /**
  * Whether a delete confirmation opened on the comment `opened` may still delete: the record under its id is still that
  * record. A comment written again under its id, even by the same author, is another record, so the confirmation closes.
  */
 export const stillConfirming = (opened: Stamped, now: Stamped | undefined): boolean => sameRecord(opened, now);
 
-interface Threaded extends Stamped { parentId?: string }
-
 /**
  * Where an open thread goes when the records change, `activeId` being the comment it is open on: null to stay (that
- * comment is still the record it was, or the previous records did not have it), else the oldest reply it had that is
- * still the same record (a root delete promotes it under its own id), else its parent if that is still the same
- * record, else 'close'. Every step compares a record with itself, so a record written again under an id it had, as
- * another comment, is never followed.
+ * comment is still the record it was, or the previous records did not have it); else the first comment that now
+ * carries the thread id its first comment had (T9.66); without one, the oldest reply it had that is still the same
+ * record (a root delete promotes it under its own id), else its parent if that is still the same record, else 'close'.
+ * Every step compares a record with itself or reads the server's thread id, so a record written again under an id it
+ * had, as another comment, is never followed.
  */
 export function followOpen<T extends Threaded>(
   previous: Readonly<Record<string, T>>, now: Readonly<Record<string, T>>, activeId: string,
 ): T | 'close' | null {
   const was = previous[activeId];
   if (!was || sameRecord(was, now[activeId])) return null;
+  const first = was.parentId === undefined ? was : previous[was.parentId];
+  const head = threadHead(threadOf(first), now);
+  if (head) return head.id === activeId ? null : head;
   const order = (c: T) => c.seq ?? 0;
   const reply = Object.values(previous)
     .filter((c) => c.parentId === activeId && sameRecord(c, now[c.id]))
