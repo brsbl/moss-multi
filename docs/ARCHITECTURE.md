@@ -431,7 +431,7 @@ The plugin is passed as MarkdownEditor's `collaboration` prop in place of `<Hist
 |---|---|---|
 | 1000 | Normal close, or socket superseded | none |
 | 1001, 1006, 1011, 1012, 1013, 4408, 4420 | Transient (4408 is the client's heartbeat timeout; 4420 ends a connection over the write rate) | reconnect with backoff, keeping the Y.Doc; banner |
-| 4401 | No principal | terminal `session-ended`, then the login route |
+| 4401 | No principal | terminal `session-ended`; then the login route at once, unless the tab holds edits the DocDO has not acked or text offered back (`unsavedHere`): then the window stays on the note with its notice, and the notice's Sign in leaves only through the browser's own question |
 | 4402 | Session ended | terminal `session-ended` |
 | 4403 | Access revoked or lowered | REST re-ask, then a read-only rebind or terminal `revoked` |
 | 4404 | Doc unavailable: missing, no access, forged or revoked link (§4.1) | terminal `unavailable`; the DenialPage on next load |
