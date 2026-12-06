@@ -36,9 +36,12 @@ export default defineConfig({
   // A 2-vCPU runner holds workerd and 2-3 contexts; raise only after repeat_each=5 stays green.
   workers: 1,
   fullyParallel: false,
+  // The first reporter rewrites what every later reporter prints, because Playwright calls them in order on the same
+  // result: it takes cookie values out of a failed request's call log before the list, github, html and json reporters.
   reporter: offLoopback
     ? [[CANARY_REPORTER], ...files]
     : [
+        ['./lib/redact-reporter.ts'],
         ['list'],
         ...(process.env.CI ? [['github'] as const] : []),
         ['html', { open: 'never', outputFolder: 'playwright-report' }],
