@@ -133,17 +133,82 @@ function $fullOfNode(node: LexicalNode): string {
   return $isElementNode(node) ? `${own}[${node.getChildren().map($fullOfNode).join(',')}]` : own;
 }
 
-/** Shared prefix plus suffix over the longer length: how alike two texts are, in [0, 1]. */
-function likeness(a: string, b: string): number {
-  const max = Math.max(a.length, b.length);
-  if (max === 0) return 1;
+/** Shared prefix plus suffix, in characters. */
+function sharedEnds(a: string, b: string): number {
   const limit = Math.min(a.length, b.length);
   let prefix = 0;
   while (prefix < limit && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;
   while (suffix < limit - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
-  return (prefix + suffix) / max;
+  return prefix + suffix;
 }
+
+/** Shared prefix plus suffix over the longer length: how alike two texts are, in [0, 1]. */
+function likeness(a: string, b: string): number {
+  const max = Math.max(a.length, b.length);
+  return max === 0 ? 1 : sharedEnds(a, b) / max;
+}
+
+/** A block's words for the test of unrelated blocks: each a key (a hash of the lower-cased word, and its length), sorted. */
+interface Words {
+  keys: Float64Array;
+  chars: number;
+}
+
+/** Characters a word counts for at most: a key holds its length in its last eight bits. */
+const KEY_LENGTH = 255;
+
+function wordsOf(text: string): Words {
+  const keys: number[] = [];
+  let chars = 0;
+  for (const [raw] of text.matchAll(wordPattern())) {
+    const word = raw.toLowerCase();
+    let hash = 0x811c9dc5;
+    for (let k = 0; k < word.length; k++) hash = Math.imul(hash ^ word.charCodeAt(k), 16777619) >>> 0;
+    const length = Math.min(word.length, KEY_LENGTH);
+    keys.push(hash * 256 + length);
+    chars += length;
+  }
+  return { keys: Float64Array.from(keys).sort(), chars };
+}
+
+/**
+ * Whether two blocks share at least `enough` word characters, each word as often as both hold it. Two words with one
+ * hash count as shared: that can only make a pair read as related, which keeps today's weight.
+ */
+function sharesWords(a: Float64Array, b: Float64Array, enough: number): boolean {
+  let shared = 0;
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a[i]!;
+    const y = b[j]!;
+    if (x === y) {
+      shared += x % 256;
+      if (shared >= enough) return true;
+      i++;
+      j++;
+    } else if (x < y) i++;
+    else j++;
+  }
+  return shared >= enough;
+}
+
+/**
+ * Whether two blocks certainly share nothing: under a quarter of the smaller one's word characters are words of the
+ * other, and their shared start and end are under a quarter of the longer text. Two empty texts are alike.
+ */
+function unrelated(a: () => Words, b: () => Words, textA: string, textB: string): boolean {
+  const longer = Math.max(textA.length, textB.length);
+  if (longer === 0 || sharedEnds(textA, textB) * 4 >= longer) return false;
+  const wordsA = a();
+  const wordsB = b();
+  const smaller = Math.min(wordsA.chars, wordsB.chars);
+  return smaller === 0 || !sharesWords(wordsA.keys, wordsB.keys, smaller / 4);
+}
+
+/** What a pair is worth: today's weight, in the second channel when the two blocks certainly share nothing, else in the first. */
+type Worth = readonly [first: number, unrelated: number];
 
 /** Pairs on signatures that occur once on each side, kept where their order agrees (a longest increasing run). */
 function alignUnique(a: readonly string[], b: readonly string[]): Array<[number, number]> {
@@ -184,16 +249,15 @@ function alignUnique(a: readonly string[], b: readonly string[]): Array<[number,
 
 /**
  * An order-preserving alignment of `a` and `b`, as index pairs increasing on both sides: common prefix and suffix,
- * then the heaviest common subsequence of the middle while its table fits, weighting each pair by `weight` (1 when
- * absent). Past the budget the middle aligns on unique signatures.
+ * then the longest common subsequence of the middle while its table fits. Past the budget the middle aligns on
+ * unique signatures.
  */
-function align(a: readonly string[], b: readonly string[], weigh?: (i: number, j: number) => number): Array<[number, number]> {
-  const weight = weigh && a.length * b.length <= WEIGHED_CELL_BUDGET ? weigh : undefined;
+function align(a: readonly string[], b: readonly string[]): Array<[number, number]> {
   const limit = Math.min(a.length, b.length);
   let prefix = 0;
-  while (prefix < limit && a[prefix] === b[prefix] && !weight) prefix++;
+  while (prefix < limit && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;
-  while (suffix < limit - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix] && !weight) suffix++;
+  while (suffix < limit - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
   const pairs: Array<[number, number]> = [];
   for (let i = 0; i < prefix; i++) pairs.push([i, i]);
   const m = a.length - prefix - suffix;
@@ -201,7 +265,7 @@ function align(a: readonly string[], b: readonly string[], weigh?: (i: number, j
   if (m > 0 && n > 0) {
     if ((m + 1) * (n + 1) <= CHILD_CELL_BUDGET) {
       const score: Float64Array[] = Array.from({ length: m + 1 }, () => new Float64Array(n + 1));
-      const gain = (i: number, j: number) => (a[prefix + i] === b[prefix + j] ? (weight ? weight(prefix + i, prefix + j) : 1) : 0);
+      const gain = (i: number, j: number) => (a[prefix + i] === b[prefix + j] ? 1 : 0);
       for (let i = m - 1; i >= 0; i--) {
         for (let j = n - 1; j >= 0; j--) {
           const g = gain(i, j);
@@ -227,6 +291,61 @@ function align(a: readonly string[], b: readonly string[], weigh?: (i: number, j
     }
   }
   for (let s = suffix; s > 0; s--) pairs.push([a.length - s, b.length - s]);
+  return pairs;
+}
+
+/**
+ * The order-keeping pairs of equal signatures whose worths sum heaviest, the sums compared channel by channel: every
+ * pair but those of blocks that certainly share nothing first, then those. The table and the walk back are `align`'s
+ * weighed form, with two channels in place of one number; with every worth in one channel it is that form.
+ */
+function alignByWorth(a: readonly string[], b: readonly string[], worth: (i: number, j: number) => Worth): Array<[number, number]> {
+  const m = a.length;
+  const n = b.length;
+  const width = n + 1;
+  const score = [new Float64Array((m + 1) * width), new Float64Array((m + 1) * width)];
+  const gains = [new Float64Array(m * n), new Float64Array(m * n)];
+  /** Table cell `p`, plus the gain of cell `g` of `gains` (none when negative), against table cell `q`. */
+  const compare = (p: number, g: number, q: number): number => {
+    for (let c = 0; c < 2; c++) {
+      const left = score[c]![p]! + (g < 0 ? 0 : gains[c]![g]!);
+      const right = score[c]![q]!;
+      if (left !== right) return left > right ? 1 : -1;
+    }
+    return 0;
+  };
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      const at = i * width + j;
+      let best = compare(at + width, -1, at + 1) >= 0 ? at + width : at + 1;
+      let gain = -1;
+      if (a[i] === b[j]) {
+        const w = worth(i, j);
+        gains[0]![i * n + j] = w[0];
+        gains[1]![i * n + j] = w[1];
+        if (compare(at + width + 1, i * n + j, best) >= 0) {
+          best = at + width + 1;
+          gain = i * n + j;
+        }
+      }
+      for (let c = 0; c < 2; c++) score[c]![at] = score[c]![best]! + (gain < 0 ? 0 : gains[c]![gain]!);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    const at = i * width + j;
+    if (a[i] === b[j] && compare(at + width + 1, i * n + j, at) === 0) {
+      pairs.push([i, j]);
+      i++;
+      j++;
+    } else if (compare(at + width, -1, at + 1) >= 0) {
+      i++;
+    } else {
+      j++;
+    }
+  }
   return pairs;
 }
 
@@ -525,13 +644,17 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
 
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
-  // pairs whose text is most alike so an edited block keeps its own items.
+  // pairs whose text is most alike so an edited block keeps its own items. Pairs of blocks that certainly share nothing
+  // count only after every other pair, so no number of them outweighs a block paired with its own edited text.
   const liveOwn = live.map($ownOfNode);
   const liveId = live.map((node, i) => identityOf(liveOwn[i]!, $kindOfNode(node), options));
   const targetId = targets.map((json) => identityOf(ownOf(json), kindOf(json), options));
   const liveText = live.map((node, i) => payloadTextOf(liveOwn[i]!, options) ?? node.getTextContent());
   const textOfTarget = (json: SerializedNode): string =>
     payloadTextOf(json, options) ?? (typeof json.text === 'string' ? json.text : childrenOf(json).map(textOfTarget).join(''));
+  const leavesOf = (json: SerializedNode): string => (typeof json.text === 'string' ? json.text : childrenOf(json).map(leavesOf).join('\n'));
+  const $leavesOfNode = (node: LexicalNode): string =>
+    ($isTextNode(node) ? node.getTextContent() : $isElementNode(node) ? node.getChildren().map($leavesOfNode).join('\n') : '');
 
   const match = new Map<number, { li: number; exact: boolean }>();
   const paired = new Set<number>();
@@ -543,9 +666,25 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
     const gapT: number[] = [];
     for (let k = prevT + 1; k < ti; k++) gapT.push(k);
     if (gapL.length && gapT.length) {
-      const gapText = gapT.map((k) => textOfTarget(targets[k]!));
-      const weight = (i: number, j: number) => 1 + likeness(liveText[gapL[i]!]!, gapText[j]!);
-      for (const [gl, gt] of align(gapL.map((k) => liveId[k]!), gapT.map((k) => targetId[k]!), weight)) {
+      const idsL = gapL.map((k) => liveId[k]!);
+      const idsT = gapT.map((k) => targetId[k]!);
+      let pairs: Array<[number, number]>;
+      if (idsL.length * idsT.length <= WEIGHED_CELL_BUDGET) {
+        const gapText = gapT.map((k) => textOfTarget(targets[k]!));
+        // The test of one block reads both sides alike (text leaves, one a line); today's weight reads them as today.
+        const leavesL = gapL.map((k) => payloadTextOf(liveOwn[k]!, options) ?? $leavesOfNode(live[k]!));
+        const leavesT = gapT.map((k) => payloadTextOf(targets[k]!, options) ?? leavesOf(targets[k]!));
+        const wordsL: Array<Words | undefined> = [];
+        const wordsT: Array<Words | undefined> = [];
+        pairs = alignByWorth(idsL, idsT, (i, j) => {
+          const today = 1 + likeness(liveText[gapL[i]!]!, gapText[j]!);
+          const apart = unrelated(() => (wordsL[i] ??= wordsOf(leavesL[i]!)), () => (wordsT[j] ??= wordsOf(leavesT[j]!)), leavesL[i]!, leavesT[j]!);
+          return apart ? [0, today] : [today, 0];
+        });
+      } else {
+        pairs = align(idsL, idsT);
+      }
+      for (const [gl, gt] of pairs) {
         match.set(gapT[gt]!, { li: gapL[gl]!, exact: false });
         paired.add(gapL[gl]!);
       }
