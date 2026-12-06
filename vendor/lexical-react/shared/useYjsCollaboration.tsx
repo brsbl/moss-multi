@@ -66,6 +66,7 @@ import {isOwnOrigin, syncUnderOrigin} from '@moss-multi/host/collab/origins';
 import {bindLocalLayout} from '@moss-multi/host/collab/layout-local';
 import {bindRegisters} from '@moss-multi/host/collab/registers';
 import {createBindingUndoManager} from '@moss-multi/host/collab/undo';
+import {bindLimitGate} from '@moss-multi/host/collab/limit-gate';
 import {
   type Doc,
   type Snapshot,
@@ -139,6 +140,8 @@ export function useYjsCollaboration(
 
     // This updates the local editor state when we receive updates from other clients
     root.getSharedType().observeDeep(onYjsTreeChanges);
+    // moss-multi seam: limits (T9.63): an edit the note has no room for is refused in the window, never sent
+    const limitGate = bindLimitGate(editor, binding);
     const removeListener = editor.registerUpdateListener(
       ({
         prevEditorState,
@@ -148,7 +151,10 @@ export function useYjsCollaboration(
         normalizedNodes,
         tags,
       }) => {
-        if (!tags.has(SKIP_COLLAB_TAG)) {
+        if (
+          !tags.has(SKIP_COLLAB_TAG) &&
+          !limitGate.refuses({prevEditorState, editorState, dirtyLeaves, dirtyElements, tags})
+        ) {
           // moss-multi seam: plugin-b (A§10.2 b): derived updates reach Yjs under DERIVED_ORIGIN
           syncUnderOrigin(binding, tags, () =>
             syncLexicalUpdateToYjs(
@@ -169,6 +175,7 @@ export function useYjsCollaboration(
     // moss-multi seam: local layout is restored only after hydrated Yjs identities exist.
     const stopLayout = bindLocalLayout(editor, binding);
     return () => {
+      limitGate.dispose();
       stopRegisters();
       stopLayout();
       root.getSharedType().unobserveDeep(onYjsTreeChanges);

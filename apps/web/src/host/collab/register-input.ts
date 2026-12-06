@@ -8,6 +8,16 @@ import { payloadText } from '@moss-multi/sync/payload-docs';
 import { applyOps, diffText, mapOffset, rebaseOps, type Delta } from '@moss-multi/core/text-diff';
 import { refuseInput } from '../refusal.ts';
 import { deltaOps } from './formula-merge.ts';
+import { refuseFieldEdit } from './limit-gate.ts';
+
+/** Characters `after` adds to `before` and removes from it, around their common start and end (T9.63). */
+function edited(before: string, after: string): [number, number] {
+  let head = 0;
+  while (head < before.length && head < after.length && before.charCodeAt(head) === after.charCodeAt(head)) head += 1;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before.charCodeAt(before.length - 1 - tail) === after.charCodeAt(after.length - 1 - tail)) tail += 1;
+  return [after.length - head - tail, before.length - head - tail];
+}
 
 type Input = HTMLInputElement | HTMLTextAreaElement;
 /** The payload text behind a node: its own payload doc's (A§10.10), held now. */
@@ -96,6 +106,12 @@ export function useRegisterDraft(
       return;
     }
     const input = element.current;
+    // T9.63: an edit the note has no room for is refused in the field, which keeps what it showed.
+    if (refuseFieldEdit(registerDoc(editor), ...edited(painted.current, next))) {
+      if (input && input.value !== painted.current) repaint(input, painted.current, diffText(input.value, painted.current));
+      display(painted.current);
+      return;
+    }
     const focused = !!input && input.value === next && input.ownerDocument.activeElement === input;
     const caret = focused ? input.selectionEnd ?? undefined : undefined;
     const result = writeRegisterEdit(editor, key, painted.current, next, caret);
@@ -161,7 +177,10 @@ export function useRegisterDraft(
       const draft = composing.current;
       if (!draft) return;
       write(input.value);
-      if (editor.isEditable()) Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      // T9.63: a composition the note has no room for is refused whole; the field shows the payload again below.
+      if (editor.isEditable() && !refuseFieldEdit(registerDoc(editor), ...edited(text.toString(), payloadText(draft.doc).toString()))) {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      }
       composing.current = null;
       draft.doc.destroy();
       const next = text.toString(); painted.current = next; repaint(input, next, diffText(input.value, next)); display(next);
