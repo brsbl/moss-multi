@@ -52,6 +52,8 @@ export const GROUPS = {
   title: ['j02'],
   // A doc's connection: drops, stalls, limits, hibernation.
   session: ['j03', 'j04'],
+  // A write refused at a note's text limit, taken back in place in a note near its limit (T9.63).
+  refusedInPlace: ['j03-refused-in-place'],
   // Trash, folders, search, vaults, export.
   workspace: ['j05', 'j06', 'j12', 'j13', 'export'],
   // Media, embeds and the demo note.
