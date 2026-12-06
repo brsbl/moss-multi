@@ -756,7 +756,7 @@ it('a doc-cap refusal says which limit it met: the text limit, the structure lim
   const { refusalMessage } = await import('../refusal.ts');
   const socket = latest(); socket.open(); session.provider.synced = true;
   serverEvent(socket, { t: 'write-refused', reason: 'doc-cap', limit: 'text' });
-  expect(refusalMessage()).toBe('This note has reached its size limit (1.02 million characters).');
+  expect(refusalMessage()).toBe('This note has reached its size limit (1.02 million characters). Continue in a new note.');
   serverEvent(socket, { t: 'write-refused', reason: 'doc-cap', limit: 'structure' });
   expect(refusalMessage()).toBe('This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.');
   serverEvent(socket, { t: 'write-refused', reason: 'doc-cap' });

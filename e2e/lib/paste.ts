@@ -414,7 +414,7 @@ export function fence(language: string, bytes: number, line: (i: number) => stri
 }
 
 /** What the refusal band says past the text limit, the structure limit, and the stored bytes or the frame cap (A§5.1). */
-export const TEXT_NOTICE = 'This note has reached its size limit (1.02 million characters).';
+export const TEXT_NOTICE = 'This note has reached its size limit (1.02 million characters). Continue in a new note.';
 export const STRUCTURE_NOTICE = 'This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.';
 export const BYTES_NOTICE = 'This note is at its size limit, so your last change was not saved.';
 /** A large paste cut short by a limit is rolled back (T3.B32). */
