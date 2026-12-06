@@ -785,11 +785,17 @@ function tokensOf(text: string): Token[] {
   return tokens;
 }
 
-/** Code units that stand for words in an alignment: none a space, a line end or a surrogate, which the text diff reads specially. */
-const SYMBOLS: number[] = [];
-for (let code = 0x100; code <= 0xffff; code++) {
-  if ((code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029 || code === 0x3000 || (code >= 0xd800 && code <= 0xdfff)) continue;
-  SYMBOLS.push(code);
+/**
+ * The code unit that stands for word number `id` in an alignment, computed (no table at load): none a space, a line end
+ * or a surrogate, which the text diff reads specially. Null past the last one.
+ */
+function symbolOf(id: number): number | null {
+  let code = 0x100 + id;
+  if (code >= 0x2000) code += 11;
+  if (code >= 0x2028) code += 2;
+  if (code >= 0x3000) code += 1;
+  if (code >= 0xd800) code += 0x800;
+  return code <= 0xffff ? code : null;
 }
 
 /**
@@ -804,10 +810,10 @@ function alignWords(a: readonly Token[], b: readonly Token[]): Array<[number, nu
       let id = ids.get(token.text);
       if (id === undefined) {
         id = ids.size;
-        if (id >= SYMBOLS.length) return null;
+        if (symbolOf(id) === null) return null;
         ids.set(token.text, id);
       }
-      codes.push(SYMBOLS[id]!);
+      codes.push(symbolOf(id)!);
     }
     let out = '';
     for (let k = 0; k < codes.length; k += 4096) out += String.fromCharCode(...codes.slice(k, k + 4096));
