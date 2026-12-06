@@ -70,7 +70,7 @@ export function threadHead<T extends Threaded>(thread: string | undefined, comme
  * so they follow the thread through a promotion, else under the first comment's id. A comment id never holds `:`, so
  * the two forms never meet.
  */
-export function replySlot(root: { id: string } & object): `reply:${string}` {
+export function replySlot(root: { id: string; thread?: unknown }): `reply:${string}` {
   const thread = threadOf(root);
   return thread !== undefined ? `reply:t:${thread}` : `reply:${root.id}`;
 }
