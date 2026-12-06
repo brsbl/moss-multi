@@ -54,6 +54,8 @@ export const GROUPS = {
   session: ['j03', 'j04'],
   // Trash, folders, search, vaults, export.
   workspace: ['j05', 'j06', 'j12', 'j13', 'export'],
+  // A note restored from Trash while the Trash view's read of it is on its way, and a row pressed again after a failed read.
+  trashRestore: ['j05-restore'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
   // Comments, suggestions, history, agents.
