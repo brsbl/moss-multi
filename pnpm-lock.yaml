@@ -52,7 +52,7 @@ patchedDependencies:
     hash: 59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b
     path: patches/y-partyserver@2.2.0.patch
   yjs@13.6.31:
-    hash: 4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519
+    hash: 2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b
     path: patches/yjs@13.6.31.patch
 
 importers:
@@ -97,7 +97,7 @@ importers:
         version: 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
       '@lexical/react':
         specifier: 0.48.0
-        version: 0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@lexical/rich-text':
         specifier: 0.48.0
         version: 0.48.0(typescript@5.9.3)
@@ -112,7 +112,7 @@ importers:
         version: 0.48.0(typescript@5.9.3)
       '@lexical/yjs':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@mdx-js/mdx':
         specifier: 3.1.1
         version: 3.1.1
@@ -166,7 +166,7 @@ importers:
         version: 2.6.1
       yjs:
         specifier: 13.6.31
-        version: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+        version: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
     devDependencies:
       '@cloudflare/vitest-pool-workers':
         specifier: 0.18.7
@@ -236,10 +236,10 @@ importers:
         version: 0.48.0(typescript@5.9.3)
       '@lexical/react':
         specifier: 0.48.0
-        version: 0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@lexical/yjs':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@moss-multi/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -281,13 +281,13 @@ importers:
         version: 19.3.0(react@19.3.0)
       y-partyserver:
         specifier: 2.2.0
-        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       y-protocols:
         specifier: 1.0.7
-        version: 1.0.7(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 1.0.7(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       yjs:
         specifier: 13.6.31
-        version: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+        version: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.46.0
@@ -348,7 +348,7 @@ importers:
         version: 0.48.0(typescript@5.9.3)
       '@lexical/yjs':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@playwright/test':
         specifier: 1.61.1
         version: 1.61.1
@@ -378,10 +378,10 @@ importers:
         version: 8.21.0
       y-partyserver:
         specifier: 2.2.0
-        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       yjs:
         specifier: 13.6.31
-        version: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+        version: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
 
   packages/cli:
     dependencies:
@@ -421,7 +421,7 @@ importers:
         version: 0.2.119
       yjs:
         specifier: 13.6.31
-        version: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+        version: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
     devDependencies:
       '@types/js-yaml':
         specifier: 4.0.9
@@ -508,7 +508,7 @@ importers:
         version: 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
       '@lexical/yjs':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       '@moss-multi/core':
         specifier: workspace:*
         version: link:../core
@@ -526,13 +526,13 @@ importers:
         version: 0.5.8(@cloudflare/workers-types@4.20260702.1)
       y-partyserver:
         specifier: 2.2.0
-        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       y-protocols:
         specifier: 1.0.7
-        version: 1.0.7(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+        version: 1.0.7(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       yjs:
         specifier: 13.6.31
-        version: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+        version: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 4.20260702.1
@@ -5588,7 +5588,7 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  '@lexical/react@0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))':
+  '@lexical/react@0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))':
     dependencies:
       '@floating-ui/react': 0.27.20(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@lexical/a11y': 0.48.0(typescript@5.9.3)
@@ -5608,13 +5608,13 @@ snapshots:
       '@lexical/table': 0.48.0(typescript@5.9.3)
       '@lexical/text': 0.48.0(typescript@5.9.3)
       '@lexical/utils': 0.48.0(typescript@5.9.3)
-      '@lexical/yjs': 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
+      '@lexical/yjs': 0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
       lexical: 0.48.0(patch_hash=f67ee540c5c513c4b81e1bcd9eb696bc8c01cd8f329d4f9b21c2da9b1c9c7571)(typescript@5.9.3)
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
     optionalDependencies:
       typescript: 5.9.3
-      yjs: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+      yjs: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
 
   '@lexical/rich-text@0.48.0(typescript@5.9.3)':
     dependencies:
@@ -5661,12 +5661,12 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  '@lexical/yjs@0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))':
+  '@lexical/yjs@0.48.0(patch_hash=15b40d11a5b99626a04fd2ff23ccbff33f60be8f4850cc838f168ac70c7800e1)(typescript@5.9.3)(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))':
     dependencies:
       '@lexical/internal': 0.48.0(typescript@5.9.3)
       '@lexical/selection': 0.48.0(typescript@5.9.3)
       lexical: 0.48.0(patch_hash=f67ee540c5c513c4b81e1bcd9eb696bc8c01cd8f329d4f9b21c2da9b1c9c7571)(typescript@5.9.3)
-      yjs: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+      yjs: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
     optionalDependencies:
       typescript: 5.9.3
 
@@ -8717,20 +8717,20 @@ snapshots:
 
   xmlchars@2.2.0: {}
 
-  y-partyserver@2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)):
+  y-partyserver@2.2.0(patch_hash=59f26a9e2dfe2a17c286b60beb4de43d9b1db10bab7828c60fa92f36657cfb2b)(@cloudflare/workers-types@4.20260702.1)(partyserver@0.5.8(@cloudflare/workers-types@4.20260702.1))(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)):
     dependencies:
       '@cloudflare/workers-types': 4.20260702.1
       lib0: 0.2.119
       lodash.debounce: 4.0.8
       nanoid: 5.1.16
       partyserver: 0.5.8(@cloudflare/workers-types@4.20260702.1)
-      y-protocols: 1.0.7(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519))
-      yjs: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+      y-protocols: 1.0.7(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b))
+      yjs: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
 
-  y-protocols@1.0.7(yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)):
+  y-protocols@1.0.7(yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)):
     dependencies:
       lib0: 0.2.119
-      yjs: 13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519)
+      yjs: 13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b)
 
   y18n@5.0.8: {}
 
@@ -8747,7 +8747,7 @@ snapshots:
       y18n: 5.0.8
       yargs-parser: 22.0.0
 
-  yjs@13.6.31(patch_hash=4921ca98730e9f932b70d2b46df3b21d7076d88b19d4b5a18cd0bb4752cf7519):
+  yjs@13.6.31(patch_hash=2bd7a40a418aceca9f1d78e9137a91bff46f7d2c5428268b36e6d085f85e768b):
     dependencies:
       lib0: 0.2.119
 
