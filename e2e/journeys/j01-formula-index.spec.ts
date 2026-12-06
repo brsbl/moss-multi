@@ -3,7 +3,7 @@
 // reload, no remount and nothing new on screen.
 import type { APIResponse, Request, Route, WebSocketRoute } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
-import { NOTICE_BAND_ATTR } from '../lib/contract.ts';
+import { INPUT_REFUSAL_ATTR, NOTICE_BAND_ATTR } from '../lib/contract.ts';
 import { grantDoc } from '../lib/grants.ts';
 import type { Principal } from '../lib/principals.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -339,6 +339,6 @@ test('j01 formula index: an open note named as changed is not reloaded and keeps
   });
   expect(beforeCaret, 'her caret stays after her sentence').toMatch(/Ada keeps writing here\.$/);
   await expect(ui.pane(ada, prices).locator(`[${NOTICE_BAND_ATTR}]`), 'no notice shows').toHaveText('');
-  await expect(ada.page.locator('[data-input-refusal]'), 'no refusal shows').toHaveCount(0);
+  await expect(ada.page.locator(`[${INPUT_REFUSAL_ATTR}]`), 'no refusal shows').toHaveText('');
   await ui.expectNoRemount(ada, prices, 'after the changes');
 });
