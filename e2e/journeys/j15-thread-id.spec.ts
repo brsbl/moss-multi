@@ -158,7 +158,7 @@ const caretBefore = (box: Locator) => box.evaluate((element) => {
   const range = document.createRange();
   range.setStart(element, 0);
   range.setEnd(selection.focusNode, selection.focusOffset);
-  return range.toString().replace(/ /g, ' ');
+  return range.toString().replace(/\u00a0/g, ' ');
 });
 
 /** What the page says now: every alert's text. */
@@ -288,7 +288,7 @@ test("j15-thread-id: a reply being typed stays in its box, with its caret, when 
   await typing;
   await expect(thread(cal).getByText('A first comment'), 'Cal: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
   await expect(replyBox(cal), 'Cal: the box holds exactly the sentence, each key once').toHaveText(sentence);
-  expect(((await replyBox(cal).textContent()) ?? '').replace(/ /g, ' '), 'Cal: every character is in the box once').toBe(sentence);
+  expect(((await replyBox(cal).textContent()) ?? '').replace(/\u00a0/g, ' '), 'Cal: every character is in the box once').toBe(sentence);
   await nothingSaid(cal, calSaid);
   await notInNote(cal, second.id, 'steady pace');
 });
