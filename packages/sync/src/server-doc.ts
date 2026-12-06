@@ -179,7 +179,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
 function runMutation(mirror: Mirror, mutate: Mutate): void {
   let rest = null as ReturnType<Mutate>;
   mirror.editor.update(() => {
-    rest = mutate(mirror.doc);
+    rest = mutate(mirror.doc, mirror.binding);
   }, { discrete: true });
   // Each follow-up runs in its own update, so the binding syncs it separately; transforms ran with the first.
   const step = rest;
@@ -237,7 +237,7 @@ export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: 
  * A server write's mutation, run inside a headless update. It may return a follow-up to run in later updates of the
  * same write until it returns false.
  */
-export type Mutate = (doc: Y.Doc) => void | null | (() => boolean);
+export type Mutate = (doc: Y.Doc, binding: Binding) => void | null | (() => boolean);
 
 /** Admission for a server write: the note's diff and each payload's; throws to refuse. */
 export type Admit = (diff: Uint8Array, payloads: [string, Uint8Array][]) => void;

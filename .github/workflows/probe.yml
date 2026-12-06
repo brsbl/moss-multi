@@ -1,0 +1,24 @@
+# PROBE (T9.64 identity-first): a throwaway branch's own job; never merged.
+name: probe
+on:
+  push:
+    branches: ['x/T9.64-identity-*']
+permissions:
+  contents: read
+env:
+  CI: 'true'
+  NO_COLOR: '1'
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: "The T9.64 tests through the DocDO"
+        run: pnpm exec vitest run --project sync-harness packages/sync/test/harness/restore-identity.test.ts
