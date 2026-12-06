@@ -201,6 +201,9 @@ function missing(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet)
  * items the delete scan stops: `exhausted`.
  */
 function changes(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet, budget: number): 'changed' | 'inert' | 'exhausted' {
+  // KEEP_AT_MERGE (the patched yjs, T9.57): a block a delete set named and the doc spared, because it holds text the
+  // deleter never saw, is not deleted here but is already named; naming it again changes nothing.
+  const named = (struct: Y.Item | Y.GC): boolean => struct.deleted || (struct instanceof Y.Item && (struct.info & 16) !== 0);
   for (const struct of structs) {
     if (struct instanceof Y.Skip) continue;
     if (Y.getState(doc.store, struct.id.client) < struct.id.clock + struct.length) return 'changed';
@@ -213,7 +216,7 @@ function changes(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet,
       if (len <= 0) continue;
       if (clock + len > state) return 'changed';
       for (let i = Y.findIndexSS(known, clock); i < known.length && known[i].id.clock < clock + len; i += 1) {
-        if (!known[i].deleted) return 'changed';
+        if (!named(known[i])) return 'changed';
         if (++scanned > budget) return 'exhausted';
       }
     }
