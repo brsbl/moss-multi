@@ -22,7 +22,7 @@ export type SerializedNode = Record<string, unknown>;
  *   today's letter measure is a quarter or more); (c) today's letter measure.
  * ruled-exact: ruled, with (a) read to the letter: every word must be in the other block as it was.
  */
-export type PairMode = 'stock' | 'kept' | 'kept-tie' | 'kept-share' | 'ruled' | 'ruled-exact' | 'certain';
+export type PairMode = 'stock' | 'kept' | 'kept-tie' | 'kept-share' | 'ruled' | 'ruled-exact' | 'certain' | 'certainL' | 'certain3' | 'certain3L';
 /**
  * How a paired text node is edited:
  * diff: letter by letter, as today.
@@ -338,12 +338,15 @@ function sharesWords(a: Float64Array, b: Float64Array, enough: number): boolean 
  * other, and their shared start and end are under a quarter of the longer text. Two empty texts are alike.
  */
 function unrelated(a: () => Words, b: () => Words, textA: string, textB: string): boolean {
+  // PROBE: certain (a quarter of the smaller block), certainL (of the larger), certain3 and certain3L (a third).
+  const share = PROBE.mode === 'certain3' || PROBE.mode === 'certain3L' ? 1 / 3 : 1 / 4;
+  const larger = PROBE.mode === 'certainL' || PROBE.mode === 'certain3L';
   const longer = Math.max(textA.length, textB.length);
-  if (longer === 0 || sharedEnds(textA, textB) * 4 >= longer) return false;
+  if (longer === 0 || sharedEnds(textA, textB) >= share * longer) return false;
   const wordsA = a();
   const wordsB = b();
-  const smaller = Math.min(wordsA.chars, wordsB.chars);
-  return smaller === 0 || !sharesWords(wordsA.keys, wordsB.keys, smaller / 4);
+  const base = larger ? Math.max(wordsA.chars, wordsB.chars) : Math.min(wordsA.chars, wordsB.chars);
+  return Math.min(wordsA.chars, wordsB.chars) === 0 || !sharesWords(wordsA.keys, wordsB.keys, base * share);
 }
 /** certain: today's weight, in the first channel unless the two blocks certainly share nothing, then in the second. */
 function certainWorth(a: () => Words, b: () => Words, textA: string, textB: string, todayText: [string, string]): Worth {
@@ -915,7 +918,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const idsT = gapT.map((k) => targetId[k]!);
       let pairs: Array<[number, number]>;
       const ruled = mode === 'ruled' || mode === 'ruled-exact';
-      if (mode === 'certain' && idsL.length * idsT.length <= WEIGHED_CELL_BUDGET) {
+      if (mode.startsWith('certain') && idsL.length * idsT.length <= WEIGHED_CELL_BUDGET) {
         // T9.64: per gap, both sides read alike (text leaves, one a line) for the related test; today's texts for today's weight.
         const wl: Array<Words | undefined> = [];
         const wt: Array<Words | undefined> = [];
@@ -924,7 +927,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
           if (PROBE.log) probeWeights.push([gapL[i]!, gapT[j]!, worth]);
           return worth;
         });
-      } else if (mode === 'certain') {
+      } else if (mode.startsWith('certain')) {
         pairs = align(idsL, idsT);
       } else if (ruled && idsL.length * idsT.length <= WEIGHED_CELL_BUDGET) {
         pairs = alignHeaviest(idsL, idsT, (i, j) => {
