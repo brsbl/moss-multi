@@ -768,6 +768,17 @@ test('j17-history: a version reads as the note beside a 280 px list; Restore wai
   await expect.poll(() => view.locator('aside').evaluate((el) => Math.round(el.getBoundingClientRect().width)), { message: 'the list is 280 px' }).toBe(280);
   await closeHistory(ada, id);
 
+  // T9.58e (DEVIATIONS 43): History stands over the note, which stays mounted under it: no key pressed there changes
+  // the note behind it. Ada types, selects a word and opens History with the caret still in the note.
+  await ui.typeBody(ada, id, ' Ada types here.');
+  await ui.waitAcked(ada, id);
+  const behind = await bodyText(ada, id);
+  await ada.page.keyboard.press('Control+Shift+ArrowLeft');
+  await openHistory(ada, id);
+  for (const key of ['q', 'Control+x', 'Control+z']) await ada.page.keyboard.press(key);
+  await closeHistory(ada, id);
+  expect(await bodyText(ada, id), 'a letter, a cut and an undo under History leave the note behind it as it was').toBe(behind);
+
   // Restore is unavailable until the selected version's preview has loaded.
   const one = new RegExp(`^/api/docs/${id}/versions/[^/]+$`);
   const isOne = (url: URL) => one.test(url.pathname);

@@ -1,6 +1,7 @@
 // j01-caret-keep (T9.47): what keeping the caret through a peer's block change must not change. A peer's bold,
 // Backspace-merge and check-list sort leave the waiting caret as before; a caret in the title keeps its focus; the
-// view does not scroll. Three people each keep their own words, and Cmd+Z after a kept caret undoes one step.
+// view moves by no more than the content above it changed. Three people each keep their own words, and Cmd+Z after a
+// kept caret undoes one step.
 import type { Actor } from '../lib/actors.ts';
 import { between, caretNote, converged, lines, park, pick, PEER_TIMEOUT, PREVIOUS, TARGET } from '../lib/caret-note.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -81,17 +82,45 @@ test("j01 caret keep: M5 Ada's change to Ben's block never scrolls his view @p:c
   const { ada, ben, id } = await caretNote(actors, stack.baseUrl, { markdown: [PREVIOUS, '', TARGET, '', ...filler.flatMap(text => [text, ''])].join('\n') });
   await park(ben, id, TARGET, 7);
   const canvas = ben.page.locator('[data-editor-canvas]');
+  // Ben's view: the canvas's scrollTop, the last filler's top inside the canvas, and the distance from the paragraph
+  // before his block to the first filler, which only his block (with its margins) can change.
+  const measure = () => canvas.evaluate((element, [above, below, last]) => {
+    const top = (text: string) => {
+      const paragraph = [...element.querySelectorAll('p')].find(node => node.textContent === text);
+      if (!paragraph) throw new Error(`no paragraph ${text}`);
+      return paragraph.getBoundingClientRect().top;
+    };
+    return { scrollTop: element.scrollTop, last: top(last!) - element.getBoundingClientRect().top, span: top(below!) - top(above!) };
+  }, [PREVIOUS, filler[0], filler[filler.length - 1]]);
+  // Settled: two readings 250 ms apart are equal.
+  const settled = async (message: string) => {
+    let seen: Awaited<ReturnType<typeof measure>> | null = null;
+    await expect.poll(async () => {
+      const now = await measure();
+      const same = seen !== null && now.scrollTop === seen.scrollTop && now.last === seen.last && now.span === seen.span;
+      seen = now;
+      return same;
+    }, { message, intervals: [250], timeout: PEER_TIMEOUT }).toBe(true);
+    return seen!;
+  };
   await canvas.evaluate(element => { element.scrollTop = element.scrollHeight; });
-  await ben.page.waitForTimeout(300);
-  const before = await canvas.evaluate(element => element.scrollTop);
+  const start = await settled("Ben's scrolled view settles");
+  const before = start.scrollTop;
   expect(before, 'Ben scrolled away').toBeGreaterThan(0);
   await park(ada, id, TARGET, 27);
   await pick(ada, 'Heading level', 'Heading 2');
   await expect(h2(ben, id), "Ada's change reaches Ben").toHaveCount(1, { timeout: PEER_TIMEOUT });
-  await ben.page.waitForTimeout(500);
-  // Pinned to what the view did before T9.47 (commit 1's run): the converted block's new height can move the scroll
-  // position by a few pixels (Chromium's scroll anchoring), but the view never goes to the caret: Ben's block stays
-  // above the viewport and the end of the note stays in view.
+  const end = await settled("Ben's view settles after Ada's change");
+  // The content above the view grew or shrank by D. An engine with scroll anchoring moves scrollTop by D and keeps
+  // what Ben sees still; one without keeps scrollTop and the content moves by D. Never more, never toward the caret.
+  const grew = end.span - start.span;
+  const moved = end.scrollTop - start.scrollTop;
+  const shifted = end.last - start.last;
+  const numbers = `content above grew ${grew} px, scrollTop moved ${moved} px, the last filler moved ${shifted} px`;
+  // Soft, so that the three checks below still run and report.
+  expect.soft(moved, `the view moves no further toward the caret than the content above shrank (${numbers})`).toBeGreaterThanOrEqual(Math.min(0, grew) - 1);
+  expect.soft(moved, `the view moves no further away than the content above grew (${numbers})`).toBeLessThanOrEqual(Math.max(0, grew) + 1);
+  expect.soft(Math.abs(shifted - (grew - moved)), `what Ben sees moves by what the content above grew less what the view moved (${numbers})`).toBeLessThanOrEqual(1);
   const view = await canvas.boundingBox();
   const heading = await h2(ben, id).boundingBox();
   const last = await ui.body(ben, id).locator('p').filter({ hasText: filler[filler.length - 1]! }).boundingBox();

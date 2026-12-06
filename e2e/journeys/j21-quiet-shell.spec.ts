@@ -96,10 +96,33 @@ test('j21 at rest the top bar holds only Moss\'s actions, and More actions holds
   await expect(menu).toBeHidden();
   await expect(more, 'Escape returns to More actions').toBeFocused();
 
+  // With a coarse pointer (a phone, a phone held sideways) Share opens with the focus on Close: a focused field would
+  // raise the keyboard over the dialog (T9.58e). Her other windows open another note, so this one stays at rest.
+  const made = await ada.context.request.post('/api/docs', { headers: { origin: new URL(ada.page.url()).origin }, data: { title: 'Touch', markdown: 'Touch words\n' } });
+  expect(made.status(), 'declared setup: a second note').toBe(201);
+  const touchDoc = ((await made.json()) as { doc: { id: string } }).doc.id;
+  for (const viewport of [{ width: 390, height: 844, mobile: true }, { width: 844, height: 390, mobile: true }]) {
+    const touch = await actors.sameAs(ada, { label: `ada-touch-${viewport.width}`, viewport, path: `/d/${touchDoc}` });
+    await ui.waitOpen(touch, touchDoc, 'live');
+    const shown = await ui.openShare(touch, touchDoc);
+    await expect(shown.getByRole('button', { name: 'Close', exact: true }), `${touch.label}: with a coarse pointer Share opens with the focus on Close`).toBeFocused();
+    await touch.page.keyboard.press('Escape');
+    await expect(shown).toBeHidden();
+    await touch.page.close();
+  }
+
   // Each entry does what it says, and focus comes back to More actions.
   await (await ui.openNoteMenu(ada, docId)).getByRole('menuitem', { name: 'Share…', exact: true }).click();
   const share = ada.page.getByRole('dialog', { name: 'Share' });
   await expect(share, 'Share… opens the dialog').toBeVisible();
+  // Share opens with the caret in its email field: an address typed with no click in the dialog lands there, and the
+  // note behind it is unchanged (T9.58e).
+  const address = share.getByLabel('Email or agent ID', { exact: true });
+  await expect(address, 'Share opens with the caret in its email field').toBeFocused();
+  await ada.page.keyboard.type('cy@example.invalid');
+  await expect(address, 'an address typed with no click in the dialog is in the email field').toHaveValue('cy@example.invalid');
+  expect(await ui.fieldText(ada, docId, 'body'), 'and the note behind Share is as it was').toBe('Resting words');
+  await address.fill('');
   await ada.page.keyboard.press('Escape');
   await expect(share).toBeHidden();
   await expect(more, 'focus returns to More actions').toBeFocused();

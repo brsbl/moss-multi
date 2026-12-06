@@ -36,7 +36,9 @@ export const GROUPS = {
   registers: ['j01-registers', 'j01-autolink'],
   // Typing in a 40,000-line note against a small control (T3.B13); comments on blocks and what a comment composer
   // keeps (the meaning and media WebKit shards are full).
-  large: ['j01-large', 'j15-comments-drafts'],
+  large: ['j01-large'],
+  // Comments on blocks and what a comment composer keeps (large was full).
+  commentDrafts: ['j15-comments-drafts'],
   // Large markdown pastes, up to 2 MB, each landing whole for a peer.
   paste: ['j01-paste'],
   // Pastes of very many short blocks, into an empty note and between two paragraphs.
@@ -83,6 +85,8 @@ export const GROUPS = {
   // Reactions, mentions, edit and delete, and the comment bell; sharing with an agent; the comments guard's raw
   // frames and offline comments (meaning's WebKit shard is full).
   social: ['j15-social', 'j08-agents', 'j15-comments-guard', 'j15-comments-offline'],
+  // Text typed in a comment thread that the thread could not keep, offered back to its typist.
+  heldText: ['j15-held-text'],
   // Suggest mode and the suggestions server.
   suggest: ['j16'],
   // A suggester's connection dropping and returning: what is refused, the cooldown, and where the text is afterwards;

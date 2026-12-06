@@ -258,6 +258,11 @@ export class TitleField {
         select(el, { start: remap(selection.start), end: remap(selection.end) });
       }
     }
+    if (el && !this.#composing && el.ownerDocument.activeElement !== el) {
+      // A field nobody is in holds no caret, whether or not its text changed: WebKit types at a selection left in it.
+      const stray = el.ownerDocument.getSelection();
+      if (stray?.anchorNode && el.contains(stray.anchorNode)) stray.removeAllRanges();
+    }
     this.#display?.(text);
   }
 }

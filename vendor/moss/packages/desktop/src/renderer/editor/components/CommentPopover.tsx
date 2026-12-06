@@ -58,7 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, isMine, onDraftFailed, submitted, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, stillConfirming,
+  submitted, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -534,12 +535,16 @@ export function CommentPopover({
   replyTextRef.current = replyText;
   // moss-multi seam: comments: the failed replies, by id, whose text the reply box was given since it was last cleared
   const offeredRef = useRef(new Set<string>());
+  // moss-multi seam: comments (comments.md §12): the delete just confirmed hands the keyboard back to the reply box
+  const focusReplyOnCloseRef = useRef(false);
   const [replyImageUrls, setReplyImageUrls] = useState<string[]>([]);
   const [replyResetSignal, setReplyResetSignal] = useState(0);
   const [editFooterHost, setEditFooterHost] = useState<HTMLDivElement | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     scope: CommentDeletionScope;
+    // moss-multi seam: comments (comments.md §12): the record it was opened on, so it never deletes another under that id
+    opened: NoteComment;
   } | null>(null);
   const [showBottomFade, setShowBottomFade] = useState(false);
   const [isScrolling, setIsScrolling] = useState(false);
@@ -705,6 +710,33 @@ export function CommentPopover({
   useEffect(() => {
     return () => releaseFocusLock();
   }, [releaseFocusLock]);
+
+  // moss-multi seam: comments (comments.md §12): on a bound note, once the thread's first comment is no longer the
+  // record it was at the previous commit, or the person can no longer comment, the reply box's text and an edit's
+  // unsaved text go to the person (host/comments/held.ts) and the boxes are cleared, in this commit, before any effect
+  // can close or re-point the thread. Nothing of moss's is skipped: the reset below still runs.
+  const shownRef = useRef({ rootId: root.id, commentsMap, commentable: threadCommentable });
+  useLayoutEffect(() => {
+    const shown = shownRef.current;
+    shownRef.current = { rootId: root.id, commentsMap, commentable: threadCommentable };
+    if (!shared) return;
+    const cause = lostUnder(shown.commentsMap[shown.rootId], commentsMap[shown.rootId], shown.commentable, threadCommentable);
+    if (!cause) return;
+    const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
+    const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
+    const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
+    if (!handed && !editingId && !deleteTarget) return;
+    setEditingId(null);
+    setEditText('');
+    setEditImageUrls([]);
+    resetReplyComposer();
+    setDeleteTarget(null);
+  });
+  // moss-multi seam: comments: a delete confirmation never stays open on a comment that is no longer the record it was
+  // opened on, gone or written again under its id
+  useEffect(() => {
+    if (shared && deleteTarget && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) setDeleteTarget(null);
+  }, [commentsMap, deleteTarget, shared]);
 
   useEffect(() => {
     setEditingId(null);
@@ -935,14 +967,22 @@ export function CommentPopover({
 
   const handleDeleteConfirm = useCallback(() => {
     if (!deleteTarget) return;
+    // moss-multi seam: comments: Confirm deletes only the record the confirmation was opened on
+    if (shared && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) {
+      setDeleteTarget(null);
+      return;
+    }
     const closesThread =
       deleteTarget.scope === 'thread' || (deleteTarget.id === root.id && replies.length === 0);
+    // moss-multi seam: comments (comments.md §12): her own delete of the first comment keeps the thread open, under
+    // the reply promoted in its place, so the confirmation gives the keyboard back to the reply box as it closes
+    focusReplyOnCloseRef.current = shared && !closesThread && deleteTarget.id === root.id;
     onDelete(deleteTarget.id, deleteTarget.scope);
     setDeleteTarget(null);
     if (closesThread) {
       handleOpenChange(false);
     }
-  }, [deleteTarget, handleOpenChange, onDelete, replies.length, root.id]);
+  }, [commentsMap, deleteTarget, handleOpenChange, onDelete, replies.length, root.id, shared]);
 
   const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
   const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
@@ -1057,6 +1097,10 @@ export function CommentPopover({
                 return;
               }
               if (target?.closest?.('.comment-mark')) {
+                e.preventDefault();
+              }
+              // moss-multi seam: comments: a press on text this thread handed back, or its controls, is not a click away
+              if (heldControl(target)) {
                 e.preventDefault();
               }
               const dialog = target?.closest?.('[role="dialog"]');
@@ -1178,7 +1222,7 @@ export function CommentPopover({
                         type="button"
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-faint transition-colors hover:bg-surface-panel hover:text-accent-terracotta focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15"
                         aria-label="Delete thread"
-                        onClick={() => setDeleteTarget({ id: root.id, scope: 'thread' })}
+                        onClick={() => setDeleteTarget({ id: root.id, scope: 'thread', opened: root })}
                       >
                         <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                       </button>
@@ -1216,7 +1260,7 @@ export function CommentPopover({
                 onEditImageAttach={handleEditImageAttach}
                 onEditImageRemove={handleEditImageRemove}
                 onOpenEditImage={openEditLightbox}
-                onDelete={() => setDeleteTarget({ id: root.id, scope: 'comment' })}
+                onDelete={() => setDeleteTarget({ id: root.id, scope: 'comment', opened: root })}
                 onSendToAgent={
                   onSendToAgent ? () => onSendToAgent(root, [root, ...replies]) : undefined
                 }
@@ -1248,7 +1292,7 @@ export function CommentPopover({
                   onEditImageAttach={handleEditImageAttach}
                   onEditImageRemove={handleEditImageRemove}
                   onOpenEditImage={openEditLightbox}
-                  onDelete={() => setDeleteTarget({ id: reply.id, scope: 'comment' })}
+                  onDelete={() => setDeleteTarget({ id: reply.id, scope: 'comment', opened: reply })}
                   onSendToAgent={
                     onSendToAgent ? () => onSendToAgent(reply, [root, ...replies]) : undefined
                   }
@@ -1333,6 +1377,14 @@ export function CommentPopover({
         cancelLabel="Cancel"
         variant="danger"
         onConfirm={handleDeleteConfirm}
+        onCloseAutoFocus={/* moss-multi seam: comments (comments.md §12): after her own delete of the first comment
+          the keyboard goes back to the reply box, which a reset rewrites with its own text and focuses */ shared ? (event: Event) => {
+          const toReply = focusReplyOnCloseRef.current;
+          focusReplyOnCloseRef.current = false;
+          if (!toReply || editingId) return;
+          event.preventDefault();
+          setReplyResetSignal(s => s + 1);
+        } : undefined}
       />
     </MentionScope>
   );

@@ -1577,8 +1577,13 @@ export class DocDO extends YServer<SyncEnv> {
             if (verdict === CLOSE.sessionEnded) refused = { ok: false, status: 401, error: 'unauthenticated' };
             else if (verdict === CLOSE.deleted) refused = { ok: false, status: 404, error: 'trashed' };
             else if (typeof verdict === 'number') refused = FORBIDDEN;
-            // A kick that landed while the sockets were read outdates the actor's answer too.
-            else if (revocationCode({ ...actor, resolvedAt } as Attachment, store.revoked) !== null) refused = FORBIDDEN;
+            // A kick that landed while the sockets were read outdates the actor's answer too: an ended session is
+            // unauthenticated, as the D1 read says once the session row is gone; anything else is forbidden.
+            else {
+              const kicked = revocationCode({ ...actor, resolvedAt } as Attachment, store.revoked);
+              if (kicked === CLOSE.sessionEnded) refused = { ok: false, status: 401, error: 'unauthenticated' };
+              else if (kicked !== null) refused = FORBIDDEN;
+            }
           }
         } catch (error) {
           console.error('DocDO could not re-authorize a comment write; refusing it', error);
@@ -1620,8 +1625,11 @@ export class DocDO extends YServer<SyncEnv> {
     if (stamp && (session ? !stamp.sessions.has(session) : !stamp.agents.has(actor.principalId))) return unauthenticated;
     if (access === 'deleted') return { ok: false, status: 404, error: 'trashed' };
     if (access === null) return { ok: false, status: 404, error: 'not-found' };
-    // A kick persisted while D1 answered outdates what it said.
-    if (revocationCode({ ...actor, resolvedAt } as Attachment, store.revoked) !== null) return FORBIDDEN;
+    // A kick persisted while D1 answered outdates what it said. Sign-out tells this doc the session ended before the
+    // session row goes (apps/web/src/auth/route.ts), so until then D1 still lists it: that caller is unauthenticated.
+    const kicked = revocationCode({ ...actor, resolvedAt } as Attachment, store.revoked);
+    if (kicked === CLOSE.sessionEnded) return unauthenticated;
+    if (kicked !== null) return FORBIDDEN;
     return { role: access.role as Role, epoch: stamp?.key ?? null };
   }
 
@@ -2578,6 +2586,9 @@ export class DocDO extends YServer<SyncEnv> {
       if (connection.id === except?.id) continue;
       const attachment = attachmentOf(connection);
       if (attachment && attachment.kind !== 'anonymous') closed.push({ principalId: attachment.principalId, shareToken: attachment.shareToken });
+      // What the note took from this socket is acked before it hears the note is gone, so its window knows which of
+      // its last edits were saved (T9.58d).
+      this.#acks.flush(connection);
       this.sendCustomMessage(connection, JSON.stringify(event));
       connection.close(CLOSE.deleted, 'deleted');
     }

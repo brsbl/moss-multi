@@ -5,7 +5,7 @@
 // first sync shows `retrying` and binds in place, and a 51st connection is terminal `conn-limit` with a Retry.
 //
 // Ada shares with Ben through the real Share dialog; the severed peer is a distinct principal.
-import type { Locator } from '@playwright/test';
+import type { Locator, Response } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
 import {
   APP_STATE_ATTR, BODY_BINDING_ATTR, CONNECTION_ATTR, CONNECTION_BANNER_ATTR, CONNECTION_CUE_ATTR, DOC_SOCKET_PATH, DOC_STATE_ATTR,
@@ -26,6 +26,11 @@ const BANNER_BUDGET_MS = 14_000;
 const HEARTBEAT_CLOSE = 4408;
 const CONN_LIMIT_CLOSE = 4429;
 const OUTDATED_CLOSE = 4426;
+/**
+ * A copy of the DocDO's TOUCH_INTERVAL_MS (`packages/sync/src/doc/projections.ts`, whose D1 types the e2e build does
+ * not have): updated_at is stamped at most this often, so a note's last workspace push trails its last edit by up to it.
+ */
+const TOUCH_INTERVAL_MS = 5_000;
 
 interface ConnEvent {
   kind: 'open' | 'close-call' | 'close' | 'connection' | 'banner' | 'cue' | 'unacked';
@@ -539,6 +544,10 @@ test('j03-connection: a refused write rebinds fresh and a deleted doc locks in p
   const body = ui.body(bea, docId);
   await body.click();
   await body.press('End');
+  // The last word on his clipboard, for the paste after the refusal.
+  for (let i = 0; i < 'sentence'.length; i += 1) await body.press('Shift+ArrowLeft');
+  await body.press('ControlOrMeta+c');
+  await body.press('End');
   sever.blackhole();
   await bea.page.keyboard.insertText(' rejected change');
   await expect(body).toContainText('rejected change');
@@ -548,16 +557,48 @@ test('j03-connection: a refused write rebinds fresh and a deleted doc locks in p
   await expect.poll(() => bodyText(bea, docId), { timeout: RECOVER_TIMEOUT }).toBe('The server keeps this sentence');
   await ui.waitBodyLive(bea, docId);
   await ui.expectNoRemount(bea, docId, 'refusal replaces the binding, not the editor');
+  // No click: the closed body held no caret, so WebKit edited at the start of the emptied note (not durable text).
+  for (const key of ['Delete', 'q', 'ControlOrMeta+v']) await bea.page.keyboard.press(key);
+  expect(await bodyText(bea, docId), 'keys pressed after a refused write and no click change nothing in the note').toBe('The server keeps this sentence');
   await ui.typeBody(bea, docId, ' and writing works again');
   await ui.waitAcked(bea, docId, ACK_TIMEOUT);
   await expect.poll(() => bodyText(shared.ada, docId)).toBe('The server keeps this sentence and writing works again');
-  sever.reset(4410);
-  await expect(ui.pane(bea, docId)).toHaveAttribute(TERMINAL_REASON_ATTR, 'deleted');
-  await expect(body).toHaveAttribute(BODY_BINDING_ATTR, 'terminal');
-  await expect(body).toHaveAttribute('contenteditable', 'false');
-  await expect(body, 'terminal content stays visible in place').toBeVisible();
-  await expect(body).toHaveText('The server keeps this sentence and writing works again');
-  await expect(banner(bea, docId)).toHaveAttribute(CONNECTION_BANNER_ATTR, 'deleted');
+  // The note really goes to Trash (declared setup, as j05 does). A 4410 the proxy invents on a note the server still
+  // has is undone by design at the note's next workspace push (A§8: the pane asks REST and reopens a live note), and
+  // that push comes up to TOUCH_INTERVAL_MS after the last edit, so a faked one raced the end of the leg.
+  const origin = new URL(shared.ada.page.url()).origin;
+  const accessPath = `/api/docs/${encodeURIComponent(docId)}/access`;
+  const accessAnswers: Promise<{ at: number; status: number; deleted: unknown }>[] = [];
+  const onAccess = (response: Response) => {
+    if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== accessPath) return;
+    const at = Date.now();
+    const deleted = response.json().then((answer: { deleted?: unknown }) => answer?.deleted, () => undefined);
+    accessAnswers.push(deleted.then((value) => ({ at, status: response.status(), deleted: value })));
+  };
+  bea.page.on('response', onAccess);
+  for (const actor of [shared.ada, bea]) actor.expectHttp(404, `/api/docs/${docId}/backlinks`);
+  expect((await shared.ada.context.request.delete(`${origin}/api/docs/${docId}`, { headers: { origin } })).status(), 'declared setup: the note goes to Trash').toBe(200);
+  const locked = async (when: string) => {
+    await expect(ui.pane(bea, docId), when).toHaveAttribute(TERMINAL_REASON_ATTR, 'deleted');
+    await expect(body, when).toHaveAttribute(BODY_BINDING_ATTR, 'terminal');
+    await expect(body, when).toHaveAttribute('contenteditable', 'false');
+    await expect(body, `${when}: terminal content stays visible in place`).toBeVisible();
+    await expect(body, when).toHaveText('The server keeps this sentence and writing works again');
+    await expect(banner(bea, docId), when).toHaveAttribute(CONNECTION_BANNER_ATTR, 'deleted');
+  };
+  await locked('as the trash lands');
+  const lockedAt = Date.now();
+  // A window in which nothing may reopen: if a workspace push follows (a trailing stamp of Ben's last edit was still
+  // pending as the trash landed), the pane asks REST again and must stay locked; invariant 3 counts the sockets.
+  await bea.page.waitForTimeout(TOUCH_INTERVAL_MS + 1_000);
+  await locked('after the window in which a workspace push may follow');
+  bea.page.off('response', onAccess);
+  // Not asserted (a run with no push after the lock is valid): tells a run whose second look saw the pane ask again.
+  const afterLock = (await Promise.all(accessAnswers)).filter((answer) => answer.at >= lockedAt);
+  test.info().annotations.push({
+    type: 'access answers after the lock',
+    description: JSON.stringify({ count: afterLock.length, answers: afterLock.map(({ status, deleted }) => ({ status, deleted })) }),
+  });
   await ui.expectNoRemount(bea, docId, 'terminal state keeps the content in place');
 });
 
