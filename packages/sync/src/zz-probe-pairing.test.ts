@@ -942,6 +942,42 @@ describe('PROBE T9.58f pairing: the property', () => {
     }
   }, 600_000);
 
+  it('PROBE-PAIRWISE: each generated case under the code as it is and under the design: right today and wrong with it', () => {
+    const seeds = Number(process.env.PROBE_PAIR_SEEDS ?? 200);
+    const per = Number(process.env.PROBE_PAIR_PER ?? 40);
+    const block = fc.record({ kind: kinds, words: fc.array(fc.constantFrom(...WORDS), { minLength: 1, maxLength: 4 }) });
+    const suiteOf = (words: string[]) => fc.record({
+      base: fc.array(block, { minLength: 1, maxLength: 7 }),
+      fates: fc.array(fc.constantFrom('keep', 'keep', 'edit', 'drop'), { minLength: 7, maxLength: 7 }),
+      inserts: fc.array(fc.record({ at: fc.nat(8), block: insertedOf(words) }), { maxLength: 3 }),
+    }).map((s) => ({ ...s, base: s.base.map((b) => ({ ...b, edit: 'both' as Edit, swapped: [] as string[] })) })) as fc.Arbitrary<Scenario>;
+    const variants: Array<[string, fc.Arbitrary<Scenario>]> = [
+      ['the suite, every edited block checked', suiteOf(NEW_WORDS)],
+      ['shared words, every edited block checked', suiteOf([...WORDS, ...NEW_WORDS])],
+      ['shared words, letter and swap edits, every edited block checked', hardScenario],
+    ];
+    const [today, design] = CONFIGS;
+    for (const [name, arbitrary] of variants) {
+      const tally = { cases: 0, both: 0, todayOnly: 0, designOnly: 0, neither: 0 };
+      const examples: unknown[] = [];
+      for (let k = 1; k <= seeds; k++) {
+        for (const [s, pick] of fc.sample(fc.tuple(arbitrary, fc.nat()), { seed: k * 7919, numRuns: per })) {
+          const ok = (config: Config) => under(config, () => { try { checkScenario(s, pick, true); return true; } catch { return false; } });
+          const a = ok(today!);
+          const b = ok(design!);
+          tally.cases += 1;
+          if (a && b) tally.both += 1;
+          else if (a) {
+            tally.todayOnly += 1;
+            if (examples.length < 6) examples.push(shape(s));
+          } else if (b) tally.designOnly += 1;
+          else tally.neither += 1;
+        }
+      }
+      say('PAIRWISE', { variant: name, today: today!.name, design: design!.name, seeds, per, ...tally, rightTodayWrongWithDesign: examples });
+    }
+  }, 3_000_000);
+
   it('PROBE-RATE: how often 40 cases from one seed fail, per pairing and per generator', () => {
     const seeds = Number(process.env.PROBE_RATE_SEEDS ?? 300);
     const from = Number(process.env.PROBE_RATE_FROM ?? 1);
