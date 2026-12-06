@@ -466,12 +466,14 @@ describe('deletions (coordinator ruling 2)', () => {
     const backing = new Backing();
     const first = await opened(DocDO, backing);
     await first.dobj.create({ folderId: 'folder', ownerId: 'owner', markdown: Array.from({ length: 30 }, (_, i) => `Line ${i} ${'w'.repeat(40)}`).join('\n\n') });
-    const stored = (await first.dobj.noteSize()).structs;
     first.state.alive = false;
     vi.clearAllTimers();
-    const { Doc } = capped({ structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 30 });
+    const { Doc, limits } = capped({});
     const doc = await opened(Doc, backing);
     expect(await doc.dobj.exportMarkdown()).toContain('Line 29');
+    // Counted as the woken note holds it (a stored state merges what its writes left apart).
+    const stored = (await doc.dobj.noteSize()).structs;
+    Object.assign(limits, { structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 30 });
     const ada = await LiveClient.open(doc, { id: 'ada' });
     const ben = await LiveClient.open(doc, { id: 'ben' });
     try {
@@ -511,11 +513,12 @@ describe('deletions (coordinator ruling 2)', () => {
     const backing = new Backing();
     const first = await opened(DocDO, backing);
     await first.dobj.create({ folderId: 'folder', ownerId: 'owner', markdown: `Above.\n\n\`\`\`js\n${'abcdefghij'.repeat(40)}\n\`\`\`` });
-    const stored = (await first.dobj.noteSize()).structs;
     first.state.alive = false;
     vi.clearAllTimers();
-    const { Doc } = capped({ structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 20 });
+    const { Doc, limits } = capped({});
     const doc = await opened(Doc, backing);
+    const stored = (await doc.dobj.noteSize()).structs;
+    Object.assign(limits, { structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 20 });
     const ada = await LiveClient.open(doc, { id: 'ada' });
     const ben = await LiveClient.open(doc, { id: 'ben' });
     try {

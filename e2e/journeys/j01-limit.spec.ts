@@ -94,14 +94,10 @@ test('j01-limit: a note at the line limit refuses a new line with the structure 
   const { ada, ben, docId } = await open(actors, stack, numberedLines(LINES));
   // The note's structs, as a protocol client's copy holds them: the DocDO's count for a note with no payloads.
   const client = await openDocClient(stack.baseUrl, docId, cookieHeader(await signIn(stack.baseUrl, ada.principal!)));
-  let structs = 0;
-  try {
-    await client.synced;
-    structs = [...client.doc.store.clients.values()].reduce((sum, list) => sum + list.length, 0);
+  const structs = await client.synced.then(() => {
     expect(Y.encodeStateAsUpdate(client.doc).byteLength, 'the protocol client holds the note').toBeGreaterThan(0);
-  } finally {
-    client.close();
-  }
+    return [...client.doc.store.clients.values()].reduce((sum, list) => sum + list.length, 0);
+  }).finally(() => client.close());
   const before = await exported(ada, docId);
   const print = await fingerprint(ada, docId);
   if (!print) throw new Error('Ada\'s page did not answer');
