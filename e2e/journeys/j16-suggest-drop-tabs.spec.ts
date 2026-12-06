@@ -177,16 +177,39 @@ test('j16-suggest-drop busy-with-card suggester: a Suggest window that holds off
     const recover = busy.getByRole('button', { name: 'Recover unsaved text (1)', exact: true });
     const card = ben.page.locator(`[${SUGGEST_UNSAVED_ATTR}]`).first();
     const show = card.getByRole('button', { name: 'Show text', exact: true });
+    // PROBE (throwaway, never merged): labelled shots of each step at 1440 and 390 wide, light and dark. The app takes
+    // its theme from prefers-color-scheme through matchMedia's change event, which WebKit delivers after the emulation
+    // call returns, so each shot waits for html[data-theme] to show the scheme and for the colour transitions to end.
+    const snap = async (name: string) => {
+      const page = ben.page;
+      const html = page.locator('html');
+      await expect(ui.body(ben, docId), `${name}: the note's text is on the page`).toContainText(START.one);
+      for (const [width, height] of [[1440, 1000], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme });
+          await expect(html, `${name}: the page is ${theme}`).toHaveAttribute('data-theme', theme);
+          await pause(700);
+          await page.screenshot({ path: testInfo.outputPath(`r4-T9.56j-after-${testInfo.project.name}-${name}-${width}-${theme}.png`) });
+        }
+      }
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expect(html).toHaveAttribute('data-theme', 'light');
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await pause(400);
+    };
     await expect(busy, 'the refused window says why the note is read-only, with the kept text undismissed').toContainText(BUSY, { timeout: 30_000 });
     await expect(retry, 'and offers Retry').toBeVisible();
     await expect(ui.body(ben, docId), 'the note is read-only').toHaveAttribute(BODY_BINDING_ATTR, 'readonly');
     expect(probe.refusals(), 'one refusal: the first lease').toEqual(['lease-cap (ben)']);
+    await snap('1-refused-holding-text');
 
     // The kept text is one press away, whole.
     await recover.click();
     await expect(recover, 'Recover shows the kept text').toHaveAttribute('aria-expanded', 'true');
     await show.click();
     await expect(card.locator('pre'), 'the text is offered back whole').toHaveText(`${START.one} Aa1 Dd4`);
+    await snap('2-recover-pressed');
     probe.dismissDialogs = true;
     const asked = probe.dialogs.length;
     await ben.page.reload({ timeout: 5_000 }).catch(() => undefined);
@@ -202,6 +225,7 @@ test('j16-suggest-drop busy-with-card suggester: a Suggest window that holds off
     await expect(busy, 'the notice comes back').toContainText(BUSY, { timeout: 30_000 });
     await expect(retry, 'with Retry').toBeVisible();
     await expect(ui.body(ben, docId), 'the note is still read-only').toHaveAttribute(BODY_BINDING_ATTR, 'readonly');
+    await snap('3-after-refused-retry');
     await recover.click();
     await expect(recover, 'Recover shows the kept text again').toHaveAttribute('aria-expanded', 'true');
     await show.click();
@@ -216,6 +240,7 @@ test('j16-suggest-drop busy-with-card suggester: a Suggest window that holds off
     await expect(show, 'the card is a new one, with its text put away').toBeVisible();
     await show.click();
     await expect(card.locator('pre'), 'and is still whole after the Retry').toHaveText(`${START.one} Aa1 Dd4`);
+    await snap('4-after-retry-another-window-closed');
     expect(probe.refusals().length, 'two refusals in all').toBe(2);
     expect(probe.cooled(), 'no 4429').toBe(false);
   });
