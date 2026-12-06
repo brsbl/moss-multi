@@ -2,7 +2,6 @@
 // the note with its session-ended banner and the words, which the person can still select and copy; the banner's Sign
 // in lets the browser ask before the page leaves. With nothing unsent, the refusal reaches the sign-in page at once.
 import type { Actor, Actors } from '../lib/actors.ts';
-import { cookieHeader } from '../lib/doc-client.ts';
 import { CONNECTION_BANNER_ATTR, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
@@ -62,9 +61,10 @@ async function refuse(ada: Actor): Promise<void> {
 
 /** The session ends on the server while the browser keeps its cookie, and the socket drops. */
 async function endOnServer(ada: Actor, baseUrl: string): Promise<void> {
+  const cookie = (await ada.context.cookies()).map(({ name, value }) => `${name}=${value}`).join('; ');
   const response = await fetch(`${baseUrl}/api/auth/sign-out`, {
     method: 'POST',
-    headers: { cookie: cookieHeader(await ada.context.cookies()), origin: baseUrl, 'content-type': 'application/json' },
+    headers: { cookie, origin: baseUrl, 'content-type': 'application/json' },
     body: '{}',
     signal: AbortSignal.timeout(15_000),
   });
