@@ -207,7 +207,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^past the', '^200k of mixed', '^scattered edits']
+        # Measurement branch only (T9.57 storage rule): server-side writes on notes at the lowered structure limit with deleted blocks kept or collected.
+        note:
+          - '^kept paragraphs 0 kept:'
+          - '^kept paragraphs 1,000 kept:'
+          - '^kept paragraphs 3,000 kept:'
+          - '^kept paragraphs 7,000 kept:'
+          - '^kept paragraphs 3,000 collected:'
+          - '^kept table 1,000 kept:'
+          - '^kept table 1,000 collected:'
+        writes: ['^(push|version|restore)$', '^(preview|accept)$']
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -220,6 +229,7 @@ jobs:
         run: node scripts/measure-memory.mjs
         env:
           MEASURE_MEMORY_CASES: ${{ matrix.note }}
+          MEASURE_MEMORY_WRITES: ${{ matrix.writes }}
         timeout-minutes: 25
 
   build:

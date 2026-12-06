@@ -23,6 +23,7 @@
 // for the traced run) and MEASURE_MEMORY_DUMP (a file for the traced run's GC log).
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -87,8 +88,82 @@ async function cases() {
     { name: `structure ceiling: the largest table an import takes, grown to the cap, ${deleted}`, make: (rows) => notes.table(rows), budget: true, cap: 'ceiling', grow: true, ceiling: true },
     { name: `past the text cap: ${pastText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: pastText.markdown, refused: 'text' },
     { name: `past the structure cap: ${(lines + 2).toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines + 2), refused: 'structure' },
+    // Report only (measureWrites): real server-side writes on an existing note at the structure limit, each under a heap cap.
+    { name: `server writes at the structure limit: the largest table an import takes, grown to ${WRITE_ROOM} structs under the cap`, make: (rows) => notes.table(rows), writes: true, grow: true },
+    { name: `server writes at the structure limit: ${PASTED.toLocaleString('en-US')} short paragraphs, each with an empty paragraph after it, as a plain-text paste lands them`, markdown: 'Before.', writes: true, pasted: PASTED, last: notes.LAST },
+    { name: 'server writes near the structure limit: the largest table an import takes, as imported (the largest a push can land on)', make: (rows) => notes.table(rows), writes: true, grow: true, asImported: true },
+    { name: `server writes at the structure ceiling: the largest table an import takes, grown to the cap, ${deleted}`, make: (rows) => notes.table(rows), writes: true, grow: true, ceiling: true },
+    { name: `server writes at the structure ceiling: ${PASTED.toLocaleString('en-US')} short paragraphs, each with an empty paragraph after it, ${deleted}`, markdown: 'Before.', writes: true, pasted: PASTED, last: notes.LAST, ceiling: true },
+    ...curveCases(notes),
+    // T9.57 storage measurement (throwaway branch): notes at the lowered structure limit (about 50,000 structs) with deleted blocks kept as
+    // skeletons by the patched Yjs, or collected at once as published Yjs collects them.
+    ...[[0, false], [1_000, false], [3_000, false], [7_000, false], [3_000, true]].map(([kill, collect]) => ({
+      name: `kept paragraphs ${kill.toLocaleString('en-US')} ${collect ? 'collected' : 'kept'}: 7,000 pasted short paragraphs live, then ${kill.toLocaleString('en-US')} more pasted and deleted`,
+      markdown: 'Before.', writes: true, pasted: 7_000 + kill, kill, collect, last: notes.LAST,
+    })),
+    ...[[1_000, false], [1_000, true]].map(([killRows, collect]) => ({
+      name: `kept table ${killRows.toLocaleString('en-US')} ${collect ? 'collected' : 'kept'}: a two-column table of 3,100 rows live, then ${killRows.toLocaleString('en-US')} more rows imported and deleted`,
+      markdown: notes.table(3_100 + killRows), writes: true, killRows, collect,
+    })),
     { name: '200k of mixed markdown', markdown: notes.mixedMarkdown(200_000) },
     { name: 'scattered edits: 100,000 on a 200k mixed note', markdown: notes.mixedMarkdown(200_000), edits: 100_000 },
+  ];
+}
+
+/** The sizes the same server-side writes are measured at as a note grows (report only), in each shape's own unit. */
+const CURVE_PARAGRAPHS = (process.env.MEASURE_MEMORY_CURVE_PARAGRAPHS ?? '2500,5000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000,21000,22000,23000,23500').split(',').map(Number);
+const CURVE_ROWS = (process.env.MEASURE_MEMORY_CURVE_ROWS ?? '1000,2500,3000,3500,4000,4500,5000,5500,6000,6500,7000,8000,8500,9000').split(',').map(Number);
+const CURVE_PROSE = (process.env.MEASURE_MEMORY_CURVE_PROSE ?? '250000,500000,1019000').split(',').map(Number);
+const CURVE_MIXED = (process.env.MEASURE_MEMORY_CURVE_MIXED ?? '500000,750000,850000,900000,950000,1019000').split(',').map(Number);
+/** A line of prose and nothing else, the only lines a one-character edit lands in where a note also holds markup. */
+const PLAIN_LINE = /^[A-Z][a-z ]+\.$/;
+
+/**
+ * Paragraphs of ordinary prose, about 500 characters each, holding as close to `chars` characters of text as a whole
+ * paragraph allows without passing it.
+ */
+function proseParagraphs(notes, chars) {
+  const parts = [];
+  let total = 0;
+  for (let i = 0; ; i += 1) {
+    const paragraph = notes.prose(i, 500);
+    if (total + paragraph.length > chars) break;
+    parts.push(paragraph);
+    total += paragraph.length;
+  }
+  return { markdown: parts.join('\n\n'), chars: total, paragraphs: parts.length };
+}
+
+/**
+ * The curve's notes (measureWrites, report only): short paragraphs as a plain-text paste lands them, a two-column table
+ * as imported, paragraphs of prose up to the text limit, and mixed markdown at the text limit.
+ */
+function curveCases(notes) {
+  const count = (value) => value.toLocaleString('en-US');
+  return [
+    ...CURVE_PARAGRAPHS.map((lines) => ({
+      name: `curve paragraphs ${count(lines)}: short paragraphs, each with an empty paragraph after it, as a plain-text paste lands them`,
+      markdown: 'Before.', writes: true, pasted: lines, last: notes.LAST, curve: { shape: 'short paragraphs', unit: 'lines', count: lines },
+    })),
+    ...CURVE_ROWS.map((rows) => ({
+      name: `curve table ${count(rows)}: a two-column table of ${count(rows)} rows, as imported`,
+      markdown: notes.table(rows), writes: true, curve: { shape: 'table', unit: 'rows', count: rows },
+    })),
+    { name: 'curve table largest: the largest two-column table an import takes, as imported', make: (rows) => notes.table(rows), writes: true, grow: true, asImported: true, curve: { shape: 'table', unit: 'rows' } },
+    ...CURVE_PROSE.map((chars) => {
+      const prose = proseParagraphs(notes, chars);
+      return {
+        name: `curve prose ${count(chars)}: ${count(prose.paragraphs)} paragraphs of prose of about 500 characters each, ${count(prose.chars)} characters`,
+        markdown: prose.markdown, writes: true, curve: { shape: 'long text', unit: 'paragraphs of about 500 characters', count: prose.paragraphs, chars: prose.chars },
+      };
+    }),
+    ...CURVE_MIXED.map((chars) => {
+      const mixed = notes.mixedMarkdownOfText(chars);
+      return {
+        name: `curve mixed ${count(chars)}: ${count(mixed.chars)} characters of mixed markdown (headings, lists, quotes, tables, code)`,
+        markdown: mixed.markdown, writes: true, plain: PLAIN_LINE, curve: { shape: 'mixed markdown', unit: 'characters', count: mixed.chars, chars: mixed.chars },
+      };
+    }),
   ];
 }
 
@@ -96,7 +171,8 @@ async function cases() {
 async function largestTable(make, port) {
   const server = await startWorkerd(port, []);
   try {
-    const fits = async (rows) => JSON.parse(await call(server.origin, '/import-fits', { method: 'POST', body: make(rows) })).fits;
+    // A connection of its own each time (`request`): workerd may close a kept-alive one while a long import runs.
+    const fits = async (rows) => JSON.parse(await ownRequest(server.origin, '/import-fits', { method: 'POST', body: make(rows) })).fits;
     let low = 1_000;
     let high = 20_000;
     if (!(await fits(low))) throw new Error(`a table of ${low} rows does not import`);
@@ -646,6 +722,478 @@ async function measureNeeds(markdown, port, guess, { grow = false, ceiling = fal
   return needs;
 }
 
+/** Structs left under the cap in a note built for the writes, so each write and the setup before it are admitted. */
+const WRITE_ROOM = 500;
+/** The short paragraphs j01-paste-blocks pastes just under the structure limit: 7 structs each with its empty paragraph. */
+const PASTED = 23_500;
+/** The caps each write is also run under directly, WRITE_RUNS times each: the phase budget and the isolate limit. */
+const WRITE_CAPS = [HEAP_BUDGET_MB, ISOLATE_LIMIT_MB];
+const WRITE_RUNS = 3;
+/** When the writes' measurement stops starting runs, so the report still prints inside the job's time (MEASURE_MEMORY_MINUTES). */
+const WRITES_DEADLINE = Date.now() + Number(process.env.MEASURE_MEMORY_MINUTES ?? 21) * 60_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One request on a connection of its own (never a kept-alive one: workerd may have closed it while a long request
+ * ran). Resolves with the body of a 2xx answer; rejects with the status and body of any other, or the transport error.
+ */
+function ownRequest(origin, path, { method = 'GET', body, binary = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const headers = body === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8', 'content-length': Buffer.byteLength(body) };
+    const req = httpRequest(`${origin}${path}`, { method, agent: false, headers, timeout: REQUEST_TIMEOUT_MS }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 200 && res.statusCode < 300) resolve(binary ? Buffer.concat(chunks) : text);
+        else reject(new Error(`${path.split('?')[0]}: HTTP ${res.statusCode} ${text.slice(0, 200)}`));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error(`${path.split('?')[0]}: no answer in ${REQUEST_TIMEOUT_MS / 1000} s`)));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+/** `text` with one lowercase letter changed, in the `back`-th line from its end that holds one (and matches `only`). */
+export function editLine(text, back, only = null) {
+  const lines = text.split('\n');
+  let seen = 0;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const at = lines[i].search(/[a-z](?=[^a-z]*$)/);
+    if (at < 0 || (only && !only.test(lines[i]))) continue;
+    if (seen++ < back) continue;
+    lines[i] = `${lines[i].slice(0, at)}${lines[i][at] === 'x' ? 'y' : 'x'}${lines[i].slice(at + 1)}`;
+    return lines.join('\n');
+  }
+  throw new Error(`the note has no line ${back} from its end to edit`);
+}
+
+/**
+ * One suggestion made as a live suggester's fork makes it (docs/design/suggestions.md §2), over a real socket to the
+ * DocDO: a lease, then one character typed into the `back`-th text run from the end under the leased client, sent as
+ * the fork transaction's update. For a note a `push --suggest` cannot reach (a table grown past what an import takes).
+ * Returns the record's id, or why it was refused.
+ */
+async function suggestOverSocket(origin, doc, principal, back) {
+  const Y = requireFromSync('yjs');
+  const { CUSTOM_PREFIX } = await import('../packages/protocol/src/sync.ts');
+  const mirror = new Y.Doc();
+  Y.applyUpdate(mirror, new Uint8Array(await ownRequest(origin, `/state?doc=${doc}`, { binary: true })));
+  const root = mirror.get('root', Y.XmlText);
+  const inBody = (type) => {
+    for (let at = type; at; at = at._item?.parent ?? null) if (at === root) return true;
+    return false;
+  };
+  const runs = [];
+  for (const structs of mirror.store.clients.values()) {
+    for (const struct of structs) {
+      if (struct instanceof Y.Item && !struct.deleted && struct.content instanceof Y.ContentString && struct.length >= 3 && inBody(struct.parent)) runs.push(struct);
+    }
+  }
+  const run = runs[runs.length - 1 - back];
+  if (!run) throw new Error('the note has too few text runs to suggest in');
+  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/parties/doc-d-o/${doc}?_pk=${principal}&principal=${principal}`);
+  const replies = [];
+  socket.addEventListener('message', (event) => {
+    if (typeof event.data !== 'string' || !event.data.startsWith(CUSTOM_PREFIX)) return;
+    const message = JSON.parse(event.data.slice(CUSTOM_PREFIX.length));
+    if (typeof message.t === 'string' && message.t.startsWith('suggest-')) replies.push(message);
+  });
+  const opened = await new Promise((resolve) => {
+    socket.addEventListener('open', () => resolve(true), { once: true });
+    socket.addEventListener('error', () => resolve(false), { once: true });
+  });
+  if (!opened) throw new Error('the suggesting socket did not open');
+  const ask = async (message) => {
+    socket.send(`${CUSTOM_PREFIX}${JSON.stringify(message)}`);
+    const deadline = Date.now() + 60_000;
+    while (replies.length === 0) {
+      if (Date.now() > deadline) throw new Error(`no reply to ${message.t} in 60 s`);
+      await sleep(50);
+    }
+    return replies.shift();
+  };
+  try {
+    const leased = await ask({ t: 'suggest-lease' });
+    const lease = leased.t === 'suggest-leased' ? leased.leases?.[0] : null;
+    if (!lease) return { ok: false, via: 'socket', reason: `no lease: ${JSON.stringify(leased).slice(0, 200)}` };
+    mirror.clientID = lease.client;
+    const updates = [];
+    mirror.on('update', (update) => updates.push(update));
+    const parent = run.parent;
+    let offset = 0;
+    for (let item = parent._start; item && item !== run; item = item.right) if (!item.deleted && item.countable) offset += item.length;
+    mirror.transact(() => parent.insert(offset + 1, 'x'));
+    const acked = await ask({ t: 'suggest-ops', record: lease.record, update: Buffer.from(updates[0]).toString('base64') });
+    if (acked.t !== 'suggest-ack') return { ok: false, via: 'socket', reason: `refused: ${JSON.stringify(acked).slice(0, 200)}` };
+    return { ok: true, via: 'socket', suggestionId: acked.record, into: run.content.str };
+  } finally {
+    socket.close();
+    mirror.destroy();
+  }
+}
+
+/**
+ * One request against a fresh workerd on `storage`, under a heap cap of `cap` MB (null: none). With `figures`, workerd
+ * also traces its GCs: the note is woken and collected first, so the request's GC lines are its own, and its figures are
+ * the highest heap in use before a GC and the highest left after a full one. With `trace`, the DocDO also collects at
+ * each named step of a server write and an export. Returns whether the request was answered, what it answered (the
+ * method's verdict), and when it was not: the transport error, how workerd ended and its fatal line.
+ */
+async function attempt(port, storage, cap, run, { figures = false, trace = false, fingerprint = false } = {}) {
+  const flags = [...(cap === null ? [] : [`--max-heap-size=${cap}`]), ...(figures ? ['--expose-gc', '--trace-gc'] : [])];
+  const out = { cap, completed: false };
+  let server;
+  try {
+    server = await startWorkerd(port, flags, storage);
+  } catch (error) {
+    out.error = `workerd did not serve: ${String(error.message).split('\n')[0]}`;
+    out.ms = 0;
+    out.exit = 'before it served';
+    out.outOfHeap = OUT_OF_HEAP.test(error.message) || /exited before it served/.test(error.message);
+    return out;
+  }
+  let mark = 0;
+  let started = Date.now();
+  try {
+    let gcs = 0;
+    if (figures) {
+      if (trace) await ownRequest(server.origin, `/phases?on=1&doc=${NEED_DOC}`);
+      else await ownRequest(server.origin, `/wake?doc=${NEED_DOC}`);
+      await ownRequest(server.origin, '/gc');
+      gcs += 2;
+      mark = await settle(server, gcs);
+      out.wokenMb = phaseFigures(gcEvents(server.logs.value)).restMb;
+    }
+    started = Date.now();
+    const body = await run(server.origin);
+    out.ms = Date.now() - started;
+    out.completed = true;
+    try {
+      out.verdict = JSON.parse(body);
+    } catch {
+      out.verdict = body.slice(0, 200);
+    }
+    try {
+      if (figures) {
+        const labels = trace ? JSON.parse(await ownRequest(server.origin, `/phases?on=1&doc=${NEED_DOC}`)) : [];
+        gcs += 2 * labels.length;
+        await ownRequest(server.origin, '/gc');
+        gcs += 2;
+        const events = gcEvents(server.logs.value.slice(mark, await settle(server, gcs)));
+        const testing = events.filter((event) => event.testing);
+        out.heap = phaseFigures(events);
+        if (trace) out.marks = labels.map((label, i) => ({ label, mb: testing[2 * i + 1]?.after ?? null }));
+      }
+      if (fingerprint) out.after = JSON.parse(await ownRequest(server.origin, `/w/fingerprint?doc=${NEED_DOC}`));
+    } catch (error) {
+      out.afterError = String(error.message).split('\n')[0];
+    }
+  } catch (error) {
+    out.ms = Date.now() - started;
+    const cause = error.cause?.code ?? error.code ?? error.cause?.message;
+    out.error = `${String(error.message).split('\n')[0]}${cause ? ` (${cause})` : ''}`;
+    // V8 giving up on the heap aborts the process: wait for the exit, then read how it ended.
+    const exited = /: HTTP \d/.test(error.message) ? false : await new Promise((resolve) => {
+      if (server.child.exitCode !== null || server.child.signalCode !== null) return resolve(true);
+      const timer = setTimeout(() => resolve(server.child.exitCode !== null || server.child.signalCode !== null), 10_000);
+      server.child.once('close', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    out.exit = server.child.exitCode;
+    out.signal = server.child.signalCode;
+    out.fatal = server.logs.value.split('\n').find((line) => /Fatal|heap limit|out of memory/i.test(line))?.trim().slice(0, 240) ?? null;
+    out.outOfHeap = exited && (OUT_OF_HEAP.test(server.logs.value) || CRASH_SIGNALS.has(out.signal) || out.exit >= 128);
+    if (figures) out.heap = phaseFigures(gcEvents(server.logs.value.slice(mark)));
+    if (!out.outOfHeap) out.tail = server.logs.value.slice(-1_500);
+  } finally {
+    await stopWorkerd(server.child);
+  }
+  return out;
+}
+
+/** What the note in `storage` holds, read by a fresh workerd with no heap cap (the measurement Worker's Fingerprint). */
+async function fingerprintOf(port, storage) {
+  let server;
+  try {
+    server = await startWorkerd(port, [], storage);
+    return JSON.parse(await ownRequest(server.origin, `/w/fingerprint?doc=${NEED_DOC}`));
+  } catch (error) {
+    return { error: String(error.message).split('\n')[0] };
+  } finally {
+    if (server) await stopWorkerd(server.child);
+  }
+}
+
+/**
+ * What a write that did not complete left of the note: for its body (structs, characters, export), its versions and its
+ * suggestion records, whether each reads as before the write, as after a completed one, or as neither; and whether the
+ * state vector is the one before the write (nothing at all was written to the note).
+ */
+export function leftBy(now, before, after) {
+  if (!now || now.error) return { unreadable: now?.error ?? 'no answer' };
+  const same = (other, keys) => Boolean(other) && keys.every((key) => JSON.stringify(now[key]) === JSON.stringify(other[key]));
+  const which = (keys) => (same(before, keys) ? 'as before' : same(after, keys) ? 'as after a completed write' : 'NEITHER');
+  return { body: which(['structs', 'chars', 'export']), stateVector: same(before, ['sv']) ? 'as before' : 'changed', versions: which(['versions']), records: which(['records']), now };
+}
+
+const mbOf = (value) => (typeof value === 'number' ? value.toFixed(1) : '?');
+const heapOf = (run) => (run.heap ? `heap up to ${mbOf(run.heap.highMb)} MB in use before a GC, up to ${mbOf(run.heap.liveMb)} MB left after a full GC, ${mbOf(run.heap.restMb)} MB after the last` : '');
+const leftOf = (left) => (left.unreadable
+  ? `THE NOTE DID NOT READ BACK (${left.unreadable})`
+  : `the note read back: body ${left.body}, state vector ${left.stateVector}, versions ${left.versions}, records ${left.records}`);
+
+/** One run of a write, as a log line. */
+function describeRun(run) {
+  const cap = run.cap === null ? 'no heap cap' : `under ${run.cap} MB`;
+  if (run.completed) {
+    return `${cap}: completed in ${(run.ms / 1000).toFixed(1)} s, answered ${(JSON.stringify(run.verdict) ?? 'nothing').slice(0, 300)}${run.heap ? `; ${heapOf(run)}` : ''}${run.afterError ? `; then ${run.afterError}` : ''}`;
+  }
+  const ended = `workerd ${run.signal ? `died by ${run.signal}` : run.exit === null || run.exit === undefined ? 'still ran' : `exited ${run.exit}`}`;
+  return `${cap}: DID NOT COMPLETE after ${(run.ms / 1000).toFixed(1)} s (${run.outOfHeap ? 'out of heap' : 'NOT out of heap'}): the caller got "${run.error}"; ${ended}${run.fatal ? `; its log: "${run.fatal}"` : ''}${run.heap ? `; ${heapOf(run)}` : ''}${run.left ? `; ${leftOf(run.left)}` : ''}`;
+}
+
+/**
+ * Real server-side writes on an existing note at the structure limit (report only; nothing here joins the verdict).
+ * The note is built and saved by a workerd with no heap cap, with what the writes need beside it: a named version, one
+ * landed push after it, a pull (the push base) and, on a second copy, two suggestions pushed with `suggest` and
+ * previewed, left until the idle check has run. Each write then runs in fresh workerds on copies of that storage,
+ * through the DocDO's own method: WRITE_RUNS times with no cap (its GC figures) and once traced; WRITE_RUNS times under
+ * each of WRITE_CAPS; and under bisected caps (its need: the smallest `--max-heap-size` it completes under, NEED_RUNS
+ * of NEED_RUNS). After every run that does not complete, the storage it ran on is read back with no cap.
+ * A note at the ceiling admits no growing write, so there one push is measured: it must be refused.
+ */
+async function measureWrites(note, port) {
+  const { name, markdown, grow = false, pasted = 0, ceiling = false, asImported = false, plain = null } = note;
+  const only = process.env.MEASURE_MEMORY_WRITES ? new RegExp(process.env.MEASURE_MEMORY_WRITES) : null;
+  const doc = NEED_DOC;
+  const storage = (kind) => join(OUT, 'state', `writes-${port}-${kind}`);
+  const fresh = (kind) => {
+    rmSync(storage(kind), { recursive: true, force: true });
+    mkdirSync(storage(kind), { recursive: true });
+    return storage(kind);
+  };
+  const copyOf = (kind) => {
+    const copy = fresh('probe');
+    cpSync(storage(kind), copy, { recursive: true });
+    return copy;
+  };
+  const json = async (origin, path, init) => JSON.parse(await ownRequest(origin, path, init));
+  const say = (text) => console.error(`measure-memory:   ${text}`);
+  const brief = (value) => (JSON.stringify(value) ?? 'nothing').slice(0, 400);
+  /** Waits for the note's pending alarm (the suggestions' idle check) to run, so no probe wakes into it. */
+  const quiet = async (origin) => {
+    const deadline = Date.now() + 90_000;
+    for (;;) {
+      const { alarm } = await json(origin, `/w/alarm?doc=${doc}`);
+      if (alarm === null) return 'none pending';
+      if (alarm > deadline) return `one pending in ${Math.round((alarm - Date.now()) / 1000)} s, left`;
+      if (Date.now() > deadline) return 'one still pending after 90 s';
+      await sleep(2_000);
+    }
+  };
+  /** Stops a write's measurement while the job still has time to print what it has. */
+  const inTime = (what) => {
+    if (Date.now() > WRITES_DEADLINE) throw new Error(`out of time before ${what}`);
+  };
+  const result = { name, ceiling, curve: note.curve ? { ...note.curve, count: note.curve.count ?? note.rows } : null, setup: {}, before: {}, writes: [], errors: [] };
+  const setup = result.setup;
+  let base;
+  let restoreBase = null;
+  const writer = await startWorkerd(port, [], fresh('plain'));
+  try {
+    await ownRequest(writer.origin, `/create?lean&doc=${doc}`, { method: 'POST', body: markdown });
+    if (grow && !asImported) setup.grown = (await json(writer.origin, `/grow-table?doc=${doc}&structs=${ceiling ? STRUCT_CAP : STRUCT_CAP - WRITE_ROOM}`)).structs;
+    if (pasted) setup.pasted = (await json(writer.origin, `/w/paste?doc=${doc}&pairs=${pasted}&last=${encodeURIComponent(note.last)}&end=${encodeURIComponent('After.')}`)).structs;
+    // T9.57 storage measurement: blocks deleted after the paste or import, kept as skeletons or collected at once.
+    if (note.kill || note.killRows) setup.killed = await json(writer.origin, `/w/kill?doc=${doc}&pairs=${note.kill ?? 0}&rows=${note.killRows ?? 0}&collect=${note.collect ? 1 : 0}`);
+    setup.blocks = await json(writer.origin, `/structs?doc=${doc}`);
+    if (ceiling) {
+      // deleteToCeiling uses fetch, whose kept-alive connection workerd may have closed during the requests above.
+      for (let tries = 0; tries < 5; tries += 1) {
+        try {
+          await fetch(`${writer.origin}/ping`, { signal: AbortSignal.timeout(2_000) });
+          break;
+        } catch {
+          await sleep(200);
+        }
+      }
+      setup.deletions = await deleteToCeiling(writer.origin, doc);
+    }
+    await ownRequest(writer.origin, `/w/settle?doc=${doc}`);
+    if (!ceiling) {
+      setup.version = await json(writer.origin, `/w/version?doc=${doc}&name=measured`);
+      const first = await json(writer.origin, `/w/pull?doc=${doc}`);
+      setup.landed = await json(writer.origin, `/w/push?doc=${doc}&hash=${first.hash}`, { method: 'POST', body: editLine(first.markdown, 0, plain) });
+      // A push the note refuses (a table grown past what an import takes) leaves nothing for the restore to take back:
+      // one character is edited in place instead, as a client's own edit is (the measurement Worker's save probe).
+      if (!setup.landed.ok) setup.edited = await json(writer.origin, `/save?doc=${doc}`).catch((error) => ({ error: String(error.message).split('\n')[0] }));
+    }
+    base = await json(writer.origin, `/w/pull?doc=${doc}`);
+    setup.exportChars = base.markdown.length;
+    await ownRequest(writer.origin, `/w/settle?doc=${doc}`);
+    await sleep(SAVE_WAIT_MS);
+    setup.alarm = await quiet(writer.origin);
+    setup.size = await json(writer.origin, `/size?doc=${doc}`);
+    setup.stateBytes = (await json(writer.origin, `/state-bytes?doc=${doc}`)).stateBytes;
+    // What a restorer's client holds when it opens Restore; sent with the restore where the note names payloads.
+    restoreBase = await json(writer.origin, `/w/restore-base?doc=${doc}`);
+    setup.basePayloads = Object.keys(restoreBase.payloads).length;
+  } finally {
+    await stopWorkerd(writer.child);
+  }
+  say(`built: ${JSON.stringify(setup).slice(0, 1_500)}`);
+  const versionId = setup.version?.version?.id;
+  const wanted = (write) => !only || only.test(write);
+  const suggesting = !ceiling && ['preview', 'accept', 'reject'].some(wanted);
+  if (suggesting) {
+    cpSync(storage('plain'), fresh('suggested'), { recursive: true });
+    const suggester = await startWorkerd(port, [], storage('suggested'));
+    try {
+      setup.suggestions = [];
+      for (const [who, back] of [['measure-s1', 2], ['measure-s2', 4]]) {
+        let suggested = await json(suggester.origin, `/w/push?doc=${doc}&hash=${base.hash}&suggest&who=${who}`, { method: 'POST', body: editLine(base.markdown, back, plain) });
+        // Where a push cannot suggest, a live suggester still can: the same record, made over a socket.
+        if (!suggested.suggestionId) suggested = { ...(await suggestOverSocket(suggester.origin, doc, who, back)), pushAnswered: `${suggested.status} ${suggested.reason}` };
+        setup.suggestions.push(suggested);
+      }
+      const [first] = setup.suggestions;
+      if (first?.suggestionId) setup.preview = await json(suggester.origin, `/w/preview?doc=${doc}&id=${first.suggestionId}`);
+      await ownRequest(suggester.origin, `/w/settle?doc=${doc}`);
+      await sleep(SAVE_WAIT_MS);
+      setup.suggestedAlarm = await quiet(suggester.origin);
+    } finally {
+      await stopWorkerd(suggester.child);
+    }
+    say(`suggested: ${JSON.stringify({ alarm: setup.suggestedAlarm, suggestions: setup.suggestions, preview: setup.preview }).slice(0, 1_500)}`);
+  }
+  result.before.plain = await fingerprintOf(port, copyOf('plain'));
+  say(`the note before any write (a fresh workerd on a copy of its storage): ${brief(result.before.plain)}`);
+  if (suggesting) {
+    result.before.suggested = await fingerprintOf(port, copyOf('suggested'));
+    say(`the note with its two open suggestions: ${brief(result.before.suggested)}`);
+  }
+  const [s1, s2] = (setup.suggestions ?? []).map((suggestion) => suggestion?.suggestionId);
+  const get = (path) => (origin) => ownRequest(origin, path);
+  const push = (back) => (origin) => ownRequest(origin, `/w/push?doc=${doc}&hash=${base.hash}`, { method: 'POST', body: editLine(base.markdown, back, plain) });
+  const writes = (ceiling ? [
+    { name: 'push', on: 'plain', what: 'a push that changes one character, which a note at the ceiling must refuse (DocDO.push)', run: push(6) },
+  ] : [
+    ...(grow && !asImported ? [{ name: 'grow', on: 'plain', what: 'two table rows appended by the measurement-only /grow-table (the bare serverWrite; not a product write)', run: get(`/grow-table?doc=${doc}&structs=${(result.before.plain.structs ?? 0) + 48}`) }] : []),
+    { name: 'push', on: 'plain', what: 'a push that changes one character, and the auto version after it (DocDO.push)', run: push(6) },
+    { name: 'version', on: 'plain', what: 'a named version: the capture every auto version runs, its spill and its row (DocDO.saveVersion)', run: get(`/w/version?doc=${doc}&name=probe&who=measure-v`) },
+    { name: 'preview', on: 'suggested', what: 'a suggestion\'s preview, which any reader and the idle alarm run (DocDO.previewSuggestion)', run: get(`/w/preview?doc=${doc}&id=${s1}`), needs: s1 },
+    { name: 'accept', on: 'suggested', what: 'a suggestion accepted with its preview\'s hash and digest (DocDO.acceptSuggestion)', run: get(`/w/accept?doc=${doc}&id=${s1}&hash=${encodeURIComponent(setup.preview?.hash ?? '')}&digest=${encodeURIComponent(setup.preview?.digest ?? '')}`), needs: s1 },
+    { name: 'reject', on: 'suggested', what: 'a suggestion rejected: only its record changes (DocDO.rejectSuggestion)', run: get(`/w/reject?doc=${doc}&id=${s2}`), needs: s2 },
+    { name: 'restore', on: 'plain', what: 'the named version restored over the one-character push that followed it, the restore point and the auto version after it (DocDO.restoreVersion)', run: restoreBase && Object.keys(restoreBase.payloads).length ? (origin) => ownRequest(origin, `/w/restore?doc=${doc}&id=${versionId}`, { method: 'POST', body: JSON.stringify(restoreBase) }) : get(`/w/restore?doc=${doc}&id=${versionId}`), needs: versionId },
+  ]).filter((write) => wanted(write.name));
+  for (const write of writes) {
+    const entry = { name: write.name, what: write.what, uncapped: [], probes: [], at: {} };
+    result.writes.push(entry);
+    try {
+      if ('needs' in write && !write.needs) throw new Error('the setup did not leave what it runs on');
+      inTime('its first run');
+      const before = result.before[write.on];
+      console.error(`measure-memory:  ${write.name}: ${write.what}`);
+      for (let i = 0; i < WRITE_RUNS; i += 1) {
+        const run = await attempt(port, copyOf(write.on), null, write.run, { figures: true, fingerprint: i === 0 });
+        entry.uncapped.push(run);
+        say(`[${write.name}] run ${i + 1}, ${describeRun(run)}`);
+        if (!run.completed) throw new Error(`with no heap cap it did not complete: ${run.error}${run.tail ? `\n${run.tail}` : ''}`);
+        if (i === 0) {
+          entry.verdict = run.verdict;
+          entry.after = run.after;
+          // The same storage after workerd was killed: what a completed write left on disk.
+          entry.reopened = leftBy(await fingerprintOf(port, storage('probe')), before, run.after);
+          say(`[${write.name}] after it: ${brief(run.after ?? run.afterError)}; reopened after workerd was killed, ${leftOf(entry.reopened)}`);
+        }
+      }
+      entry.traced = await attempt(port, copyOf(write.on), null, write.run, { figures: true, trace: true });
+      say(`[${write.name}] traced, ${describeRun(entry.traced)}; after a full GC at each step: ${(entry.traced.marks ?? []).map(({ label, mb }) => `${label} ${mbOf(mb)}`).join(', ') || 'no named step'}`);
+      const capped = async (cap, label, figures) => {
+        const run = await attempt(port, copyOf(write.on), cap, write.run, { figures });
+        if (!run.completed) run.left = leftBy(await fingerprintOf(port, storage('probe')), before, entry.after);
+        say(`[${write.name}] ${label}, ${describeRun(run)}`);
+        if (run.completed && String(run.verdict?.ok) !== String(entry.verdict?.ok)) say(`[${write.name}] THE ANSWER DIFFERS from the one with no heap cap`);
+        return run;
+      };
+      // The two caps that decide the answer first, then the search between or around them.
+      for (const cap of WRITE_CAPS) {
+        entry.at[cap] = [];
+        for (let i = 0; i < WRITE_RUNS; i += 1) {
+          inTime(`its runs under ${cap} MB`);
+          entry.at[cap].push(await capped(cap, `run ${i + 1}`, true));
+        }
+      }
+      const fitted = (cap) => entry.at[cap].every((run) => run.completed);
+      const woken = entry.uncapped[0].wokenMb ?? 40;
+      const [low, high] = fitted(HEAP_BUDGET_MB)
+        ? [woken * 1.15, HEAP_BUDGET_MB]
+        : fitted(ISOLATE_LIMIT_MB)
+          ? [HEAP_BUDGET_MB, ISOLATE_LIMIT_MB]
+          : [ISOLATE_LIMIT_MB, Math.max(...entry.uncapped.map((run) => run.heap?.highMb ?? 0), ISOLATE_LIMIT_MB) + 8];
+      entry.need = await reliableCap(async (cap) => {
+        inTime('the search for its need');
+        const run = await capped(cap, 'bisecting', false);
+        entry.probes.push(run);
+        if (!run.completed && !run.outOfHeap) throw new Error(`under ${cap} MB it failed without running out of heap: ${run.error}${run.tail ? `\n${run.tail}` : ''}`);
+        return run.completed;
+      }, low, high);
+      say(`[${write.name}] NEEDS ${entry.need} MB (the smallest cap it completed under, ${NEED_RUNS} of ${NEED_RUNS})`);
+    } catch (error) {
+      entry.error = String(error.message).split('\n')[0];
+      result.errors.push(`${write.name}: ${entry.error}`);
+      console.error(`measure-memory:  ${write.name} was not measured: ${error.message}`);
+    }
+  }
+  for (const kind of ['plain', 'suggested', 'probe']) rmSync(storage(kind), { recursive: true, force: true });
+  return result;
+}
+
+/** The writes' report: one table a note, a row a write. */
+function writesReport(results) {
+  const spread = (runs, pick) => runs.map((run) => mbOf(pick(run))).join(' / ') || '–';
+  const atCap = (runs) => (runs?.length
+    ? `${runs.filter((run) => run.completed).length} of ${runs.length} completed; after a full GC up to ${spread(runs, (run) => run.heap?.liveMb)} MB; before a GC up to ${spread(runs, (run) => run.heap?.highMb)} MB`
+    : '–');
+  const failed = (entry) => {
+    const runs = [...entry.probes, ...Object.values(entry.at).flat()].filter((run) => !run.completed);
+    if (runs.length === 0) return 'none failed';
+    const tally = new Map();
+    for (const run of runs) {
+      const key = run.left ? leftOf(run.left) : 'not read back';
+      tally.set(key, [...(tally.get(key) ?? []), run.cap]);
+    }
+    return [...tally].map(([key, caps]) => `${caps.length} (at ${caps.sort((a, b) => a - b).join(', ')} MB): ${key}`).join('; ');
+  };
+  const lines = [
+    '### Server-side writes on an existing note, under a heap cap (report only)',
+    '',
+    `Each write runs through the DocDO's own method in a fresh workerd on a copy of the saved note's storage. Need: the smallest \`--max-heap-size\` (to ${NEED_STEP_MB} MB) it completes under in ${NEED_RUNS} of ${NEED_RUNS}, the wake included. The phase budget is ${HEAP_BUDGET_MB} MB (${PHASE_LIMIT_MB.toFixed(1)} MB with its margin); the isolate limit is ${ISOLATE_LIMIT_MB} MB. Heap figures are V8's, from its GC trace, for the write alone on a woken and collected note: the highest in use before a GC (garbage included) and the highest left after a full GC. Under a cap V8 aborts workerd; production resets the isolate instead.`,
+  ];
+  for (const result of results) {
+    lines.push(
+      '',
+      `**${result.name}** (${result.curve ? `${result.curve.count?.toLocaleString('en-US') ?? '?'} ${result.curve.unit}, ` : ''}${result.before.plain?.structs?.toLocaleString('en-US') ?? '?'} structs, ${result.before.plain?.chars?.toLocaleString('en-US') ?? '?'} characters, state ${mbOf((result.before.plain?.stateBytes ?? NaN) / 2 ** 20)} MB${result.setup.blocks ? `, ${result.setup.blocks.blocks} blocks of median ${result.setup.blocks.median} structs` : ''})`,
+      '',
+      `| Write | Answer with no cap | No cap, ${WRITE_RUNS} runs: before a GC / after a full GC / at rest after | Need | ${WRITE_CAPS.map((cap) => `Under ${cap} MB, ${WRITE_RUNS} runs`).join(' | ')} | Runs that did not complete, and the note read back after each |`,
+      `| --- | --- | --- | --- | ${WRITE_CAPS.map(() => '---').join(' | ')} | --- |`,
+      ...result.writes.map((entry) => (entry.error && entry.uncapped.length === 0
+        ? `| ${entry.name} | not measured: ${entry.error} | | | ${WRITE_CAPS.map(() => '').join(' | ')} | |`
+        : `| ${entry.name} | \`${(JSON.stringify(entry.verdict) ?? 'none').slice(0, 160)}\` | ${spread(entry.uncapped, (run) => run.heap?.highMb)} MB; ${spread(entry.uncapped, (run) => run.heap?.liveMb)} MB; ${spread(entry.uncapped, (run) => run.heap?.restMb)} MB (woken at rest ${spread(entry.uncapped, (run) => run.wokenMb)} MB) | ${entry.need === undefined ? `not found${entry.error ? `: ${entry.error}` : ''}` : entry.need === null ? `over ${NEED_CEILING_MB} MB` : `${entry.need} MB`} | ${WRITE_CAPS.map((cap) => atCap(entry.at[cap])).join(' | ')} | ${failed(entry)} |`)),
+    );
+    const marks = result.writes.filter((entry) => entry.traced?.marks?.length).map((entry) => `- ${entry.name}: ${entry.traced.marks.map(({ label, mb }) => `${label} ${mbOf(mb)}`).join(', ')}`);
+    if (marks.length) lines.push('', 'Traced, with no cap: heap after a full GC at each named step of a server write and an export:', '', ...marks);
+    lines.push('', ...result.writes.map((entry) => `- ${entry.name}: ${entry.what}`));
+    if (result.errors.length) lines.push('', `Not measured: ${result.errors.join('; ')}`);
+  }
+  return lines.join('\n');
+}
+
 /** The state bytes a note's text and structs may encode to, as STATE_CAP_BYTES is derived (A§5.1): SP2 for the lean layout. */
 export const stateAllowance = ({ chars, structs }) => chars * 3 + structs * STATE_BYTES_PER_STRUCT;
 
@@ -727,6 +1275,7 @@ async function main() {
   await bundle(NAME, join(REPO, 'packages/sync/measure/doc-worker.ts'));
   const notes = [];
   const edited = [];
+  const written = [];
   let port = Number(process.env.MEASURE_MEMORY_PORT ?? 9910);
   // MEASURE_MEMORY_CASES (a regular expression) measures only the notes it matches.
   const only = process.env.MEASURE_MEMORY_CASES ? new RegExp(process.env.MEASURE_MEMORY_CASES) : null;
@@ -747,6 +1296,12 @@ async function main() {
       note.markdown = note.make(note.rows);
       console.error(`measure-memory: the largest table an import takes has ${note.rows} rows`);
     }
+    if (note.writes) {
+      console.error(`measure-memory: ${name}`);
+      written.push(await measureWrites(note, port));
+      port += 1;
+      continue;
+    }
     const { markdown } = note;
     // Untraced first: its figures (the note at rest among them) bound the bisection's searches.
     const plain = await measureNote(markdown, port, [], { wake: true, grow, ceiling, refused });
@@ -761,6 +1316,19 @@ async function main() {
     notes.push({ ...note, make: undefined, markdown: undefined, budget, block, markdownBytes: Buffer.byteLength(markdown), measured, plain, needs });
     const at = (run, phase) => `${run.phases[phase]?.highMb ?? '?'}/${run.phases[phase]?.liveMb ?? '?'}`;
     console.error(`measure-memory: ${name} done: ${refused ? `refused ${plain.refused}` : `at rest ${rest} MB; untraced high/live create ${at(plain, 'create')}, export ${at(plain, 'export')}, wake ${at(plain, 'wake')}`}; size ${JSON.stringify(plain.size)}; deletions ${JSON.stringify(plain.deletions ?? null)}; needs ${JSON.stringify(needs)}`);
+  }
+  if (written.length) {
+    const report = writesReport(written);
+    console.log(report);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
+    // Every figure, for whoever reads the log: runs without their note fingerprints' repeats.
+    for (const result of written) console.log(`measure-memory: writes JSON ${JSON.stringify(result)}`);
+    const errors = written.flatMap((result) => result.errors.map((error) => `${result.name}: ${error}`));
+    if (errors.length) {
+      console.error(`measure-memory: writes not measured: ${errors.join('; ')}`);
+      process.exitCode = 1;
+    }
+    if (notes.length === 0 && edited.length === 0) return;
   }
   const mb = (value) => (typeof value === 'number' ? `${value.toFixed(1)} MB` : '?');
   const figures = (phase) => (phase ? `${mb(phase.highMb)} / ${mb(phase.liveMb)}` : '');

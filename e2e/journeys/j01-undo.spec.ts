@@ -14,7 +14,7 @@ const NEW_STEP_MS = 1_500;
 const UNDO = 'ControlOrMeta+z';
 const REDO = 'ControlOrMeta+Shift+z';
 
-async function setup(actors: Actors, baseUrl: string, markdown: string, { benLater = false, severable = false } = {}) {
+async function setup(actors: Actors, baseUrl: string, markdown: string, { benLater = false, severable = false, benSeverable = false } = {}) {
   const ada = await actors.session(await actors.principal('ada'), { severable });
   const result = await ada.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { title: 'Undo', markdown } });
   expect(result.status()).toBe(201);
@@ -24,7 +24,7 @@ async function setup(actors: Actors, baseUrl: string, markdown: string, { benLat
   await ada.goto(`/d/${id}`);
   await ui.waitLive(ada, id); await ada.observeEditor(id);
   const openBen = async () => {
-    const ben = await actors.open(principal, { path: `/d/${id}` });
+    const ben = await actors.open(principal, { path: `/d/${id}`, severable: benSeverable });
     await ui.waitLive(ben, id); await ben.observeEditor(id);
     return ben;
   };
@@ -445,3 +445,304 @@ test('j01 undo: Ada undoes a line she inserted; her next word lands on the resto
   await ben.page.keyboard.type('BEN');
   expect(await converged(ada, ben, id, 'Ben typed'), 'Ben\'s word lands where his caret was').toBe('Alpha line.WHERE\n\nBeta line.\n\nGamma linBENe.');
 });
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// T9.56 probes (throwaway branch, never merged). Each prints one line starting with PROBE and asserts last.
+// ---------------------------------------------------------------------------------------------------------------
+const say = (name: string, engine: string, data: unknown) => console.log(`PROBE ${name} ${engine} ${JSON.stringify(data)}`);
+/** Ada presses `key` until her own screen reads `want` (at most `max` presses); returns her screen after each press. */
+async function alone(ada: Actor, id: string, key: string, want: string | null, max: number): Promise<string[]> {
+  const trail: string[] = [];
+  for (let i = 0; i < max; i++) {
+    if (want !== null && (await docText(ada, id)) === want) break;
+    await ada.page.keyboard.press(key);
+    await ada.page.waitForTimeout(200);
+    trail.push(await docText(ada, id));
+  }
+  return trail;
+}
+async function settle(ada: Actor, ben: Actor, id: string): Promise<{ ada: string; ben: string; same: boolean }> {
+  await expect.poll(async () => (await docText(ada, id)) === (await docText(ben, id)), { timeout: PEER_TIMEOUT }).toBe(true).catch(() => {});
+  await ada.page.waitForTimeout(500);
+  const a = await docText(ada, id); const b = await docText(ben, id);
+  return { ada: a, ben: b, same: a === b };
+}
+async function reloaded(actors: Actors, ada: Actor, ben: Actor, id: string): Promise<{ ada: string; ben: string }> {
+  await actors.reloadAll();
+  for (const actor of [ada, ben]) await ui.waitLive(actor, id);
+  return { ada: await docText(ada, id), ben: await docText(ben, id) };
+}
+const closes = (ben: Actor) => (ben.sever?.log() ?? []).filter(event => event.kind === 'close').map(event => `${event.side}:${event.code}`);
+
+// A: Ben's words, typed into the line Ada created, are still on their way when Ada undoes her line.
+for (const stopAt of ['line gone', 'word gone'] as const) {
+  test(`T9.56 probe A (${stopAt}): Ben's words in Ada's new line are held in flight while Ada presses Cmd+Z`, async ({ actors, stack, browserName }) => {
+    const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.', { benSeverable: true });
+    if (!ben?.sever) throw new Error('setup');
+    await caretAtEnd(ada, id, 'Intro line');
+    await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+    await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+    await ui.waitAcked(ada, id);
+    await caretAtEnd(ben, id, 'Alpha');
+    await ada.page.waitForTimeout(NEW_STEP_MS);
+    ben.sever.hold(id);
+    await ben.page.keyboard.type(' BEN typed this');
+    await ben.page.waitForTimeout(400);
+    const before = { ada: await docText(ada, id), ben: await docText(ben, id) };
+    const trail = await alone(ada, id, UNDO, stopAt === 'line gone' ? 'Intro line.' : 'Intro line.\n\n', 4);
+    await ui.waitAcked(ada, id).catch(() => {});
+    await ben.page.waitForTimeout(1_000);
+    const benSawUndo = await docText(ben, id);
+    ben.sever.deliverHeld();
+    await ui.waitAcked(ben, id).catch(() => {});
+    const delivered = await settle(ada, ben, id);
+    const after = await reloaded(actors, ada, ben, id);
+    say(`A-${stopAt.replace(' ', '-')}`, browserName, { before, trail, benSawUndo, delivered, after, closes: closes(ben) });
+    expect(delivered.ada, 'Ben\'s words are on Ada\'s screen after her undo').toContain('BEN typed this');
+    expect(after.ben, 'Ben\'s words survive a reload').toContain('BEN typed this');
+  });
+}
+
+// C: the same, and Ada redoes before Ben's words arrive: are her own characters and his both there?
+test('T9.56 probe C: Ben\'s words held in flight while Ada undoes her line and redoes it', async ({ actors, stack, browserName }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.', { benSeverable: true });
+  if (!ben?.sever) throw new Error('setup');
+  await caretAtEnd(ada, id, 'Intro line');
+  await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+  await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+  await ui.waitAcked(ada, id);
+  await caretAtEnd(ben, id, 'Alpha');
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  ben.sever.hold(id);
+  await ben.page.keyboard.type(' BEN typed this');
+  await ben.page.waitForTimeout(400);
+  const undone = await alone(ada, id, UNDO, 'Intro line.', 4);
+  const redone = await alone(ada, id, REDO, 'Intro line.\n\nAlpha', undone.length);
+  await ui.waitAcked(ada, id).catch(() => {});
+  await ben.page.waitForTimeout(1_000);
+  const benSaw = await docText(ben, id);
+  ben.sever.deliverHeld();
+  await ui.waitAcked(ben, id).catch(() => {});
+  const delivered = await settle(ada, ben, id);
+  const after = await reloaded(actors, ada, ben, id);
+  say('C', browserName, { undone, redone, benSaw, delivered, after, closes: closes(ben) });
+  expect(delivered.ada, 'Ada\'s redone word is there').toContain('Alpha');
+  expect(delivered.ada, 'Ben\'s words are there').toContain('BEN typed this');
+  expect(after.ben, 'Ben\'s words survive a reload').toContain('BEN typed this');
+});
+
+// D: Ada's own characters. She types into a line that was there, Ben changes the same line (held in flight) while she
+// undoes, redoes and types on; then everything meets.
+test('T9.56 probe D: Ada undoes, redoes and types on in a line Ben is changing in flight; her characters and his', async ({ actors, stack, browserName }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.', { benSeverable: true });
+  if (!ben?.sever) throw new Error('setup');
+  await caretAtEnd(ada, id, 'Intro line');
+  await ada.page.keyboard.type(' ada');
+  await expect(paragraph(ben, id, 'Intro line. ada')).toBeVisible({ timeout: PEER_TIMEOUT });
+  await ui.waitAcked(ada, id);
+  await caretAtEnd(ben, id, 'Intro line');
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  ben.sever.hold(id);
+  await ben.page.keyboard.type(' BEN');
+  await selectEnd(ben, id, 'Intro line', 'all', true);
+  await ben.page.keyboard.type('TOP ');
+  await ben.page.waitForTimeout(300);
+  const before = { ada: await docText(ada, id), ben: await docText(ben, id) };
+  const undone = await alone(ada, id, UNDO, 'Intro line.', 3);
+  const redone = await alone(ada, id, REDO, 'Intro line. ada', undone.length);
+  await ada.page.keyboard.type(' more');
+  const typedOn = await docText(ada, id);
+  ben.sever.deliverHeld();
+  await ui.waitAcked(ben, id).catch(() => {});
+  await ui.waitAcked(ada, id).catch(() => {});
+  const delivered = await settle(ada, ben, id);
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  // Every Cmd+Z after they met: Ben's words stay, the peers agree; then every Cmd+Shift+Z.
+  const undoTrail: string[] = []; const redoTrail: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    await ada.page.keyboard.press(UNDO);
+    const now = await settle(ada, ben, id);
+    undoTrail.push(now.same ? now.ada : `DIVERGED ${now.ada} | ${now.ben}`);
+    if (!now.ada.includes('ada') && !now.ada.includes('more')) break;
+  }
+  for (let i = 0; i < undoTrail.length; i++) {
+    await ada.page.keyboard.press(REDO);
+    const now = await settle(ada, ben, id);
+    redoTrail.push(now.same ? now.ada : `DIVERGED ${now.ada} | ${now.ben}`);
+  }
+  const after = await reloaded(actors, ada, ben, id);
+  say('D', browserName, { before, undone, redone, typedOn, delivered, undoTrail, redoTrail, after, closes: closes(ben) });
+  for (const word of ['ada', 'more', 'BEN', 'TOP ']) expect(delivered.ada, `"${word}" is there once the edits met`).toContain(word);
+  expect(delivered.same, 'the peers agree').toBe(true);
+  for (const text of [...undoTrail, ...redoTrail]) { expect(text).toContain('BEN'); expect(text).toContain('TOP '); expect(text).not.toContain('DIVERGED'); }
+  expect(redoTrail.at(-1), 'redo brings back every character Ada typed').toBe(delivered.ada);
+  expect(after.ada).toBe(delivered.ada);
+});
+
+// E: nothing held. Ben's first keys in Ada's new line and Ada's two Cmd+Z leave at the same moment.
+test('T9.56 probe E: Ben starts typing in Ada\'s new line at the moment she presses Cmd+Z twice, nothing held', async ({ actors, stack, browserName }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.');
+  if (!ben) throw new Error('setup');
+  await caretAtEnd(ada, id, 'Intro line');
+  await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+  await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+  await ui.waitAcked(ada, id);
+  await caretAtEnd(ben, id, 'Alpha');
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  const started = Date.now();
+  const times = { ben: 0, ada: 0 };
+  await Promise.all([
+    (async () => { await ben.page.keyboard.type(' BEN'); times.ben = Date.now() - started; })(),
+    (async () => { await ada.page.keyboard.press(UNDO); await ada.page.keyboard.press(UNDO); times.ada = Date.now() - started; })(),
+  ]);
+  await ui.waitAcked(ben, id).catch(() => {});
+  await ui.waitAcked(ada, id).catch(() => {});
+  const met = await settle(ada, ben, id);
+  const after = await reloaded(actors, ada, ben, id);
+  say('E', browserName, { times, met, after });
+  expect(met.ada, 'every key Ben pressed is on Ada\'s screen').toContain(' BEN');
+  expect(after.ben, 'and survives a reload').toContain(' BEN');
+});
+
+// F: the dropped-socket leg, with Ada's Cmd+Z pressed while her socket is down instead of after it is back.
+test('T9.56 probe F: Ada\'s socket is down, Ben types into her line, she presses Cmd+Z before it reconnects', async ({ actors, stack, browserName }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.', { severable: true });
+  if (!ben || !ada.sever) throw new Error('setup');
+  await caretAtEnd(ada, id, 'Intro line');
+  await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Before drop');
+  await expect(paragraph(ben, id, 'Before drop')).toBeVisible({ timeout: PEER_TIMEOUT });
+  await expect(ui.pane(ada, id)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: PEER_TIMEOUT });
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  ada.expectReconnects(3, id);
+  ada.sever.reset();
+  await caretAtEnd(ben, id, 'Before drop'); await ben.page.keyboard.type(' BEN-MEANWHILE');
+  await ui.waitAcked(ben, id).catch(() => {});
+  const before = { ada: await docText(ada, id), ben: await docText(ben, id) };
+  const trail = await alone(ada, id, UNDO, 'Intro line.', 4);
+  ada.sever.restore();
+  await expect(ui.pane(ada, id)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: 20_000 }).catch(() => {});
+  const met = await settle(ada, ben, id);
+  const after = await reloaded(actors, ada, ben, id);
+  say('F', browserName, { before, trail, met, after });
+  expect(met.ada, 'Ben\'s words are on Ada\'s screen after she reconnects').toContain('BEN-MEANWHILE');
+  expect(after.ben, 'Ben\'s words survive a reload').toContain('BEN-MEANWHILE');
+});
+
+// G, H, J: the leg itself. J as it is, with the first read timed and the x's counted. G with Ada's first read held
+// back 600 ms (what the failing run did by itself for 217 ms). H the same with the loop typing before it reads.
+for (const variant of ['J as it is', 'G first read late', 'H first read late, types before reading'] as const) {
+  test(`T9.56 probe ${variant}: Ada creates a line and deletes Ben's words from it within one undo step`, async ({ actors, stack, browserName }) => {
+    const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.');
+    if (!ben) throw new Error('no ben');
+    await caretAtEnd(ada, id, 'Intro line');
+    const release = await holdStep(ada, id);
+    await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+    await selectEnd(ada, id, 'Alpha', 'Alpha'.length, true);
+    const started = Date.now();
+    let benDone = 0;
+    const benTypes = (async () => {
+      await expect(paragraph(ben, id, 'x*Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+      await caretAtEnd(ben, id, 'x*Alpha'); await ben.page.keyboard.type(' BEN');
+      benDone = Date.now() - started;
+    })();
+    if (variant !== 'J as it is') await ada.page.waitForTimeout(600);
+    let firstRead = -1; let typed = 0;
+    if (variant.startsWith('H')) {
+      let i = 0;
+      do {
+        expect(i++, 'Ben\'s words reach Ada').toBeLessThan(80);
+        await ada.page.keyboard.type('x'); typed++;
+        await ada.page.waitForTimeout(200);
+      } while (!(await docText(ada, id)).includes(' BEN'));
+    } else {
+      for (let i = 0; ; i++) {
+        const text = await docText(ada, id);
+        if (firstRead < 0) firstRead = Date.now() - started;
+        if (text.includes(' BEN')) break;
+        expect(i, 'Ben\'s words reach Ada').toBeLessThan(80);
+        await ada.page.keyboard.type('x'); typed++;
+        await ada.page.waitForTimeout(200);
+      }
+    }
+    await benTypes;
+    await selectEnd(ada, id, 'x*Alpha', ' BEN'.length);
+    await ada.page.keyboard.press('Backspace');
+    const deleted = await converged(ada, ben, id, 'deleted');
+    await release();
+    say(variant.slice(0, 1), browserName, { firstRead, benDone, typed, deleted });
+    expect(deleted).toMatch(/^Intro line\.\n\nx+Alpha$/);
+    await ada.page.waitForTimeout(NEW_STEP_MS);
+    const undone = await press(ada, ben, id, UNDO, 2, ['BEN']);
+    expect(undone, 'only Ada\'s line is undone').toBe('Intro line.\n\n BEN');
+    const redone = await press(ada, ben, id, REDO, 2, []);
+    expect(redone, 'redo replays Ada\'s line and her delete').toBe(deleted);
+    await actors.reloadAll();
+    for (const actor of [ada, ben]) { await ui.waitLive(actor, id); expect(await docText(actor, id)).toBe(deleted); }
+  });
+}
+
+// K: the control without undo. Ada deletes her line by hand while Ben's words in it are held in flight.
+test('T9.56 probe K: Ben\'s words in Ada\'s new line are held in flight while Ada deletes the line by hand', async ({ actors, stack, browserName }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.', { benSeverable: true });
+  if (!ben?.sever) throw new Error('setup');
+  await caretAtEnd(ada, id, 'Intro line');
+  await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+  await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+  await ui.waitAcked(ada, id);
+  await caretAtEnd(ben, id, 'Alpha');
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  ben.sever.hold(id);
+  await ben.page.keyboard.type(' BEN typed this');
+  await ben.page.waitForTimeout(400);
+  await selectAcross(ada, id, 'Intro line', 'Alpha');
+  await ada.page.keyboard.press('Backspace');
+  await ada.page.waitForTimeout(300);
+  const adaDeleted = await docText(ada, id);
+  await ui.waitAcked(ada, id).catch(() => {});
+  await ben.page.waitForTimeout(1_000);
+  const benSaw = await docText(ben, id);
+  ben.sever.deliverHeld();
+  await ui.waitAcked(ben, id).catch(() => {});
+  const delivered = await settle(ada, ben, id);
+  const after = await reloaded(actors, ada, ben, id);
+  say('K', browserName, { adaDeleted, benSaw, delivered, after, closes: closes(ben) });
+  expect(delivered.ada, 'Ben\'s words are on Ada\'s screen after her delete').toContain('BEN typed this');
+});
+
+// L: nothing held, a person's pace. Ben types a phrase into Ada's new line, one key every 120 ms; Ada's first Cmd+Z
+// comes `lead` ms after his typing starts and her second 200 ms later.
+for (const lead of [0, 60, 150, 400]) {
+  test(`T9.56 probe L${lead}: Ben types at a person's pace into Ada's new line and her first Cmd+Z comes ${lead} ms after his first key`, async ({ actors, stack, browserName }) => {
+    const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.');
+    if (!ben) throw new Error('setup');
+    await caretAtEnd(ada, id, 'Intro line');
+    await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
+    await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
+    await ui.waitAcked(ada, id);
+    await caretAtEnd(ben, id, 'Alpha');
+    await ada.page.waitForTimeout(NEW_STEP_MS);
+    const phrase = ' BEN types on';
+    const started = Date.now();
+    const benTypes = ben.page.keyboard.type(phrase, { delay: 120 });
+    if (lead > 0) await ada.page.waitForTimeout(lead);
+    const adaHad = await docText(ada, id);
+    const firstAt = Date.now() - started;
+    await ada.page.keyboard.press(UNDO);
+    const afterFirst = await docText(ada, id);
+    await ada.page.waitForTimeout(200);
+    const secondAt = Date.now() - started;
+    await ada.page.keyboard.press(UNDO);
+    const afterSecond = await docText(ada, id);
+    await benTypes;
+    await ui.waitAcked(ben, id).catch(() => {});
+    await ui.waitAcked(ada, id).catch(() => {});
+    const met = await settle(ada, ben, id);
+    const after = await reloaded(actors, ada, ben, id);
+    const rest = [...met.ada.replace('Intro line.', '')];
+    const lost = [...phrase].filter(char => { const at = rest.indexOf(char); if (at < 0) return true; rest.splice(at, 1); return false; }).join('');
+    say(`L${lead}`, browserName, { firstAt, secondAt, adaHad, afterFirst, afterSecond, met, after, lost });
+    expect(lost, 'every key Ben pressed is in the note').toBe('');
+    expect(after.ben).toBe(met.ada);
+  });
+}

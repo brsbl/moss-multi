@@ -452,7 +452,8 @@ function mergesAfterDeleting(doc: Y.Doc, ds: ReturnType<typeof Y.mergeDeleteSets
     if (known !== undefined) return known;
     const item = type._item;
     const parent = item.parent instanceof Y.AbstractType ? (item.parent as Type) : null;
-    const result = !item.deleted && ((deletedNow(item) && !item.keep && doc.gcFilter(item)) || collectedIn(parent));
+    // KEEP_AT_MERGE (T9.57): a block keeps its structure when it is deleted; only what stands under a collected map does not.
+    const result = !item.deleted && ((deletedNow(item) && !item.keep && doc.gcFilter(item) && !retained(item)) || collectedIn(parent));
     collected.set(type, result);
     return result;
   };
@@ -465,7 +466,7 @@ function mergesAfterDeleting(doc: Y.Doc, ds: ReturnType<typeof Y.mergeDeleteSets
     // The content a struct holds once the write's deletions are collected.
     const contentAfter = (item: Y.Item): unknown => {
       const newly = !item.deleted;
-      return newly && doc.gc && !item.keep && doc.gcFilter(item) ? Y.ContentDeleted : item.content.constructor;
+      return newly && doc.gc && !item.keep && doc.gcFilter(item) && !retained(item) ? Y.ContentDeleted : item.content.constructor;
     };
     let checked = -1;
     for (const { clock, len } of ranges) {
@@ -493,6 +494,16 @@ function mergesAfterDeleting(doc: Y.Doc, ds: ReturnType<typeof Y.mergeDeleteSets
     }
   }
   return merged;
+}
+
+/** KEEP_AT_MERGE (the patched yjs, T9.57): a block of the note, a text embedded in a sequence. */
+const isHome = (item: Y.Item): boolean => item.parentSub === null && item.content instanceof Y.ContentType && item.content.type instanceof Y.Text;
+/** What the patched yjs never collects: a block, and the current value of a block's attribute. */
+function retained(item: Y.Item): boolean {
+  if (isHome(item)) return true;
+  if (item.parentSub === null || item.right !== null || item.content instanceof Y.ContentType) return false;
+  const above = item.parent instanceof Y.AbstractType ? (item.parent as Type)._item : null;
+  return above !== null && isHome(above);
 }
 
 /** `type` if it is an element, and every live element inside it. */
