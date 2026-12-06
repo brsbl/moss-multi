@@ -205,6 +205,9 @@ test('j01 formula index: a formula renamed in another note is offered by its new
   }, { message: 'the renamed formula is offered', timeout: FOLLOW_TIMEOUT }).toBe(1);
   await expect(options, 'by its new name').toContainText('cost');
   await expect(options, 'with its value').toContainText('5');
+  // Escape closes the name list, then the popover, writing nothing.
+  await ada.page.keyboard.press('Escape');
+  await expect(options).toHaveCount(0);
   await ada.page.keyboard.press('Escape');
   await expect(popover(ada)).toHaveCount(0);
   await total(ada, totals, '10', 'the total still reads 10', PEER_TIMEOUT);
@@ -259,6 +262,16 @@ test("j01 formula index: a change while the vault is still being read leaves eve
     await released;
     await route.continue();
   });
+  // Reads of "Prices" after the one that follows Ben's change wait until the end, so no later announcement of it (a
+  // trailing touch) recomputes the total before the first read of the vault ends.
+  let pricesReads = 0;
+  let holdLater = true;
+  const later: Route[] = [];
+  await ada.page.route((url) => CONTENT.exec(url.pathname)?.[1] === prices, async (route: Route) => {
+    pricesReads += 1;
+    if (pricesReads <= 2 || !holdLater) return route.continue();
+    later.push(route);
+  });
   const contents = contentReads(ada);
   await ada.goto(`/d/${totals}`);
   await ui.waitLive(ada, totals); await ada.observeEditor(totals);
@@ -273,6 +286,9 @@ test("j01 formula index: a change while the vault is still being read leaves eve
   }
   release();
   await total(ada, totals, '21', "every note's formulas are in the index");
+  holdLater = false;
+  for (const route of later.splice(0)) await route.continue();
+  await expect.poll(() => contents.answered(prices) === contents.count(prices), { message: 'the later reads are answered', timeout: PEER_TIMEOUT }).toBe(true);
 });
 
 test("j01 formula index: a change announced while that note's read is on the wire is followed", async ({ actors, stack }) => {
