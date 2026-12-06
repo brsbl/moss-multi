@@ -48,7 +48,7 @@ for (const form of ['never', 'off'] as const) {
     const ms = Date.now() - started;
     await ada.page.waitForTimeout(1_000);
     await ui.waitBodyLive(ada, docId, 240_000).catch(() => undefined);
-    // Two Backspaces free two characters; "YZ" then fits.
+    // A second after the last refused key, two Backspaces are aimed at what she sees: they free two characters; "YZ" then fits.
     await ada.page.keyboard.press('Backspace');
     await ada.page.keyboard.press('Backspace');
     await ada.page.keyboard.type('YZ', { delay: 100 });
@@ -138,7 +138,7 @@ for (const form of ['never', 'off'] as const) {
     actors.solo('one person typing in her own note at its size limit');
     const { ada, wire, docId, opensBefore, refusalsBefore } = await noteAtTextLimit(actors, stack, form, 2);
     const before = await firstLine(ada, docId);
-    // e and f fit, g is refused; the first Backspace is aimed at g, the second at f.
+    // e and f fit, g is refused; typed in one run, the first Backspace is aimed at g, the second at f.
     await ada.page.keyboard.type('efg', { delay: 60 });
     await ada.page.keyboard.press('Backspace');
     await ada.page.waitForTimeout(60);

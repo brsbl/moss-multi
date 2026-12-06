@@ -179,13 +179,34 @@ export interface LimitGate {
 const gates = new Map<HTMLElement, { editor: LexicalEditor; doc: Y.Doc }>();
 let listening = false;
 /**
- * Keys refused since the last key that landed, a caret move or a click. A Backspace typed right after them is taken as
- * aimed at them: it removes one of them (nothing), never the saved character before the caret.
+ * Keys refused since the last key that landed, a caret move or a click. A Backspace typed within PHANTOM_MS of them is
+ * taken as aimed at them: it removes one of them (nothing), never the saved character before the caret.
  */
 let phantoms = 0;
+/** When the last key was refused or a Backspace was taken for one. */
+let phantomAt = 0;
+/**
+ * How long after a refused key a Backspace is still taken as aimed at it: keys typed in one run, before the notice could
+ * be read. A Backspace pressed later is aimed at what the screen shows, and deletes as usual (a judgment, not measured).
+ */
+const PHANTOM_MS = 600;
 const clearPhantoms = (): void => {
   phantoms = 0;
 };
+/** Whether a Backspace now is aimed at a refused key; spends one if so. */
+function takePhantom(event: Event): boolean {
+  if (phantoms === 0 || probe().gate === 'off') return false;
+  if (performance.now() - phantomAt > PHANTOM_MS || !collapsedIn(event.target)) {
+    phantoms = 0;
+    return false;
+  }
+  phantoms -= 1;
+  phantomAt = performance.now();
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  note(`backspace-on-refused ${phantoms} left`);
+  return true;
+}
 /** Whether `target` is in a gated editor whose selection is collapsed. */
 function collapsedIn(target: EventTarget | null): boolean {
   if (!(target instanceof Node)) return false;
@@ -200,15 +221,8 @@ function collapsedIn(target: EventTarget | null): boolean {
 }
 const onKeyDown = (event: KeyboardEvent): void => {
   // Lexical deletes on the Backspace keydown itself: a Backspace aimed at a refused key is taken here, before it.
-  if (event.key === 'Backspace' && phantoms > 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && probe().gate !== 'off') {
-    if (collapsedIn(event.target)) {
-      phantoms -= 1;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      note(`backspace-on-refused ${phantoms} left`);
-      return;
-    }
-    phantoms = 0;
+  if (event.key === 'Backspace' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    takePhantom(event);
     return;
   }
   if (event.key === 'Backspace' || event.isComposing || (event.key.length === 1 && !event.ctrlKey && !event.metaKey)) return;
@@ -219,15 +233,8 @@ const onKeyDown = (event: KeyboardEvent): void => {
 /** A key, Enter or text from an input method's end, refused before Lexical applies it: the cheap path for typing. */
 function onBeforeInput(event: InputEvent): void {
   const type = event.inputType;
-  if (type === 'deleteContentBackward' && phantoms > 0 && probe().gate !== 'off') {
-    if (collapsedIn(event.target)) {
-      phantoms -= 1;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      note(`backspace-on-refused ${phantoms} left`);
-      return;
-    }
-    phantoms = 0;
+  if (type === 'deleteContentBackward') {
+    takePhantom(event);
     return;
   }
   if (type !== 'insertText' && type !== 'insertParagraph' && type !== 'insertLineBreak' && type !== 'insertReplacementText') return;
@@ -249,7 +256,10 @@ function onBeforeInput(event: InputEvent): void {
       phantoms = 0;
       return;
     }
-    if (!event.isComposing) phantoms += 1;
+    if (!event.isComposing) {
+      phantoms += 1;
+      phantomAt = performance.now();
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     note(`refused-key ${type} ${data.length} ${limit} chars=${held.chars} structs=${held.structs}`);
