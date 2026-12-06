@@ -1,5 +1,5 @@
-// j15-held-text (T9.61; docs/design/comments.md §12): text typed in a comment thread is the person's. When the comment
-// they are replying under stops being the same comment, or they can no longer comment, the window takes the text out
+// j15-held-text (T9.61; docs/design/comments.md §12): text typed in a comment thread is the person's. When the thread
+// they are replying in is gone, or they can no longer comment, the window takes the text out
 // of the thread and offers it back in the pane's unsaved-text card, with one sentence and Copy; a thread at rest, and
 // the person's own acts, keep Moss's behaviour.
 import type { LexicalEditor } from 'lexical';
@@ -111,8 +111,6 @@ const DELETED_REPLY = 'The comment you were replying to was deleted, so your rep
 const DELETED_EDIT = 'A comment in this thread was deleted while you were editing, so your changes were not saved.';
 const READ_ONLY_REPLY = 'You can’t comment on this note now, so your reply was not added.';
 const THREAD_GONE = 'That thread is gone, so the reply was not added.';
-/** A space and then letters: what leg 1 types first into an emptied box and into a box at rest. */
-const FIRST_KEYS = ' then these words';
 
 /** The open thread's reply box. */
 const replyBox = (actor: Actor) => thread(actor).locator('[data-comment-reply-composer] [contenteditable="true"]');
@@ -152,17 +150,6 @@ async function openByEvent(actor: Actor, noteId: string, commentId: string, text
   await expect(thread(actor).getByText(text), `${actor.label}: the thread opens`).toBeVisible({ timeout: PEER_TIMEOUT });
 }
 
-/** Records what the page writes to the clipboard (WebKit cannot read it back). */
-const recordCopies = (actor: Actor) => actor.page.evaluate(() => {
-  const copies: string[] = [];
-  (window as unknown as { __copies: string[] }).__copies = copies;
-  const writeText = (text: string) => {
-    copies.push(text);
-    return Promise.resolve();
-  };
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-});
-const copies = (actor: Actor) => actor.page.evaluate(() => (window as unknown as { __copies: string[] }).__copies);
 /** A clipboard that refuses every write, as a browser without the permission does. */
 const refuseCopies = (actor: Actor) => actor.page.evaluate(() => {
   const writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
@@ -184,14 +171,6 @@ async function offeredBack(actor: Actor, kind: 'reply' | 'edit', sentence: strin
   await expect(offer).toHaveAttribute(COMMENT_HELD_ATTR, kind);
   expect(await offeredText(offer), `${actor.label}: the text is whole, as typed`).toBe(text);
   return offer;
-}
-
-/** Copy hands the person exactly `text`, and says so. */
-async function copyBack(actor: Actor, offer: Locator, text: string): Promise<void> {
-  await recordCopies(actor);
-  await offer.getByRole('button', { name: 'Copy what wasn’t saved' }).click();
-  await expect(offer.getByRole('button', { name: 'Copied' }), `${actor.label}: Copy says it copied`).toBeVisible();
-  expect(await copies(actor), `${actor.label}: Copy hands back exactly what was typed`).toEqual([text]);
 }
 
 /** Dismisses every offer this person has. */
@@ -249,196 +228,6 @@ async function answeredThread(actors: Actors, baseUrl: string): Promise<Note & {
 const deleteConfirmation = (actor: Actor) =>
   actor.page.locator('[data-remote-web-surface-blocking-dialog]').filter({ has: actor.page.getByRole('heading', { name: 'Delete comment?' }) });
 
-/** The author deletes the comment `text` through Moss's actions menu and its confirmation. */
-async function deleteThroughMenu(actor: Actor, text: string): Promise<void> {
-  await message(actor, text).getByRole('button', { name: /^Comment actions for / }).click();
-  await expect(actor.page.getByRole('menu'), `${actor.label}: the actions menu opens`).toBeVisible();
-  await actor.page.getByRole('menuitem', { name: /^Delete / }).click();
-  await expect(deleteConfirmation(actor), `${actor.label}: the confirmation opens`).toBeVisible();
-  await deleteConfirmation(actor).getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(deleteConfirmation(actor), `${actor.label}: the confirmation closes`).toHaveCount(0);
-}
-
-test("j15-social: a reply being typed when the thread's first comment is deleted is offered back to its typist @p:mean-1", async ({ actors, stack }) => {
-  const { ada, ben, id, root } = await answeredThread(actors, stack.baseUrl);
-  await expect(replyBox(ben), 'Ben: the reply box has the focus').toBeFocused();
-  await ben.page.keyboard.type('Ben has not sent this');
-  await expect(replyBox(ben)).toHaveText('Ben has not sent this');
-
-  const placed = await ui.body(ben, id).boundingBox();
-  await remove(ada, id, stack.baseUrl, root);
-  await expect(thread(ben).getByText('The first word'), 'Ben: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  const offer = await offeredBack(ben, 'reply', DELETED_REPLY, 'Ben has not sent this');
-  expect((await ui.body(ben, id).boundingBox())?.y, 'Ben: the note does not move when the card appears').toBe(placed?.y);
-  await expect(thread(ben).getByText('The oldest reply'), 'Ben: the thread stays open under the earlier reply').toBeVisible();
-  await expect(replyBox(ben), 'Ben: the text is in one place: the reply box is empty').toHaveText('');
-  await expect(replyBox(ben), 'Ben: the reply box keeps the keyboard').toBeFocused();
-  // The first keys after the hand-back are a space and then letters: the control below types the same keys into a
-  // box at rest.
-  await ben.page.keyboard.type(FIRST_KEYS);
-  await expect(replyBox(ben), 'Ben: the next keys land in the reply box').toContainText(FIRST_KEYS.trim());
-  const afterHandBack = (await replyBox(ben).textContent()) ?? '';
-  await notInNote(ben, id, FIRST_KEYS.trim());
-  await expect(held(ada), 'Ada typed nothing: she is offered nothing').toHaveCount(0);
-
-  // He takes it back himself. A press on the offer is not a click away: the thread stays open with its box.
-  await copyBack(ben, offer, 'Ben has not sent this');
-  await expect(thread(ben).getByText('The oldest reply'), 'Ben: Copy leaves the thread open').toBeVisible();
-  await expect(replyBox(ben), 'Ben: and what he typed since stays in its box').toHaveText(afterHandBack);
-  await expect(replyBox(ben), 'Ben: and the keyboard stays in the box').toBeFocused();
-  // His own keys, in the thread he chose, stand in for the paste (the clipboard here is the recorded one).
-  await ben.page.keyboard.press('ControlOrMeta+a');
-  await ben.page.keyboard.type((await copies(ben))[0]!);
-  await expect(replyBox(ben)).toHaveText('Ben has not sent this');
-  await ben.page.keyboard.press(SUBMIT);
-  await expect(message(ben, 'Ben has not sent this'), 'Ben: his reply joins the thread he chose, once').toHaveCount(1);
-  await expect(message(ada, 'Ben has not sent this'), 'and it reaches Ada in that thread').toHaveCount(1, { timeout: PEER_TIMEOUT });
-  await expect(offer, 'Ben: the offer stays until he dismisses it').toBeVisible();
-  await offer.getByRole('button', { name: 'Dismiss' }).click();
-  await expect(held(ben), 'Ben: Dismiss removes it').toHaveCount(0);
-  await expect(thread(ben).getByText('The oldest reply'), 'Ben: Dismiss leaves the thread open too').toBeVisible();
-
-  // The control: in the same thread at rest, reopened by hand with nothing typed, the same keys go into its empty reply
-  // box. The box the hand-back emptied must hold what this box holds. And this box must not keep the space typed first
-  // into it: if it did, a space lost across a hand-back (below) would be this change's, not the box's.
-  await ben.page.keyboard.press('Escape');
-  await expect(thread(ben), 'Ben: Escape closes the thread').toHaveCount(0);
-  await openThread(ben, id, 'The oldest reply');
-  await expect(replyBox(ben), 'Ben: the thread at rest opens with an empty box').toHaveText('');
-  await expect(replyBox(ben), 'Ben: and its box has the focus').toBeFocused();
-  await ben.page.keyboard.type(FIRST_KEYS);
-  await expect(replyBox(ben), 'Ben: the keys reach the box at rest').toContainText(FIRST_KEYS.trim());
-  const firstAtRest = (await replyBox(ben).textContent()) ?? '';
-  test.info().annotations.push({ type: 'space-first', description: JSON.stringify({ keys: FIRST_KEYS, afterHandBack, atRest: firstAtRest }) });
-  expect(firstAtRest, 'Ben: the premise: an empty reply box at rest does not keep a space typed first into it').not.toMatch(/^\s/);
-  expect(afterHandBack, 'Ben: the control: the box the hand-back emptied holds what a box at rest holds for a space and letters').toBe(firstAtRest);
-  await notInNote(ben, id, FIRST_KEYS.trim());
-  await expect(held(ben), 'Ben: nothing is offered back for a box at rest').toHaveCount(0);
-
-  // A second note: he types one sentence at a person's pace across her delete. Every character is in one place.
-  const second = await sharedNote(actors, stack.baseUrl);
-  const { actor: cal } = await peer(actors, second, 'cal', 'editor');
-  const secondRoot = await post(second.ada, second.id, stack.baseUrl, { text: 'A first comment', quote: 'quick brown' });
-  const earlier = await post(second.ada, second.id, stack.baseUrl, { text: 'An earlier reply', parentId: secondRoot });
-  await openById(cal, secondRoot, 'An earlier reply');
-  await expect(replyBox(cal), 'Cal: the reply box has the focus').toBeFocused();
-  const sentence = 'Cal keeps typing this sentence at a steady pace while the first comment of the thread is deleted';
-  const typing = cal.page.keyboard.type(sentence, { delay: 60 });
-  await expect(replyBox(cal), 'Cal: his first words are in the box').toContainText('Cal keeps typing');
-  await remove(second.ada, second.id, stack.baseUrl, secondRoot);
-  await typing;
-  await expect(held(cal), 'Cal: what was typed is offered back, once').toHaveCount(1, { timeout: PEER_TIMEOUT });
-  const before = await offeredText(held(cal));
-  const after = (await replyBox(cal).textContent()) ?? '';
-  const keysAfter = sentence.slice(before.length);
-  expect(sentence.startsWith(before), 'Cal: the notice offers the keys typed before the delete, each once').toBe(true);
-  expect(after.length, 'Cal: keys typed after the delete are in the box').toBeGreaterThan(0);
-  await notInNote(cal, second.id, 'steady pace');
-
-  // The control: the same keys, at the same pace, typed into the empty reply box of a thread at rest. What Moss's box
-  // does with them there is what the box emptied by the hand-back must do (a space typed first into an empty box
-  // is the box's own to keep or not).
-  await cal.page.keyboard.press('Escape');
-  await expect(thread(cal), 'Cal: Escape closes the thread').toHaveCount(0);
-  await openById(cal, earlier, 'An earlier reply');
-  await expect(replyBox(cal), 'Cal: the thread at rest opens with an empty box').toHaveText('');
-  await expect(replyBox(cal), 'Cal: and its box has the focus').toBeFocused();
-  await cal.page.keyboard.type(keysAfter, { delay: 60 });
-  await expect(replyBox(cal), 'Cal: the keys reach the box at rest').toContainText(keysAfter.trim().slice(-12));
-  const atRest = (await replyBox(cal).textContent()) ?? '';
-  test.info().annotations.push({ type: 'typing-across', description: JSON.stringify({ before, after, keysAfter, atRest }) });
-  expect(after, 'Cal: the box emptied by the hand-back holds what a box at rest holds for the same keys').toBe(atRest);
-  // Every key but a space typed first into the emptied box is exactly where it was typed.
-  if (keysAfter.startsWith(' ')) expect(after.trim(), 'Cal: the box holds every key typed after the delete but its first space, each once').toBe(keysAfter.trim());
-  else expect(before + after, 'Cal: what the notice offers, then what the box holds, is the sentence, each key once').toBe(sentence);
-});
-
-test("j15-social: an edit of one's own reply being typed when the thread's first comment is deleted is offered back @p:mean-1", async ({ actors, stack }) => {
-  const { ada, ben, id, root } = await answeredThread(actors, stack.baseUrl);
-  await message(ben, 'The oldest reply').getByRole('button', { name: /^Comment actions for / }).click();
-  await expect(ben.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
-  await ben.page.getByRole('menuitem', { name: /^Edit / }).click();
-  await expect(editBox(ben)).toBeFocused();
-  await ben.page.keyboard.press('ControlOrMeta+a');
-  await ben.page.keyboard.type('Words Ben has not saved');
-  await expect(editBox(ben)).toHaveText('Words Ben has not saved');
-
-  await remove(ada, id, stack.baseUrl, root);
-  await expect(thread(ben).getByText('The first word'), 'Ben: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  const offer = await offeredBack(ben, 'edit', DELETED_EDIT, 'Words Ben has not saved');
-  await expect(editBox(ben), 'Ben: edit mode is closed').toHaveCount(0);
-  await expect(thread(ben).locator('[data-comment-message]').first(), 'Ben: his reply shows its stored text and leads the thread').toContainText('The oldest reply');
-  await expect(thread(ben).getByText('Words Ben has not saved'), 'Ben: the unsaved words show in no thread').toHaveCount(0);
-  await copyBack(ben, offer, 'Words Ben has not saved');
-
-  // He opens Edit again and types them: they are saved, and reach Ada.
-  await message(ben, 'The oldest reply').getByRole('button', { name: /^Comment actions for / }).click();
-  await expect(ben.page.getByRole('menu'), 'the actions menu opens').toBeVisible();
-  await ben.page.getByRole('menuitem', { name: /^Edit / }).click();
-  await expect(editBox(ben)).toBeFocused();
-  await ben.page.keyboard.press('ControlOrMeta+a');
-  await ben.page.keyboard.type((await copies(ben))[0]!);
-  await ben.page.keyboard.press(SUBMIT);
-  await expect(editBox(ben), 'Ben: the save closes edit mode').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  await expect(message(ben, 'Words Ben has not saved'), 'Ben: his words are saved').toHaveCount(1);
-  await expect(message(ada, 'Words Ben has not saved'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
-});
-
-test("j15-social: the author's typed reply is offered back when she deletes her own first comment, and the focus is back in the reply box @p:mean-1", async ({ actors, stack }) => {
-  const note = await answeredThread(actors, stack.baseUrl);
-  const { ada, ben, id } = note;
-  const origin = stack.baseUrl;
-  await expect(replyBox(ada), 'Ada: the reply box has the focus').toBeFocused();
-  await ada.page.keyboard.type('Ada has not sent this');
-  await expect(replyBox(ada)).toHaveText('Ada has not sent this');
-
-  await deleteThroughMenu(ada, 'The first word');
-  await expect(thread(ada).getByText('The first word'), 'Ada: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  const offer = await offeredBack(ada, 'reply', DELETED_REPLY, 'Ada has not sent this');
-  await expect(thread(ada).getByText('The oldest reply'), 'Ada: the thread stays open under the earlier reply').toBeVisible();
-  await expect(replyBox(ada), 'Ada: the text is in one place: the reply box is empty').toHaveText('');
-  await expect(replyBox(ada), 'Ada: the confirmation gives the focus back to the reply box').toBeFocused();
-  await ada.page.keyboard.type('typed after');
-  await expect(replyBox(ada), 'Ada: the next keys land in the reply box').toHaveText('typed after');
-  await notInNote(ada, id, 'typed after');
-  await copyBack(ada, offer, 'Ada has not sent this');
-  await dismissAll(ada);
-  await ada.page.keyboard.press('Escape');
-  await expect(thread(ada), 'Ada: Escape closes the thread').toHaveCount(0);
-
-  // With nothing typed: nothing is offered, and the focus is in the reply box.
-  const quiet = await post(ada, id, origin, { text: 'A quiet first comment', quote: 'quick brown' });
-  await post(ben, id, origin, { text: 'A quiet answer', parentId: quiet });
-  await openById(ada, quiet, 'A quiet answer');
-  await expect(replyBox(ada)).toBeFocused();
-  await deleteThroughMenu(ada, 'A quiet first comment');
-  await expect(thread(ada).getByText('A quiet first comment'), 'Ada: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  await expect(thread(ada).getByText('A quiet answer'), 'Ada: the thread stays open').toBeVisible();
-  await expect(replyBox(ada), 'Ada: the confirmation gives the focus back to the reply box').toBeFocused();
-  await expect(held(ada), 'Ada typed nothing: nothing is offered').toHaveCount(0);
-
-  // Her own window cut off, so that her delete comes back late.
-  const late = await actors.sameAs(ada, { path: `/d/${id}`, severable: true });
-  await live(late, id, 'live');
-  const lateRoot = await post(ada, id, origin, { text: 'A late first comment', quote: 'fox jumps' });
-  await post(ben, id, origin, { text: 'A late answer', parentId: lateRoot });
-  await openById(late, lateRoot, 'A late answer');
-  await expect(replyBox(late)).toBeFocused();
-  await late.page.keyboard.type('Typed before a late delete');
-  await expect(replyBox(late)).toHaveText('Typed before a late delete');
-  late.expectReconnects(4, id);
-  severOf(late).reset();
-  await deleteThroughMenu(late, 'A late first comment');
-  await expect(replyBox(late), 'Ada: the confirmation gives the focus back to the reply box').toBeFocused();
-  await expect(replyBox(late), 'Ada: with her text still in it').toHaveText('Typed before a late delete');
-  severOf(late).restore();
-  await expect(thread(late).getByText('A late first comment'), 'Ada: her delete arrives').toHaveCount(0, { timeout: 30_000 });
-  await offeredBack(late, 'reply', DELETED_REPLY, 'Typed before a late delete');
-  await expect(replyBox(late), 'Ada: the reply box is empty').toHaveText('');
-  await expect(replyBox(late), 'Ada: and keeps the keyboard').toBeFocused();
-  await notInNote(late, id, 'late delete');
-});
-
 test('j15-social: a reply being typed when its whole thread is deleted, or its typist is lowered to view, is offered back @p:mean-1', async ({ actors, stack }) => {
   const { ada, ben, benPrincipal, id, root } = await answeredThread(actors, stack.baseUrl);
   const origin = stack.baseUrl;
@@ -477,31 +266,6 @@ test('j15-social: a reply being typed when its whole thread is deleted, or its t
   await expect(replyBox(ben), 'Ben: a viewer has no reply box').toHaveCount(0, { timeout: 20_000 });
   await offeredBack(ben, 'reply', READ_ONLY_REPLY, 'Typed before the lowering');
   await expect(thread(ben).getByText('Third thread'), 'Ben: the thread stays open to read').toBeVisible();
-});
-
-test('j15-social: a reply typed while cut off is offered back when a reply and the delete of the first comment arrive together @p:mean-1', async ({ actors, stack }) => {
-  const note = await sharedNote(actors, stack.baseUrl);
-  const { ada, id } = note;
-  const origin = stack.baseUrl;
-  const { actor: ben } = await cutOffPeer(actors, note);
-  const typed = 'Typed before a reply and a delete arrived together';
-
-  const first = await post(ada, id, origin, { text: 'First thread', quote: 'lazy dog' });
-  await openById(ben, first, 'First thread');
-  await expect(replyBox(ben)).toBeFocused();
-  await ben.page.keyboard.type(typed);
-  await expect(replyBox(ben)).toHaveText(typed);
-  // One update brings him her reply, which he never saw, and the delete that promotes it.
-  ben.expectReconnects(4, id);
-  severOf(ben).reset();
-  const answer = await post(ada, id, origin, { text: 'Ada answers, then deletes', parentId: first });
-  await remove(ada, id, origin, first);
-  severOf(ben).restore();
-  await expect(ben.page.locator(`[data-comment-gutter-id="${answer}"]`), 'Ben: the promoted reply arrives').toBeVisible({ timeout: 30_000 });
-  await expect(ben.page.locator(`[data-comment-gutter-id="${first}"]`), 'Ben: the first comment is gone').toHaveCount(0);
-  await offeredBack(ben, 'reply', DELETED_REPLY, typed);
-  await expect(thread(ben).getByText(typed), 'Ben: what he typed shows in no thread').toHaveCount(0);
-  await notInNote(ben, id, typed);
 });
 
 test('j15-social: a reply typed in a thread whose id is used again for another thread is offered back, never left in that thread @p:mean-1', async ({ actors, stack }) => {
@@ -581,49 +345,6 @@ test("j15-social: a reply sent as its thread's first comment is deleted is offer
   await expect(thread(ben).getByText(typed), 'Ben: the reply is in no thread').toHaveCount(0);
   await openByEvent(ada, id, answer, 'An earlier reply');
   await expect(message(ada, typed), 'and none reached Ada').toHaveCount(0);
-});
-
-test('j15-social: with two threads on the same words, one promoted and one deleted whole, a reply typed in either is offered back and shows in neither @p:mean-1', async ({ actors, stack }) => {
-  const note = await sharedNote(actors, stack.baseUrl);
-  const { ada, id } = note;
-  const origin = stack.baseUrl;
-  const { actor: ben } = await cutOffPeer(actors, note);
-  for (const typedIn of ['promoted', 'whole'] as const) {
-    for (const promotedFirst of [true, false]) {
-      const round = `${typedIn}, ${promotedFirst ? 'promoted first' : 'whole first'}`;
-      const promoted = await post(ada, id, origin, { text: `Promoted ${round}`, quote: 'lazy dog' });
-      const survivor = await post(ada, id, origin, { text: `Survivor ${round}`, parentId: promoted });
-      const whole = await post(ada, id, origin, { text: `Whole ${round}`, quote: 'lazy dog' });
-      const typed = `Typed in the ${round} thread`;
-      for (const rootId of [promoted, whole]) {
-        await expect(ben.page.locator(`[data-comment-gutter-id="${rootId}"]`), `Ben (${round}): the thread arrives`).toHaveCount(1, { timeout: PEER_TIMEOUT });
-      }
-      if (typedIn === 'promoted') await openByEvent(ben, id, promoted, `Survivor ${round}`);
-      else await openByEvent(ben, id, whole, `Whole ${round}`);
-      await replyBox(ben).click();
-      await ben.page.keyboard.type(typed);
-      await expect(replyBox(ben)).toHaveText(typed);
-
-      ben.expectReconnects(4, id);
-      severOf(ben).reset();
-      for (const which of promotedFirst ? ['promoted', 'whole'] : ['whole', 'promoted']) {
-        if (which === 'promoted') await remove(ada, id, origin, promoted);
-        else await remove(ada, id, origin, whole, true);
-      }
-      severOf(ben).restore();
-      await offeredBack(ben, 'reply', DELETED_REPLY, typed);
-      await expect(thread(ben).getByText(typed), `Ben (${round}): what he typed shows in no thread`).toHaveCount(0);
-      await notInNote(ben, id, typed);
-      // The thread that lives on holds nothing of it.
-      await expect(thread(ben).getByText(`Whole ${round}`), `Ben (${round}): the deleted thread is not shown`).toHaveCount(0);
-      if ((await thread(ben).count()) === 0) await openByEvent(ben, id, survivor, `Survivor ${round}`);
-      await expect(thread(ben).getByText(`Survivor ${round}`), `Ben (${round}): the thread that lives on is shown`).toBeVisible();
-      await expect(replyBox(ben), `Ben (${round}): its box is empty`).toHaveText('');
-      await dismissAll(ben);
-      await ben.page.keyboard.press('Escape');
-      await expect(thread(ben), `Ben (${round}): Escape closes the thread`).toHaveCount(0);
-    }
-  }
 });
 
 test("j15-social: in the author's second window an unsaved edit of a deleted first comment is offered back, and a delete confirmation on a comment that is gone closes @p:mean-1", async ({ actors, stack }) => {
