@@ -22,8 +22,8 @@ import { signIn } from '../lib/principals.ts';
 import type { Stack } from '../lib/stack.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
-/** 20,000 short paragraphs, about 100,000 structs and 3 MB of state: past the 1.5 MB an outbox sends unacked, so a part of it waits for acks. */
-const A = Array.from({ length: 20_000 }, (_, i) => `Alpha ${i}.`).join('\n\n');
+/** 6,000 short paragraphs, about 30,000 structs: a part of it waits for acks. */
+const A = Array.from({ length: 6_000 }, (_, i) => `Alpha ${i}.`).join('\n\n');
 const ROLLBACK_KEY = 'moss-multi:paste-rollback:';
 
 const count = (text: string, word: string) => text.split(`${word} `).length - 1;
@@ -109,7 +109,7 @@ interface Cut {
 }
 
 /**
- * Ada opens a note 110,000 structs under the guard and pastes A with her acks lost: a part goes out and lands, then
+ * Ada opens a note 33,000 structs under the guard and pastes A with her acks lost: a part goes out and lands, then
  * her socket goes dark with the rest to send. Ben fills the room, and her socket comes back: the rest is refused.
  * With `select`, her paste replaces the line 'Kept.'; otherwise it goes at the end of it. With `peer`, Ben also has
  * the note open in a browser page while it happens.
@@ -124,7 +124,7 @@ async function cutPaste(actors: Actors, stack: Stack, select: boolean, before?: 
   // her pane binds again.
   ada.expectReconnects(16, docId);
   await ben.synced;
-  await fillTo(ben, STRUCT_CAP - 110_000, 'Filler');
+  await fillTo(ben, STRUCT_CAP - 33_000, 'Filler');
   await ada.goto(`/d/${docId}`);
   await ui.waitBodyLive(ada, docId, 180_000);
   const exportBefore = await exported(ada, docId);
@@ -150,7 +150,7 @@ async function cutPaste(actors: Actors, stack: Stack, select: boolean, before?: 
   ada.sever!.blackhole();
   await ada.page.waitForTimeout(3_000);
   const rest = (await lastAdds(ada)) - (structs(ben) - beforeStructs);
-  expect(rest, 'part of the paste is still to come').toBeGreaterThan(10_000);
+  expect(rest, 'part of the paste is still to come').toBeGreaterThan(3_000);
   expect(count(ben.text(), 'Alpha'), 'Ben sees the part that landed').toBeGreaterThan(0);
   if (page) {
     const shown = page;

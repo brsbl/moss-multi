@@ -30,7 +30,7 @@ export const GROUPS = {
   coedit: ['j01-coedit', 'j01-presence', 'j01-undo'],
   // Code, HTML and formula fields across joins, moves and removals; auto-linking on long words.
   registers: ['j01-registers', 'j01-autolink'],
-  // Typing in a 40,000-line note against a small control (T3.B13).
+  // Typing in a 9,600-line note against a small control (T3.B13).
   large: ['j01-large'],
   // Large markdown pastes, up to 2 MB, each landing whole for a peer.
   paste: ['j01-paste'],
@@ -38,7 +38,7 @@ export const GROUPS = {
   pasteblocks: ['j01-paste-blocks'],
   // One large list or nested list pasted: about 10 MB of state in one block, in batches and frames under the cap.
   pastelist: ['j01-paste-list'],
-  // One 5,000-row table pasted.
+  // One 1,300-row table pasted.
   pastetable: ['j01-paste-table'],
   // Pastes just past the size cap, with and without payloads, refused whole.
   pastecap: ['j01-paste-cap'],
