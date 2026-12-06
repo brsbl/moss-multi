@@ -64,9 +64,29 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
   const events: HeldEvent[] = [];
   const view = doc.defaultView;
   let on = true;
+  /**
+   * WebKit fires no paste event with the focus on the page: for Cmd/Ctrl+V the focus goes, in the keydown, to a field
+   * of the hold's own that nobody sees, so the paste lands there and is held; it is removed once the paste is read.
+   */
+  let catcher: HTMLTextAreaElement | null = null;
+  const dropCatcher = (): void => {
+    catcher?.remove();
+    catcher = null;
+  };
+  const catchPaste = (): void => {
+    if (!catcher) {
+      catcher = doc.createElement('textarea');
+      catcher.setAttribute('aria-hidden', 'true');
+      catcher.tabIndex = -1;
+      Object.assign(catcher.style, { position: 'fixed', top: '0', left: '0', width: '1px', height: '1px', opacity: '0', pointerEvents: 'none' });
+      doc.body.appendChild(catcher);
+    }
+    catcher.value = '';
+    catcher.focus({ preventScroll: true });
+  };
   const mine = (): boolean => {
     const active = doc.activeElement;
-    return !active || active === doc.body || ours(active);
+    return !active || active === doc.body || active === catcher || ours(active);
   };
   const hold = (event: Event, held: HeldEvent | null): void => {
     event.preventDefault();
@@ -96,7 +116,8 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
       const name = key.toLowerCase();
       if (name === 'backspace') hold(event, { kind: 'back', word: true });
       else if (HELD_SHORTCUTS.has(name)) hold(event, { kind: 'other', key: name });
-      // Cmd/Ctrl+V arrives as the paste event below; a copy or any other shortcut is the page's.
+      // Cmd/Ctrl+V arrives as the paste event below, in the hold's own field; a copy or any other shortcut is the page's.
+      else if (name === 'v') catchPaste();
       return;
     }
     if (key === 'Enter') hold(event, { kind: 'text', text: '\n' });
@@ -108,6 +129,7 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
   const onPaste = (event: ClipboardEvent): void => {
     if (!on || !mine()) return;
     hold(event, { kind: 'text', text: event.clipboardData?.getData('text/plain') ?? '' });
+    queueMicrotask(dropCatcher);
   };
   const onEdit = (event: Event): void => {
     if (!on) return;
@@ -120,7 +142,7 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
   const onFocus = (event: FocusEvent): void => {
     if (!on) return;
     const target = event.target;
-    if (target instanceof Element && target !== doc.body && !ours(target)) end('focus-elsewhere');
+    if (target instanceof Element && target !== doc.body && target !== catcher && !ours(target)) end('focus-elsewhere');
   };
   const listeners: [string, (event: never) => void][] = [
     ['keydown', onKey], ['paste', onPaste], ['cut', onEdit], ['beforeinput', onEdit], ['drop', onEdit], ['pointerdown', onPointer], ['focusin', onFocus],
@@ -130,6 +152,7 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
     if (!on) return false;
     on = false;
     for (const [type, listener] of listeners) view?.removeEventListener(type, listener as EventListener, true);
+    dropCatcher();
     return true;
   };
   function end(how: Release): void {
