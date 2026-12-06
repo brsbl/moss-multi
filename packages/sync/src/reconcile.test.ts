@@ -296,7 +296,7 @@ const TAIL = 'Tail line.';
 describe('T6.1 identity-preserving reconcile @p:mean-3 @p:tech-5', () => {
   it('lands the target, keeps untouched blocks, their anchors, the anchors of edited blocks and a concurrent peer insert', () => {
     fc.assert(fc.property(scenario, fc.nat(), (s, pickSeed) => checkScenario(s, pickSeed)), { numRuns: Number(process.env.RECONCILE_PROPERTY_RUNS ?? 40) });
-  });
+  }, Number(process.env.RECONCILE_PROPERTY_RUNS ?? 0) > 40 ? 3_000_000 : undefined);
 
   // T9.58f: the scenarios the property found in CI, as fixed cases (seeds -1728704967 and -462135419, recorded in
   // T6.B3; -1982442235, recorded in T9.58 addendum 1), and two of their kind. In each, blocks that share nothing with
