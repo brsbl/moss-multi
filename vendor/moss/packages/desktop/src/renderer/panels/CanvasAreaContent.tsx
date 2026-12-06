@@ -166,7 +166,7 @@ import { isQuitProfilingEnabled } from '../utils/renderer-env';
 // moss-multi seam: hide-registry (A§9)
 import { hidden } from '@moss-multi/host/affordances';
 // moss-multi seam: bound-pane (A§2.2, A§10.3): the one hook for the doc binding, its gate and the pane's attributes
-import { useMossMultiPane } from '@moss-multi/host/collab/pane';
+import { startsBinding, useMossMultiPane, type PaneShown } from '@moss-multi/host/collab/pane';
 // moss-multi seam: trash (T2.3): only the owner trashes or restores; trash copy comes from the one module
 import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
@@ -1963,6 +1963,18 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
     resetPendingAutosaveWindow,
     store
   ]);
+
+  // moss-multi seam: bound-pane (A§2.2): a pane that starts binding the note it showed unbound (a restore from Trash)
+  // drops that unbound read: one still on its way never lands, and a load state it left clears (T9.91).
+  const shownRef = useRef<PaneShown>({ noteId: null, bound: false });
+  useLayoutEffect(() => {
+    const was = shownRef.current;
+    shownRef.current = { noteId: note?.id ?? null, bound: mossMultiPane.bound };
+    if (!note?.id || !startsBinding(was, shownRef.current)) return;
+    latestNoteContentFetchTokenRef.current = null;
+    setContentLoadError(null);
+    setContentHydratedForNoteId(note.id);
+  }, [note?.id, mossMultiPane.bound]);
 
   const getEditorBodyMarkdown = useCallback((forceFresh = false): EditorBodyMarkdownCache | null => {
     if (!editorInstanceRef.current || !note?.id) {

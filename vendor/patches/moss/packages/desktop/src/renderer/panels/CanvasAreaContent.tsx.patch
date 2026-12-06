@@ -8,7 +8,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
 +// moss-multi seam: hide-registry (A§9)
 +import { hidden } from '@moss-multi/host/affordances';
 +// moss-multi seam: bound-pane (A§2.2, A§10.3): the one hook for the doc binding, its gate and the pane's attributes
-+import { useMossMultiPane } from '@moss-multi/host/collab/pane';
++import { startsBinding, useMossMultiPane, type PaneShown } from '@moss-multi/host/collab/pane';
 +// moss-multi seam: trash (T2.3): only the owner trashes or restores; trash copy comes from the one module
 +import { TRASH_COPY } from '@moss-multi/host/retention';
 +import { canTrashNote } from '@moss-multi/host/trash';
@@ -140,7 +140,26 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
      // Force a fresh hydration gate on note switches so the editor never mounts
      // with stale atom content from a previous visit while the new disk fetch is in flight.
      if (noteIdChanged) {
-@@ -2515,7 +2546,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -1932,6 +1963,18 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+     store
+   ]);
+ 
++  // moss-multi seam: bound-pane (A§2.2): a pane that starts binding the note it showed unbound (a restore from Trash)
++  // drops that unbound read: one still on its way never lands, and a load state it left clears (T9.91).
++  const shownRef = useRef<PaneShown>({ noteId: null, bound: false });
++  useLayoutEffect(() => {
++    const was = shownRef.current;
++    shownRef.current = { noteId: note?.id ?? null, bound: mossMultiPane.bound };
++    if (!note?.id || !startsBinding(was, shownRef.current)) return;
++    latestNoteContentFetchTokenRef.current = null;
++    setContentLoadError(null);
++    setContentHydratedForNoteId(note.id);
++  }, [note?.id, mossMultiPane.bound]);
++
+   const getEditorBodyMarkdown = useCallback((forceFresh = false): EditorBodyMarkdownCache | null => {
+     if (!editorInstanceRef.current || !note?.id) {
+       return null;
+@@ -2515,7 +2558,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
  
    // Save both markdown (for export) and JSON state (canonical format)
    const saveContent = useCallback((options?: { force?: boolean; updatedAt?: number }): Promise<void> => {
@@ -149,7 +168,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
        return Promise.resolve();
      }
      const noteId = note.id;
-@@ -3202,7 +3233,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3202,7 +3245,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
  
    // Autosave triggers: 30-min periodic safety net + comment dirty signal subscription
    useEffect(() => {
@@ -158,7 +177,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
        return;
      }
  
-@@ -3231,7 +3262,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3231,7 +3274,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
    // If the user has unsaved edits (dirty), skip — user wins.
    // =========================================================================
    useEffect(() => {
@@ -167,7 +186,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
  
      const runPendingDiskRevalidation = () => {
        pendingDiskRevalidateOnFocusRef.current = false;
-@@ -3311,6 +3342,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3311,6 +3354,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
  
    // Focus the title field and select all text
    const focusTitle = useCallback(() => {
@@ -175,7 +194,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
      if (titleInputRef.current) {
        titleInputRef.current.focus();
        const range = document.createRange();
-@@ -3504,7 +3536,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3504,7 +3548,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
  
    const forceReloadFromDisk = useCallback(async (): Promise<boolean> => {
      const noteId = note?.id;
@@ -184,7 +203,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
      try {
        const result = await notesApi.getById.invoke(noteId, { skipAnalytics: true });
        if (!result) return false;
-@@ -3591,7 +3623,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3591,7 +3635,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
    // Sync title contentEditable with external title changes (agent rename, file watcher)
    useEffect(() => {
      const el = titleInputRef.current;
@@ -193,7 +212,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
      if (shouldPreserveDirtyEditor(note.id)) return;
      // Don't overwrite while user is actively editing the title
      if (isTitleFocusedRef.current || document.activeElement === el) return;
-@@ -3600,7 +3632,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3600,7 +3644,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
        el.textContent = display;
      }
      if (titleValueRef.current !== display) {
@@ -202,7 +221,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
      }
    }, [note, note?.title, shouldPreserveDirtyEditor]);
  
-@@ -3610,7 +3642,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -3610,7 +3654,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
    // Agent writes go to disk via SDK tools; the disk watcher picks them up.
    // =========================================================================
    useEffect(() => {
@@ -211,7 +230,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
  
      const unsub = agentApi.onStream((event) => {
        if (event.type === 'editor_update') {
-@@ -4088,6 +4120,12 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4088,6 +4132,12 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
      let skippedBootstrapUpdate = false;
      editorUpdateUnregisterRef.current = editor.registerUpdateListener(
        ({ dirtyElements, dirtyLeaves, tags }) => {
@@ -224,7 +243,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          const hasDirtyMutations = dirtyElements.size > 0 || dirtyLeaves.size > 0;
          const hasContentUpdateTag = hasTrackedEditorUpdateTag(tags, DIRTY_TRACKER_CONTENT_TAGS);
  
-@@ -4116,7 +4154,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4116,7 +4166,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
      // After post-mount transforms (AutoArrow, FormatWhitespaceBoundary) settle,
      // sync lastEditorOutputRef and clear false dirty. Double rAF ensures all
      // Lexical reconciliation is complete before capturing the baseline.
@@ -233,7 +252,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
  
      // Restore scroll position if pending (from agent update)
      const pendingScrollTop = pendingScrollRestoreRef.current;
-@@ -4199,7 +4237,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4199,7 +4249,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
    }, [bumpEditorContentRevision, isTrashed, markDirty, note?.id, scheduleDebouncedAutosave, scheduleEditorSettlingBaselineCapture]);
  
    const commitTitleChange = useCallback(() => {
@@ -242,7 +261,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
  
      const nextTitleRaw = getLiveTitleText();
      if (titleValueRef.current !== nextTitleRaw) {
-@@ -4315,16 +4353,21 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4315,16 +4365,21 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
      />
    );
  
@@ -269,7 +288,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
  
    const canvasMouseDownFocusedEditorRef = useRef(false);
  
-@@ -4421,8 +4464,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4421,8 +4476,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
    // Hooks must be called unconditionally in the same order every render.
    if (!note) {
      return (
@@ -280,7 +299,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          <CanvasArea className="min-w-0 flex-1" fullWidth innerClassName="flex h-full items-center justify-center">
            <p className="text-sm text-ink-muted">Create a new note to get started</p>
          </CanvasArea>
-@@ -4432,16 +4476,19 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4432,16 +4488,19 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
  
    // Static top bar: nav left, actions right — like Notion/Craft
  
@@ -302,7 +321,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          {isNotesPanelHidden && paneId !== 'right' && onExpandNotesPanel ? (
            <>
              <TooltipProvider>
-@@ -4506,12 +4553,13 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4506,12 +4565,13 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
            </div>
          )}
        </div>
@@ -318,7 +337,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                )}
                onClick={isPaneFocused ? undefined : () => setFocusPane(paneId)}
                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-@@ -4543,7 +4591,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4543,7 +4603,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                )}
              </div>
            ) : (
@@ -327,7 +346,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                <NoteBreadcrumb note={note} onNavigate={isNotesPanelHidden ? onExpandNotesPanel : undefined} />
                {note.folderPath === 'Notes' && note.title !== 'Untitled' && (
                  <span className="cursor-default truncate text-xs text-ink-faint opacity-50">{note.title}</span>
-@@ -4551,11 +4599,12 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4551,11 +4611,12 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
              </div>
            )}
  
@@ -342,7 +361,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          {!showFocusedSearchBar && onOpenSearch ? (
            <TooltipProvider>
              <Tooltip>
-@@ -4563,7 +4612,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4563,7 +4624,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                  <button
                    type="button"
                    onClick={onOpenSearch}
@@ -351,7 +370,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                    aria-label="Search in note"
                  >
                    <Search aria-hidden className="h-3.5 w-3.5" />
-@@ -4577,13 +4626,13 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4577,13 +4638,13 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
          ) : null}
          {showFocusedSearchBar && onCloseSearch ? (
            <>
@@ -368,7 +387,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          {/* Copy note link */}
          <TooltipProvider>
            <Tooltip>
-@@ -4592,7 +4641,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4592,7 +4653,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                  type="button"
                  onMouseDown={preserveEditorSelectionOnMouseDown}
                  onClick={() => { void handleCopyNoteLink(); }}
@@ -377,7 +396,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                  aria-label="Copy note link"
                >
                  <Link aria-hidden className="h-3.5 w-3.5" />
-@@ -4601,6 +4650,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4601,6 +4662,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
              <TooltipContent side="bottom">Copy note link</TooltipContent>
            </Tooltip>
          </TooltipProvider>
@@ -385,7 +404,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          {/* Comments */}
          {note?.id && (
            <CommentsMenuButton
-@@ -4610,6 +4660,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4610,6 +4672,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
            />
          )}
          {/* Share with Agent */}
@@ -394,7 +413,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          <TooltipProvider>
            <Tooltip>
              <TooltipTrigger asChild>
-@@ -4633,6 +4685,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4633,6 +4697,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
              )}
            </Tooltip>
          </TooltipProvider>
@@ -402,7 +421,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          {/* Overflow menu */}
          <DropdownMenu open={moreActionsOpen} onOpenChange={setMoreActionsOpen}>
            <TooltipProvider>
-@@ -4656,6 +4709,18 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4656,6 +4721,18 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
              </Tooltip>
            </TooltipProvider>
            <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="min-w-0 w-max">
@@ -421,7 +440,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
              {/* Copy */}
              <DropdownMenuItem className="gap-2 text-xs" onSelect={handleCopyMarkdown}>
                <FileText aria-hidden className="h-3.5 w-3.5" />
-@@ -4685,6 +4750,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4685,6 +4762,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                <FileDigit aria-hidden className="h-3.5 w-3.5" />
                Note stats
              </DropdownMenuItem>
@@ -430,7 +449,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
              <DropdownMenuSeparator />
              {/* Danger group */}
              <DropdownMenuItem
-@@ -4699,8 +4766,10 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4699,8 +4778,10 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                  <><Trash2 aria-hidden className="h-3.5 w-3.5" />Trash</>
                )}
              </DropdownMenuItem>
@@ -441,7 +460,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
          <CopyForAgentDialog
            open={showCopyForAgentDialog}
            onOpenChange={setShowCopyForAgentDialog}
-@@ -4778,14 +4847,15 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4778,14 +4859,15 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
          </Dialog.Root>
          {canShowActionsPanelToggle ? (
            <>
@@ -459,7 +478,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                      aria-label="Show actions panel"
                    >
                      <PanelRight className="h-4 w-4" strokeWidth={1.5} aria-hidden />
-@@ -4810,9 +4880,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4810,9 +4892,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
        </TopNavBar>
    );
  
@@ -471,7 +490,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
    const showContentSkeleton = skeletonLines > 0 && hasBodyContent;
    const showEmptySkeleton = skeletonLines > 0 && !hasBodyContent;
    const emptySkeletonLines = Math.max(3, Math.min(24, skeletonLines));
-@@ -4826,8 +4895,10 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4826,8 +4907,10 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
        className="relative flex h-full min-w-0 flex-1 flex-col bg-surface-canvas"
        onMouseDown={handleCanvasAreaMouseDown}
        onClick={handleCanvasAreaClick}
@@ -482,7 +501,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
        <CanvasArea
          className="relative min-w-0 flex-1"
          responsiveLayout
-@@ -4857,7 +4928,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4857,7 +4940,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                {/* Contenteditable H1 title field */}
                <div
                  ref={titleRefCallback}
@@ -493,7 +512,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                  suppressContentEditableWarning
                  role="textbox"
                  aria-label="Note title"
-@@ -4882,6 +4955,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4882,6 +4967,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                    void commitTitleChange();
                  }}
                  onKeyDown={(event) => {
@@ -502,7 +521,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                    if (handleTitleEmojiKeyDown(event)) {
                      return;
                    }
-@@ -4944,12 +5019,15 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4944,12 +5031,15 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                    aria-hidden
                  >
                    <span className="min-w-0 truncate">{currentPlaceholder.title}</span>
@@ -518,7 +537,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                  </div>
                ) : null}
                </div>
-@@ -4972,7 +5050,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4972,7 +5062,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                    ))}
                  </div>
                ) : null}
@@ -528,7 +547,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                  <MarkdownEditor
                    ref={markdownEditorRef}
                    key={`${note.id}-${editorVersion}`}
-@@ -4980,7 +5060,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4980,7 +5072,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                    value={content}
                    layoutMetadata={lastKnownDiskLayoutMetadataRef.current[note.id]}
                    onChange={handleEditorChange}
@@ -537,7 +556,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                    placeholder={isAgentActive && content === '' ? '' : currentPlaceholder.body}
                    onReady={handleEditorReady}
                    onNavigateToNote={onNavigateToNote}
-@@ -4996,8 +5076,11 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -4996,8 +5088,11 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                        ? editorRemountReasonRef.current[note.id]?.reason
                        : null
                    }
@@ -550,7 +569,7 @@ diff --git a/packages/desktop/src/renderer/panels/CanvasAreaContent.tsx b/packag
                  <div className="agent-skeleton agent-skeleton--content pt-4">
                    {[100, 94, 88, 72, 96, 64].map((width, i) => (
                      <div
-@@ -5037,7 +5120,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
+@@ -5037,7 +5132,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
              className="pointer-events-none absolute bottom-8 left-1/2 z-40 -translate-x-1/2"
              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
            >
