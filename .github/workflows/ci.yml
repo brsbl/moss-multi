@@ -208,7 +208,7 @@ jobs:
       fail-fast: false
       matrix:
         # T9.65: `<notes> @ <actions>` measures the actions on the notes at the cap, two at most an entry.
-        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^past the', '^200k of mixed', '^scattered edits',
+        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure cap: mixed markdown', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^stored past the cap', '^past the', '^200k of mixed', '^scattered edits',
           '^text cap @ ^(preview|accept)$',
           '^text cap @ ^(version|restore)$',
           '^text cap @ ^push$',
