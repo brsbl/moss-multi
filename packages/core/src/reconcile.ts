@@ -53,7 +53,7 @@ export const PROBE: {
   log: ((entry: Record<string, unknown>) => void) | null;
   /** T9.64: a write the pairing makes refused (409) is tried once more with today's pairing (the edit stays). */
   retryToday: boolean;
-} = { mode: 'stock', unrelated: 'diff', stateUpdatable: false, gate: 0.5, letters: 0.25, same: 0.25, log: null, retryToday: false };
+} = { mode: 'order', unrelated: 'strict', stateUpdatable: false, gate: 0.5, letters: 0.25, same: 0.25, log: null, retryToday: true };
 const PAIR_WORTH = 1 / 1024;
 
 /** Words read for the kept modes: a block longer than this is read by its first and last halves of it. */
