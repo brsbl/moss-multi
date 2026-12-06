@@ -23,20 +23,21 @@ interface Config {
   mode: PairMode;
   unrelated: EditMode;
   stateUpdatable: boolean;
+  retry: boolean;
 }
 
-/** `mode`, `mode:unrelated` or `mode:unrelated:state`. */
+/** `mode`, `mode:unrelated` or `mode:unrelated:state` (or `:retry`, T9.64). */
 function configOf(name: string): Config {
   const [mode, unrelated = 'diff', state] = name.split(':');
-  return { name, mode: mode as PairMode, unrelated: unrelated as EditMode, stateUpdatable: state === 'state' };
+  return { name, mode: mode as PairMode, unrelated: unrelated as EditMode, stateUpdatable: state === 'state', retry: state === 'retry' };
 }
 const ALL = 'stock,kept:whole,kept-tie:whole,kept-share:whole,ruled:gated,ruled-exact:gated,ruled:words,ruled:diff,stock:gated';
 const CONFIGS = (process.env.PROBE_CONFIGS || ALL).split(',').map(configOf);
 const FORMS = (process.env.PROBE_FORMS || 'restore,push').split(',') as Array<'restore' | 'push'>;
 
 function under<T>(config: Config, run: () => T): T {
-  const before = { mode: PROBE.mode, unrelated: PROBE.unrelated, stateUpdatable: PROBE.stateUpdatable };
-  Object.assign(PROBE, { mode: config.mode, unrelated: config.unrelated, stateUpdatable: config.stateUpdatable });
+  const before = { mode: PROBE.mode, unrelated: PROBE.unrelated, stateUpdatable: PROBE.stateUpdatable, retryToday: PROBE.retryToday };
+  Object.assign(PROBE, { mode: config.mode, unrelated: config.unrelated, stateUpdatable: config.stateUpdatable, retryToday: config.retry });
   try {
     return run();
   } finally {
@@ -597,7 +598,7 @@ const LANDS: Record<string, number[]> = {
   X1: [1], X2: [1], X3: [1], X4: [0], X5: [1], X6: [0], X7: [0], X8: [1], Y1: [1], Y2: [1], Y3: [1], Y4: [2], Y5: [1],
   Q1: [1], Q2: [1], Q3: [1], Q4: [1], Q5: [1], Q6: [1], Q7: [1], Q8: [1], Q9: [1],
 };
-const caseKey = (test: { name: string }) => test.name.split(':')[0]!;
+const caseKey = (test: { name: string }) => test.name.split(':')[0]!.replace(/ \(.*\)$/, '');
 
 function $textWith(node: LexicalNode, needle: string): TextNode | null {
   if ($isTextNode(node)) return node.getTextContent().includes(needle) ? node : null;

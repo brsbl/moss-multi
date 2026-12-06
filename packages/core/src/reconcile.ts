@@ -51,7 +51,9 @@ export const PROBE: {
   /** gated: the share of the smaller text's word characters a word edit must keep for the two to be one text. */
   same: number;
   log: ((entry: Record<string, unknown>) => void) | null;
-} = { mode: 'stock', unrelated: 'diff', stateUpdatable: false, gate: 0.5, letters: 0.25, same: 0.25, log: null };
+  /** T9.64: a write the pairing makes refused (409) is tried once more with today's pairing (the edit stays). */
+  retryToday: boolean;
+} = { mode: 'stock', unrelated: 'diff', stateUpdatable: false, gate: 0.5, letters: 0.25, same: 0.25, log: null, retryToday: false };
 const PAIR_WORTH = 1 / 1024;
 
 /** Words read for the kept modes: a block longer than this is read by its first and last halves of it. */
@@ -296,6 +298,10 @@ function alignHeaviest(a: readonly string[], b: readonly string[], worth: (i: nu
 // ===== T9.64 order-first (never merged): anchors inside a gap, then today's pairing between them. =====
 /** A pair is recognisably one block at or over this likeness (words or letters, see `orderLikeness`). */
 const ORDER_STRONG = 0.5;
+/** An anchor is clear of a rival on its row or column whose likeness is under this share of its own. */
+const ORDER_CLEAR = 2 / 3;
+/** Today's measure of shared start and end at or over which a rival that today's measure prefers defers the anchor. */
+const ORDER_TODAY_RIVAL = 0.25;
 
 /** FNV-1a over a word's code units. */
 function wordHash(word: string): number {
@@ -344,10 +350,11 @@ function orderShared(a: Float64Array, b: Float64Array): number {
  * How alike two blocks of one kind are, in [0, 1], the same read from either side: the larger of the share of word
  * characters they have in common (twice the shared over both) and today's measure of shared start and end.
  */
-function orderLikeness(a: OrderBag, b: OrderBag, textA: string, textB: string): { like: number; shared: number } {
+function orderLikeness(a: OrderBag, b: OrderBag, textA: string, textB: string): { like: number; shared: number; ends: number } {
   const shared = orderShared(a.keys, b.keys);
   const words = a.chars + b.chars > 0 ? (2 * shared) / (a.chars + b.chars) : 0;
-  return { like: Math.max(words, likeness(textA, textB)), shared };
+  const ends = likeness(textA, textB);
+  return { like: Math.max(words, ends), shared, ends };
 }
 
 /** Whether the old text keeps every word it had in the new one (up to CORRECTED_WORDS of them with a changed ending). */
@@ -382,8 +389,9 @@ export interface OrderAnchor {
 
 /**
  * T9.64 order-first: the pairs of one gap (between two unchanged blocks). Anchors first: a pair of one kind that is
- * recognisably one block (likeness at or over ORDER_STRONG) where neither block has any other recognisable partner
- * in the gap. Where anchors cross, the order-keeping set is kept that is heaviest by, in order, the characters of old
+ * recognisably one block (likeness at or over ORDER_STRONG), clear of every rival on its row and column (each under
+ * ORDER_CLEAR of its likeness), and not beaten by a rival under today's own measure where that rival reads as alike by
+ * it (ORDER_TODAY_RIVAL). Where anchors cross, the order-keeping set is kept that is heaviest by, in order, the characters of old
  * blocks that keep every word they had, the characters of the words the pairs keep, and their likeness. The anchors
  * are fixed points; between them (and with none, across the whole gap) the gap is paired exactly as today.
  */
@@ -400,22 +408,59 @@ function orderPairs(
   if (m * n > WEIGHED_CELL_BUDGET) return align(idsL, idsT, today);
   const bagsL = new Array<OrderBag | undefined>(m);
   const bagsT = new Array<OrderBag | undefined>(n);
-  const strongInRow = new Int32Array(m);
-  const strongInCol = new Int32Array(n);
-  const found: OrderAnchor[] = [];
+  // Every pair of one kind: its likeness and today's measure (-1 for two kinds).
+  const like = new Float64Array(m * n).fill(-1);
+  const ends = new Float64Array(m * n).fill(-1);
+  const shared = new Float64Array(m * n);
   for (let i = 0; i < m; i++) {
     for (let j = 0; j < n; j++) {
       if (idsL[i] !== idsT[j]) continue;
       const a = (bagsL[i] ??= orderBagOf(textL(i)));
       const b = (bagsT[j] ??= orderBagOf(textT(j)));
-      const { like, shared } = orderLikeness(a, b, textL(i), textT(j));
-      if (like < ORDER_STRONG) continue;
-      strongInRow[i] = strongInRow[i]! + 1;
-      strongInCol[j] = strongInCol[j]! + 1;
-      found.push({ i, j, like, shared, every: 0 });
+      const measured = orderLikeness(a, b, textL(i), textT(j));
+      like[i * n + j] = measured.like;
+      ends[i * n + j] = measured.ends;
+      shared[i * n + j] = measured.shared;
     }
   }
-  const anchors = found.filter(({ i, j }) => strongInRow[i] === 1 && strongInCol[j] === 1);
+  // Per row and per column, the highest and second highest of each measure and where the highest is.
+  const tops = (values: Float64Array, lines: number, across: number, cellOf: (line: number, k: number) => number) => {
+    const first = new Float64Array(lines).fill(-1);
+    const second = new Float64Array(lines).fill(-1);
+    const at = new Int32Array(lines).fill(-1);
+    for (let line = 0; line < lines; line++) {
+      for (let k = 0; k < across; k++) {
+        const cell = cellOf(line, k);
+        const value = values[cell]!;
+        if (value > first[line]!) {
+          second[line] = first[line]!;
+          first[line] = value;
+          at[line] = cell;
+        } else if (value > second[line]!) second[line] = value;
+      }
+    }
+    /** The highest value on `line` leaving out `cell`. */
+    return (line: number, cell: number) => (at[line] === cell ? second[line]! : first[line]!);
+  };
+  const likeInRow = tops(like, m, n, (i, k) => i * n + k);
+  const likeInCol = tops(like, n, m, (j, k) => k * n + j);
+  const endsInRow = tops(ends, m, n, (i, k) => i * n + k);
+  const endsInCol = tops(ends, n, m, (j, k) => k * n + j);
+  const found: OrderAnchor[] = [];
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < n; j++) {
+      const cell = i * n + j;
+      const own = like[cell]!;
+      if (own < ORDER_STRONG) continue;
+      // Clear: no rival on its row or column is nearly as alike...
+      if (likeInRow(i, cell) >= ORDER_CLEAR * own || likeInCol(j, cell) >= ORDER_CLEAR * own) continue;
+      // ...and no rival is preferred by today's own measure while recognisably alike by it.
+      const rival = Math.max(endsInRow(i, cell), endsInCol(j, cell));
+      if (rival >= ORDER_TODAY_RIVAL && rival > ends[cell]!) continue;
+      found.push({ i, j, like: own, shared: shared[cell]!, every: 0 });
+    }
+  }
+  const anchors = found;
   for (const anchor of anchors) anchor.every = orderKeepsEveryWord(textL(anchor.i), textT(anchor.j)) ? bagsL[anchor.i]!.chars : 0;
   // The heaviest order-keeping set of anchors (they are one to one; `found` is in row order).
   const worth = (k: number) => [anchors[k]!.every, anchors[k]!.shared, anchors[k]!.like] as const;
