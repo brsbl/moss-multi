@@ -16,8 +16,8 @@ import { payloadSize, structCount, TextCount } from '@moss-multi/sync/note-size'
 import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 import { DIRTY_TRACKER_DERIVED_TAGS } from '@moss-desktop/renderer/editor/utils/editorUpdateTags';
 import {
-  $getSelection, $isRangeSelection, COLLABORATION_TAG, ElementNode, HISTORIC_TAG, SKIP_COLLAB_TAG, TextNode, type EditorState,
-  type LexicalEditor, type LexicalNode,
+  $getNodeByKey, $getSelection, $isRangeSelection, $isTextNode, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG, TextNode,
+  type EditorState, type LexicalEditor, type LexicalNode,
 } from 'lexical';
 import type * as Y from 'yjs';
 import { refuseInput } from '../refusal.ts';
@@ -81,7 +81,7 @@ export interface Change {
 }
 
 /** The limit `change` would pass in a note holding `held`, or null; null too for a change of only removals. */
-export function limitOf(held: { chars: number; structs: number }, change: Change, which: Form = form()): DocLimit | null {
+export function limitOf(held: { chars: number; structs: number }, change: Change, which: Form = form()): Exclude<DocLimit, 'state'> | null {
   // The DocDO: refused when the text grows past the cap (#limitMet), exact here.
   if (change.chars > 0 && held.chars + change.chars > TEXT_CHAR_CAP) return 'text';
   if (which === 'off') return null;
@@ -186,7 +186,31 @@ let phantoms = 0;
 const clearPhantoms = (): void => {
   phantoms = 0;
 };
+/** Whether `target` is in a gated editor whose selection is collapsed. */
+function collapsedIn(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false;
+  for (const [root, { editor }] of gates) {
+    if (!root.contains(target)) continue;
+    return editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      return $isRangeSelection(selection) && selection.isCollapsed();
+    });
+  }
+  return false;
+}
 const onKeyDown = (event: KeyboardEvent): void => {
+  // Lexical deletes on the Backspace keydown itself: a Backspace aimed at a refused key is taken here, before it.
+  if (event.key === 'Backspace' && phantoms > 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && probe().gate !== 'off') {
+    if (collapsedIn(event.target)) {
+      phantoms -= 1;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      note(`backspace-on-refused ${phantoms} left`);
+      return;
+    }
+    phantoms = 0;
+    return;
+  }
   if (event.key === 'Backspace' || event.isComposing || (event.key.length === 1 && !event.ctrlKey && !event.metaKey)) return;
   if (event.key === 'Enter' || event.key === 'Shift' || event.key === 'Alt' || event.key === 'Control' || event.key === 'Meta') return;
   phantoms = 0;
@@ -196,14 +220,7 @@ const onKeyDown = (event: KeyboardEvent): void => {
 function onBeforeInput(event: InputEvent): void {
   const type = event.inputType;
   if (type === 'deleteContentBackward' && phantoms > 0 && probe().gate !== 'off') {
-    const target = event.target instanceof Node ? event.target : null;
-    for (const [root, { editor }] of gates) {
-      if (!target || !root.contains(target)) continue;
-      const collapsed = editor.getEditorState().read(() => {
-        const selection = $getSelection();
-        return $isRangeSelection(selection) && selection.isCollapsed();
-      });
-      if (!collapsed) break;
+    if (collapsedIn(event.target)) {
       phantoms -= 1;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -232,7 +249,7 @@ function onBeforeInput(event: InputEvent): void {
       phantoms = 0;
       return;
     }
-    phantoms += 1;
+    if (!event.isComposing) phantoms += 1;
     event.preventDefault();
     event.stopImmediatePropagation();
     note(`refused-key ${type} ${data.length} ${limit} chars=${held.chars} structs=${held.structs}`);
@@ -247,10 +264,31 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
   // The probe's reading of the count (throwaway).
   (probe() as Probe & { held?: () => { chars: number; structs: number } }).held = () => heldCount(doc);
   let root: HTMLElement | null = null;
-  const stopRoot = editor.registerRootListener((next) => {
+  /** The text node an input method composes into, as it was when the composition started. */
+  let composing: { key: string; text: string; offset: number } | null = null;
+  const onCompositionStart = () => {
+    composing = editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection) || !selection.isCollapsed()) return null;
+      const node = selection.anchor.getNode();
+      return $isTextNode(node) ? { key: node.getKey(), text: node.getTextContent(), offset: selection.anchor.offset } : null;
+    });
+  };
+  const onCompositionEnd = () => {
+    setTimeout(() => {
+      composing = null;
+    }, 0);
+  };
+  const stopRoot = editor.registerRootListener((next, previous) => {
+    previous?.removeEventListener('compositionstart', onCompositionStart, true);
+    previous?.removeEventListener('compositionend', onCompositionEnd, true);
     if (root) gates.delete(root);
     root = next;
-    if (root) gates.set(root, { editor, doc });
+    if (root) {
+      gates.set(root, { editor, doc });
+      root.addEventListener('compositionstart', onCompositionStart, true);
+      root.addEventListener('compositionend', onCompositionEnd, true);
+    }
   });
   if (!listening) {
     listening = true;
@@ -274,7 +312,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     refuses({ prevEditorState, editorState, dirtyLeaves, dirtyElements, tags }) {
       if (reverting) return true;
       if (probe().gate === 'off' || !isSessionDoc(doc) || !editor.isEditable() || isLanding(editor)) return false;
-      if (tags.has(COLLABORATION_TAG) || tags.has(HISTORIC_TAG) || tags.has(SKIP_COLLAB_TAG)) return false;
+      if (tags.has(COLLABORATION_TAG) || tags.has(SKIP_COLLAB_TAG)) return false;
       for (const tag of DIRTY_TRACKER_DERIVED_TAGS) if (tags.has(tag)) return false;
       const change = changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements);
       if (change.chars <= 0 && !change.inserts) return false;
@@ -284,10 +322,22 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
       note(`refused-update ${limit} chars=${change.chars} bound=${change.bound} held=${held.chars}/${held.structs} composing=${editor.isComposing()}`);
       reverting = prevEditorState;
       // Out of the update listeners (where Lexical queues updates); before any socket message, which is a task.
+      const composed = composing;
       queueMicrotask(() => {
         const back = reverting;
         reverting = null;
         if (back) editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
+        // A composition that does not fit is refused whole: what it had composed and saved so far is taken out again
+        // (a deletion, which the DocDO always admits), and the caret goes back to where it started.
+        if (composed) {
+          editor.update(() => {
+            const node = $getNodeByKey(composed.key);
+            if (!$isTextNode(node) || node.getTextContent() === composed.text) return;
+            node.setTextContent(composed.text);
+            node.select(composed.offset, composed.offset);
+          }, { discrete: true });
+          note(`composition-taken-out ${composed.text.length}`);
+        }
       });
       refuseInput(DOC_LIMIT_NOTICE[limit]);
       return true;
