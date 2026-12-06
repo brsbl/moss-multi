@@ -169,4 +169,23 @@ describe('suggestion writes meet the note\'s limits @p:tech-3 @p:mean-2', () => 
     limits.structCap = (await opened.dobj.noteSize()).structs;
     expect(await opened.dobj.rejectSuggestion({ id: rejected, reviewer: EDITOR })).toEqual({ ok: true });
   });
+
+  it('accepting a deletion lands on a note stored past the ceiling, from before the limit was lowered (owner ruling 2026-12-06)', async () => {
+    const { Doc, limits } = capped();
+    const { opened, sam } = await note(Doc);
+    const [grant] = await lease(sam);
+    for (const request of opsOf(sam, grant, () => select('Hello', 6, 12).removeText())) {
+      expect(await send(sam, request)).toMatchObject({ t: 'suggest-ack' });
+    }
+    const id = recordIds(opened.dobj.document)[0];
+    const shown = await opened.dobj.previewSuggestion({ id, reviewer: EDITOR });
+    if (!shown.ok) throw new Error(`preview refused: ${shown.reason}`);
+    // Past the cap and its headroom, as only a note stored before the limit was lowered can be.
+    const stored = (await opened.dobj.noteSize()).structs;
+    Object.assign(limits, { structCap: stored - 40, structHeadroom: 20, structDeleteCeiling: stored + 30 });
+    expect(await opened.dobj.acceptSuggestion({ id, reviewer: EDITOR, previewHash: shown.hash, digest: shown.digest })).toEqual({ ok: true });
+    expect(body(opened)).not.toContain('world ');
+    expect(readMeta(opened.dobj.document, id)?.status).toBe('accepted');
+    expect((await opened.dobj.noteSize()).structs).toBeLessThanOrEqual(stored + 30);
+  });
 });

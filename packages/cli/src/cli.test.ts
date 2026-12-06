@@ -2005,6 +2005,8 @@ describe('--version (T7.P3)', () => {
 describe('note limits (T7.V)', () => {
   const TEXT = 'a note holds at most 1,020,000 characters of text';
   const STRUCTURE = 'split it into smaller notes';
+  /** Words 3 (T9.65): the structure limit's whole sentence after "too large: ". */
+  const STRUCTURE_WORDS = 'a note holds at most 50,000 pieces of structure (every line, list item and table cell, and its past edits), and this would pass that; split it into smaller notes';
   const MARKDOWN = 'a note\'s markdown can be at most 4 MB';
   const tooLarge = (limit: string) => ({ status: 413, body: { ok: false, reason: 'too-large', limit } });
 
@@ -2023,6 +2025,15 @@ describe('note limits (T7.V)', () => {
     }
     expect(readFileSync(join(dir, 'plan.md'), 'utf8')).toBe('# Garden plan\n\nMuch more.');
     expect(meta(), 'the base is kept').toBe(before);
+  });
+
+  it('push past the structure limit says the limit of 50,000 in full (owner ruling 2026-12-06)', async () => {
+    await cli(['pull', ID_A, 'plan.md']);
+    writeFileSync(join(dir, 'plan.md'), '# Garden plan\n\nMany more lines.');
+    server.state.pushAnswers.push(tooLarge('structure'));
+    const refused = await cli(['push', 'plan.md']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(`too large: ${STRUCTURE_WORDS}`);
   });
 
   it('push and add refuse a file past 4 MB of markdown before sending it', async () => {

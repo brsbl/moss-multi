@@ -239,7 +239,7 @@ test('j18-agents size: a push to the text limit lands and stays typeable; pushes
     expect(refused.stderr, 'and says which limit, in plain words').toContain('too large: a note holds at most 1,020,000 characters of text');
     expect(await served(stack, docId, key), 'nothing of it landed').toBe(before);
 
-    // The structure limit: short lines, each a few structs, past 165,000 with little text.
+    // The structure limit: short lines, each a few structs, past STRUCT_CAP (50,000) with little text.
     const lines = await importNote(setup, stack, 'Seed tally', 'Tally.');
     expect((await cli.run('pull', lines, 'tally.md')).code).toBe(0);
     cli.write('tally.md', `${cli.read('tally.md')}\n\n${Array.from({ length: 34_000 }, (_, i) => `${i % 10}`).join('\n\n')}`);

@@ -55,6 +55,8 @@ export const GROUPS = {
   pastetail: ['j01-paste-tail'],
   // A note at the text and the structure limit: refusals and deletions (T9.65).
   limit: ['j01-limit'],
+  // Suggesting, accepting, a named version and its restore, and an agent's push, on a note near the line limit (T9.65).
+  limitActions: ['j01-limit-actions'],
   // A peer's edits while a large paste is checked, its redo after a peer's new block, and a check list's order.
   pasterace: ['j01-paste-race', 'j01-paste-check'],
   // Titles and properties.

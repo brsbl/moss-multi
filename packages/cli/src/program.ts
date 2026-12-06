@@ -100,7 +100,7 @@ export const USAGE = `moss-multi: pull, push and manage moss-multi notes from a 
 <doc> is a doc id, its URL, or the start of its title. Credentials: MOSS_MULTI_API_KEY, MOSS_MULTI_SERVER, or the
 config file that \`login\` writes. Exit codes: 0 done, 1 error, 2 a push left failed hunks, 3 a push was refused as degenerate.
 
-A note holds at most 1.02 million characters of text and 165,000 pieces of structure (every line, list item and table
+A note holds at most 1.02 million characters of text and 50,000 pieces of structure (every line, list item and table
 cell, and its past edits), and a push or a new note carries at most 4 MB of markdown. A push, add or sync past a limit
 lands nothing and says which limit it met.
 `;
