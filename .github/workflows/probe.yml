@@ -1,0 +1,41 @@
+# PROBE (T9.64 certain-only design, product form): a throwaway branch's own jobs; never merged.
+name: probe
+on:
+  push:
+    branches: ['x/T9.64-certain-3', 'x/T9.64-certain-4']
+permissions:
+  contents: read
+env:
+  CI: 'true'
+  NO_COLOR: '1'
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The reconcile's unit tests and the DocDO test (red or green is in the log)
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/reconcile.test.ts > "$RUNNER_TEMP/unit.log" 2>&1 || true
+          grep -E "✓|×|FAIL|AssertionError|Expected|Received|expected|Test Files|Tests |Error" "$RUNNER_TEMP/unit.log" | head -400 || true
+          if [ -f packages/sync/src/push.test.ts ]; then pnpm exec vitest run --project unit packages/sync/src/push.test.ts > "$RUNNER_TEMP/push.log" 2>&1 || true; grep -E "FAIL|expected|Test Files|Tests " "$RUNNER_TEMP/push.log" | head -100 || true; fi
+          pnpm exec vitest run --project sync-harness packages/sync/test/harness/restore-words.test.ts > "$RUNNER_TEMP/harness.log" 2>&1 || true
+          grep -E "✓|×|FAIL|expected|Test Files|Tests |Error" "$RUNNER_TEMP/harness.log" | head -200 || true
+      - name: The property at many runs (when the hook is in)
+        env:
+          RECONCILE_PROPERTY_RUNS: '40000'
+        run: |
+          if grep -q RECONCILE_PROPERTY_RUNS packages/sync/src/reconcile.test.ts; then
+            pnpm exec vitest run --project unit packages/sync/src/reconcile.test.ts -t 'lands the target' > "$RUNNER_TEMP/prop.log" 2>&1 || true
+            grep -E "✓|×|FAIL|Property failed|seed|expected|Test Files|Tests |Error" "$RUNNER_TEMP/prop.log" | head -60 || true
+          fi
+      - name: Typecheck and lint
+        run: |
+          pnpm typecheck > "$RUNNER_TEMP/tc.log" 2>&1; echo "typecheck exit $?"; grep -E "error TS" "$RUNNER_TEMP/tc.log" | head -40 || true
+          pnpm lint > "$RUNNER_TEMP/lint.log" 2>&1; echo "lint exit $?"; grep -E "problems|error" "$RUNNER_TEMP/lint.log" | tail -20 || true
