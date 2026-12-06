@@ -11,7 +11,7 @@ import { rememberRole } from '../access.ts';
 import { refusalMessage, subscribeRefusal } from '../refusal.ts';
 import { carrying, editNeedsSave, failedDraftText, failedReplies, handBack, mutate, onDraftFailed, submitted } from './adapter.ts';
 import { createComment, draftOf } from './api.ts';
-import { heldNotice, heldOf } from './held.ts';
+import { heldNotice, heldOf, replySlot } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor } from './model.ts';
 import { bindCommentPaint, markShared } from './paint.ts';
@@ -496,4 +496,101 @@ it('an unsaved edit handed back leaves no save of it for its comment, so Edit op
   server.gate = null;
   expect(failedDraftText('doc-edit-held', 'edit:r2'), 'the save that failed late is not given to an edit box').toBeNull();
   expect(heldOf('doc-edit-held').map((entry) => entry.text), 'each text once').toEqual(['Words not saved', 'Words on their way']);
+});
+
+// T9.66: a thread's failed replies are kept under its thread id, so they follow it through a promotion.
+/** Writes a first comment carrying the thread id `thread`, as the DocDO's frame would. */
+function writeRoot(doc: Y.Doc, id: string, record: { author: string; text: string; createdAt: number; seq: number; thread?: string }): void {
+  doc.getMap('comments').set(`c:${id}`, { updatedAt: record.createdAt, source: 'user', reactions: {}, ...record });
+}
+
+it('a reply sent under a first comment that carries a thread id is kept under that id, offered after a promotion, and handed back only when no first comment carries it', async () => {
+  const { doc, editor } = boundEditor('doc-thread');
+  writeRoot(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1, thread: 'T' });
+  writeRecord(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, parentId: 'r1' });
+  expect(replySlot({ id: 'r1', thread: 'T' })).toBe('reply:t:T');
+  expect(replySlot({ id: 'r1' })).toBe('reply:r1');
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Failed in the thread' });
+  expect(await submitted('doc-thread', 'reply:t:T')).toEqual({ ok: false, error: 'network' });
+  expect(draftOf('doc-thread', 'reply:t:T'), 'kept under the thread id').toMatchObject({ text: 'Failed in the thread', thread: 'T' });
+  expect(draftOf('doc-thread', 'reply:r1'), 'not under the first comment id').toBeUndefined();
+
+  // The first comment is deleted and its reply promoted with the thread id: the box of the new first comment has it.
+  doc.transact(() => {
+    doc.getMap('comments').delete('c:r1');
+    writeRoot(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, thread: 'T' });
+  });
+  expect(failedReplies('doc-thread', { id: 'r2', thread: 'T' }).map((draft) => draft.text), 'offered in the thread that lives on').toEqual(['Failed in the thread']);
+  expect(heldOf('doc-thread'), 'nothing handed back').toEqual([]);
+
+  // No first comment carries it any more: handed back once.
+  doc.getMap('comments').delete('c:r2');
+  expect(failedReplies('doc-thread', { id: 'r2', thread: 'T' }), 'no box is given it').toEqual([]);
+  expect(heldOf('doc-thread').map((entry) => entry.text), 'handed back once').toEqual(['Failed in the thread']);
+  expect(draftOf('doc-thread', 'reply:t:T')).toBeUndefined();
+});
+
+it('a reply in a thread whose id moved is handed back when the server says parent-missing', async () => {
+  const { doc, editor } = boundEditor('doc-thread-refused');
+  writeRoot(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1, thread: 'T' });
+  server.mode = 'refuse:parent-missing';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Refused' });
+  expect(await submitted('doc-thread-refused', 'reply:t:T')).toEqual({ ok: false, error: 'parent-missing' });
+  expect(heldOf('doc-thread-refused').map((entry) => entry.text)).toEqual(['Refused']);
+  expect(draftOf('doc-thread-refused', 'reply:t:T')).toBeUndefined();
+});
+
+it("a resubmit from the box of the thread's new first comment reuses its proposed id, so a landed write lands once", async () => {
+  const { doc, editor } = boundEditor('doc-thread-once');
+  writeRoot(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1, thread: 'T' });
+  writeRecord(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, parentId: 'r1' });
+  // The server takes the reply and its answer is lost.
+  server.mode = 'network-after';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Sent once' });
+  expect(await submitted('doc-thread-once', 'reply:t:T')).toEqual({ ok: false, error: 'network' });
+  const [sent] = failedReplies('doc-thread-once', { id: 'r1', thread: 'T' });
+  expect(server.landed.has(sent!.id)).toBe(true);
+  doc.transact(() => {
+    doc.getMap('comments').delete('c:r1');
+    writeRoot(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, thread: 'T' });
+  });
+  server.mode = 'ok';
+  carrying('doc-thread-once', 'reply:t:T', [sent!.id], () => mutate(editor, { type: 'reply', parentId: 'r2', text: 'Sent once' }));
+  expect(await submitted('doc-thread-once', 'reply:t:T')).toEqual({ ok: true });
+  expect([...server.landed.keys()], 'one reply, under its first proposed id').toEqual([sent!.id]);
+  expect(failedReplies('doc-thread-once', { id: 'r2', thread: 'T' })).toEqual([]);
+});
+
+it('a reply sent under a first comment with no thread id keeps the first comment id slot and its record check', async () => {
+  const { doc, editor } = boundEditor('doc-no-thread');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'No thread id' });
+  expect(await submitted('doc-no-thread', 'reply:r1')).toEqual({ ok: false, error: 'network' });
+  expect(draftOf('doc-no-thread', 'reply:r1')).toMatchObject({ text: 'No thread id' });
+  expect(draftOf('doc-no-thread', 'reply:r1')).not.toHaveProperty('thread');
+  doc.getMap('comments').delete('c:r1');
+  writeRecord(doc, 'r1', { author: 'cara', text: 'Unrelated', createdAt: 300, seq: 9 });
+  expect(failedReplies('doc-no-thread', { id: 'r1' }), 'another record is given nothing').toEqual([]);
+  expect(heldOf('doc-no-thread').map((entry) => entry.text)).toEqual(['No thread id']);
+});
+
+it("a reply failed under a first comment's id before its thread had one is still offered in that thread's box while it is under its record", async () => {
+  const { doc, editor } = boundEditor('doc-stamped');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Failed before the stamp' });
+  expect(await submitted('doc-stamped', 'reply:r1')).toEqual({ ok: false, error: 'network' });
+  // The server's start gives the first comment its thread id; the record is otherwise the same.
+  writeRoot(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1, thread: 'T' });
+  expect(failedReplies('doc-stamped', { id: 'r1', thread: 'T' }).map((draft) => draft.text)).toEqual(['Failed before the stamp']);
+  expect(failedDraftText('doc-stamped', { id: 'r1', thread: 'T' })).toBe('Failed before the stamp');
+  // Its resubmit from that box replaces it and lands once.
+  const [failed] = failedReplies('doc-stamped', { id: 'r1', thread: 'T' });
+  server.mode = 'ok';
+  carrying('doc-stamped', 'reply:t:T', [failed!.id], () => mutate(editor, { type: 'reply', parentId: 'r1', text: 'Failed before the stamp' }));
+  expect(await submitted('doc-stamped', 'reply:t:T')).toEqual({ ok: true });
+  expect([...server.landed.keys()]).toEqual([failed!.id]);
+  expect(failedReplies('doc-stamped', { id: 'r1', thread: 'T' }), 'and leaves no draft').toEqual([]);
 });

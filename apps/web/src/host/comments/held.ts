@@ -65,6 +65,16 @@ export function threadHead<T extends Threaded>(thread: string | undefined, comme
 }
 
 /**
+ * Where a thread's failed replies are kept for its reply box: under its thread id when its first comment carries one,
+ * so they follow the thread through a promotion, else under the first comment's id. A comment id never holds `:`, so
+ * the two forms never meet.
+ */
+export function replySlot(root: { id: string; thread?: unknown }): `reply:${string}` {
+  const thread = threadOf(root);
+  return thread !== undefined ? `reply:t:${thread}` : `reply:${root.id}`;
+}
+
+/**
  * What a thread view does with its texts when the records change (T9.66), `led` being its first comment as the previous
  * commit's records had it: null to keep them; `follow` when that comment is no longer the same record but the first
  * comment that now carries its thread id leads the same thread, and the person can still comment; else `handBack`, with
