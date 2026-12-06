@@ -15,6 +15,7 @@ import { budgetProblem, latencyRows, Measure, percentile } from '../lib/measure.
 import { assertTestEmail, parseSetCookie, principalProblems } from '../lib/principals.ts';
 import MossReporter, { emptyShardProblem } from '../lib/reporter.ts';
 import { unreachableControls } from '../lib/reach.js';
+import { withoutCookieValues } from '../lib/redact-reporter.ts';
 import { makeSeverable } from '../lib/sever.ts';
 import type { Stack } from '../lib/stack.ts';
 import type { SocketEntry } from '../lib/telemetry.ts';
@@ -282,6 +283,21 @@ test.describe('job log', () => {
       expect(onlyCookieLinesChanged(original.message, text?.message ?? ''), 'the message had its cookie line').toBe(1);
       onlyCookieLinesChanged(original.stack, text?.stack ?? '');
     }
+  });
+
+  test('withoutCookieValues blanks only a call log\'s cookie and set-cookie lines, whatever their case or colour codes', () => {
+    const dim = (line: string) => `\x1b[2m${line}\x1b[22m`;
+    expect(withoutCookieValues('  - cookie: a=b; c=d')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues(dim('  - cookie: a=b'))).toBe(dim('  - cookie: <removed>'));
+    expect(withoutCookieValues('\x1b[2m\x1b[1m\t- Cookie: a=b\x1b[22m\x1b[0m')).toBe('\x1b[2m\x1b[1m\t- Cookie: <removed>\x1b[22m\x1b[0m');
+    expect(withoutCookieValues(dim('  - SET-COOKIE: a=b; Path=/; HttpOnly'))).toBe(dim('  - SET-COOKIE: <removed>'));
+    expect(withoutCookieValues('  - cookie:')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues('expected cookie: a=b')).toBe('expected cookie: a=b');
+    expect(withoutCookieValues('  - x-cookie: a=b')).toBe('  - x-cookie: a=b');
+    const crlf = 'Call log:\r\n  - POST /api/docs\r\n  - cookie: a=b\r\n  - accept: */*\r\n';
+    expect(withoutCookieValues(crlf)).toBe('Call log:\r\n  - POST /api/docs\r\n  - cookie: <removed>\r\n  - accept: */*\r\n');
+    const plain = 'Error: socket hang up\nCall log:\n  - POST http://127.0.0.1/api/docs\n  - accept: */*\n';
+    expect(withoutCookieValues(plain)).toBe(plain);
   });
 });
 
