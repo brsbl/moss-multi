@@ -22,3 +22,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: "The T9.64 tests through the DocDO"
         run: pnpm exec vitest run --project sync-harness packages/sync/test/harness/restore-identity.test.ts
+      - name: "A push diff as identity"
+        if: ${{ !cancelled() }}
+        run: pnpm exec vitest run --project unit packages/core/src/zz-t964-merge-provenance.test.ts 2>&1 | grep -E "PROBE-|Tests |FAIL|Error" || true
