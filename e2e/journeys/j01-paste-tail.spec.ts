@@ -271,3 +271,64 @@ test('j01-paste-tail: a rollback cut off by the tab closing resumes when the not
     ben?.close();
   }
 });
+
+// T9.58d probe, third round (throwaway; never merged): the honest refused paste, then keys typed without a click.
+test('j01-paste-tail: probe3-tail after a paste cut short and rolled back: where the keyboard is, and where XYZ typed without a click lands @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(900_000);
+  let ben: DocClient | null = null;
+  const out: Record<string, unknown> = {};
+  try {
+    const cut = await cutPaste(actors, stack, false);
+    ben = cut.ben;
+    const { ada, docId } = cut;
+    await ui.waitBodyLive(ada, docId, 180_000);
+    out.rolledBack = await expectRolledBack(cut).then(() => true, (error: Error) => error.message.split('\n')[0]);
+    const where = () => ada.page.evaluate((selector) => {
+      const body = document.querySelector(selector)?.querySelector('[data-body-binding]') ?? null;
+      const active = document.activeElement;
+      const selection = window.getSelection();
+      const anchor = selection && selection.rangeCount > 0 ? selection.anchorNode : null;
+      const inBody = !!anchor && !!body && body.contains(anchor);
+      const start = anchor instanceof Element ? anchor : anchor?.parentElement ?? null;
+      const host = inBody ? start?.closest('p, li, td, th, h1, h2, h3') ?? null : null;
+      let offset: number | null = null;
+      if (host && anchor) {
+        const range = document.createRange();
+        range.selectNodeContents(host);
+        range.setEnd(anchor, selection!.anchorOffset);
+        offset = range.toString().length;
+      }
+      let scroller: Element | null = body;
+      while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      const refusal = [...document.querySelectorAll('[data-input-refusal]')].map((el) => el.textContent?.trim()).filter(Boolean).join('|');
+      return {
+        where: !active ? 'none' : active === document.body ? 'page' : body && body.contains(active) ? 'body' : active.tagName.toLowerCase(),
+        selection: inBody ? 'body' : anchor ? 'elsewhere' : 'none', block: host ? (host.textContent ?? '').slice(0, 40) : null, offset,
+        scrollTop: scroller ? Math.round(scroller.scrollTop) : null, refusal,
+      };
+    }, paneSelector(docId));
+    out.rebound = await where();
+    out.debug = await ada.page.evaluate(() => {
+      const debug = (window as unknown as { __x958debug?: { back?: { marks?: number; chosen?: number | null; first?: string[] }; capture?: unknown; restore?: unknown; placed?: unknown; keep?: unknown } }).__x958debug;
+      return debug ? { keep: debug.keep, capture: debug.capture, marks: debug.back?.marks, chosen: debug.back?.chosen, first: debug.back?.first?.slice(0, 4), restore: debug.restore, placed: debug.placed } : null;
+    });
+    await ada.page.keyboard.type('XYZ', { delay: 150 });
+    await ada.page.waitForTimeout(3_000);
+    await ui.waitAcked(ada, docId, 60_000).catch(() => undefined);
+    out.after = await where();
+    out.found = await ui.body(ada, docId).evaluate((el) => {
+      const blocks = [...el.children];
+      const at = blocks.findIndex((block) => /[XYZ]/.test(block.textContent ?? ''));
+      return { index: at, text: at < 0 ? null : (blocks[at].textContent ?? '').slice(0, 60), blocks: blocks.length, first: (blocks[0]?.textContent ?? '').slice(0, 40) };
+    });
+    const server = await exported(ada, docId);
+    out.served = { line: server.split('\n').find((line) => /[XYZ]/.test(line))?.slice(0, 60) ?? null, start: server.slice(0, 40) };
+    const card = ada.page.locator('[data-suggest-unsaved]');
+    out.card = (await card.count()) > 0 ? ((await card.first().textContent()) ?? '').replace(/\s+/g, ' ').slice(0, 120) : null;
+  } catch (caught) {
+    out.error = (caught as Error).message.split('\n')[0];
+  } finally {
+    ben?.close();
+  }
+  console.log(`PROBE3-tail ${JSON.stringify({ engine: test.info().project.name, ...out })}`);
+});
