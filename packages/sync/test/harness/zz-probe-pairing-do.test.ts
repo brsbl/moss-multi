@@ -399,13 +399,20 @@ describe('PROBE T9.58f a push as a suggestion, alone in the note', () => {
     ['one paragraph removed', START.replace('Second paragraph stays.\n\n', '')],
     ['two paragraphs that are not neighbours removed', START.replace('Alpha beta gamma delta epsilon.\n\n', '').replace('Third paragraph stays.\n\n', '')],
     ['one paragraph rewritten whole', START.replace('Alpha beta gamma delta epsilon.', 'Nothing here is as it was before')],
-    ['one paragraph replaced by a long unrelated one', START.replace('Alpha beta gamma delta epsilon.', 'Sam will draft the launch note and send it to the whole team before the review on Friday.')
-      .replace('Second paragraph stays.', 'Second paragraph stays.')],
+
   ];
-  for (const [name, after] of pushes) {
+  // T9.64: a reworded paragraph (the card the brief asks for), lightly and heavily, from a note that holds it.
+  const SAM = 'Sam will draft the launch note and send it to the whole team before the review on Friday.';
+  const START2 = ['Intro.', SAM, 'Second paragraph stays.', TAIL].join('\n\n');
+  const reworded: Array<[name: string, after: string]> = [
+    ['a paragraph lightly reworded', START2.replace(SAM, "Sam drafts the launch note and sends it to the team before Friday's review.")],
+    ['a paragraph heavily reworded', START2.replace(SAM, 'The launch note is drafted by Sam; the team gets it ahead of Friday.')],
+    ['a paragraph with one sentence added', START2.replace(SAM, `${SAM} Kim reviews the pricing page first.`)],
+  ];
+  for (const [name, after] of [...pushes, ...reworded]) {
     for (const config of ['stock', 'stock:gated', 'certain:gated']) {
       it(`PROBE-SUGGEST-ALONE ${name} ${config}`, async () => {
-        const { opened } = await note(`${START}\n`);
+        const { opened } = await note(`${reworded.some(([other]) => other === name) ? START2 : START}\n`);
         const out = await under(config, async () => {
           const pulled = await opened.dobj.exportMarkdown();
           const pushed = await opened.dobj.push({

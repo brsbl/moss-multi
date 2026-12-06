@@ -339,8 +339,9 @@ function sharesWords(a: Float64Array, b: Float64Array, enough: number): boolean 
  */
 function unrelated(a: () => Words, b: () => Words, textA: string, textB: string): boolean {
   // PROBE: certain (a quarter of the smaller block), certainL (of the larger), certain3 and certain3L (a third).
-  const share = PROBE.mode === 'certain3' || PROBE.mode === 'certain3L' ? 1 / 3 : 1 / 4;
-  const larger = PROBE.mode === 'certainL' || PROBE.mode === 'certain3L';
+  // T9.64 round 4: 'certain' is the design (a third of the larger block); the other three are kept for comparison.
+  const share = PROBE.mode === 'certain' || PROBE.mode === 'certain3' || PROBE.mode === 'certain3L' ? 1 / 3 : 1 / 4;
+  const larger = PROBE.mode === 'certain' || PROBE.mode === 'certainL' || PROBE.mode === 'certain3L';
   const longer = Math.max(textA.length, textB.length);
   if (longer === 0 || sharedEnds(textA, textB) >= share * longer) return false;
   const wordsA = a();
