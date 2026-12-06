@@ -4,7 +4,7 @@ import { createBridge, WORKSPACE, type BridgeOptions } from './index.ts';
 type Event = { type: 'meta'; docIds: string[]; folderIds: string[] };
 afterEach(() => vi.useRealTimers());
 
-it('workspace pushes create, rename, trash and updated_at as targeted metadata, never content or unchanged vault notifications', async () => {
+it('workspace pushes create, rename, trash and updated_at as targeted metadata, then name a listed note\'s content change, never a new or removed note\'s', async () => {
   vi.useFakeTimers();
   let receive: (event: Event) => void = () => undefined;
   let rows = [{ id: 'bound', title: 'Open elsewhere', createdAt: 1000, updatedAt: 1000 }];
@@ -31,7 +31,7 @@ it('workspace pushes create, rename, trash and updated_at as targeted metadata, 
     rows = rows.map((row) => row.id === 'bound' ? { ...row, title: 'Renamed', updatedAt: 9000 } : row);
     receive({ type: 'meta', docIds: ['bound'], folderIds: [] });
     await vi.advanceTimersByTimeAsync(100);
-    expect(changed).toHaveBeenLastCalledWith(['bound'], []);
+    expect(changed.mock.calls.slice(-2)).toEqual([[['bound'], []], [['bound'], ['bound']]]);
     expect(await bridge.notes.getMetadataByIds(['bound'])).toEqual([expect.objectContaining({ title: 'Renamed', updatedAt: 9 })]);
     expect((await bridge.notes.getAll()).map((row) => row.id)).toEqual(['bound', 'new']);
     rows = rows.filter((row) => row.id !== 'new');
