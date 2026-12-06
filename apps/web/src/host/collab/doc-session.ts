@@ -34,7 +34,7 @@ import { Outbox, syncWrite, type Frame } from './outbox.ts';
 import { dropRollback, PASTE_PARTLY_KEPT, PASTE_ROLLED_BACK, saveRollback, storedRollbacks, storeRollback, type StoredPaste } from './paste-rollback.ts';
 import { clearTerminal, setTerminal, terminalOf } from './terminal.ts';
 import { isSuggestReply, SuggestLedger } from './suggest-acks.ts';
-import { markSession, markUnacked } from './unacked.ts';
+import { markSession, markUnacked, unsavedHere } from './unacked.ts';
 import { heardRestore } from './restore-notice.ts';
 import { clearUndoOf } from './undo.ts';
 
@@ -1040,7 +1040,10 @@ export class DocSession {
     // Dispatched before the provider schedules its reconnect, so a stop here is never raced (A§10.6).
     const action = closeAction(event?.code ?? 1006, event?.reason);
     switch (action.kind) {
-      case 'terminal':
+      case 'terminal': {
+        // Read before end(): ending a session that lingers without its pane disposes it, and dispose() clears its
+        // mark, so a reading taken after would find nothing unsent.
+        const unsent = unsavedHere() !== null;
         this.end(action.reason);
         // A suggestion cooldown ends by itself: reconnect once it has, and what the fork owes is delivered.
         if (action.reason === 'suggest-cooldown') {
@@ -1049,8 +1052,11 @@ export class DocSession {
             if (!this.#disposed && this.#ended && terminalOf(this.docId) === 'suggest-cooldown') this.retry();
           }, SUGGEST_LIMITS.cooldownMs + COOLDOWN_SLACK_MS);
         }
-        if (event?.code === CLOSE.noPrincipal) leaveTo(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+        // No session: sign in again, unless the tab holds unsent edits. Then the window stays with its session-ended
+        // banner, whose Sign in lets the browser ask first (A§10.5).
+        if (event?.code === CLOSE.noPrincipal && !unsent) leaveTo(`/login?next=${encodeURIComponent(window.location.pathname)}`);
         return;
+      }
       case 'reask':
         this.provider.shouldConnect = false;
         void this.#reask('revoked');

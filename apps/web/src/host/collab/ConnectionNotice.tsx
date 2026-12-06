@@ -12,7 +12,7 @@ import { AlertTriangle, Cloud, CloudOff, CloudUpload } from 'lucide-react';
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { SESSION_ENDED_COPY, useSessionEnded } from '../session-fetch.ts';
-import { leaveTo } from '../navigation.ts';
+import { leaveAskingFirst } from '../navigation.ts';
 import { NOTICE_ACTION as ACTION } from '../notice-stack.ts';
 import { reloadUnlessUnacked } from '../reload-guard.ts';
 import { holdCue, useDocConnection, useUnacked, type Cue } from './connection.ts';
@@ -44,7 +44,7 @@ function terminalAction(terminal: TerminalReason | null, docId: string | null) {
     case 'conn-limit':
       return <button type="button" className={ACTION} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
     case 'session-ended':
-      return <button type="button" className={ACTION} onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button>;
+      return <button type="button" className={ACTION} onClick={() => leaveAskingFirst(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button>;
     // This bundle can no longer write; the reload loads the deployed one, asking first while edits are unacked.
     case 'outdated':
       return <button type="button" className={ACTION} onClick={reloadUnlessUnacked}>Reload</button>;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { allowUnload, markKept, markSession, markUnacked } from './unacked.ts';
+import { allowUnload, allowUnloadUnlessUnsent, markKept, markSession, markUnacked } from './unacked.ts';
 
 const unloadAsks = () => {
   const event = new Event('beforeunload', { cancelable: true });
@@ -70,6 +70,31 @@ it('an app-initiated leave that already settled its edits does not ask again, un
     window.dispatchEvent(new Event('pageshow'));
     expect(unloadAsks(), 'a page restored from the back-forward cache guards again').toBe(true);
   } finally { markUnacked(session, false); }
+});
+
+it('a leave nothing has asked about keeps the guard armed while an edit is unacked, and stands it aside once none is', () => {
+  const session = {};
+  markUnacked(session, true);
+  try {
+    expect(allowUnloadUnlessUnsent(), 'an unacked edit keeps the guard').toBe(false);
+    expect(unloadAsks(), 'so the browser asks before the page leaves').toBe(true);
+  } finally { markUnacked(session, false); }
+  expect(allowUnloadUnlessUnsent(), 'nothing unsent: the guard stands aside').toBe(true);
+  expect(unloadAsks()).toBe(false);
+  markUnacked(session, true);
+  try {
+    expect(unloadAsks(), 'stood aside: this leave is not asked about').toBe(false);
+    window.dispatchEvent(new Event('pageshow'));
+    expect(unloadAsks(), 'a pageshow arms the guard again').toBe(true);
+  } finally { markUnacked(session, false); }
+});
+
+it('a leave nothing has asked about keeps the guard armed while offered-back text is kept', () => {
+  markKept('k', true);
+  try {
+    expect(allowUnloadUnlessUnsent(), 'kept text keeps the guard').toBe(false);
+    expect(unloadAsks(), 'so the browser asks before the page leaves').toBe(true);
+  } finally { markKept('k', false); }
 });
 
 // Every leave, reload or sign-out the app starts decides after its last await (docs/history/LEARNINGS.md).

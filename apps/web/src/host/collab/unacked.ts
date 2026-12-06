@@ -61,6 +61,13 @@ export function allowUnload(): boolean {
   return true;
 }
 
+/** A leave nothing has waited for or asked about (the session-ended banner's Sign in): the guard stands aside only
+ * while nothing is unsent (unsavedHere); otherwise it stays armed and the browser asks. Returns whether it stood aside. */
+export function allowUnloadUnlessUnsent(): boolean {
+  if (unsavedHere() !== null) return false;
+  return allowUnload();
+}
+
 export function markUnacked(session: object, unacked: boolean): void {
   if (unacked) holding.add(session);
   else holding.delete(session);
