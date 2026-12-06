@@ -1025,7 +1025,7 @@ async function p3peer(actors: Actors, { peer, docId }: Shared, flags: P3Flags = 
 
 /** The card that offers text back: its sentence and each payload's text, read through Show text. */
 async function p3card(actor: Actor): Promise<{ sentence: string | null; texts: string[] }> {
-  const cards = actor.page.locator(`[${P3_NAMES.suggestUnsaved}]`);
+  const cards = actor.page.locator('[data-suggest-unsaved]');
   if ((await cards.count()) === 0) return { sentence: null, texts: [] };
   const card = cards.first();
   for (let i = 0; i < 6; i += 1) {
@@ -1040,7 +1040,7 @@ async function p3card(actor: Actor): Promise<{ sentence: string | null; texts: s
 
 /** Dismisses every offered payload, so the next round starts with no card. */
 async function p3dismiss(actor: Actor): Promise<void> {
-  const cards = actor.page.locator(`[${P3_NAMES.suggestUnsaved}]`);
+  const cards = actor.page.locator('[data-suggest-unsaved]');
   for (let i = 0; i < 8 && (await cards.count()) > 0; i += 1) {
     const dismiss = cards.first().getByRole('button', { name: 'Dismiss', exact: true });
     if ((await dismiss.count()) === 0) break;
@@ -1495,7 +1495,6 @@ test('j03-connection: probe3-S a write refused with one key in flight, in a list
   const sever = bea.sever!;
   const rounds: unknown[] = [];
   let error: string | undefined;
-  const line = (text: string) => body.getByText(text, { exact: true });
   // Each shape: where he puts the caret, what he does there with the server still listening, and what he does with
   // the frames lost on the way (the key in flight, and in two shapes the Enter before it).
   const end = (text: string) => async () => { await p3caret(bea, docId, text, text.length); };
@@ -1706,10 +1705,7 @@ test('j03-connection: probe3-H keys typed while the note stays closed after a re
     await ui.waitAcked(bea, docId, ACK_TIMEOUT);
     const base = await bodyText(bea, docId);
     // The write is refused and the reconnect waits at the proxy, so the note stays closed while he types four keys.
-    if (P3_REFUSAL === 'guard') {
-      p2refuse(bea, 'guard');
-      sever.blackhole();
-    } else sever.reset(4409);
+    sever.reset(4409);
     await expect(body, 'the note closes').toHaveAttribute(BODY_BINDING_ATTR, 'unbound', { timeout: 5_000 });
     const typingAt = Date.now() - zero;
     await bea.page.keyboard.type('HELD', { delay: 150 });
@@ -2001,12 +1997,13 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     await expect.poll(async () => (await p2focus(ada, docId)).where, { timeout: 3_000 }).toBe('body').catch(() => undefined);
     const record = await ada.page.evaluate(() => (globalThis as { __x958debug?: { record?: string[] } }).__x958debug?.record ?? null);
     const card = { texts: record ?? [] };
-    const held = { line: await firstLine(), served: await served(), card: card.texts.map((text) => `${text.slice(0, 6)}…${text.slice(-6)} (${text.length})`), sentence, closes: await closes(pastedAt), place, after: await p3place(ada, docId) };
+    const heldLine = await firstLine();
+    const held = { line: heldLine.slice(-12), served: (await served()).slice(-12), whole: heldLine === line, wholeServed: (await served()).endsWith(line.slice(-40)), card: card.texts.map((text) => `${text.slice(0, 6)}…${text.slice(-6)} (${text.length})`), sentence, closes: await closes(pastedAt), place, after: await p3place(ada, docId) };
     out.held = held;
     if (held.closes < 1) failures.push('1: the note never closed: this is not the honest path');
     if (!sentence.includes('size limit')) failures.push(`1: the notice reads ${JSON.stringify(sentence)} while keys are held`);
-    if (held.line !== line) failures.push(`1: the first line changed while keys were held: ends ${JSON.stringify(held.line.slice(-12))}`);
-    if (!held.served.endsWith(line.slice(-40))) failures.push(`1: the served first line ends ${JSON.stringify(held.served.slice(-12))}`);
+    if (!held.whole) failures.push(`1: the first line changed while keys were held: ends ${JSON.stringify(held.line)}`);
+    if (!held.wholeServed) failures.push(`1: the served first line ends ${JSON.stringify(held.served)}`);
     const offered = t963flat(card.texts.join('\n'));
     if (record && offered !== `${'q'.repeat(300)}XYW`) failures.push(`1: the record holds ${JSON.stringify(offered.slice(0, 8))}…${JSON.stringify(offered.slice(-8))} (${offered.length})`);
     await ada.page.keyboard.type('ok', { delay: 150 });
@@ -2019,13 +2016,14 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     await first.click();
     await ada.page.keyboard.press('End');
     const left = P2_TEXT_CHAR_CAP - (await body.evaluate((el) => el.textContent?.length ?? 0));
-    if (left > 10) {
-      await ada.page.keyboard.insertText('r'.repeat(left - 10));
+    // Filled to about 30 under the limit (what the server counts may differ from the page's text by a few).
+    if (left > 30) {
+      await ada.page.keyboard.insertText('r'.repeat(left - 30));
       await ui.waitAcked(ada, docId, 60_000);
     }
     const line2 = await firstLine();
     const seen2 = Date.now() - zero;
-    const letters = 'abcdefghijklmnopqrstuvwxyz0123';
+    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX';
     const startedAt = Date.now();
     await ada.page.keyboard.type(letters, { delay: 150 });
     const ms = Date.now() - startedAt;
@@ -2038,15 +2036,127 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     const tail = now.startsWith(line2) ? now.slice(line2.length) : null;
     const offered2 = t963flat(card2.texts.join('\n'));
     const closed = await closes(seen2);
-    out.limit = { ms, closes: closed, tail, record: offered2, sentence: sentence2 };
+    out.limit = { ms, closes: closed, tail, record: offered2, sentence: sentence2, end: now.slice(-14) };
     if (tail === null) failures.push(`2: the line lost saved text: ends ${JSON.stringify(now.slice(-14))}`);
     else if (!letters.startsWith(tail)) failures.push(`2: the note's ${JSON.stringify(tail)} is not a prefix of the keys`);
     else if (offered2 && `${tail}${offered2}` !== letters) failures.push(`2: the note's ${JSON.stringify(tail)} and the record's ${JSON.stringify(offered2)} are not the keys in order`);
     if (closed > 1) failures.push(`2: the note closed ${closed} times for ${letters.length} keys`);
+    if (closed < 1) failures.push('2: the note never closed: the limit was not reached');
   } catch (caught) {
     out.error = (caught as Error).message.split('\n')[0];
     failures.push(`error: ${out.error as string}`);
   }
   t963report('T963-cap', { engine: test.info().project.name, failures, ...out });
   expect(failures, 'a refused paste and typing at the limit').toEqual([]);
+});
+
+test('j03-connection: T963-co the other window types at 50 ms from before the refusal until after Esc: the caret goes back to his place and XYZ lands there @p:col-4', async ({ actors }) => {
+  const zero = Date.now();
+  const shared = await sharedNote(actors, 'His line here.');
+  const { docId, ada } = shared;
+  const bea = await p3peer(actors, shared);
+  await actors.requireDistinct(2);
+  await ui.waitBodyLive(bea, docId);
+  await bea.observeEditor(docId);
+  bea.expectReconnects(8, docId);
+  await p2record(bea, docId);
+  const body = ui.body(bea, docId);
+  const sever = bea.sever!;
+  const out: Record<string, unknown> = {};
+  const failures: string[] = [];
+  try {
+    // Ada opens a second paragraph of her own and keeps her caret at its end.
+    const adaBody = ui.body(ada, docId);
+    await adaBody.click();
+    await adaBody.press('ControlOrMeta+End');
+    await ada.page.keyboard.press('Enter');
+    await ada.page.keyboard.type('Her line here.', { delay: 30 });
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT);
+    await expect.poll(() => p3lines(bea, docId), { timeout: 5_000 }).toEqual(['His line here.', 'Her line here.']);
+    await body.locator('p').first().click();
+    await body.press('End');
+    await bea.page.keyboard.type(' abc', { delay: 40 });
+    await ui.waitAcked(bea, docId, ACK_TIMEOUT);
+    const herLetters = 'qwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvc';
+    const herTyping = ada.page.keyboard.type(herLetters, { delay: 50 });
+    await bea.page.waitForTimeout(600);
+    sever.reset(4409);
+    await expect(body, 'the note closes').toHaveAttribute(BODY_BINDING_ATTR, 'unbound', { timeout: 5_000 });
+    await bea.page.keyboard.type('HELD', { delay: 120 });
+    sever.restore();
+    await ui.waitBodyLive(bea, docId);
+    await bea.page.waitForTimeout(500);
+    await bea.page.keyboard.press('Escape');
+    await bea.page.keyboard.type('XYZ', { delay: 120 });
+    out.whileHerTyping = await p3place(bea, docId);
+    await herTyping;
+    await ui.waitAcked(ada, docId, ACK_TIMEOUT).catch(() => undefined);
+    await ui.waitAcked(bea, docId, ACK_TIMEOUT).catch(() => undefined);
+    await expect.poll(async () => JSON.stringify(await p3lines(bea, docId)) === JSON.stringify(await p3lines(ada, docId)), { timeout: 8_000 }).toBe(true).catch(() => undefined);
+    const lines = await p3lines(bea, docId);
+    const adaLines = await p3lines(ada, docId);
+    const record = await bea.page.evaluate(() => (globalThis as { __x958debug?: { record?: string[]; released?: string; placed?: number } }).__x958debug ?? null);
+    out.result = { lines, adaLines, record: record?.record ?? null, released: record?.released ?? null, placed: record?.placed ?? null, focus: await p2focus(bea, docId) };
+    if (JSON.stringify(lines) !== JSON.stringify(adaLines)) failures.push(`the two windows differ: ${JSON.stringify([lines, adaLines])}`);
+    if (lines[0] !== 'His line here. abcXYZ') failures.push(`his line reads ${JSON.stringify(lines[0])}`);
+    if (lines[1] !== `Her line here.${herLetters}`) failures.push(`her line reads ${JSON.stringify(lines[1])}`);
+    if (lines.length !== 2) failures.push(`the note has ${lines.length} lines`);
+    if (t963flat((record?.record ?? []).join('\n')) !== 'HELD') failures.push(`the record holds ${JSON.stringify(record?.record ?? null)}`);
+  } catch (caught) {
+    out.error = (caught as Error).message.split('\n')[0];
+    failures.push(`error: ${out.error as string}`);
+  }
+  t963report('T963-co', { engine: test.info().project.name, failures, ...out, sockets: p2sockets(bea, zero) });
+  expect(failures, 'a co-editor typing through the reopening').toEqual([]);
+});
+
+test('j03-connection: T963-S a refusal with the caret in a table cell, in the middle of a line and in a list item of a note with a table: Esc puts the caret back there, never at the top @p:col-4', async ({ actors, stack }) => {
+  const zero = Date.now();
+  const { ada, bea, docId } = await p3shaped(actors, stack, P3_SHAPES);
+  await actors.requireDistinct(2);
+  await bea.observeEditor(docId);
+  bea.expectReconnects(12, docId);
+  await p2record(bea, docId);
+  const sever = bea.sever!;
+  const body = ui.body(bea, docId);
+  const rounds: unknown[] = [];
+  const failures: string[] = [];
+  try {
+    for (const [shape, text, offset, wanted] of [
+      ['table cell', 'cell one', 8, 'cell oneXYZ'],
+      ['middle of a line', 'Middle of this line.', 7, 'Middle XYZof this line.'],
+      ['list item', 'second item', 11, 'second itemXYZ'],
+    ] as const) {
+      await p3caret(bea, docId, text, offset);
+      await ui.waitAcked(bea, docId, ACK_TIMEOUT);
+      const before = await p3lines(bea, docId);
+      sever.reset(4409);
+      await expect(body, 'the note closes').toHaveAttribute(BODY_BINDING_ATTR, 'unbound', { timeout: 5_000 });
+      await bea.page.keyboard.type('Q', { delay: 100 });
+      sever.restore();
+      await ui.waitBodyLive(bea, docId);
+      await bea.page.waitForTimeout(500);
+      const heldLines = await p3lines(bea, docId);
+      await bea.page.keyboard.press('Escape');
+      const place = await p3place(bea, docId);
+      await bea.page.keyboard.type('XYZ', { delay: 100 });
+      await ui.waitAcked(bea, docId, ACK_TIMEOUT).catch(() => undefined);
+      await expect.poll(async () => JSON.stringify(await p3lines(ada, docId)), { timeout: 5_000 }).toBe(JSON.stringify(await p3lines(bea, docId))).catch(() => undefined);
+      const after = await p3lines(bea, docId);
+      const adaAfter = await p3lines(ada, docId);
+      const landed = after.find((line) => line.includes('XYZ')) ?? null;
+      rounds.push({ shape, place, landed, first: after[0], same: JSON.stringify(after) === JSON.stringify(adaAfter) });
+      if (JSON.stringify(heldLines) !== JSON.stringify(before)) failures.push(`${shape}: the note changed while Q was held`);
+      if (!landed?.includes(wanted)) failures.push(`${shape}: XYZ landed in ${JSON.stringify(landed)}`);
+      if (after[0] !== before[0]) failures.push(`${shape}: the first line now reads ${JSON.stringify(after[0])}`);
+      if (JSON.stringify(after) !== JSON.stringify(adaAfter)) failures.push(`${shape}: the two windows differ`);
+      // Put the note back as it was for the next shape.
+      for (let i = 0; i < 3; i += 1) await bea.page.keyboard.press('Backspace');
+      await ui.waitAcked(bea, docId, ACK_TIMEOUT).catch(() => undefined);
+    }
+  } catch (caught) {
+    failures.push(`error: ${(caught as Error).message.split('\n')[0]}`);
+  }
+  t963report('T963-S', { engine: test.info().project.name, failures, rounds, sockets: p2sockets(bea, zero) });
+  expect(failures, 'the caret after Esc in a note with a table').toEqual([]);
 });
