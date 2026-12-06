@@ -241,6 +241,38 @@ describe('the server gives each thread an id', () => {
     expect(threadOf(woken, 'c')).toBeUndefined();
   });
 
+  it('a reply naming the thread its parent carries is written; naming another, or a parent that carries none or is gone, is parent-missing', async () => {
+    const opened = await note();
+    await root(opened, 'a', 'quick brown');
+    const thread = threadOf(opened, 'a') as string;
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a1', text: 'in its thread', parentId: 'a', thread })).toMatchObject({ ok: true });
+    expect(record(opened, 'a1'), 'written, as a reply without a thread id of its own').not.toHaveProperty('thread');
+    const missing = { ok: false, status: 409, error: 'parent-missing' };
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a2', text: 'another thread', parentId: 'a', thread: 'another' })).toEqual(missing);
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a3', text: 'gone', parentId: 'nope', thread })).toEqual(missing);
+    expect(record(opened, 'a2')).toBeUndefined();
+    // The thread deleted whole and an unrelated one written under the same id: a reply naming the old thread is refused.
+    expect(await opened.dobj.deleteComment({ id: 'a', author: 'ada', scope: 'thread' })).toMatchObject({ ok: true });
+    expect(await root(opened, 'a', 'lazy dog')).toMatchObject({ ok: true });
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a4', text: 'sent to the old thread', parentId: 'a', thread })).toEqual(missing);
+    expect(record(opened, 'a4'), 'the unrelated thread gets nothing').toBeUndefined();
+    // A parent that carries none: stripped as a previous server stored it.
+    strip(opened);
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a5', text: 'no id on the parent', parentId: 'a', thread })).toEqual(missing);
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a6', text: 'naming none', parentId: 'a' }), 'a reply naming none is served as before').toMatchObject({ ok: true });
+  });
+
+  it('an id already written answers exists whatever the reply names, so a lost answer lands once', async () => {
+    const opened = await note();
+    await root(opened, 'a', 'quick brown');
+    const thread = threadOf(opened, 'a') as string;
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'a1', text: 'once', parentId: 'a', thread })).toMatchObject({ ok: true });
+    expect(await opened.dobj.deleteComment({ id: 'a', author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'a1' });
+    for (const names of [thread, 'another', undefined]) {
+      expect(await opened.dobj.createComment({ author: 'ben', id: 'a1', text: 'once', parentId: 'a', ...(names ? { thread: names } : {}) })).toEqual({ ok: false, status: 409, error: 'exists' });
+    }
+  });
+
   it('the stamp leaves the search-fed meta as it was', async () => {
     const opened = await note();
     await root(opened, 'a', 'quick brown');

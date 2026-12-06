@@ -274,7 +274,9 @@ export function replyTo(docId: string, doc: Doc, parentId: string, text: string)
   if (legacy) for (const old of failedDrafts(docId, legacy)) if (replaces(old)) place(docId, legacy, old, true);
   const under = { doc, record: parent && { id: parentId, author: parent.author, seq: parent.seq, createdAt: parent.createdAt } };
   modelFor(doc).addPending(id, pendingRecord(text, parentId));
-  submit(docId, slot, { id, text, parentId, under, ...(thread !== undefined ? { thread } : {}) }, () => send(docId, doc, id, { text, parentId }), replaces);
+  // The request names the thread, so the server writes it only in that thread (T9.66).
+  const body = { text, parentId, ...(thread !== undefined ? { thread } : {}) };
+  submit(docId, slot, { id, text, parentId, under, ...(thread !== undefined ? { thread } : {}) }, () => send(docId, doc, id, body), replaces);
   return id;
 }
 

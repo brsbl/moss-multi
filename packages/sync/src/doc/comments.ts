@@ -82,6 +82,8 @@ export interface CommentCreate {
   id: string;
   text: string;
   parentId?: string;
+  /** A reply's: the thread id it was typed under; written only under a first comment that carries it (T9.66). */
+  thread?: string;
   anchor?: { kind?: Anchor['kind']; start?: string; end?: string; quote?: string | TextQuote };
 }
 
@@ -186,6 +188,8 @@ export class DocComments {
     if (input.parentId !== undefined) {
       const parent = comments.get(`c:${input.parentId}`) as CommentRecord | undefined;
       if (!parent || parent.parentId !== undefined) return refuse(409, 'parent-missing');
+      // A reply that names its thread lands only in that thread, never in another written under the same id.
+      if (input.thread !== undefined && threadOf(parent) !== input.thread) return refuse(409, 'parent-missing');
       const reply = { ...record, parentId: input.parentId };
       if (entryBytes(`c:${input.id}`, reply) > room) return refuse(413, 'doc-cap');
       this.#writer.write((map) => map.set(`c:${input.id}`, reply));

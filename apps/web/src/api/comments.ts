@@ -79,9 +79,11 @@ export async function createComment(request: Request, env: DocsEnv, docId: strin
   const admitted = await admit(request, env, docId);
   if (admitted instanceof Response) return admitted;
   const { principal, actor, body } = admitted;
-  const { id, text, parentId, anchor } = body;
+  const { id, text, parentId, anchor, thread } = body;
   if (typeof id !== 'string' || !ID.test(id) || typeof text !== 'string') return bad();
   if (parentId !== undefined && (typeof parentId !== 'string' || !ID.test(parentId))) return bad();
+  // A reply may name the thread it was typed under (T9.66); a first comment never does.
+  if (thread !== undefined && (parentId === undefined || typeof thread !== 'string' || !ID.test(thread))) return bad();
   if (anchor !== undefined && (typeof anchor !== 'object' || anchor === null || Array.isArray(anchor))) return bad();
   const limited = await takeToken(env, principal);
   if (limited) return limited;
@@ -93,6 +95,7 @@ export async function createComment(request: Request, env: DocsEnv, docId: strin
     id,
     text,
     ...(parentId !== undefined ? { parentId: parentId as string } : {}),
+    ...(thread !== undefined ? { thread: thread as string } : {}),
     ...(anchor !== undefined ? { anchor: anchor as never } : {}),
   })) as CommentResult;
   if (!result.ok) return refused(result);

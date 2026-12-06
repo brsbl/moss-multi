@@ -111,6 +111,24 @@ describe('POST /api/docs/:id/comments @p:tech-3 @p:mean-1', () => {
     expect(calls[0].input).toMatchObject({ author: ada.id, id: 'r1', parentId: 'c1' });
   });
 
+  it('passes the thread a reply names to the DocDO', async () => {
+    const response = await post(ada.cookie, { id: 'r1', text: 'Reply', parentId: 'c1', thread: 'b3f1c2d4-1111-4222-8333-944455556666' });
+    expect(response.status).toBe(201);
+    expect(calls[0].input).toMatchObject({ id: 'r1', parentId: 'c1', thread: 'b3f1c2d4-1111-4222-8333-944455556666' });
+  });
+
+  it('refuses a malformed thread, or a thread on a first comment, with 400 before the DocDO', async () => {
+    for (const body of [
+      { id: 'r1', text: 'x', parentId: 'c1', thread: 42 },
+      { id: 'r1', text: 'x', parentId: 'c1', thread: '' },
+      { id: 'r1', text: 'x', parentId: 'c1', thread: 'not a thread!' },
+      { ...COMMENT, thread: 'b3f1c2d4-1111-4222-8333-944455556666' },
+    ]) {
+      expect((await post(ben.cookie, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('refuses a viewer 403, a stranger the shared 404 and an anonymous caller 401', async () => {
     expect((await post(cara.cookie, COMMENT)).status).toBe(403);
     expect((await post(dan.cookie, COMMENT)).status).toBe(404);
