@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { request, type BrowserType, type Page, type TestInfo } from '@playwright/test';
 import { type Actor, Actors, recordsScreens } from '../lib/actors.ts';
 import { ALLOWLIST, expiredEntries, isAllowed, type AllowEntry } from '../lib/allowlist.ts';
@@ -30,6 +30,7 @@ import { makeSeverable } from '../lib/sever.ts';
 import type { Stack } from '../lib/stack.ts';
 import { Telemetry, type SocketEntry } from '../lib/telemetry.ts';
 import { typedProblems, type Typed } from '../lib/text.ts';
+import config from '../playwright.config.ts';
 import * as ui from '../lib/ui.ts';
 import { expect, test } from './fixtures.ts';
 
@@ -1050,6 +1051,68 @@ test.describe('shard guard', () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+    }
+  });
+});
+
+test.describe('job log', () => {
+  type Text = { message?: string; stack?: string; cause?: Text };
+  type Redactor = { onTestEnd(test: unknown, result: unknown): void; onError(error: unknown): void };
+  /** Every line of `redacted` equals the same line of `original`, except call-log cookie lines, which keep only the name. */
+  const onlyCookieLinesChanged = (original: string, redacted: string): number => {
+    const before = original.split('\n');
+    const after = redacted.split('\n');
+    expect(after.length, 'the redactor keeps every line').toBe(before.length);
+    let changed = 0;
+    for (const [i, line] of before.entries()) {
+      if (after[i] === line) continue;
+      changed++;
+      expect(stripVTControlCharacters(line).trimStart().startsWith('- cookie: '), `only a cookie header line changes: ${i}`).toBe(true);
+      expect(stripVTControlCharacters(after[i] ?? '').endsWith('- cookie: <removed>'), 'the cookie line keeps its name and loses its value')
+        .toBe(true);
+    }
+    return changed;
+  };
+
+  test('the first reporter takes a cookie\'s value out of a failed request\'s error before any reporter prints it', async () => {
+    const server = createNetServer((socket) => socket.once('data', () => socket.destroy()));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const value = randomBytes(12).toString('hex');
+    const api = await request.newContext({
+      storageState: {
+        cookies: [{ name: 'better-auth.session_token', value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+        origins: [],
+      },
+    });
+    const caught = await api.post(`${origin}/api/docs`, { data: { a: 1 } })
+      .then(() => new Error('the request did not fail'), (error: Error) => error);
+    await api.dispose();
+    server.close();
+    expect(caught.message).toContain('socket hang up');
+    expect(caught.message, "Playwright's call log lists the cookie").toContain(value);
+
+    const reporters = config.reporter;
+    const first = Array.isArray(reporters) ? reporters[0]?.[0] : reporters;
+    expect(first, 'a reporter that drops cookie values runs before every reporter that prints').toBe('./lib/redact-reporter.ts');
+    const moduleUrl = new URL(first as string, new URL('../playwright.config.ts', import.meta.url)).href;
+    const { default: RedactReporter } = (await import(moduleUrl)) as { default: new () => Redactor };
+
+    const original = { message: caught.message, stack: caught.stack ?? '' };
+    const copy = (): Text => ({ ...original });
+    const error: Text = { ...copy(), cause: copy() };
+    const result = { errors: [error], error, steps: [{ error: copy(), steps: [{ error: copy(), steps: [] }] }] };
+    const reporter = new RedactReporter();
+    reporter.onTestEnd({}, result);
+    const top = copy();
+    reporter.onError(top);
+
+    expect(JSON.stringify(result), 'no cookie value is left in the test result').not.toContain(value);
+    expect(JSON.stringify(top), 'no cookie value is left in the error passed to onError').not.toContain(value);
+    const texts = [error, error.cause, result.steps[0]?.error, result.steps[0]?.steps[0]?.error, top];
+    for (const text of texts) {
+      expect(onlyCookieLinesChanged(original.message, text?.message ?? ''), 'the message had its cookie line').toBe(1);
+      onlyCookieLinesChanged(original.stack, text?.stack ?? '');
     }
   });
 });
