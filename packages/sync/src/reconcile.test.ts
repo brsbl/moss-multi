@@ -184,63 +184,151 @@ function build({ base, fates, inserts }: Scenario): { before: string; after: str
   return { before: [...before, SENTINEL].join('\n\n'), after: [...after, SENTINEL].join('\n\n') };
 }
 
+/** One scenario landed: the target, the untouched blocks, the anchors of untouched and edited blocks, and a peer's concurrent insert. */
+function checkScenario(s: Scenario, pickSeed: number): void {
+  const { before, after } = build(s);
+  const live = docOf(before);
+  const targetDoc = docOf(after);
+  const target = bodyState(targetDoc);
+  const expected = exportDocMarkdown(targetDoc);
+
+  // Untouched: a live block whose whole subtree occurs once in the target.
+  const liveState = bodyState(live);
+  const targetSigs = children(target).map(stableStringify);
+  const items = blockItems(live);
+  expect(items.length).toBe(children(liveState).length);
+  const untouched = children(liveState)
+    .map((json, index) => ({ index, sig: stableStringify(json) }))
+    .filter(({ sig }) => targetSigs.filter((other) => other === sig).length === 1)
+    .map(({ index }) => index);
+  expect(untouched.length).toBeGreaterThan(0);
+
+  const anchors = untouched.map((index) => {
+    const text = firstTextOf(live, index);
+    return text ? { quote: text, anchor: anchorOn(live, text) } : null;
+  }).filter((entry) => entry !== null);
+
+  // Every edited text block keeps the words between its two edits, whatever was dropped and added around it, where
+  // each scenario block is a block of its own on both sides (two lists side by side are one list in markdown).
+  // Where lists merged, only a block whose kind pairs it unambiguously is asked.
+  const kept = s.base.filter((_, i) => s.fates[i] !== 'drop').length;
+  const ownBlocks = items.length === s.base.length + 1 && children(target).length === kept + s.inserts.length + 1;
+  s.base.forEach((b, i) => {
+    if (s.fates[i] !== 'edit' || b.kind === 'code') return;
+    if (!ownBlocks) {
+      if (s.base.filter((other) => other.kind === b.kind).length > 1) return;
+      if (s.inserts.some(({ block: other }) => other.kind === b.kind)) return;
+    }
+    const quote = b.words.join(' ');
+    anchors.push({ quote, anchor: anchorAfter(live, `k${i}x`, quote) });
+  });
+
+  // A peer inserts into one untouched block's text while the reconcile runs.
+  const withText = untouched.filter((index) => firstTextOf(live, index) !== null);
+  const peerBlock = withText[pickSeed % withText.length]!;
+  const peerText = firstTextOf(live, peerBlock)!;
+  const peerEdited = `${peerText.slice(0, 3)}PEER${peerText.slice(3)}`;
+  const peer = fork(live);
+  serverWrite(peer, 'peer', () => {
+    const node = $firstText($getRoot().getChildAtIndex(peerBlock));
+    node!.setTextContent(peerEdited);
+  });
+
+  reconcileBody(live, target, RESTORE);
+  expect(exportDocMarkdown(live)).toBe(expected);
+  for (const index of untouched) expect(items[index]!.deleted, `block ${index} keeps its item`).toBe(false);
+  for (const { quote, anchor } of anchors) expect(anchorText(live, anchor)).toBe(quote);
+
+  share(peer, live);
+  share(live, peer);
+  const merged = expected.replace(peerText, peerEdited);
+  expect(exportDocMarkdown(live)).toBe(merged);
+  expect(exportDocMarkdown(peer)).toBe(merged);
+}
+
+const blk = (kind: Kind, ...words: string[]) => ({ kind, words });
+
+/**
+ * `before` reconciled onto `after`: where each live block's own item sits after the write (-1 when it was removed and
+ * created anew), what each anchor reads (made on the first `quote` at or after `token`), and the block that holds each
+ * late word. A peer types ` PEER<k>` after each needle before the reconcile, and its frame arrives after it.
+ */
+function land(before: string[], after: string[], quotes: Array<[token: string, quote: string]> = [], peerAfter: string[] = []) {
+  const live = docOf(before.join('\n\n'));
+  const targetDoc = docOf(after.join('\n\n'));
+  const items = blockItems(live);
+  const anchors = quotes.map(([token, quote]) => {
+    const { text, units } = liveUnits(live);
+    const at = text.indexOf(quote, text.indexOf(token));
+    expect(at, `"${quote}" is at or after "${token}"`).toBeGreaterThanOrEqual(0);
+    return mintAnchor(units[at]!, units[at + quote.length - 1]!);
+  });
+  const peer = fork(live);
+  serverWrite(peer, 'peer', () => {
+    peerAfter.forEach((needle, k) => {
+      const find = (node: LexicalNode): TextNode | null => {
+        if ($isTextNode(node)) return node.getTextContent().includes(needle) ? node : null;
+        if ($isElementNode(node)) for (const child of node.getChildren()) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const node = find($getRoot())!;
+      const at = node.getTextContent().indexOf(needle) + needle.length;
+      node.setTextContent(`${node.getTextContent().slice(0, at)} PEER${k}${node.getTextContent().slice(at)}`);
+    });
+  });
+  expect(reconcileBody(live, bodyState(targetDoc), RESTORE)).toBe(true);
+  expect(exportDocMarkdown(live), 'the target lands exactly').toBe(exportDocMarkdown(targetDoc));
+  const now = blockItems(live);
+  const reads = anchors.map((anchor) => anchorText(live, anchor));
+  share(peer, live);
+  share(live, peer);
+  const merged = exportDocMarkdown(live);
+  expect(exportDocMarkdown(peer), 'both sides converge').toBe(merged);
+  const blocks = merged.split('\n\n');
+  return { at: items.map((item) => now.indexOf(item)), reads, peers: peerAfter.map((_, k) => blocks.find((text) => text.includes(`PEER${k}`)) ?? null) };
+}
+
+const TAIL = 'Tail line.';
+
 describe('T6.1 identity-preserving reconcile @p:mean-3 @p:tech-5', () => {
-  it('lands the target, keeps untouched blocks, their anchors and a concurrent peer insert', () => {
-    fc.assert(fc.property(scenario, fc.nat(), (s, pickSeed) => {
-      const { before, after } = build(s);
-      const live = docOf(before);
-      const targetDoc = docOf(after);
-      const target = bodyState(targetDoc);
-      const expected = exportDocMarkdown(targetDoc);
+  it('lands the target, keeps untouched blocks, their anchors, the anchors of edited blocks and a concurrent peer insert', () => {
+    fc.assert(fc.property(scenario, fc.nat(), (s, pickSeed) => checkScenario(s, pickSeed)), { numRuns: 40 });
+  });
 
-      // Untouched: a live block whose whole subtree occurs once in the target.
-      const liveState = bodyState(live);
-      const targetSigs = children(target).map(stableStringify);
-      const items = blockItems(live);
-      expect(items.length).toBe(children(liveState).length);
-      const untouched = children(liveState)
-        .map((json, index) => ({ index, sig: stableStringify(json) }))
-        .filter(({ sig }) => targetSigs.filter((other) => other === sig).length === 1)
-        .map(({ index }) => index);
-      expect(untouched.length).toBeGreaterThan(0);
-
-      const anchors = untouched.map((index) => {
-        const text = firstTextOf(live, index);
-        return text ? { quote: text, anchor: anchorOn(live, text) } : null;
-      }).filter((entry) => entry !== null);
-
-      // An edited text block keeps the words between its two edits, when its kind pairs it unambiguously: the only
-      // live block of that kind, with no insert of that kind.
-      s.base.forEach((b, i) => {
-        if (s.fates[i] !== 'edit' || b.kind === 'code') return;
-        if (s.base.filter((other) => other.kind === b.kind).length > 1) return;
-        if (s.inserts.some(({ block: other }) => other.kind === b.kind)) return;
-        const quote = b.words.join(' ');
-        anchors.push({ quote, anchor: anchorAfter(live, `k${i}x`, quote) });
-      });
-
-      // A peer inserts into one untouched block's text while the reconcile runs.
-      const withText = untouched.filter((index) => firstTextOf(live, index) !== null);
-      const peerBlock = withText[pickSeed % withText.length]!;
-      const peerText = firstTextOf(live, peerBlock)!;
-      const peerEdited = `${peerText.slice(0, 3)}PEER${peerText.slice(3)}`;
-      const peer = fork(live);
-      serverWrite(peer, 'peer', () => {
-        const node = $firstText($getRoot().getChildAtIndex(peerBlock));
-        node!.setTextContent(peerEdited);
-      });
-
-      reconcileBody(live, target, RESTORE);
-      expect(exportDocMarkdown(live)).toBe(expected);
-      for (const index of untouched) expect(items[index]!.deleted, `block ${index} keeps its item`).toBe(false);
-      for (const { quote, anchor } of anchors) expect(anchorText(live, anchor)).toBe(quote);
-
-      share(peer, live);
-      share(live, peer);
-      const merged = expected.replace(peerText, peerEdited);
-      expect(exportDocMarkdown(live)).toBe(merged);
-      expect(exportDocMarkdown(peer)).toBe(merged);
-    }), { numRuns: 40 });
+  // T9.58f: the scenarios the property found in CI, as fixed cases (seeds -1728704967 and -462135419, recorded in
+  // T6.B3; -1982442235, recorded in T9.58 addendum 1), and two of their kind. In each, blocks that share nothing with
+  // an edited block are dropped on one side of it and added on the other.
+  it.each([
+    ['seed -1728704967: two paragraphs dropped above an edited list, two added below it', {
+      base: [blk('p', 'alpha'), blk('p', 'alpha'), blk('p', 'alpha'), blk('p', 'alpha'), blk('ul', 'alpha')],
+      fates: ['keep', 'keep', 'drop', 'drop', 'edit', 'keep', 'keep'],
+      inserts: [{ at: 8, block: blk('p', 'golf') }, { at: 3, block: blk('p', 'golf') }],
+    }],
+    ['seed -462135419: a list dropped above a paragraph edited at both ends, a list added below it', {
+      base: [blk('ul', 'alpha'), blk('p', 'alpha', 'alpha')],
+      fates: ['drop', 'edit', 'keep', 'keep', 'keep', 'keep', 'keep'],
+      inserts: [{ at: 1, block: blk('ul', 'golf') }],
+    }],
+    ['seed -1982442235: a quote and a heading dropped above an edited paragraph and added below it', {
+      base: [blk('q', 'alpha'), blk('h', 'alpha'), blk('p', 'alpha')],
+      fates: ['drop', 'drop', 'edit', 'keep', 'keep', 'keep', 'keep'],
+      inserts: [{ at: 1, block: blk('q', 'golf') }, { at: 2, block: blk('h', 'golf') }],
+    }],
+    ['an edited paragraph crossed by two list pairs and a heading pair', {
+      base: [blk('ul', 'echo'), blk('h', 'echo'), blk('ul', 'echo'), blk('p', 'alpha')],
+      fates: ['drop', 'drop', 'drop', 'edit', 'keep', 'keep', 'keep'],
+      inserts: [{ at: 1, block: blk('ul', 'kilo') }, { at: 2, block: blk('h', 'kilo') }, { at: 3, block: blk('ul', 'kilo') }],
+    }],
+    ['an edited one-word paragraph crossed by a dropped and an added paragraph that share two words', {
+      base: [blk('p', 'gamma', 'beta'), blk('p', 'gamma'), blk('p', 'echo', 'gamma', 'beta', 'echo')],
+      fates: ['edit', 'edit', 'drop', 'keep', 'keep', 'keep', 'keep'],
+      inserts: [{ at: 2, block: blk('p', 'gamma', 'beta', 'delta') }],
+    }],
+  ] as Array<[string, Scenario]>)('T9.58f: %s', (_name, s) => {
+    checkScenario(s, 0);
   });
 
   it('an edited block keeps its own items: an anchor and a peer insert in its retained text survive', () => {
@@ -600,5 +688,95 @@ describe('T6.1 identity-preserving reconcile @p:mean-3 @p:tech-5', () => {
     const merged = exportDocMarkdown(live);
     for (const name of from) expect(merged, `${name} shows the peer insert`).toContain(`${name} PEER unique block.`);
     expect(exportDocMarkdown(peer)).toBe(merged);
+  });
+});
+
+// T9.58f (T9.64): pairs of blocks that certainly share nothing count only after every other pair, so they never
+// outnumber a block the write only edits; everything else pairs as it did. Each case is its own test.
+describe('T9.58f two pairs that share nothing never outweigh a block paired with its own edited text @p:mean-3', () => {
+  it.each([
+    ['two paragraphs dropped above an edited summary, two added below it', ['Notes from the call', 'Open points from last week', 'Summary: the launch moves to May.', TAIL], ['Summary, first draft: the launch moves to May, we think.', 'Next steps are with Sam', 'Budget review is on Friday', TAIL], 2, 0, 'Summary', 'the launch moves to May', 'the launch moves to May', 'first draft'],
+    ['prose: sentences that share "the", "to" and "is" with the summary', ['We spoke to the vendor and it is clear that the date is at risk.', 'There is a plan to move the team to the new office in the spring.', 'Summary: the launch moves to May.', TAIL], ['Summary, first draft: the launch moves to May, we think.', 'It is too early to say if the budget is enough for the year.', 'The plan is to hire two engineers and a designer in the autumn.', TAIL], 2, 0, 'Summary', 'the launch moves to May', 'the launch moves to May', 'first draft'],
+    ['text written without spaces, read by its characters', ['- 牛乳を買う。\n- 佐藤に電話。', '発売は五月に延期します', TAIL], ['要約:発売は五月に延期します(暫定)', '- 報告を書く。\n- 金にメール。', TAIL], 1, 0, '発売', '五月に延期', '五月に延期', '要約'],
+    ['a list above a paragraph changed at both ends, another list below it', ['- Buy milk\n- Call Sam.', 'Summary: the launch moves to May.', TAIL], ['Draft summary: the launch moves to May, maybe.', '- Write the report\n- Email Kim.', TAIL], 1, 0, 'Summary', 'the launch moves to May', 'the launch moves to May', 'Draft summary'],
+    ['a one-line paragraph edited between an unrelated dropped and an unrelated added paragraph', ['We agreed to cut scope at the end of the sprint.', 'Launch: 12 May.', TAIL], ['Launch: 19 May (was 12 May).', 'Sam will send the notes at the end of the week.', TAIL], 1, 0, 'Launch', 'Launch', 'Launch', '19 May'],
+    ['a list item lengthened, two unrelated paragraphs dropped above the list and two added below', ['First thought here', 'Second thought here', '- step one\n- step two', TAIL], ['- step one\n- step two and a half', 'A fresh opening', 'Another fresh line', TAIL], 2, 0, 'step', 'step one', 'step one', 'and a half'],
+    ['a heading "Plan" to "Plans", two unrelated paragraphs dropped above and two added below', ['We met the vendor on Monday.', 'Sam owns the audit.', '## Plan', TAIL], ['## Plans', 'Kim joins the team in June.', 'Lunch is at noon.', TAIL], 2, 0, 'Plan', 'Plan', 'Plan', '## Plan'],
+    ['a one-line paragraph "Done" to "Doing", an unrelated paragraph dropped below and another added above', ['Done', 'We met the vendor on Monday.', TAIL], ['Kim joins the team in June.', 'Doing', TAIL], 0, 1, 'Done', 'Done', null, 'Do'],
+  ] as Array<[string, string[], string[], number, number, string, string, string | null, string]>)('%s', (_name, before, after, block, lands, token, quote, reads, mark) => {
+    const out = land(before, after, [[token, quote]], [quote]);
+    expect(out.at[block], 'the edited block keeps its item, paired with its own target').toBe(lands);
+    expect(out.reads, 'its comment stays on its own words, or is detached where the word was replaced').toEqual([reads]);
+    expect(out.peers[0], 'a late word typed into it lands in it').toContain(mark);
+  });
+
+  // Arrangements the code gets right today, which the rule must leave as they are: no pair of today's pairing is of
+  // blocks that share nothing, so the pairing is today's. The short lines of X1 to X8 have every word in another block.
+  it.each([
+    ['X1: the line "Next steps" removed above a paragraph in which one word changes', ['Next steps', 'The next steps are with Sam: call the vendor on Friday and confirm the date.', TAIL], ['The next steps are with Sam: call the vendor on Monday and confirm the date.', TAIL], 1, 0],
+    ['X2: the line "Notes" removed above a paragraph holding "note"', ['Notes', 'Sam will draft the launch note and send it to the whole team on Friday.', TAIL], ['Sam will draft the launch note and send it to the whole team on Monday.', TAIL], 1, 0],
+    ['X3: the line "Thanks" removed below a paragraph that begins with it', ['Thanks to Kim the pricing page is ready, and the launch date holds for now.', 'Thanks', TAIL], ['Thanks to Kim the pricing page is ready, and the launch date holds.', TAIL], 0, 0],
+    ['X4: "To do" dropped above a shortened heading, a paragraph with "to do" added below', ['To do', '## Launch plan for May', TAIL], ['## Launch plan', 'Kim has to do the pricing page and to send it to finance.', TAIL], 1, 0],
+    ['X5: "Notes" dropped below a heading 2025 to 2026, a paragraph with "notes" added above', ['## Launch plan 2025', 'Notes', TAIL], ['Sam took notes at the vendor call on Friday.', '## Launch plan 2026', TAIL], 0, 1],
+    ['X6: "Open questions" dropped above a heading that gains words, a paragraph with both its words added below', ['Open questions', '## Plan', TAIL], ['## Plan for May', 'Two questions are still open: who signs the order, and when.', TAIL], 1, 0],
+    ['X7: "Background" dropped above a heading that gains words, a paragraph with "back" added below', ['Background', '## Launch plan', TAIL], ['## Launch plan for May', 'Kim is back on Monday and takes the pricing page.', TAIL], 1, 0],
+    ['X8: a retitled heading, a short line cut from the dropped paragraph added above it', ['## Budget review', 'Kim has to do the pricing page and to send it to finance before the end of the week.', TAIL], ['Send it to finance.', '## Budget overview', TAIL], 0, 1],
+    ['D1: a heading gains two words, an unrelated paragraph dropped above it and another added below', ['The vendor missed the end of the quarter.', '## Launch plan', TAIL], ['## Launch plan for May', 'The budget is fine until the end of the year.', TAIL], 1, 0],
+    ['D1r: the reverse write of D1', ['## Launch plan for May', 'The budget is fine until the end of the year.', TAIL], ['The vendor missed the end of the quarter.', '## Launch plan', TAIL], 0, 1],
+    ['D6: heading "Goals" to "Goal", the paragraph under it dropped and an unrelated one added above', ['## Goals', 'We met the vendor on Monday.', TAIL], ['Kim joins the team in June.', '## Goal', TAIL], 0, 1],
+    ['D6t: heading "Teh" to "The" in the arrangement of D6', ['## Teh', 'We met the vendor on Monday.', TAIL], ['Kim joins the team in June.', '## The', TAIL], 0, 1],
+    ['D7: heading "2025" to "2026", a list dropped below it and another added above', ['## 2025', '- Ship the importer\n- Hire a designer', TAIL], ['- Close the books\n- Renew the lease', '## 2026', TAIL], 0, 1],
+    ['J2: heading "Goals" to "Goal" crossed by a paragraph the write edits and keeps most of', ['## Goals', 'We met the vendor on Monday and agreed the date.', TAIL], ['We met the vendor on Tuesday and agreed the price.', '## Goal', TAIL], 0, 1],
+  ] as Array<[string, string[], string[], number, number]>)('a block right today stays right: %s', (_name, before, after, block, lands) => {
+    expect(land(before, after).at[block]).toBe(lands);
+  });
+
+  it.each([
+    ['C4: a heading above two reworded paragraphs, retitled below them', ['## Plan for May', 'Sam will draft the launch note and send it to the whole team before the review on Friday.', 'Kim owns the pricing page and needs the final numbers from finance.', TAIL], ['The launch note is drafted by Sam; the team gets it ahead of Friday.', 'Pricing page: Kim, once finance confirms the numbers.', '## Budget for May', TAIL]],
+    ['D3: C4 with the words reordered', ['## Plan for May', 'Sam drafts the note.', 'Kim owns pricing and needs numbers from finance.', TAIL], ['Note drafted by Sam.', 'Pricing: Kim, once finance confirms numbers.', '## Budget for May', TAIL]],
+  ] as Array<[string, string[], string[]]>)('two reworded paragraphs keep their places before a retitled heading, as today: %s', (_name, before, after) => {
+    expect(land(before, after).at.slice(0, 3)).toEqual([-1, 0, 1]);
+  });
+});
+
+// T9.58f (T9.64): a paired text is edited word by word. A word kept stays, a word corrected into a like word is
+// edited by its letters, any other changed run is replaced whole, and a text that keeps under a quarter of its words
+// is replaced whole: no comment is left on stray letters or on another word.
+describe('T9.58f an edit keeps a word or replaces it whole @p:mean-3', () => {
+  it('a paragraph replaced by an unrelated one keeps its item and a late peer insert, and no anchor stays on its letters', () => {
+    const out = land(['Intro.', 'Notes from the call', TAIL], ['Intro.', 'Next steps are with Sam', TAIL], [['Notes', 'Notes'], ['Notes', 'the call']], ['Notes from']);
+    expect(out.at[1]).toBe(1);
+    expect(out.reads).toEqual([null, null]);
+    expect(out.peers[0]).toContain('Next steps are with Sam');
+  });
+
+  it('one sentence replaced inside a paragraph that stays: the sentence that stays keeps its anchor, the replaced one keeps none', () => {
+    const out = land(['Intro.', 'Summary: the launch moves to May. Notes from the call.', TAIL], ['Intro.', 'Summary: the launch moves to May. Next steps are with Sam.', TAIL], [['Summary', 'the launch moves to May'], ['Notes', 'Notes']]);
+    expect(out.at[1]).toBe(1);
+    expect(out.reads).toEqual(['the launch moves to May', null]);
+  });
+
+  it.each([
+    ['Tent', 'Toast', 'Tent'], ['Done', 'Doing', 'Done'], ['12', '13', '12'],
+  ])('a word replaced by another word keeps none of its letters: "%s" to "%s"', (from, to, quote) => {
+    expect(land(['Opening words.', `## ${from}`, TAIL], ['Opening words.', `## ${to}`, TAIL], [[from, quote]]).reads[0]).toBeNull();
+  });
+
+  it.each([
+    ['Plan', 'Plans', 'Plan', 'Plan'], ['Intro', 'Introduction', 'Intro', 'Intro'], ['Teh plan', 'The plans', 'plan', 'plan'], ['Fix typos', 'Fixed typo', 'Fix', 'Fix'], ['Importnat', 'Important', 'Importnat', 'Important'],
+  ])('a word kept or corrected into a like word keeps its comment (ruling 23): "%s" to "%s"', (from, to, quote, reads) => {
+    expect(land(['Opening words.', `## ${from}`, TAIL], ['Opening words.', `## ${to}`, TAIL], [[from.split(' ')[0]!, quote]]).reads[0]).toBe(reads);
+  });
+
+  it('a paragraph that keeps under a quarter of its words is another paragraph: a shared first word keeps no anchor', () => {
+    const out = land(['Intro.', 'The plan slipped by a month', TAIL], ['Intro.', 'The budget holds for now', TAIL], [['The plan', 'The plan'], ['The plan', 'slipped by a month']], ['slipped by']);
+    expect(out.at[1]).toBe(1);
+    expect(out.reads).toEqual([null, null]);
+    expect(out.peers[0]).toContain('The budget holds for now');
+  });
+
+  it('a reworded paragraph that keeps a quarter of its words or more is the same text: a comment on words it keeps stays', () => {
+    const out = land(['Intro.', 'Sam will draft the launch note and send it to the whole team before the review on Friday.', TAIL], ['Intro.', 'The launch note is drafted by Sam; the team gets it ahead of Friday.', TAIL], [['Sam will', 'launch note']]);
+    expect(out.reads).toEqual(['launch note']);
   });
 });
