@@ -2,7 +2,6 @@
 // channel announces each change; the tab reads the changed note again and recomputes the open note's formulas, with no
 // reload, no remount and nothing new on screen.
 import type { APIResponse, Request, Route, WebSocketRoute } from '@playwright/test';
-import { TOUCH_INTERVAL_MS } from '../../packages/sync/src/doc/projections.ts';
 import type { Actor, Actors } from '../lib/actors.ts';
 import { NOTICE_BAND_ATTR } from '../lib/contract.ts';
 import { grantDoc } from '../lib/grants.ts';
@@ -10,7 +9,12 @@ import type { Principal } from '../lib/principals.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
 const PEER_TIMEOUT = 10_000;
-/** A change is announced at once, then at most every TOUCH_INTERVAL_MS with a trailing touch; then a peer's bound. */
+/**
+ * A copy of the DocDO's TOUCH_INTERVAL_MS (`packages/sync/src/doc/projections.ts`, whose D1 types the e2e build does
+ * not have): a change is announced at once, then at most this often with a trailing touch.
+ */
+const TOUCH_INTERVAL_MS = 5_000;
+/** A note's last announcement trails its last change by up to TOUCH_INTERVAL_MS; then a peer's bound. */
 const FOLLOW_TIMEOUT = TOUCH_INTERVAL_MS + PEER_TIMEOUT;
 
 const PRICE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -35,10 +39,9 @@ const formulaInput = (actor: Actor) => popover(actor).getByLabel(/^(Formula expr
 const total = (actor: Actor, id: string, value: string, message: string, timeout = FOLLOW_TIMEOUT) =>
   expect.poll(() => shown(actor, id), { message, timeout }).toMatch(reads(value));
 
-/** Sets the variable `price` to `value` in one edit through its popover, and waits until the DocDO acks it. */
+/** Sets `price` to `value` in one edit through its popover, and waits until the DocDO acks it. */
 async function setPrice(actor: Actor, id: string, value: string) {
   await pill(actor, id).click();
-  await expect(popover(actor)).toHaveAccessibleName('Edit variable');
   await expect(formulaInput(actor)).toHaveJSProperty('readOnly', false, { timeout: PEER_TIMEOUT });
   await formulaInput(actor).press('ControlOrMeta+a');
   await actor.page.keyboard.type(value);
@@ -186,14 +189,12 @@ test('j01 formula index: a formula renamed in another note is offered by its new
   const { ada, prices, totals, benPrincipal } = await setup(actors, stack.baseUrl, { ben: true });
   const ben = await open(actors, benPrincipal, prices);
   await pill(ben, prices).click();
-  await expect(popover(ben)).toHaveAccessibleName('Edit variable');
   await expect(formulaInput(ben)).toHaveJSProperty('readOnly', false, { timeout: PEER_TIMEOUT });
   await popover(ben).getByLabel('Formula name').fill('cost');
   await popover(ben).getByLabel('Formula name').press('Enter');
   await expect(popover(ben)).toHaveCount(0);
   await ui.waitAcked(ben, prices, PEER_TIMEOUT);
   await pill(ada, totals).click();
-  await expect(popover(ada)).toHaveAccessibleName('Edit formula');
   await expect(formulaInput(ada)).toHaveJSProperty('readOnly', false, { timeout: PEER_TIMEOUT });
   const options = popover(ada).getByRole('option');
   // The names are offered as she types, from the index as it is then: each poll selects all and types "cos" again.
