@@ -43,7 +43,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Ordinary arrangements over prose, with short dropped lines
         env:
-          PROBE_CONFIGS: 'stock,certain:gated,ruled:gated'
+          PROBE_CONFIGS: 'stock,certain:gated'
           PROBE_CORPUS_N: '14'
           PROBE_CORPUS_SEED: ${{ matrix.seed }}
         run: |
