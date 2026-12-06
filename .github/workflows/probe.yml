@@ -63,7 +63,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Comments, a second client, restore through the DocDO (this layer has no push)
         env:
-          PROBE_DO_CONFIGS: 'stock,order:strict'
+          PROBE_DO_CONFIGS: 'stock,order:strict,order:strict:retry'
           PROBE_DO_EDIT_CONFIGS: 'stock,stock:gated,stock:strict'
           PROBE_DO_SUGGEST_CONFIGS: 'stock,order:diff,order:strict'
           PROBE_DO_FORMS: 'restore,restore-held'

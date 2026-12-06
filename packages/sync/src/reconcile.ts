@@ -3,7 +3,7 @@
 // Payload decorators keep their node and payload id; a changed payload is a minimal diff to its own payload doc.
 import { $parseSerializedNode, type LexicalNode, type SerializedEditorState } from 'lexical';
 import * as Y from 'yjs';
-import { $reconcileRoot, CrossingMove, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
+import { $reconcileRoot, CrossingMove, PROBE, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
 import { exportMarkdown, stateToMarkdown } from './converter/index.ts';
 import { fieldsOf, MAP_REGISTERS } from './map-codecs.ts';
 import { REGISTER_FIELDS } from './payload-docs.ts';
@@ -85,7 +85,7 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
       throw new ReconcileRefused('unparseable', `target does not reconcile: ${(error as Error).message}`);
     }
   };
-  return serverWrite(live, origin, (doc) => {
+  const write = () => serverWrite(live, origin, (doc) => {
     beside?.mutate(doc);
     const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS }));
     return rest && (() => refusing(rest));
@@ -93,4 +93,20 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
     if (exportMarkdown(mirror.editor) !== expected) throw new ReconcileRefused('mismatch', 'the reconciled body does not export the target');
     beside?.verify(mirror);
   }, base);
+  // PROBE (T9.64, retry): a write the pairing makes refused is tried once more with today's pairing; nothing was written.
+  if (PROBE.retryToday && PROBE.mode !== 'stock') {
+    try {
+      return write();
+    } catch (error) {
+      if (!(error instanceof ReconcileRefused)) throw error;
+      const mode = PROBE.mode;
+      PROBE.mode = 'stock';
+      try {
+        return write();
+      } finally {
+        PROBE.mode = mode;
+      }
+    }
+  }
+  return write();
 }

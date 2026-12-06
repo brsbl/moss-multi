@@ -32,8 +32,8 @@ const EDIT_CONFIGS = (process.env.PROBE_DO_EDIT_CONFIGS || 'stock,stock:whole,st
 
 async function under<T>(name: string, run: () => Promise<T>): Promise<T> {
   const [mode, unrelated = 'diff', state] = name.split(':');
-  const before = { mode: PROBE.mode, unrelated: PROBE.unrelated, stateUpdatable: PROBE.stateUpdatable };
-  Object.assign(PROBE, { mode: mode as PairMode, unrelated: unrelated as EditMode, stateUpdatable: state === 'state' });
+  const before = { mode: PROBE.mode, unrelated: PROBE.unrelated, stateUpdatable: PROBE.stateUpdatable, retryToday: PROBE.retryToday };
+  Object.assign(PROBE, { mode: mode as PairMode, unrelated: unrelated as EditMode, stateUpdatable: state === 'state', retryToday: state === 'retry' });
   try {
     return await run();
   } finally {
@@ -403,11 +403,15 @@ describe('PROBE T9.58f a push as a suggestion, alone in the note', () => {
     ['one paragraph removed', START.replace('Second paragraph stays.\n\n', '')],
     ['two paragraphs that are not neighbours removed', START.replace('Alpha beta gamma delta epsilon.\n\n', '').replace('Third paragraph stays.\n\n', '')],
     ['one paragraph rewritten whole', START.replace('Alpha beta gamma delta epsilon.', 'Nothing here is as it was before')],
+    ['one paragraph reworded', `${START}\n\nSam will draft the launch note and send it to the whole team before the review on Friday.`
+      .replace('Sam will draft the launch note and send it to the whole team before the review on Friday.', 'Sam drafts the launch note and sends it to the team before the Friday review.')],
+    ['a word corrected and a name changed', START.replace('Alpha beta', 'Alpha betta').replace('Second paragraph', 'Second Kim paragraph')],
   ];
+  const REWORDED_START = `${START}\n\nSam will draft the launch note and send it to the whole team before the review on Friday.`;
   for (const [name, after] of pushes) {
-    for (const config of ['stock', 'ruled:gated']) {
+    for (const config of (process.env.PROBE_DO_SUGGEST_CONFIGS || 'stock,ruled:gated').split(',')) {
       it(`PROBE-SUGGEST-ALONE ${name} ${config}`, async () => {
-        const { opened } = await note(`${START}\n`);
+        const { opened } = await note(`${name === 'one paragraph reworded' ? REWORDED_START : START}\n`);
         const out = await under(config, async () => {
           const pulled = await opened.dobj.exportMarkdown();
           const pushed = await opened.dobj.push({
@@ -417,6 +421,7 @@ describe('PROBE T9.58f a push as a suggestion, alone in the note', () => {
           if (!pushed.ok || !('suggestionId' in pushed) || !pushed.suggestionId) return { pushed };
           const shown = await opened.dobj.previewSuggestion({ id: pushed.suggestionId, reviewer: ADA });
           if (!shown.ok) return { pushed: 'ok', preview: shown };
+          say('CARD', { case: name, config, rows: describeHunks(shown.hunks as never).map((row) => ({ kind: row.kind, text: row.text, ...(row.note ? { note: row.note } : {}) })) });
           const accepted = await opened.dobj.acceptSuggestion({ id: pushed.suggestionId, reviewer: ADA, previewHash: shown.hash, digest: shown.digest });
           return { pushed: 'ok', preview: `ok, ${shown.hunks.length} hunks`, accepted, noteIsTheFile: exportDocMarkdown(opened.dobj.document) === after };
         });
