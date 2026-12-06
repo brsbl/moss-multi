@@ -324,15 +324,20 @@ function alignWords(a: readonly Token[], b: readonly Token[]): Array<[number, nu
   return pairs;
 }
 
+const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const sorted = (word: string) => [...word.toLowerCase()].sort().join('');
+
 /**
- * The letter edits of a word corrected into a like word, or null when it is another word: two thirds of the longer
- * one's letters survive, or one begins with the other (three letters or more).
+ * The letter edits of a word corrected into a like word, or null when it is another word: it gained or lost an
+ * ending (the shorter has three letters or more), holds the same letters in another order, differs only by accents
+ * or case, or keeps four fifths of the longer one's letters. A word spelled alike ("Kim", "Tim") is another word.
  */
 function correctedWord(a: string, b: string): Splice[] | null {
   const splices = splicesOf(a, b);
   const kept = a.length - splices.reduce((sum, splice) => sum + splice.remove, 0);
   const begins = Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a));
-  return kept * 3 >= Math.max(a.length, b.length) * 2 || begins ? splices : null;
+  const reordered = a.length >= 3 && a.length === b.length && sorted(a) === sorted(b);
+  return begins || reordered || fold(a) === fold(b) || kept * 5 >= Math.max(a.length, b.length) * 4 ? splices : null;
 }
 
 const isBlank = (code: number) => code === 32 || code === 9 || code === 10 || code === 13 || code === 0xa0;
