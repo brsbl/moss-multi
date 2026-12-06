@@ -178,10 +178,41 @@ export interface LimitGate {
 
 const gates = new Map<HTMLElement, { editor: LexicalEditor; doc: Y.Doc }>();
 let listening = false;
+/**
+ * Keys refused since the last key that landed, a caret move or a click. A Backspace typed right after them is taken as
+ * aimed at them: it removes one of them (nothing), never the saved character before the caret.
+ */
+let phantoms = 0;
+const clearPhantoms = (): void => {
+  phantoms = 0;
+};
+const onKeyDown = (event: KeyboardEvent): void => {
+  if (event.key === 'Backspace' || event.isComposing || (event.key.length === 1 && !event.ctrlKey && !event.metaKey)) return;
+  if (event.key === 'Enter' || event.key === 'Shift' || event.key === 'Alt' || event.key === 'Control' || event.key === 'Meta') return;
+  phantoms = 0;
+};
 
 /** A key, Enter or text from an input method's end, refused before Lexical applies it: the cheap path for typing. */
 function onBeforeInput(event: InputEvent): void {
   const type = event.inputType;
+  if (type === 'deleteContentBackward' && phantoms > 0 && probe().gate !== 'off') {
+    const target = event.target instanceof Node ? event.target : null;
+    for (const [root, { editor }] of gates) {
+      if (!target || !root.contains(target)) continue;
+      const collapsed = editor.getEditorState().read(() => {
+        const selection = $getSelection();
+        return $isRangeSelection(selection) && selection.isCollapsed();
+      });
+      if (!collapsed) break;
+      phantoms -= 1;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      note(`backspace-on-refused ${phantoms} left`);
+      return;
+    }
+    phantoms = 0;
+    return;
+  }
   if (type !== 'insertText' && type !== 'insertParagraph' && type !== 'insertLineBreak' && type !== 'insertReplacementText') return;
   if (!(event.target instanceof Node)) return;
   for (const [root, { editor, doc }] of gates) {
@@ -197,7 +228,11 @@ function onBeforeInput(event: InputEvent): void {
     const change: Change = { chars: data.length, inserts: true, removes: false, bound: type === 'insertText' ? BOUND.text : BOUND.element + BOUND.cut };
     const held = heldCount(doc);
     const limit = limitOf(held, change);
-    if (!limit) return;
+    if (!limit) {
+      phantoms = 0;
+      return;
+    }
+    phantoms += 1;
     event.preventDefault();
     event.stopImmediatePropagation();
     note(`refused-key ${type} ${data.length} ${limit} chars=${held.chars} structs=${held.structs}`);
@@ -220,6 +255,8 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
   if (!listening) {
     listening = true;
     window.addEventListener('beforeinput', onBeforeInput, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', clearPhantoms, true);
   }
   // The probe's record of what each local write actually added (Yjs merges after `afterTransaction`).
   let start = 0;
