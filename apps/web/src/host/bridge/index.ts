@@ -61,6 +61,8 @@ export interface ApiDoc {
   role?: string;
   folderPath?: string;
   surfaced?: boolean;
+  /** Shared with the caller directly and listed in the notes panel's Shared section, not the vault's tree (A§11). */
+  sharedWithYou?: boolean;
   /** The projected `<slug>.md` (A§5.1); wiki links resolve against its stem (A§15). */
   filename?: string;
   /** The owner's trashed notes only (A§11), in epoch ms. */
@@ -71,7 +73,7 @@ export interface ApiDoc {
 export const WORKSPACE = Symbol('workspace');
 
 export interface Vault { id: string; name: string; role?: string; owned?: boolean }
-export interface WorkspaceFolder { id: string; name: string; path: string; surfaced: boolean; createdAt: number; noteCount: number; role?: string }
+export interface WorkspaceFolder { id: string; name: string; path: string; surfaced: boolean; createdAt: number; noteCount: number; role?: string; sharedWithYou?: boolean }
 /** `GET /api/workspace`: the active vault and its docs. */
 export interface WorkspaceListing {
   vault: Vault;
@@ -720,6 +722,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       surfacedShared: (id: string) => workspaceSnapshot?.docs.some((doc) => doc.id === id && doc.surfaced) ?? false,
       surfacedFolder: (path: string) => workspaceSnapshot?.folders?.some((folder) => folder.surfaced &&
         (path === folder.path || path.startsWith(`${folder.path}/`))) ?? false,
+      /** A listed doc shared with the caller directly: a row of the Shared section (A§11). */
+      sharedWithYou: (id: string) => workspaceSnapshot?.docs.some((doc) => doc.id === id && doc.sharedWithYou === true) ?? false,
+      /** A listed folder at exactly this path shared with the caller directly; a folder inside it is not. */
+      sharedFolderWithYou: (path: string) => workspaceSnapshot?.folders?.some((folder) => folder.path === path && folder.sharedWithYou === true) ?? false,
       /** The listed folder at a moss path, with the caller's role on it. */
       folderAt: (path: string) => workspaceSnapshot?.folders?.find((folder) => folder.path === path) ?? null,
       /** The listed folder with this id; the active vault itself is `Notes`. */
