@@ -195,6 +195,25 @@ describe('the server gives each thread an id', () => {
     expect(threadOf(again, 'a')).toBe(threadOf(woken, 'a'));
   });
 
+  it("the stamp's write, measured: ten threads stored without an id take one row of a few hundred bytes", async () => {
+    const opened = await note();
+    for (let i = 0; i < 10; i += 1) {
+      vi.setSystemTime(Date.now() + 1_000);
+      await root(opened, `t${i}`, i % 2 === 0 ? 'quick brown' : 'lazy dog');
+    }
+    strip(opened);
+    const was = Number(opened.backing.query<{ seq: number }>('SELECT MAX(seq) AS seq FROM yupdates')[0]?.seq ?? 0);
+    const stateBefore = Y.encodeStateAsUpdate(opened.dobj.document).byteLength;
+    const woken = await start(wake(opened));
+    const rows = woken.backing.query<{ n: number }>('SELECT length(data) AS n FROM yupdates WHERE seq > ?', was);
+    expect(rows.length, 'one row').toBe(1);
+    const written = Number(rows[0].n);
+    const grown = Y.encodeStateAsUpdate(woken.dobj.document).byteLength - stateBefore;
+    // Each stamp rewrites its record whole (a Y.Map value is one item), so the row carries ten records with their ids.
+    expect(written, 'the row').toBeLessThan(10 * 512);
+    console.info(`T9.66 stamp: 10 threads, one row of ${written} bytes; the note's state grew ${grown} bytes`);
+  });
+
   it('a note in Trash is not stamped', async () => {
     const opened = await note();
     await root(opened, 'a', 'quick brown');
