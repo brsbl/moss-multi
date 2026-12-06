@@ -6,7 +6,7 @@ import { can } from '@moss-multi/protocol/roles';
 import { Eye, PencilLine } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useDocRole } from '../../access.ts';
-import { dismissUnsaved, lockedToSuggest, requestMode, useNoSuggestionRoom, useShownMode, useUnsaved } from './mode.ts';
+import { dismissRefused, dismissUnsaved, lockedToSuggest, requestMode, useNoSuggestionRoom, useRefused, useShownMode, useUnsaved } from './mode.ts';
 import { noRoomNotice } from './notices.ts';
 
 const TOOL = 'flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border border-border-clear px-2 text-xs text-ink-default transition-all duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-default/15 active:scale-90';
@@ -76,25 +76,40 @@ export function SuggestModeChip({ docId }: { docId: string }): ReactNode {
   );
 }
 
-/** In the notice band: what a closed suggestion could not keep, until dismissed (§5 refusal path). */
+/** A refused write's record while keys are still kept in it, and once they are not (T9.63; the words are the owner's to settle). */
+export const REFUSED_HOLDING = 'Your last changes were not saved, so what you type is kept here until you press Esc or click the note.';
+export const REFUSED_HELD = 'Your last changes were not saved.';
+
+/** A press on the band's controls leaves the keyboard where it is: in the note, where the person may paste. */
+const keepFocus = (event: { preventDefault(): void }) => event.preventDefault();
+
+/** In the notice band: what a closed suggestion or a refused write could not keep, until dismissed (§5 refusal path; T9.63). */
 export function SuggestUnsavedBand({ docId }: { docId: string | null }): ReactNode {
-  const blocks = useUnsaved(docId);
+  const suggested = useUnsaved(docId);
+  const refused = useRefused(docId);
   const full = useNoSuggestionRoom(docId);
   const [copied, setCopied] = useState(false);
-  if (!docId || (blocks.length === 0 && !full)) return null;
+  const blocks = [...suggested, ...refused.flatMap((record) => record.blocks)];
+  if (!docId || (blocks.length === 0 && refused.length === 0 && !full)) return null;
   const text = blocks.join('\n\n');
+  const sentence = full
+    ? noRoomNotice(full === 'room' ? null : full, blocks.length > 0)
+    : refused.length > 0 && suggested.length > 0
+      ? 'Some of what you typed was not saved.'
+      : refused.length > 0
+        ? (refused.some((record) => record.holding) ? REFUSED_HOLDING : REFUSED_HELD)
+        : 'This suggestion was closed while you typed, so your last changes were not saved.';
   return (
     <div {...{ [SUGGEST_UNSAVED_ATTR]: '' }} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-status-error-border bg-status-error-surface px-4 py-2 text-xs text-status-error-text">
       {/* Moss's error notice; on a phone the actions wrap below the message rather than squeezing it. */}
       <span className="min-w-0 basis-full sm:flex-1 sm:basis-auto">
-        {full
-          ? noRoomNotice(full === 'room' ? null : full, blocks.length > 0)
-          : 'This suggestion was closed while you typed, so your last changes were not saved.'}
+        {sentence}
       </span>
       {blocks.length ? (
         <button
           type="button"
           className="underline"
+          onMouseDown={keepFocus}
           onClick={() => {
             void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false));
           }}
@@ -102,7 +117,7 @@ export function SuggestUnsavedBand({ docId }: { docId: string | null }): ReactNo
           {copied ? 'Copied' : 'Copy what wasn’t saved'}
         </button>
       ) : null}
-      <button type="button" className="underline opacity-80" onClick={() => { setCopied(false); dismissUnsaved(docId); }}>
+      <button type="button" className="underline opacity-80" onMouseDown={keepFocus} onClick={() => { setCopied(false); dismissUnsaved(docId); dismissRefused(docId); }}>
         Dismiss
       </button>
     </div>

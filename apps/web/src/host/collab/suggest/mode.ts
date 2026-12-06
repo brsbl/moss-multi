@@ -78,6 +78,48 @@ export function offerUnsaved(docId: string, blocks: string[], full = false, limi
   notify();
 }
 
+/** A refused write's record (T9.63): its text, and whether keys are still being held into it. */
+export interface RefusedRecord { id: number; blocks: string[]; holding: boolean }
+const refusedRecords = new Map<string, RefusedRecord[]>();
+let nextRecord = 1;
+const keptRefused = (docId: string) => markKept(`suggest-refused:${docId}`, (refusedRecords.get(docId)?.length ?? 0) > 0);
+
+/**
+ * Text a refused write left unsaved, and after it, in order, what the person typed while it was held (T9.63), offered
+ * back in the band until dismissed, as a closed suggestion's text is. Returns the record's id for `updateRefused`.
+ */
+export function offerRefused(docId: string, blocks: string[], holding: boolean): number {
+  const id = nextRecord++;
+  refusedRecords.set(docId, [...(refusedRecords.get(docId) ?? []), { id, blocks: [...blocks], holding }]);
+  keptRefused(docId);
+  notify();
+  return id;
+}
+
+/** The held record grew, or the hold ended. Nothing once the person has dismissed it. */
+export function updateRefused(docId: string, id: number, blocks: string[], holding: boolean): void {
+  const all = refusedRecords.get(docId);
+  if (!all?.some((record) => record.id === id)) return;
+  refusedRecords.set(docId, all.map((record) => (record.id === id ? { id, blocks: [...blocks], holding } : record)));
+  notify();
+}
+
+/** Drops one record (nothing was left in it), or with none named every record of the note (the band's Dismiss). */
+export function dismissRefused(docId: string, id?: number): void {
+  const all = refusedRecords.get(docId) ?? [];
+  const left = id === undefined ? [] : all.filter((record) => record.id !== id);
+  if (left.length === all.length) return;
+  if (left.length) refusedRecords.set(docId, left);
+  else refusedRecords.delete(docId);
+  keptRefused(docId);
+  notify();
+}
+
+const NO_RECORDS: RefusedRecord[] = [];
+export function useRefused(docId: string | null): RefusedRecord[] {
+  return useSyncExternalStore(subscribeModes, () => (docId ? (refusedRecords.get(docId) ?? NO_RECORDS) : NO_RECORDS), () => NO_RECORDS);
+}
+
 export function dismissUnsaved(docId: string): void {
   const had = noRoom.delete(docId);
   markKept(`suggest-unsaved:${docId}`, false);
