@@ -114,6 +114,8 @@ export interface BridgeOptions {
   trashGuard?: TrashGuard;
   /** Docs a workspace push named, so a session left terminal on a note that is live after all re-asks (A§8). */
   reopenDocs?: (docIds: string[]) => void;
+  /** Notes this tab learned are live again (a restore), before moss hears of it: their sessions' `deleted` reason clears. */
+  liveAgain?: (docIds: string[]) => void;
   /** The page's current leave (leave.ts); the page's own by default. */
   leaving?: () => Leave | undefined;
 }
@@ -254,7 +256,7 @@ export const inertBrowser: BrowserHooks = {
   chooseFiles: async () => [],
 };
 
-export function createBridge({ pathname, share = () => null, fetch: fetcher = fetch.bind(globalThis), storage = null, browser = inertBrowser, subscribeWorkspace: subscribe, leaving, trashGuard = openGuard, reopenDocs }: BridgeOptions) {
+export function createBridge({ pathname, share = () => null, fetch: fetcher = fetch.bind(globalThis), storage = null, browser = inertBrowser, subscribeWorkspace: subscribe, leaving, trashGuard = openGuard, reopenDocs, liveAgain }: BridgeOptions) {
   /** Every API call carries the tab's share token, so a link holder reads and edits through the link (T2.4). */
   const request = (path: string, init: RequestInit = {}) => {
     const token = share();
@@ -300,6 +302,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
 
   // Every doc this tab has seen, from the listing or from a create; the listing promise is the boot read.
   const known = new Map<string, NoteMetadata>();
+  /** Writes notes into `known`; the ones it turns from trashed to live are told to the doc sessions first (T9.91). */
+  const remember = (notes: NoteMetadata[]) => {
+    const live = notes.filter((note) => note.trashedAt == null && known.get(note.id)?.trashedAt != null).map((note) => note.id);
+    for (const note of notes) known.set(note.id, note);
+    if (live.length) liveAgain?.(live);
+  };
   let listing: Promise<NoteMetadata[]> | null = null;
   let workspaceSnapshot: WorkspaceListing | null = null;
   const workspaceListeners = new Set<() => void>();
@@ -333,7 +341,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       try { storage?.setItem(VAULT_KEY, data.vault.id); } catch { /* An in-memory choice still works. */ }
       for (const row of data.docs) rememberRole(row.id, row.role);
       const docs = data.docs.map(toNoteMetadata);
-      for (const doc of docs) known.set(doc.id, doc);
+      remember(docs);
       if (vaultsChanged) workspaceListeners.forEach((listener) => listener());
       return docs;
     });
@@ -381,8 +389,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
           .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
         workspaceSnapshot = { ...data, docs };
         const wasTrashed = new Set(pushed.filter((id) => known.get(id)?.trashedAt != null));
-        for (const id of removed) known.delete(id);
-        for (const doc of data.docs) { known.set(doc.id, toNoteMetadata(doc)); rememberRole(doc.id, doc.role); }
+        const readIds = new Set(data.docs.map((doc) => doc.id));
+        for (const id of removed) if (!readIds.has(id)) known.delete(id);
+        for (const doc of data.docs) rememberRole(doc.id, doc.role);
+        remember(data.docs.map(toNoteMetadata));
         listing = Promise.resolve(docs.map(toNoteMetadata));
         if (changedVaults) workspaceListeners.forEach((listener) => listener());
         diskListeners.forEach((listener) => listener(full ? [] : ids, []));
@@ -841,7 +851,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         // Live at once: a listing that lands later, or a refresh that supersedes this one, must not reopen the Trash view.
         const restored = () => {
           const note = known.get(id);
-          if (note?.trashedAt != null) known.set(id, { ...note, trashedAt: null });
+          if (note?.trashedAt != null) remember([{ ...note, trashedAt: null }]);
           return known.get(id);
         };
         const step = (async () => {
@@ -1138,8 +1148,9 @@ export function installBridge(
   trashGuard?: TrashGuard,
   onWorkspaceEvent?: (event: WorkspaceEvent) => void,
   reopenDocs?: (docIds: string[]) => void,
+  liveAgain?: (docIds: string[]) => void,
 ): Bridge {
-  const bridge = createBridge({ pathname: () => window.location.pathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs,
+  const bridge = createBridge({ pathname: () => window.location.pathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs, liveAgain,
     share: () => new URLSearchParams(window.location.search).get('share'),
     leaving: installLeaving(),
     subscribeWorkspace: (receive, pause) => subscribeWorkspace({
