@@ -34,6 +34,8 @@ export const GROUPS = {
   caretKeep: ['j01-caret-keep'],
   // Code, HTML and formula fields across joins, moves and removals; auto-linking on long words.
   registers: ['j01-registers', 'j01-autolink'],
+  // A formula that uses a value from another note follows that note's changes (T9.92).
+  formulas: ['j01-formula-index'],
   // Typing in a 40,000-line note against a small control (T3.B13); comments on blocks and what a comment composer
   // keeps (the meaning and media WebKit shards are full).
   large: ['j01-large'],
