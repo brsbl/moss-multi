@@ -156,7 +156,9 @@ async function headerLook(actor: Actor, word: 'Shared' | 'Pinned') {
 
 test('j13-shared-section: a note and a folder shared with her are under Shared, not in her own tree, and open from there @p:note-4 @p:ppl-2', async ({ actors, stack }) => {
   const { ada, groceries, plans, dayOne } = await world(actors, stack.baseUrl);
-  await landed(ada);
+  // Landing on her own note, so each shared note opens once in this document.
+  await landed(ada, `/d/${groceries}`);
+  await ui.waitOpen(ada, groceries, 'live');
   await actors.requireDistinct(2);
 
   await expectPlaces(ada, { docId: plans }, ['shared'], 'the shared note is under Shared');
@@ -319,7 +321,8 @@ test('j13-shared-section: with nothing shared there is no Shared section; follow
   await expect(section(ada), 'with the last row the section goes').toHaveCount(0);
   expect(await ownRows(), 'her own rows are where they were with nothing shared').toEqual(before);
 
-  // The same for a folder.
+  // The same for a folder. Following the invite loads a new document.
+  ada.observations.clear();
   expect((await ben.context.request.post(`/api/folders/${empty}/members`, { headers, data: { email: adaPrincipal.email, role: 'viewer' } })).status()).toBeLessThan(300);
   await ada.goto(await invitePath(ben, `/api/folders/${empty}`, adaPrincipal.email));
   await expect(ada.page, 'the invite leads to the folder').toHaveURL(new RegExp(`/f/${empty}$`), { timeout: BOOT_TIMEOUT });
