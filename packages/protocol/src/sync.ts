@@ -65,7 +65,7 @@ export type DocLimit = 'text' | 'structure' | 'state';
 
 /** What the refusal band, REST and the CLI say when a write meets the text or structure limit (A§5.1). */
 export const DOC_LIMIT_NOTICE: Record<Exclude<DocLimit, 'state'>, string> = {
-  text: 'This note has reached its size limit (1.02 million characters).',
+  text: 'This note has reached its size limit (1.02 million characters). Continue in a new note.',
   structure: 'This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.',
 };
 
