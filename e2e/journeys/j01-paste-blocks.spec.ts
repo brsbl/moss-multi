@@ -34,9 +34,9 @@ for (const [label, count, history] of LEGS) {
   });
 }
 
-test('j01-paste-blocks: 23,600 short paragraphs, just past the structure limit, are refused as a whole and visibly @p:col-1', async ({ actors, stack }) => {
+test('j01-paste-blocks: 7,200 short paragraphs, just past the structure limit, are refused as a whole and visibly @p:col-1', async ({ actors, stack }) => {
   test.setTimeout(240_000);
-  await expectRefusedPaste(await setup(actors, stack, 'Kept.'), stack, shortParagraphs(23_600), {
+  await expectRefusedPaste(await setup(actors, stack, 'Kept.'), stack, shortParagraphs(7_200), {
     checkWire: false,
     notice: STRUCTURE_NOTICE,
     admission: ({ met }) => expect(met, 'the paste meets the structure limit').toBe('structure'),
