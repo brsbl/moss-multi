@@ -742,6 +742,17 @@ export interface MossMultiPane {
   readOnly: boolean;
 }
 
+/** The note a pane showed at its last render, and whether it bound it. */
+export interface PaneShown { noteId: string | null; bound: boolean }
+
+/**
+ * The pane starts binding the note it showed unbound (a restore from Trash, T9.91): the same note, unbound before and
+ * bound now. A switch to another note, a pane bound from the start and a bound pane turning into the Trash view are not.
+ */
+export function startsBinding(was: PaneShown, now: PaneShown): boolean {
+  return now.noteId !== null && was.noteId === now.noteId && !was.bound && now.bound;
+}
+
 /**
  * Whether the pane shows `docId` as the Trash view. A trashed note is shown that way unless this pane already shows
  * its synced content, which then stays in place, terminal. A restore, from the view or in place, starts a fresh
