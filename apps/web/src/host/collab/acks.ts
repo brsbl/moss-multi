@@ -56,6 +56,17 @@ export class AckLedger {
     return this.#pending.get(id)?.writes.map((write) => write.update) ?? [];
   }
 
+  /**
+   * The note's unacked writes become one write: what the window took back in place after a refusal goes out with the
+   * writes it takes back, as deleted items that add nothing, never as their inserts alone (T9.63).
+   */
+  fold(id: string = NOTE): void {
+    const pending = this.#pending.get(id);
+    if (!pending || pending.writes.length < 2) return;
+    const update = Y.mergeUpdates(pending.writes.map((write) => write.update));
+    pending.writes = [{ update, ends: Y.parseUpdateMeta(update).to }];
+  }
+
   /** Sets payload `id`'s writes aside (true), or counts them as unacked again (false). */
   park(id: string, parked: boolean): void {
     if (parked) this.#parked.add(id);

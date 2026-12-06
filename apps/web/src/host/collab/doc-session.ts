@@ -11,7 +11,7 @@ import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
-  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeMovesFrame, encodeSyncFrame, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
+  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeMovesFrame, encodeSyncFrame, PAYLOAD_MESSAGE, type DocLimit, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import { attachPayloadDocs, namedPayloadIds, PayloadDocs, PayloadSync } from '@moss-multi/sync/payload-docs';
 import { applyDeletes, deletesUpdate, landedWhole, PasteWatch, rollBackPaste, withoutDeletes, type PasteRecord, type PayloadSpan, type Ranges } from '@moss-multi/sync/paste-rollback';
@@ -369,6 +369,8 @@ export const PASTE_LIMIT_BYTES = Math.floor(STATE_CAP_BYTES * 0.97);
 
 /** The origin of a rollback's deletes: not the binding's, so no undo step takes them (T3.B32). */
 export const ROLLBACK_ORIGIN = Symbol('moss-multi:paste-rollback');
+/** The window taking back, in place, its own writes the DocDO refused at the text limit (T9.63). */
+export const REFUSED_ORIGIN = Symbol('moss-multi:refused-in-place');
 /** How long a rollback waits for the payload docs a cut paste made to arrive, so their landed text goes too. */
 const ROLLBACK_ARRIVAL_MS = 10_000;
 
@@ -450,6 +452,10 @@ export class DocSession {
   #state: SessionState = { synced: false, resync: false, unacked: false, retrying: false, connection: 'reconnecting', canWrite: true, writePaused: false };
   readonly #listeners = new Set<Listener>();
   #refusedMessage = HALTED_REFUSED;
+  /** The last write-refused event on this socket, until its close is handled (T9.63). */
+  #refusal: { reason: WriteRefusalReason; limit?: DocLimit } | null = null;
+  /** The DocDO's state vector as this socket's sync step 1 gave it: what it held before any frame of this socket. */
+  #heldSv: Map<number, number> | null = null;
   #disposed = false;
   /** Released by its pane while edits were unacked: connected, without a pane, until the DocDO acks them. */
   #lingering = false;
@@ -536,6 +542,7 @@ export class DocSession {
     const answerSync = this.provider.messageHandlers[0];
     this.provider.messageHandlers[0] = (encoder, decoder, provider, emitSynced, type) => {
       const sv = this.#ended ? null : readStep1(decoder);
+      if (sv) this.#heldSv = Y.decodeStateVector(sv);
       if (!sv) answerSync(encoder, decoder, provider, emitSynced, type);
       else if (this.#ledger.pending().length) this.#replay.start(this.#ledger.pending(), () => this.#answerStep1(sv));
       else {
@@ -897,6 +904,8 @@ export class DocSession {
 
   #opened(): void {
     this.#socketOpen = true;
+    this.#refusal = null;
+    this.#heldSv = null;
     // The provider sends a step 1 on open; each held payload sends its own, and its unacked writes.
     this.#lastResync = Date.now();
     this.#resyncOwed = true;
@@ -1056,6 +1065,8 @@ export class DocSession {
         void this.#reask('revoked');
         return;
       case 'refused':
+        // At the text limit the window takes back what the server did not take and stays as it is (T9.63).
+        if (this.#refusedInPlace()) return;
         this.#ended = true;
         this.provider.shouldConnect = false;
         refuseInput(this.#refusedMessage);
@@ -1211,6 +1222,45 @@ export class DocSession {
     if (this.#state.unacked && !this.#ledger.unacked && !this.#suggest.unacked) this.#set({ unacked: false });
   }
 
+  /**
+   * A write refused at the text limit (T9.63): the DocDO acked everything it applied before the refused frame and
+   * dropped the rest, so this window's own items past what it holds are exactly what it did not take. When every
+   * unacked write is the note's and deletes only such items, they are deleted here, under REFUSED_ORIGIN, which the
+   * binding applies to the editor like a peer's change: the editor stays bound and editable, the caret and the scroll
+   * stay, and the socket reconnects keeping this Y.Doc. The unacked writes and their taking back become one write,
+   * which the replay sends as one frame of deleted items that add no text. Anything else (another limit or reason, a
+   * payload's write, a delete of what the server holds, a large paste) is refused as before: the note closes and binds
+   * the saved copy.
+   */
+  #refusedInPlace(): boolean {
+    const refusal = this.#refusal;
+    this.#refusal = null;
+    if (!refusal || refusal.reason !== 'doc-cap' || refusal.limit !== 'text') return false;
+    if (this.#disposed || this.#ended || this.#lingering || !this.#state.synced || this.#state.resync || this.#rollbacks === null || this.#pastes.size > 0) return false;
+    if (this.#ledger.pendingPayloads().length > 0) return false;
+    const pending = this.#ledger.pendingUpdate();
+    if (!pending) return false;
+    // Without this socket's step 1 the window cannot know what the DocDO held when it refused.
+    if (!this.#heldSv) return false;
+    const own = this.doc.clientID;
+    const held = Math.max(this.#ackedSv.get(own) ?? 0, this.#heldSv.get(own) ?? 0);
+    const end = Y.getState(this.doc.store, own);
+    if (end <= held) return false;
+    try {
+      const { structs, ds } = Y.decodeUpdate(pending);
+      for (const struct of structs) if (struct.id.client !== own) return false;
+      for (const [client, ranges] of ds.clients) {
+        for (const { clock } of ranges) if (client !== own || clock < held) return false;
+      }
+    } catch {
+      return false;
+    }
+    applyDeletes(this.doc, [[own, held, end - held]], REFUSED_ORIGIN);
+    this.#ledger.fold();
+    performance.mark('moss-refused-in-place', { detail: { from: held, to: end } });
+    return true;
+  }
+
   #wrote(update: Uint8Array, payload?: string): void {
     this.#ledger.wrote(update, payload);
     if (!this.#state.unacked && this.#ledger.unacked) this.#set({ unacked: true });
@@ -1251,14 +1301,19 @@ export class DocSession {
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
+      this.#refusal = { reason: event.reason, limit: event.limit };
       this.#refusedMessage = event.reason === 'doc-cap' && event.limit && event.limit !== 'state'
         ? DOC_LIMIT_NOTICE[event.limit]
         : WRITE_REFUSED[event.reason] ?? WRITE_REFUSED.role;
       // A rollback refused in its turn is not tried again: the landed part stays (docs/METHOD.md).
-      if (this.#rollbacks?.size) this.#dropRollbacks();
+      if (this.#rollbacks?.size) {
+        this.#refusal = null;
+        this.#dropRollbacks();
+      }
       // A paste cut short is rolled back by the binding that follows, and one that landed whole is completed: each
       // stops here, under its own key.
       if ((event.reason === 'doc-cap' || event.reason === 'unresolved') && this.#pastes.size > 0) {
+        this.#refusal = null;
         let cut = false;
         for (const track of this.#pastes) {
           // One not yet all written was cut short, whatever of it landed.

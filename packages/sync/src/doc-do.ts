@@ -3054,6 +3054,9 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   #refuse(connection: Connection, reason: WriteRefusalReason, code: number, limit: DocLimit = 'state'): true {
+    // What landed before the refused frame is acked first, so the client knows which of its writes the server holds and
+    // can take back only the rest, in place (T9.63). An existing frame, sent sooner.
+    this.#acks.flush(connection);
     // `limit` is additive: a client from before it reads the bytes notice.
     const event: ServerEvent = limit === 'state' ? { t: 'write-refused', reason } : { t: 'write-refused', reason, limit };
     this.sendCustomMessage(connection, JSON.stringify(event));
