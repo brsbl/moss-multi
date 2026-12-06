@@ -22,6 +22,7 @@ import {
 import { attach, attachmentOf, awarenessTooLarge, awarenessFrame, receivePresence, leavePresence } from './doc/awareness.ts';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, type CommentCreate, type CommentDeleteScope, type CommentResult, type CommentSource } from './doc/comments.ts';
+import { COMMENT_STAMP_ORIGIN } from './doc/comments-guard.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
 import { TRY_AGAIN, withDeadline, type Stamp } from './access-epoch.ts';
 import { publishMeta, publishReopened, type FanoutEnv, type Holder } from './fanout.ts';
@@ -475,6 +476,11 @@ export class DocDO extends YServer<SyncEnv> {
     keepLeanKeys(this.document, serverLeanDefaults(), LEAN_KEYS, isConnection);
     this.#seed(store);
     this.#comments.flush();
+    // First comments stored without a thread id get one before any socket is served (T9.66), within the room a
+    // comment write and a resolve have; a note in Trash is stamped at its first start after its restore.
+    if (store.meta('deleted') !== '1') {
+      this.#comments.stampThreads(this.#commentRoom(store.stateBytes), this.#limits.structCap + this.#limits.structHeadroom - this.#size().structs);
+    }
     const target = (this.constructor as typeof DocDO).projectionTarget(this.env);
     if (target) {
       const projections = new Projections(this.name, target, store.meta('title-projected'), (title) => store.setMeta('title-projected', title));
@@ -1705,6 +1711,11 @@ export class DocDO extends YServer<SyncEnv> {
     this.#exported = null;
     if (origin === PERSISTENCE) return;
     store.record(update);
+    // The start's thread-id stamp changes no one's note: it is recorded, and marks nothing edited.
+    if (origin === COMMENT_STAMP_ORIGIN) {
+      store.compactIfDue(this.document);
+      return;
+    }
     this.#edited(store);
     if (isConnection(origin)) {
       this.#lastWriteAt = Date.now();

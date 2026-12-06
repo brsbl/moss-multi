@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
 import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, type TextQuote } from '@moss-multi/core/tree-anchor';
-import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
+import { COMMENT_STAMP_ORIGIN, CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
 import type { ImportedMarks } from '../server-doc.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
@@ -56,6 +56,22 @@ export interface CommentRecord {
   resolvedAt?: number;
   resolvedBy?: CommentSource;
   reactions: Record<string, string[]>;
+  /**
+   * The thread's own id, on a first comment only (T9.66). Only the DocDO writes it: it mints one for a new first
+   * comment and copies one only in a root delete, onto the reply it promotes, in the write that removes the root. So a
+   * thread id is on at most one live first comment, except that a catch-up cut into pieces may show the old and the new
+   * first comment of one thread together until its last piece.
+   */
+  thread?: string;
+}
+
+/** A new thread id, never the same twice. */
+const mintThread = (): string => crypto.randomUUID();
+
+/** The thread id a record carries, or undefined. */
+export function threadOf(record: unknown): string | undefined {
+  const thread = (record as { thread?: unknown } | null | undefined)?.thread;
+  return typeof thread === 'string' && thread.length > 0 ? thread : undefined;
 }
 
 export interface CommentCreate {
@@ -178,9 +194,10 @@ export class DocComments {
     const placed = this.#place(input.anchor);
     if ('error' in placed) return placed.error;
     const anchor = placed.anchor;
-    if (entryBytes(`c:${input.id}`, record) + entryBytes(`a:${input.id}`, anchor) > room) return refuse(413, 'doc-cap');
+    const first: CommentRecord = { ...record, thread: mintThread() };
+    if (entryBytes(`c:${input.id}`, first) + entryBytes(`a:${input.id}`, anchor) > room) return refuse(413, 'doc-cap');
     this.#writer.write((map) => {
-      map.set(`c:${input.id}`, record);
+      map.set(`c:${input.id}`, first);
       map.set(`a:${input.id}`, anchor);
     });
     this.#seq += 1;
@@ -252,7 +269,8 @@ export class DocComments {
         return;
       }
       const [newId, reply] = promoted;
-      const root: CommentRecord = { ...reply };
+      // The thread lives on under the promoted reply, so it takes the thread's id.
+      const root: CommentRecord = { ...reply, thread: threadOf(record) ?? mintThread() };
       delete root.parentId;
       delete root.resolvedAt;
       delete root.resolvedBy;
@@ -288,6 +306,36 @@ export class DocComments {
     if (on && entryBytes(`c:${id}`, next) - entryBytes(`c:${id}`, record) > room) return refuse(413, 'doc-cap');
     this.#writer.write((map) => map.set(`c:${id}`, next));
     return { ok: true, id, quote: null };
+  }
+
+  /**
+   * Gives each first comment stored without a thread id one (T9.66), oldest first, while the bytes it adds fit `room`
+   * and the count fits `structs`, in one write under COMMENT_STAMP_ORIGIN. Nothing else of a record changes, so a
+   * window open across it sees the same records. Returns how many it stamped.
+   */
+  stampThreads(room: number, structs: number): number {
+    const bare: [string, CommentRecord][] = [];
+    for (const [key, value] of this.doc.getMap<unknown>('comments')) {
+      if (!key.startsWith('c:') || !value || typeof value !== 'object') continue;
+      const record = value as CommentRecord;
+      if (record.parentId === undefined && threadOf(record) === undefined) bare.push([key.slice(2), record]);
+    }
+    bare.sort(([a, x], [b, y]) => x.createdAt - y.createdAt || seqOf(x) - seqOf(y) || (a < b ? -1 : a > b ? 1 : 0));
+    const stamped: [string, CommentRecord][] = [];
+    let left = room;
+    for (const [id, record] of bare) {
+      if (stamped.length >= structs) break;
+      const next: CommentRecord = { ...record, thread: mintThread() };
+      const bytes = entryBytes(`c:${id}`, next) - entryBytes(`c:${id}`, record);
+      if (bytes > left) break;
+      left -= bytes;
+      stamped.push([id, next]);
+    }
+    if (!stamped.length) return 0;
+    this.#writer.write((map) => {
+      for (const [id, next] of stamped) map.set(`c:${id}`, next);
+    }, COMMENT_STAMP_ORIGIN);
+    return stamped.length;
   }
 
   #record(id: string): CommentRecord | undefined {
@@ -350,7 +398,7 @@ export class DocComments {
       const last = units.get(span.last);
       if (!first || !last || span.last - span.first >= MAX_QUOTE || maxCoverage(intervals, span.first, span.last) >= OVERLAP_CAP) continue;
       const anchor = mintAnchor(first, last, span.block ? 'block' : 'text');
-      const record = toRecord(entry, author, seq.get(id)!);
+      const record: CommentRecord = { ...toRecord(entry, author, seq.get(id)!), thread: mintThread() };
       const bytes = entryBytes(`c:${id}`, record) + entryBytes(`a:${id}`, anchor);
       if (bytes > left) continue;
       left -= bytes;
