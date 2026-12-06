@@ -19,6 +19,9 @@ class FakeSocket extends EventTarget {
   ended(code: number) { this.readyState = 3; this.dispatchEvent(new CloseEvent('close', { code })); }
 }
 vi.stubGlobal('WebSocket', FakeSocket);
+// The leave a 4401 takes is observed, not followed: jsdom cannot navigate.
+vi.mock('../navigation.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../navigation.ts')>()), leaveTo: vi.fn() }));
+const { leaveTo } = await import('../navigation.ts');
 const sessionModule = await import('./doc-session.ts');
 const { DocSession, severDocSessions } = sessionModule;
 /** T2.5's recovery hook, looked up so the rest of the file runs while it is missing. */
@@ -104,6 +107,33 @@ it.each([[4402, 'session-ended'], [4404, 'unavailable'], [4410, 'deleted'], [442
     expect(sockets).toHaveLength(1);
   },
 );
+it('a 4401 with an edit unacked ends the session in place: no leave, and the tab still holds the edit', () => {
+  vi.mocked(leaveTo).mockClear();
+  latest().open(); session.provider.synced = true;
+  session.doc.getText('title').insert(0, 'pending');
+  latest().ended(4401);
+  expect(terminalOf('doc')).toBe('session-ended');
+  expect(session.provider.shouldConnect).toBe(false);
+  expect(leaveTo, 'the window stays with its banner').not.toHaveBeenCalled();
+  expect(hasUnacked(), 'the mark stays, so the browser asks before the page leaves').toBe(true);
+});
+it('a 4401 with nothing unacked ends the session and leaves for /login?next= at once', () => {
+  vi.mocked(leaveTo).mockClear();
+  latest().open(); session.provider.synced = true;
+  latest().ended(4401);
+  expect(terminalOf('doc')).toBe('session-ended');
+  expect(leaveTo).toHaveBeenCalledTimes(1);
+  expect(leaveTo).toHaveBeenCalledWith(`/login?next=${encodeURIComponent(location.pathname)}`);
+});
+it('a 4401 on a session that lingers without its pane reads the tab before end() disposes it: no leave', () => {
+  vi.mocked(leaveTo).mockClear();
+  latest().open(); session.provider.synced = true;
+  session.doc.getText('title').insert(0, 'pending');
+  session.release();
+  latest().ended(4401);
+  expect(leaveTo, 'the tab held an unsent edit when the refusal came').not.toHaveBeenCalled();
+  expect(hasUnacked(), 'the mark went with dispose()').toBe(false);
+});
 it('a rate close keeps the doc and reconnects', async () => {
   latest().open(); session.provider.synced = true;
   session.doc.getText('title').insert(0, 'pending');

@@ -22,6 +22,8 @@ export const GROUPS = {
   linkNotes: ['j08-link-notes'],
   // Live access changes: demotion, removal, link revocation, sign-out.
   access: ['j09'],
+  // A session that ends under a window holding unsent edits: the window stays and asks before it leaves.
+  endedSession: ['j07-ended-session'],
   // Server import against UI paste, and the protocol round trip.
   import: ['j00-import', 'j00-roundtrip'],
   // Persistence and co-editing; also any new j01 journey until it is placed.
