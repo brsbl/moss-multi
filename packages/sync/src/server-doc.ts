@@ -181,7 +181,7 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
     const hydrated = Y.encodeStateVector(mirror.doc);
     let rest = null as ReturnType<Mutate>;
     mirror.editor.update(() => {
-      rest = mutate(mirror.doc);
+      rest = mutate(mirror.doc, mirror.binding);
     }, { discrete: true });
     // Each follow-up runs in its own update, so the binding syncs it separately; transforms ran with the first.
     const step = rest;
@@ -207,7 +207,7 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
  * A server write's mutation, run inside a headless update. It may return a follow-up to run in later updates of the
  * same write until it returns false.
  */
-export type Mutate = (doc: Y.Doc) => void | null | (() => boolean);
+export type Mutate = (doc: Y.Doc, binding: Binding) => void | null | (() => boolean);
 
 /** Admission for a server write: the note's diff and each payload's; throws to refuse. */
 export type Admit = (diff: Uint8Array, payloads: [string, Uint8Array][]) => void;
