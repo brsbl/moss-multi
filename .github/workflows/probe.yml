@@ -26,69 +26,13 @@ jobs:
         run: |
           pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-TABLE|PROBE-SEEDS' > "$RUNNER_TEMP/out.log" 2>&1 || true
           grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/out.log" || true
-  corpus:
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        seed: ['20261129', '7919', '104729']
-    steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: "Ordinary arrangements over prose, short dropped lines included"
-        env:
-          PROBE_CONFIGS: 'stock,stock:gated,identity:gated'
-          PROBE_CORPUS_N: '10'
-          PROBE_CORPUS_SEED: ${{ matrix.seed }}
-        run: |
-          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-CORPUS' > "$RUNNER_TEMP/out.log" 2>&1 || true
-          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/out.log" || true
-  docdo:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: "Comments, a second client, restore and push through the DocDO"
-        env:
-          PROBE_DO_CONFIGS: 'stock,stock:gated,identity:gated'
-          PROBE_DO_EDIT_CONFIGS: 'stock,stock:gated,identity:gated'
-        run: |
-          pnpm exec vitest run --project sync-harness packages/sync/test/harness/zz-probe-pairing-do.test.ts > "$RUNNER_TEMP/out.log" 2>&1 || true
-          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/out.log" || true
-  heap:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: "CPU and heap of a restore, a push and a capture at the size limit, in workerd"
-        run: |
-          node scripts/zz-t964-heap.mjs > "$RUNNER_TEMP/out.log" 2>&1 || true
-          grep -E "PROBE-" "$RUNNER_TEMP/out.log" || tail -n 60 "$RUNNER_TEMP/out.log"
   rate:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        include: [{config: 'identity:gated', from: '1', seeds: '500'}, {config: 'identity:gated', from: '501', seeds: '500'}, {config: 'stock:gated', from: '1', seeds: '300'}]
+        include: [{config: 'identity:gated', from: '1', seeds: '500'}, {config: 'identity:gated', from: '501', seeds: '500'}]
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6

@@ -886,6 +886,50 @@ function build({ base, fates, inserts }: Scenario): { before: string; after: str
   return { before: [...before, SENTINEL].join('\n\n'), after: [...after, SENTINEL].join('\n\n'), pairs };
 }
 
+/**
+ * T9.64: the block ids a version would hold for `target` in the property's history, read off the blocks' own tokens:
+ * every block (or list item) of the property carries `k<i>x` from the live note to the version, an inserted one
+ * `n<j>x`; so the version names the live item of the element that carries the same token, and a list names the live
+ * list that holds the first of its items it shares with one. Every other element names an item that is gone. (Adjacent
+ * lists merge into one list in markdown, so blocks cannot be matched by their index.)
+ */
+function tokenIds(live: Y.Doc, target: SerializedEditorState): BlockIds {
+  const tokenOf = (json: Record<string, unknown>): string | null => {
+    const text = typeof json.code === 'string' ? json.code : leafText(json);
+    return /^(k\d+x[ab]?)/.exec(text.trim())?.[1] ?? null;
+  };
+  const leafText = (json: Record<string, unknown>): string => (typeof json.text === 'string' ? json.text
+    : Array.isArray(json.children) ? (json.children as Record<string, unknown>[]).filter((kid) => !isBlock(kid)).map(leafText).join('') : '');
+  const byToken = new Map<string, { id: string; parent: string | null }>();
+  const walk = (jsons: Record<string, unknown>[], items: Y.Item[], parent: string | null) => {
+    jsons.forEach((json, k) => {
+      const item = items[k];
+      if (!item) return;
+      const token = tokenOf(json);
+      if (token) byToken.set(token, { id: idOf(item), parent });
+      const kids = Array.isArray(json.children) ? (json.children as Record<string, unknown>[]).filter(isBlock) : [];
+      walk(kids, childItems(item), idOf(item));
+    });
+  };
+  walk(children(bodyState(live)), blockItems(live), null);
+  const ids: BlockIds = new WeakMap();
+  const used = new Set<string>();
+  let gone = 0;
+  const name = (json: Record<string, unknown>): string | null => {
+    const kids = Array.isArray(json.children) ? (json.children as Record<string, unknown>[]).filter(isBlock) : [];
+    const parents = kids.map(name);
+    const token = tokenOf(json);
+    const own = token ? byToken.get(token) : undefined;
+    let id = own && !used.has(own.id) ? own.id : null;
+    if (!id && !token) id = parents.find((p) => p !== null && !used.has(p)) ?? null;
+    if (id) used.add(id);
+    ids.set(json, id ?? `gone:${gone++}`);
+    return own?.parent ?? null;
+  };
+  for (const json of children(target)) name(json);
+  return ids;
+}
+
 /** T9.64: set by `under` while a configuration restores by item. */
 let restoringByItem = false;
 
@@ -935,8 +979,7 @@ function checkScenario(s: Scenario, pickSeed: number, widened = false): void {
     node!.setTextContent(peerEdited);
   });
 
-  reconcileBody(live, target, RESTORE, undefined, undefined, undefined, undefined, restoringByItem && items.length === s.base.length + 1 && children(target).length === pairs.length + s.inserts.length
-    ? simIds(live, target, pairs) : undefined);
+  reconcileBody(live, target, RESTORE, undefined, undefined, undefined, undefined, restoringByItem ? tokenIds(live, target) : undefined);
   expect(exportDocMarkdown(live)).toBe(expected);
   for (const index of untouched) expect(items[index]!.deleted, `block ${index} keeps its item`).toBe(false);
   for (const { quote, anchor } of anchors) expect(anchorText(live, anchor)).toBe(quote);
