@@ -651,7 +651,7 @@ Configuration lives in `~/.config/moss-multi/config.json` (mode 0600) and `MOSS_
 1. Take a PrincipalDO rate token.
 2. `DocDO.push` looks up the base (409 `base-missing` if absent) and runs glyphdown's pure three-way `computeMergedTarget`.
 3. Refuse degenerate pushes (empty, or deleting more than 60% of the doc) whether or not the doc drifted, unless `--force`. A whole-doc wipe never lands through a fast path. [L§4.6 D-F3]
-4. Land through the identity-preserving reconcile in one `serverWrite`. Untouched blocks keep their Yjs identity, and changed text nodes are diffed character by character.
+4. Land through the identity-preserving reconcile in one `serverWrite`. Untouched blocks keep their Yjs identity, and changed text nodes are edited word by word: a kept word keeps its items, a corrected word is edited by its letters, any other changed word is replaced whole.
 5. Check the size cap on the simulated result (§5.1) and return failed hunks.
 
 CRLF becomes LF at the boundary. [P:Tech; S-prior §8.2–8.3]
