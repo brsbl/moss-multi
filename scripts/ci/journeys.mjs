@@ -59,6 +59,8 @@ export const GROUPS = {
   title: ['j02'],
   // A doc's connection: drops, stalls, limits.
   session: ['j03'],
+  // A write refused at a note's text limit, taken back in place in a note near its limit (T9.63).
+  refusedInPlace: ['j03-refused-in-place'],
   // Hibernation and wake, including the staging canary's owner-route leg (T8.D).
   hibernation: ['j04'],
   // Trash, folders, vaults, export.
