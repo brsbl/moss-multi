@@ -412,6 +412,8 @@ function orderPairs(
   const like = new Float64Array(m * n).fill(-1);
   const ends = new Float64Array(m * n).fill(-1);
   const shared = new Float64Array(m * n);
+  /** The likeness of pairs whose old block keeps every word it had, as it was (-1 for the others). */
+  const likeEvery = new Float64Array(m * n).fill(-1);
   for (let i = 0; i < m; i++) {
     for (let j = 0; j < n; j++) {
       if (idsL[i] !== idsT[j]) continue;
@@ -421,6 +423,7 @@ function orderPairs(
       like[i * n + j] = measured.like;
       ends[i * n + j] = measured.ends;
       shared[i * n + j] = measured.shared;
+      if (a.chars > 0 && measured.shared === a.chars) likeEvery[i * n + j] = measured.like;
     }
   }
   // Per row and per column, the highest and second highest of each measure and where the highest is.
@@ -446,14 +449,22 @@ function orderPairs(
   const likeInCol = tops(like, n, m, (j, k) => k * n + j);
   const endsInRow = tops(ends, m, n, (i, k) => i * n + k);
   const endsInCol = tops(ends, n, m, (j, k) => k * n + j);
+  const everyInRow = tops(likeEvery, m, n, (i, k) => i * n + k);
+  const everyInCol = tops(likeEvery, n, m, (j, k) => k * n + j);
   const found: OrderAnchor[] = [];
   for (let i = 0; i < m; i++) {
     for (let j = 0; j < n; j++) {
       const cell = i * n + j;
       const own = like[cell]!;
       if (own < ORDER_STRONG) continue;
-      // Clear: no rival on its row or column is nearly as alike...
-      if (likeInRow(i, cell) >= ORDER_CLEAR * own || likeInCol(j, cell) >= ORDER_CLEAR * own) continue;
+      // Clear: no rival on its row or column is nearly as alike, unless (ruling 20) this old block keeps every word it
+      // had and every such rival is less alike and keeps only a part of its words...
+      const rivalLike = Math.max(likeInRow(i, cell), likeInCol(j, cell));
+      if (rivalLike >= ORDER_CLEAR * own) {
+        const keepsEvery = likeEvery[cell]! >= 0;
+        const rivalEvery = Math.max(everyInRow(i, cell), everyInCol(j, cell));
+        if (!keepsEvery || rivalLike >= own || rivalEvery >= ORDER_CLEAR * own) continue;
+      }
       // ...and no rival is preferred by today's own measure while recognisably alike by it.
       const rival = Math.max(endsInRow(i, cell), endsInCol(j, cell));
       if (rival >= ORDER_TODAY_RIVAL && rival > ends[cell]!) continue;
