@@ -288,55 +288,67 @@ function alignHeaviest(a: readonly string[], b: readonly string[], worth: (i: nu
   return pairs;
 }
 // ----- T9.64 (certain only): the design under test. -----
-/** A block's words for the related test: lower-cased, sorted, and their characters. Built per weighed gap only. */
+/** A block's words for the test of unrelated blocks: each a key (a hash of the lower-cased word, and its length), sorted. */
 interface Words {
-  words: string[];
+  keys: Float64Array;
   chars: number;
 }
+
+/** Characters a word counts for at most: a key holds its length in its last eight bits. */
+const KEY_LENGTH = 255;
+
 function wordsOf(text: string): Words {
-  const words: string[] = [];
+  const keys: number[] = [];
   let chars = 0;
   for (const [raw] of text.matchAll(wordPattern())) {
     const word = raw.toLowerCase();
-    words.push(word);
-    chars += word.length;
+    let hash = 0x811c9dc5;
+    for (let k = 0; k < word.length; k++) hash = Math.imul(hash ^ word.charCodeAt(k), 16777619) >>> 0;
+    const length = Math.min(word.length, KEY_LENGTH);
+    keys.push(hash * 256 + length);
+    chars += length;
   }
-  words.sort();
-  return { words, chars };
+  return { keys: Float64Array.from(keys).sort(), chars };
 }
-/** The characters of the words two sorted lists share, each word as often as both hold it. */
-function sharedWordChars(a: readonly string[], b: readonly string[]): number {
+
+/**
+ * Whether two blocks share at least `enough` word characters, each word as often as both hold it. Two words with one
+ * hash count as shared: that can only make a pair read as related, which keeps today's weight.
+ */
+function sharesWords(a: Float64Array, b: Float64Array, enough: number): boolean {
+  let shared = 0;
   let i = 0;
   let j = 0;
-  let shared = 0;
   while (i < a.length && j < b.length) {
     const x = a[i]!;
     const y = b[j]!;
     if (x === y) {
-      shared += x.length;
+      shared += x % 256;
+      if (shared >= enough) return true;
       i++;
       j++;
     } else if (x < y) i++;
     else j++;
   }
-  return shared;
+  return shared >= enough;
 }
+
 /**
- * Two blocks are certainly one block, edited: the words they share are half or more of each one's word characters,
- * or their shared start and end are half or more of the longer text. Neither test rests on one block alone.
+ * Whether two blocks certainly share nothing: under a quarter of the smaller one's word characters are words of the
+ * other, and their shared start and end are under a quarter of the longer text. Two empty texts are alike.
  */
-export function certainlyRelated(a: Words, b: Words, textA: string, textB: string): boolean {
-  if (a.chars > 0 && b.chars > 0) {
-    const shared = sharedWordChars(a.words, b.words);
-    if (shared * 2 >= a.chars && shared * 2 >= b.chars) return true;
-  }
+function unrelated(a: () => Words, b: () => Words, textA: string, textB: string): boolean {
   const longer = Math.max(textA.length, textB.length);
-  return longer > 0 && sharedEnds(textA, textB) * 2 >= longer;
+  if (longer === 0 || sharedEnds(textA, textB) * 4 >= longer) return false;
+  const wordsA = a();
+  const wordsB = b();
+  const smaller = Math.min(wordsA.chars, wordsB.chars);
+  return smaller === 0 || !sharesWords(wordsA.keys, wordsB.keys, smaller / 4);
 }
-/** certain: today's weight, in the first channel for a related pair and in the second for any other. */
-function certainWorth(a: Words, b: Words, textA: string, textB: string, todayText: [string, string]): Worth {
+/** certain: today's weight, in the first channel unless the two blocks certainly share nothing, then in the second. */
+function certainWorth(a: () => Words, b: () => Words, textA: string, textB: string, todayText: [string, string]): Worth {
   const today = 1 + likeness(todayText[0], todayText[1]);
-  return certainlyRelated(a, b, textA, textB) ? [today, 0, 0] : [0, today, 0];
+  return unrelated(a, b, textA, textB) ? [0, today, 0] : [today, 0, 0];
 }
 // ----- end of T9.64 -----
 // ===== end of the PROBE's pairing functions =====
@@ -905,10 +917,10 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const ruled = mode === 'ruled' || mode === 'ruled-exact';
       if (mode === 'certain' && idsL.length * idsT.length <= WEIGHED_CELL_BUDGET) {
         // T9.64: per gap, both sides read alike (text leaves, one a line) for the related test; today's texts for today's weight.
-        const wl = gapL.map((k) => wordsOf(liveLeaves(k)));
-        const wt = gapT.map((k) => wordsOf(targetLeaves(k)));
+        const wl: Array<Words | undefined> = [];
+        const wt: Array<Words | undefined> = [];
         pairs = alignHeaviest(idsL, idsT, (i, j) => {
-          const worth = certainWorth(wl[i]!, wt[j]!, liveLeaves(gapL[i]!), targetLeaves(gapT[j]!), [liveText[gapL[i]!]!, gapText[j]!]);
+          const worth = certainWorth(() => (wl[i] ??= wordsOf(liveLeaves(gapL[i]!))), () => (wt[j] ??= wordsOf(targetLeaves(gapT[j]!))), liveLeaves(gapL[i]!), targetLeaves(gapT[j]!), [liveText[gapL[i]!]!, gapText[j]!]);
           if (PROBE.log) probeWeights.push([gapL[i]!, gapT[j]!, worth]);
           return worth;
         });

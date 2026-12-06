@@ -108,6 +108,26 @@ jobs:
         run: |
           node scripts/zz-probe-heap.mjs > "$RUNNER_TEMP/heap.log" 2>&1 || true
           grep -E "PROBE-" "$RUNNER_TEMP/heap.log" || tail -n 60 "$RUNNER_TEMP/heap.log"
+  need-gaps-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The heap the code as it is needs on the full gaps (about two minutes a try)
+        env:
+          PROBE_HEAP_SHAPES: 'gaps-3435x60'
+          PROBE_HEAP_CONFIGS: 'stock'
+          PROBE_HEAP_RUNS: '1'
+          PROBE_HEAP_NEED: '1'
+        run: |
+          node scripts/zz-probe-heap.mjs > "$RUNNER_TEMP/heap.log" 2>&1 || true
+          grep -E "PROBE-" "$RUNNER_TEMP/heap.log" || tail -n 60 "$RUNNER_TEMP/heap.log"
   rate:
     runs-on: ubuntu-latest
     timeout-minutes: 50
