@@ -687,6 +687,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     stickyTabs: [],
     collapsedHeadings: readJson<string[]>(storage, collapsedKey(note.id)),
   });
+  /** A doc that will bind gets no content from REST: the binding fills it (A§9). */
+  const bindable = (id: string, note: NoteMetadata) => ({ ...record(note), content: '', layoutMetadata: readJson(storage, layoutKey(id)) });
+  /** This window's restores on their way, by note: the POST and marking the note live (T9.91). */
+  const restoring = new Map<string, Promise<unknown>>();
   const theme = (): ThemeChoice => {
     const stored = storage?.getItem(THEME_KEY);
     return stored === 'light' || stored === 'dark' ? stored : 'system';
@@ -855,12 +859,21 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         if (note && note.trashedAt == null) watchBacklinks(id);
         if (note?.trashedAt != null) {
           // The owner's Trash view reads a trashed note on its one read path, read-only (A§8).
-          const trashed = await heldRequest(`/api/trash/${encodeURIComponent(id)}`, async (response) =>
-            (response.ok ? (await response.json()) as { markdown: string } : null));
-          return trashed ? { ...record(note), content: trashed.markdown } : undefined;
+          const answer = await heldRequest(`/api/trash/${encodeURIComponent(id)}`, async (response) =>
+            (response.ok ? (await response.json()) as { markdown: string } : null))
+            .then((trashed) => ({ trashed }), (error: unknown) => ({ error }));
+          // The answer counts only while the note is still trashed here: this window's restore on its way decides
+          // first, and a note live again binds whatever the read gave (T9.91).
+          await restoring.get(id)?.catch(() => undefined);
+          const now = known.get(id);
+          if (now && now.trashedAt == null) {
+            watchBacklinks(id);
+            return bindable(id, withLocal(now));
+          }
+          if ('error' in answer) throw answer.error;
+          return answer.trashed ? { ...record(note), content: answer.trashed.markdown } : undefined;
         }
-        // A doc that will bind gets no content from REST: the binding fills it (A§9).
-        return note ? { ...record(note), content: '', layoutMetadata: readJson(storage, layoutKey(id)) } : undefined;
+        return note ? bindable(id, note) : undefined;
       },
       // The DocDO export (A§12) for moss's reads of other notes; undefined for a note the caller cannot read, and a
       // failed read (a 5xx, the network) rejects, as moss's own read does. A bound pane never asks for it (the
@@ -939,15 +952,22 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         return true;
       },
       restore: async (id: string) => {
-        const response = await send(`/api/docs/${encodeURIComponent(id)}/restore`, { method: 'POST' });
-        if (!response.ok) throw await refusalOf(response, NOTE_REFUSALS, NOTE_UNAVAILABLE);
         // Live at once: a listing that lands later, or a refresh that supersedes this one, must not reopen the Trash view.
         const restored = () => {
           const note = known.get(id);
           if (note?.trashedAt != null) known.set(id, { ...note, trashedAt: null });
           return known.get(id);
         };
-        restored();
+        const step = (async () => {
+          const response = await send(`/api/docs/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+          if (!response.ok) throw await refusalOf(response, NOTE_REFUSALS, NOTE_UNAVAILABLE);
+          restored();
+          return response;
+        })();
+        restoring.set(id, step);
+        const response = await step.finally(() => {
+          if (restoring.get(id) === step) restoring.delete(id);
+        });
         // A note whose vault came back with it opens in that vault, as a switch to it would (T9.6).
         const answer = await response.json().catch(() => ({})) as { vaultId?: unknown; vaultRestored?: unknown };
         const current = workspaceSnapshot?.vault.id ?? storedVault();
