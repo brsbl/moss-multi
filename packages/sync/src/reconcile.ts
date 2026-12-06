@@ -1,9 +1,10 @@
 // Restore and push land a target body through the identity-preserving reconcile (A§14, A§17; SP12) in one serverWrite,
 // verified or refused: the mirror's export after the reconcile must equal the target's, or nothing is written (409).
 // Payload decorators keep their node and payload id; a changed payload is a minimal diff to its own payload doc.
-import { $parseSerializedNode, type LexicalNode, type SerializedEditorState } from 'lexical';
+import { $isDecoratorNode, $isElementNode, $parseSerializedNode, type LexicalNode, type SerializedEditorState } from 'lexical';
 import * as Y from 'yjs';
-import { $reconcileRoot, CrossingMove, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
+import { $reconcileRoot, CrossingMove, type BlockIdentity, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
+import type { Binding } from '@lexical/yjs';
 import { exportMarkdown, stateToMarkdown } from './converter/index.ts';
 import { fieldsOf, MAP_REGISTERS } from './map-codecs.ts';
 import { REGISTER_FIELDS } from './payload-docs.ts';
@@ -71,7 +72,19 @@ export interface BesideBody {
  * instead of `live`'s, and its diff merges into `live`. With `fork`, the result is collected as record ops instead.
  * Returns whether the live doc changed (or the fork wrote anything).
  */
-export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin: unknown, admit?: Admit, beside?: BesideBody, base?: MirrorBase, fork?: ForkTarget): boolean {
+/**
+ * The block identity a version recorded (T9.64): each target node object to the id of the Yjs item that held it,
+ * `client:clock`. Read off a version's JSON by `blockIds`; the reconcile pairs a node naming a live item with it.
+ */
+export type BlockIds = WeakMap<object, string>;
+
+/** The id of the Yjs item that holds `node` in the mirror `binding` keeps, `client:clock`, or null (the root, a text). */
+export function itemIdOf(binding: Binding, node: LexicalNode): string | null {
+  const item = (binding.collabNodeMap.get(node.getKey()) as unknown as { getSharedType?: () => { _item: Y.Item | null } } | undefined)?.getSharedType?.()._item;
+  return item ? `${item.id.client}:${item.id.clock}` : null;
+}
+
+export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin: unknown, admit?: Admit, beside?: BesideBody, base?: MirrorBase, fork?: ForkTarget, ids?: BlockIds): boolean {
   let expected: string;
   try {
     expected = stateToMarkdown(target);
@@ -86,9 +99,13 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
       throw new ReconcileRefused('unparseable', `target does not reconcile: ${(error as Error).message}`);
     }
   };
-  const mutate = (doc: Y.Doc) => {
+  const mutate = (doc: Y.Doc, binding: Binding) => {
     beside?.mutate(doc);
-    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS }));
+    const identity: BlockIdentity | undefined = ids && {
+      $live: (node) => ($isElementNode(node) || $isDecoratorNode(node) ? itemIdOf(binding, node) : null),
+      target: (json) => ids.get(json) ?? null,
+    };
+    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, ...(identity ? { identity } : {}) }));
     return rest && (() => refusing(rest));
   };
   const verify = (mirror: Mirror) => {

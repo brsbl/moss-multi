@@ -1,7 +1,7 @@
 // What a version holds and how it comes back (A§14): the body as its markdown export and Lexical JSON, the title,
 // the frontmatter, every payload the body names and the comments map; restore is a server write through T6.1's
 // reconcile that keeps the Yjs identity of what is unchanged and is refused unless its export equals the version's.
-import { $getRoot, $isElementNode, type LexicalNode, type SerializedEditorState, type SerializedLexicalNode } from 'lexical';
+import { $getRoot, $isDecoratorNode, $isElementNode, type LexicalNode, type SerializedEditorState, type SerializedLexicalNode } from 'lexical';
 import * as Y from 'yjs';
 import type { Anchor } from '@moss-multi/core/anchor-frame';
 import { idKey, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
@@ -9,11 +9,15 @@ import { readField } from '@moss-multi/core/doc-fields';
 import { importFrontmatter } from '@moss-multi/core/frontmatter';
 import { decodeRelPos } from '@moss-multi/core/tree-anchor';
 import { isPayloadType, payloadMap, payloadText } from '../payload-docs.ts';
-import { reconcileBody, ReconcileRefused } from '../reconcile.ts';
+import { itemIdOf, reconcileBody, ReconcileRefused, type BlockIds } from '../reconcile.ts';
+import type { Binding } from '@lexical/yjs';
 import { registerPayloads } from '../registers.ts';
 import { keepsInserts, namedPayloads, shownAfter, StaleBase, stateAt, type DecodedBase } from '../restore-base.ts';
 import { exportMirror, mirrorOf, payloadSourceOf, type Admit, type MirrorBase } from '../server-doc.ts';
 import { writeTitle } from '../server-title.ts';
+
+/** PROBE (T9.64; never merged): restores by item can be switched off, and their fallback counted. */
+export const RESTORE_IDENTITY = { off: false, noFallback: false, fellBack: 0, capture: true };
 
 /** One payload's value: a text payload's text, or a compound payload's keys. */
 export type PayloadValue = { text: string } | { map: Record<string, unknown> };
@@ -93,15 +97,40 @@ function anchorSpans(live: Y.Doc): AnchorSpans {
   return spans;
 }
 
-type Serialized = SerializedLexicalNode & { __regId?: string; children?: Serialized[] };
+type Serialized = SerializedLexicalNode & { __regId?: string; __yid?: string; children?: Serialized[] };
 
-/** A node as a version stores it: its JSON, each payload node with its payload id. */
-function $serialize(node: LexicalNode): Serialized {
+/**
+ * A node as a version stores it: its JSON, each payload node with its payload id, and (T9.64) each block below the
+ * root with the id of the Yjs item that holds it, so a restore can pair the block with that item.
+ */
+function $serialize(node: LexicalNode, binding: Binding): Serialized {
   const json = node.exportJSON() as Serialized;
   const id = (node as { __regId?: unknown }).__regId;
   if (isPayloadType(node.getType()) && typeof id === 'string' && id) json.__regId = id;
-  if ($isElementNode(node)) json.children = node.getChildren().map($serialize);
+  if (RESTORE_IDENTITY.capture && ($isElementNode(node) || $isDecoratorNode(node))) {
+    const item = itemIdOf(binding, node);
+    if (item) json.__yid = item;
+  }
+  if ($isElementNode(node)) json.children = node.getChildren().map((child) => $serialize(child, binding));
   return json;
+}
+
+/** A version's body without its block ids, and the ids by node (T9.64). */
+export function withBlockIds(lexical: string): { state: SerializedEditorState; ids: BlockIds; named: number } {
+  const ids: BlockIds = new WeakMap();
+  let named = 0;
+  const state = JSON.parse(lexical, function (this: object, key: string, value: unknown) {
+    if (key === '__regId') return undefined;
+    if (key === '__yid') {
+      if (typeof value === 'string') {
+        ids.set(this, value);
+        named += 1;
+      }
+      return undefined;
+    }
+    return value;
+  }) as SerializedEditorState;
+  return { state, ids, named };
 }
 
 function payloadIds(node: Serialized, into: Set<string>): Set<string> {
@@ -114,7 +143,7 @@ function payloadIds(node: Serialized, into: Set<string>): Set<string> {
 export function captureContent(live: Y.Doc, noteId: string): VersionContent {
   const mirror = mirrorOf(live);
   try {
-    const root = mirror.editor.read(() => $serialize($getRoot()));
+    const root = mirror.editor.read(() => $serialize($getRoot(), mirror.binding));
     const host = registerPayloads(mirror.editor);
     const payloads: Record<string, PayloadValue> = {};
     for (const id of payloadIds(root, new Set())) {
@@ -148,8 +177,9 @@ export function captureContent(live: Y.Doc, noteId: string): VersionContent {
  * restore wrote for each of the version's comment spans, read before the merge can shift its ordinals.
  */
 export function restoreContent(live: Y.Doc, origin: unknown, target: VersionContent, admit: Admit, base: DecodedBase): RestoredSpans {
-  // A version names each payload node's payload id, which the reconcile pairs by type instead.
-  const state = JSON.parse(target.lexical, (key, value: unknown) => (key === '__regId' ? undefined : value)) as SerializedEditorState;
+  // A version names each payload node's payload id, which the reconcile pairs by type instead; and (T9.64) each
+  // block's item, which the reconcile pairs by.
+  const { state, ids, named } = withBlockIds(target.lexical);
   const source = payloadSourceOf(live);
   const note = Y.encodeStateAsUpdate(live);
   const from: MirrorBase = {
@@ -186,7 +216,7 @@ export function restoreContent(live: Y.Doc, origin: unknown, target: VersionCont
     admit(diff, payloads);
   };
   let restored: RestoredSpans = {};
-  reconcileBody(live, state, origin, keeping, {
+  const run = (byItem: BlockIds | undefined) => reconcileBody(live, state, origin, keeping, {
     mutate(doc) {
       writeTitle(doc, target.title, origin);
       importFrontmatter(doc, target.frontmatter, origin);
@@ -195,6 +225,20 @@ export function restoreContent(live: Y.Doc, origin: unknown, target: VersionCont
       if (mirror.doc.getText('title').toString() !== target.title) throw new ReconcileRefused('mismatch', 'the restored title differs from the version');
       restored = restoredSpans(mirror.doc, parseSpans(target.anchors));
     },
-  }, from);
+  }, from, undefined, byItem);
+  if (!named || RESTORE_IDENTITY.off) {
+    run(undefined);
+    return restored;
+  }
+  try {
+    run(ids);
+  } catch (error) {
+    // T9.64: a restore by item removes the blocks made since the version. Where someone typed into one of them after
+    // the restorer's base, it would be refused: the restore lands as it does without block ids instead, so it is
+    // never refused more often than before.
+    if (!(error instanceof ReconcileRefused) || error.reason !== 'mismatch' || !/inserted after its base|typed in after its base/.test(error.message) || RESTORE_IDENTITY.noFallback) throw error;
+    RESTORE_IDENTITY.fellBack += 1;
+    run(undefined);
+  }
   return restored;
 }
