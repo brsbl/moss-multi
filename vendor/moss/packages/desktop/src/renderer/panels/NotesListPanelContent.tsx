@@ -63,6 +63,8 @@ import { noteCan } from '@moss-multi/host/capabilities';
 import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
 import { refuseInput } from '@moss-multi/host/refusal';
+// moss-multi seam: shared-section (A§11, T9.97): what was shared with the caller directly has a section of its own
+import { SharedSection, splitShared } from '@moss-multi/host/shared-section';
 
 const NOTES_FOLDER_NAME = 'Notes';
 const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
@@ -580,6 +582,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
       }
       return { topLevelFolders: top, childFoldersByParent: children };
     }, [folderList]);
+    // moss-multi seam: shared-section (A§11, T9.97): read at each render, as the listing changes before moss rereads
+    const split = splitShared(rootNotes, topLevelFolders);
 
     useImperativeHandle(ref, () => ({
       focusSearch: () => panelRef.current?.focusSearch(),
@@ -1509,6 +1513,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
           {/* Folders + notes — single scroll area */}
           <div className="sidebar-scroll min-h-0 flex-1 overflow-y-auto pb-6">
             <div className="flex flex-col gap-sidebar-list-gap">
+              {/* moss-multi seam: shared-section (A§11, T9.97) */}
+              <SharedSection notes={split.shared.notes} folders={split.shared.folders} renderNoteItem={renderNoteItem} renderFolderTree={renderFolderTree} />
               <SystemFolderSection renderNoteItem={renderNoteItem} />
 
               {isCreatingFolder && !creatingFolderParentPath && (
@@ -1544,7 +1550,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
               )}
 
               <div>
-                {topLevelFolders.map((folder) => renderFolderTree(folder))}
+                {split.own.folders.map((folder) => renderFolderTree(folder))}{/* moss-multi seam: shared-section (A§11, T9.97) */}
               </div>
 
               {/* Root notes with drop zone */}
@@ -1559,7 +1565,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                 onDrop={handleRootDrop}
               >
                 <div className="flex flex-col gap-sidebar-list-gap">
-                  {rootNotes.map((note) =>
+                  {split.own.notes.map((note) => // moss-multi seam: shared-section (A§11, T9.97)
                     renderNoteItem({
                       id: note.id,
                       title: note.title,
@@ -1620,6 +1626,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
       pinnedSectionExpanded,
       setPinnedSectionExpanded,
       rootNotes,
+      split, // moss-multi seam: shared-section (A§11, T9.97)
       handleTogglePin,
       handleShowInFinder,
       handleCloseExternalNote,
