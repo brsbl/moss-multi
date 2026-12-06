@@ -998,7 +998,6 @@ function p2probeE(delay: number, trashAfter: number): void {
 p2probeE(60, 200);
 p2probeE(150, 600);
 
-import { NAMES as P3_NAMES } from '../lib/contract.ts';
 import { grantDoc as p3grant } from '../lib/grants.ts';
 import { importNote as p3import, pastePlain as p3paste } from '../lib/paste.ts';
 import type { Stack as P3Stack } from '../lib/stack.ts';
@@ -1936,6 +1935,8 @@ test('j03-connection: T963-E typing at 50 ms through a refused write with Enter 
     // The place is the end of what the note kept; when that ends with a saved Enter, Z opens the empty line.
     if (afterLines.join('\n') !== `${before}Z` && afterLines.join('\n') !== `${before}\nZ`) failures.push(`after Esc, Z is not at the end of what the note kept: ${JSON.stringify(afterLines)}`);
     out.debug = await bea.page.evaluate(() => JSON.stringify((globalThis as { __x958debug?: unknown }).__x958debug ?? null).slice(0, 600));
+    out.keysTail = keys.slice(-6).map((key) => `${key.at}:${key.key}:${key.where}:${key.state}`);
+    out.statesTail = (recorded?.states ?? []).slice(-6);
     out.noticeAtEnd = (await bea.page.locator(`[${P2_NAMES.refusal}]`).allTextContents()).join('|');
     if (JSON.stringify(afterLines) !== JSON.stringify(afterAda)) failures.push(`after Esc the two windows differ: ${JSON.stringify(afterAda)}`);
   } catch (caught) {

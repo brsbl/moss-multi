@@ -12,7 +12,10 @@ export type HeldEvent =
   /** A key that changes text in a way the record cannot replay (a composition key, a cut, an undo, a format toggle). */
   | { kind: 'other'; key: string };
 
-/** How the hold ended: a key or a press outside the note gives the caret back; a press in the note or a focus elsewhere places it there. */
+/**
+ * How the person acted: a key or a press outside the note asks for the caret back (the hold goes on until the pane has
+ * placed it and stops it); a press in the note or a focus elsewhere ends the hold, and the keyboard is where they put it.
+ */
 export type Release = 'key' | 'pointer-note' | 'pointer-elsewhere' | 'focus-elsewhere';
 
 /** The keys that move the caret, and Esc: the person asks for the keyboard back where they were. */
@@ -64,6 +67,8 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
   const events: HeldEvent[] = [];
   const view = doc.defaultView;
   let on = true;
+  /** The person asked for the caret back (Esc, an arrow key, a press outside the note): keys are still held until it is placed. */
+  let asked: Release | null = null;
   /**
    * WebKit fires no paste event with the focus on the page: for Cmd/Ctrl+V the focus goes, in the keydown, to a field
    * of the hold's own that nobody sees, so the paste lands there and is held; it is removed once the paste is read.
@@ -102,7 +107,7 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
     if (BACK_KEYS.has(key) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      end('key');
+      ask('key');
       return;
     }
     // Tab moves the focus, which ends the hold; modifiers alone, function keys and the like do nothing.
@@ -137,7 +142,9 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
     if (target === doc.body || (target instanceof Element && ours(target))) hold(event, null);
   };
   const onPointer = (event: PointerEvent): void => {
-    if (on) end(pointerInNote(event.target) ? 'pointer-note' : 'pointer-elsewhere');
+    if (!on) return;
+    if (pointerInNote(event.target)) end('pointer-note');
+    else ask('pointer-elsewhere');
   };
   const onFocus = (event: FocusEvent): void => {
     if (!on) return;
@@ -157,6 +164,12 @@ export function holdInOrder(doc: Document, ours: (element: Element) => boolean, 
   };
   function end(how: Release): void {
     if (detach()) released(how);
+  }
+  /** Asks once for the caret; the hold goes on until `stop`, so no key between the ask and the caret goes anywhere else. */
+  function ask(how: Release): void {
+    if (asked) return;
+    asked = how;
+    released(how);
   }
   return {
     events,
