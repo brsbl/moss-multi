@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import { STRUCT_CAP } from '@moss-multi/protocol/limits';
 import { decodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1 } from '@moss-multi/protocol/sync';
 
 const sockets: FakeSocket[] = [];
@@ -761,7 +762,7 @@ it('a doc-cap refusal says which limit it met: the text limit, the structure lim
   serverEvent(socket, { t: 'write-refused', reason: 'doc-cap' });
   expect(refusalMessage()).toBe('This note is at its size limit, so your last change was not saved.');
 });
-it('a paste is refused whole before it applies when it would take the note past 1,020,000 characters or 165,000 structs, counting the payloads the tab holds; one just under lands (T3.B31c)', async () => {
+it(`a paste is refused whole before it applies when it would take the note past 1,020,000 characters or ${STRUCT_CAP.toLocaleString('en-US')} structs, counting the payloads the tab holds; one just under lands (T3.B31c)`, async () => {
   const { pasteFits } = await import('../large-paste.ts');
   const socket = latest(); socket.open(); session.provider.synced = true;
   // 900,000 characters in the body and 100,000 in a code block the tree names.
@@ -773,8 +774,8 @@ it('a paste is refused whole before it applies when it would take the note past 
   const structs = [...session.doc.store.clients.values(), ...[...session.payloads.docs.values()].flatMap((doc) => [...doc.store.clients.values()])]
     .reduce((sum, list) => sum + list.length, 0);
   // A paste's own batches may split up to 256 structs its replay does not.
-  expect(pasteFits(session.doc, 1_000, 1_000, { chars: 10, structs: 165_000 - structs - 256 }), 'up to the structure cap fits').toBe(true);
-  expect(pasteFits(session.doc, 1_000, 1_000, { chars: 10, structs: 165_000 - structs - 255 }), 'past it is refused').toBe(false);
+  expect(pasteFits(session.doc, 1_000, 1_000, { chars: 10, structs: STRUCT_CAP - structs - 256 }), 'up to the structure cap fits').toBe(true);
+  expect(pasteFits(session.doc, 1_000, 1_000, { chars: 10, structs: STRUCT_CAP - structs - 255 }), 'past it is refused').toBe(false);
 });
 it('a paste waits for a payload doc the note names that is still arriving, so its text counts when the paste is checked (T3.B31c)', async () => {
   const { pasteFits, payloadsArrive } = await import('../large-paste.ts');

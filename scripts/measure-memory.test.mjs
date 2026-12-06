@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
+import * as limits from '../packages/protocol/src/limits.ts';
 import { STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '../packages/protocol/src/limits.ts';
 import { ACTIONS, actionProblems, call, editLine, gcEvents, leftBy, request, memoryProblems, NEED_RUNS, PHASE_LIMIT_MB, phaseFigures, reliableCap, REST_LIMIT_MB, smallestCap, stateAllowance, STRUCT_BOUNDS, STRUCT_CEILING } from './measure-memory.mjs';
 
@@ -128,7 +129,7 @@ describe('memoryProblems: notes at the structure ceiling (coordinator ruling 2)'
 
   it('is the structure cap and 5% of it', () => {
     expect(STRUCT_CEILING).toBe(STRUCT_CAP + STRUCT_HEADROOM);
-    expect(STRUCT_CEILING).toBe(173_250);
+    expect(STRUCT_CEILING).toBe(52_500);
   });
 
   it('holds a note there to 96 MB a phase and 64 MB at rest: the headroom spends the budgets\' margin', () => {
@@ -148,6 +149,46 @@ describe('memoryProblems: notes at the structure ceiling (coordinator ruling 2)'
       'admitted: the deletion past the ceiling was not refused with the structure limit (admitted)',
       'stopped: no deletion landed in the headroom',
       'stopped: the deletion past the ceiling was not refused with the structure limit (structure within the headroom)',
+    ]);
+  });
+});
+
+describe('memoryProblems: a note stored past the cap, from before it was lowered (owner ruling 2026-12-06)', () => {
+  const FED = { docId: 'measure', bodyChars: 1_000 };
+  const EARLIER = 173_250;
+  const stored = (name, needs, { structs = EARLIER, rest = 60, deletions = { landed: 4_000, structs: EARLIER, refused: 'structure' } } = {}) => ({
+    name,
+    budget: true,
+    cap: 'stored',
+    needs,
+    plain: { phases: { save: { restMb: rest } }, fed: FED, size: { chars: 600_000, structs }, stateBytes: 1_000, deletions },
+    measured: { phases: {} },
+  });
+
+  it('deletes down from the earlier ceiling, the earlier limit and its headroom', () => {
+    expect(limits.STRUCT_DELETE_CEILING).toBe(EARLIER);
+  });
+
+  it('holds its wake, save and export to 96 MB and the note at rest to 64 MB, as a note at the ceiling; its create is the earlier build\'s', () => {
+    expect(memoryProblems([stored('stored', { wake: 70, save: 95, export: 96 }, { rest: 63 })])).toEqual([]);
+  });
+
+  it('fails one over those budgets, one whose deletions stopped within the cap and its headroom, and one not refused at the earlier ceiling', () => {
+    expect(memoryProblems([
+      stored('heavy', { wake: 70, save: 98, export: 90 }, { rest: 65 }),
+      stored('lost', { wake: 70, save: 90 }),
+      stored('stopped', { wake: 70, save: 90, export: 90 }, { structs: STRUCT_CEILING, deletions: { landed: 0, structs: STRUCT_CEILING, refused: 'structure within the headroom' } }),
+      stored('admitted', { wake: 70, save: 90, export: 90 }, { deletions: { landed: 4_000, structs: EARLIER, refused: null } }),
+      stored('short', { wake: 70, save: 90, export: 90 }, { structs: EARLIER - 10_000, deletions: { landed: 4_000, structs: EARLIER - 10_000, refused: 'structure' } }),
+    ])).toEqual([
+      'heavy: at rest it takes 65 MB, over 64.0 MB',
+      'heavy: the save needs 98 MB, over 96.0 MB',
+      "lost: the export's need is unknown",
+      `stopped: it holds ${STRUCT_CEILING} structs, not at the earlier ceiling of ${EARLIER}`,
+      `stopped: no deletion landed past the cap and its headroom (${STRUCT_CEILING})`,
+      `stopped: the deletion past the earlier ceiling was not refused with the structure limit (structure within the headroom)`,
+      'admitted: the deletion past the earlier ceiling was not refused with the structure limit (admitted)',
+      `short: it holds ${EARLIER - 10_000} structs, not at the earlier ceiling of ${EARLIER}`,
     ]);
   });
 });
