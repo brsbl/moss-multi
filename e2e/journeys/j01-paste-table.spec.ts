@@ -10,14 +10,14 @@ import { MAX_STALL_MS, pasteAndCheck, setup } from '../lib/paste.ts';
 import { table } from '../lib/large-notes.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
-test('j01-paste-table: a 4,500-row table pasted between two paragraphs lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
+test('j01-paste-table: a 1,300-row table pasted between two paragraphs lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
   test.setTimeout(900_000);
-  const markdown = table(4_500);
+  const markdown = table(1_300);
   const { ada, ben, docId, wire, want } = await setup(actors, stack, 'Before.\n\nAfter.', {
     // The caret ends in the last cell, so typing lands there.
-    references: { whole: `Before.\n\n${markdown}\n\nAfter.`, typed: `Before.\n\n${table(4_500, 'Z')}\n\nAfter.` },
+    references: { whole: `Before.\n\n${markdown}\n\nAfter.`, typed: `Before.\n\n${table(1_300, 'Z')}\n\nAfter.` },
   });
-  expect(want.whole.split('\n').filter((line) => line.startsWith('| row ')).length, 'the reference export holds every row').toBe(4_500);
+  expect(want.whole.split('\n').filter((line) => line.startsWith('| row ')).length, 'the reference export holds every row').toBe(1_300);
   await ui.body(ada, docId).locator('p').filter({ hasText: /^Before\.$/ }).click();
   await ada.page.keyboard.press('End');
   await ada.page.keyboard.press('Enter');

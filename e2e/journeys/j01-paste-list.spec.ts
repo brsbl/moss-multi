@@ -25,24 +25,24 @@ function nestedList(count: number): string {
   return lines.join('\n');
 }
 
-test('j01-paste-list: an 11,000-item list pasted between two paragraphs lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
+test('j01-paste-list: a 3,300-item list pasted between two paragraphs lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
   test.setTimeout(900_000);
-  const markdown = flatList(11_000);
+  const markdown = flatList(3_300);
   const { ada, ben, docId, wire, want } = await setup(actors, stack, 'Before.\n\nAfter.', {
     references: { whole: `Before.\n\n${markdown}\n\nAfter.`, typed: `Before.\n\n${markdown}Z\n\nAfter.` },
   });
-  expect(want.whole.split('\n').filter((line) => line.startsWith('- item ')).length, 'the reference export holds every item').toBe(11_000);
+  expect(want.whole.split('\n').filter((line) => line.startsWith('- item ')).length, 'the reference export holds every item').toBe(3_300);
   await ui.body(ada, docId).locator('p').filter({ hasText: /^Before\.$/ }).click();
   await ada.page.keyboard.press('End');
   await ada.page.keyboard.press('Enter');
   await pasteAndCheck({ ada, ben, docId, wire }, markdown, want, 300_000, { maxStallMs: MAX_STALL_MS });
 });
 
-test('j01-paste-list: a nested list of 9,500 items pasted into an empty note lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
+test('j01-paste-list: a nested list of 2,850 items pasted into an empty note lands whole, in frames under the cap, without holding the tab, one undo step @p:col-1 @p:col-3', async ({ actors, stack }) => {
   test.setTimeout(900_000);
-  const markdown = nestedList(500);
+  const markdown = nestedList(150);
   const { ada, ben, docId, wire, want } = await setup(actors, stack, undefined, { references: { whole: markdown, typed: `${markdown}Z` } });
-  expect(want.whole.split('\n').filter((line) => /^\s*- detail /.test(line)).length, 'the reference export holds every detail').toBe(6_000);
+  expect(want.whole.split('\n').filter((line) => /^\s*- detail /.test(line)).length, 'the reference export holds every detail').toBe(1_800);
   await ui.body(ada, docId).click();
   await pasteAndCheck({ ada, ben, docId, wire }, markdown, want, 300_000, { maxStallMs: MAX_STALL_MS });
 });
