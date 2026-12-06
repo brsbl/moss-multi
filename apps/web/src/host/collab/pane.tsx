@@ -29,7 +29,7 @@ import {
 } from './doc-session.ts';
 import { auth } from '../auth.ts';
 import { captureCaret, type CaretMark } from './suggest/caret.ts';
-import { clearSuggestBusy, modeFor, offerUnsaved, setOpenSuggestions, showMode, subscribeModes, suggestBusy } from './suggest/mode.ts';
+import { clearSuggestBusy, dismissUnsaved, modeFor, offerRefused, offerUnsaved, setOpenSuggestions, showMode, subscribeModes, suggestBusy, updateRefused } from './suggest/mode.ts';
 import { ReviewMount, SuggestMount } from './suggest/mounts.ts';
 import { afterRefusal, NO_SUGGESTION_ROOM } from './suggest/rebuild.ts';
 import { readMeta, recordIds, SUGGESTIONS } from '@moss-multi/sync/suggest/records';
@@ -48,6 +48,10 @@ import { isLanding, subscribeLanding } from './landing.ts';
 import { subscribeTerminal, terminalOf, useTerminal } from './terminal.ts';
 import { trackUndoFocus } from './undo.ts';
 import { keepCaretThroughPeers } from './peer-caret.ts';
+import { capturePlace, choosePlace, restorePlace, revealPlace, unsavedBlocks, x958debug, type PendingText, type PlaceMark } from './rebind-place.ts';
+import { applyHeld, holdInOrder, type HeldEvent, type HeldKeys, type Release } from './held-keys.ts';
+import { guardTextLimit } from './size-guard.ts';
+import { x958 } from './x958.ts';
 import { NoticeBand, NoticeStack } from './NoticeStack.tsx';
 import { showActionFeedback, withdrawActionFeedback } from './feedback.ts';
 import { settleRefusal } from '../refusal.ts';
@@ -178,6 +182,33 @@ const RAISED_NOTICE: Record<(typeof RAISED)[number], string> = {
   comment: 'You can now comment on this note.',
 };
 
+/** A refused write's rebind, from the tick the body closes until the person acts and its record is offered (T9.63). */
+interface Refused {
+  /** Where the caret can go back to in the body, nearest first; null when the keyboard was not in the body's text. */
+  marks: PlaceMark[] | null;
+  /** The keyboard was in the title, which keeps its own place. */
+  title: boolean;
+  /** The keyboard was in the body (its text, or a field inside it). */
+  inBody: boolean;
+  /** What the refused session had written into the note and no ack covered. */
+  pending: PendingText[];
+  /** Unsaved text of a refusal this one followed before the person acted. */
+  carried: string[];
+  /** Text written into fields inside the body that no ack covered. */
+  fields: string[];
+  /** What of `pending` the fresh note does not hold, once it has shown. */
+  unsaved: string[] | null;
+  hold: HeldKeys | null;
+  /** The held keys, in order. */
+  events: HeldEvent[];
+  /** It stopped a tracked paste, whose rollback keeps the pane's scroll. */
+  pasted: boolean;
+  /** How the person ended the hold, once they did. */
+  released: Release | null;
+  /** The card's payload for this record. */
+  payload: number | null;
+}
+
 class PaneBinding implements SuggestPane {
   #state: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false, mode: 'edit', suggestSent: 0, suggestRefused: 0 };
   readonly #listeners = new Set<() => void>();
@@ -199,6 +230,9 @@ class PaneBinding implements SuggestPane {
   #switching = false;
   #target: EditMode;
   #caret: CaretMark | null = null;
+  #refused: Refused | null = null;
+  /** The caret's way back into the fresh binding, until the editor holds it and its root is editable. */
+  #place: { mark: PlaceMark | null; scroll: boolean; tries: number; focus: boolean } | null = null;
   #stopOpen: (() => void) | null = null;
   readonly #mountListeners = new Set<() => void>();
   /** A raise waits to bind a fresh session at its role (T9.12), even into the mode the pane already shows. */
@@ -489,7 +523,10 @@ class PaneBinding implements SuggestPane {
     return () => {
       stop();
       stopLanding();
-      if (this.#editor === editor) this.#editor = null;
+      if (this.#editor === editor) {
+        this.#letGo();
+        this.#editor = null;
+      }
     };
   }
 
@@ -531,6 +568,167 @@ class PaneBinding implements SuggestPane {
     });
   }
 
+  /**
+   * A refused write is about to close the body (T9.63): the caret's place is kept, every key typed in this pane from
+   * now on is held in order until the person acts, and what the session had not saved is remembered. A refusal that
+   * follows another before the person acted keeps the first one's place and record.
+   */
+  #keep(editor: LexicalEditor, session: DocSession): void {
+    const carry = this.#refused;
+    const root = editor.getRootElement();
+    const doc = root?.ownerDocument ?? document;
+    const active = doc.activeElement;
+    const inBody = !!root && !!active && root.contains(active);
+    for (const key of Object.keys(x958debug)) delete x958debug[key];
+    x958debug.keep = { inBody, active: active?.tagName ?? null, carry: carry !== null };
+    (globalThis as { __x958debug?: unknown }).__x958debug = x958debug;
+    this.#place = null;
+    if (carry) {
+      // A second refusal before the person acted: the same place and the same record, its unsaved text carried.
+      carry.carried = [...carry.carried, ...(carry.unsaved ?? unsavedBlocks(carry.pending, null)), ...carry.fields];
+      carry.pending = session.pendingText();
+      carry.fields = session.pendingFieldText();
+      carry.unsaved = null;
+      carry.pasted = session.refusedPaste;
+      return;
+    }
+    const marks = inBody ? capturePlace(editor) : null;
+    const title = !inBody && (this.#fields?.title.keepPlace() ?? false);
+    if (title) this.#fields?.title.deferPlace();
+    const refused: Refused = {
+      marks, title, inBody, hold: null, pending: session.pendingText(), carried: [], events: [], fields: session.pendingFieldText(),
+      unsaved: null, pasted: session.refusedPaste, released: null, payload: null,
+    };
+    this.#refused = refused;
+    if (inBody || title) {
+      refused.hold = holdInOrder(doc,
+        (element) => (editor.getRootElement()?.contains(element) ?? false) || (this.#fields?.title.owns(element) ?? false),
+        (target) => target instanceof Node && ((editor.getRootElement()?.contains(target) ?? false) || (this.#fields?.title.contains(target) ?? false)),
+        () => this.#offer(refused),
+        (how) => this.#released(editor, refused, how));
+      refused.events = refused.hold.events;
+    }
+    x958debug.held = () => refused.events.map((event) => event.kind === 'text' ? event.text : event.kind);
+  }
+
+  /** The record's text as blocks: the unsaved text (all of it until the fresh note has shown), then the held keys typed at its end. */
+  #record(refused: Refused): { blocks: string[]; excess: number } {
+    const start = [...refused.carried, ...(refused.unsaved ?? unsavedBlocks(refused.pending, null)), ...refused.fields].join('\n');
+    const { text, excess } = applyHeld(start, refused.events);
+    return { blocks: text ? text.split('\n') : [], excess };
+  }
+
+  /** Offers the record back in the card, or keeps the card's copy of it current; the product never types it back. */
+  #offer(refused: Refused): void {
+    if (this.#refused !== refused && refused.payload === null) return;
+    const holding = refused.hold?.on ?? false;
+    const { blocks } = this.#record(refused);
+    if (refused.payload === null) {
+      if (!blocks.length && !holding) return;
+      refused.payload = offerRefused(this.docId, blocks, holding);
+      return;
+    }
+    if (!blocks.length && !holding) {
+      dismissUnsaved(this.docId, refused.payload);
+      return;
+    }
+    updateRefused(this.docId, refused.payload, blocks, holding);
+  }
+
+  /**
+   * The person acted: Esc, an arrow key or a press outside the note gives the caret back where they were; a press in
+   * the note, or the focus moving elsewhere, leaves the keyboard where they put it. Nothing held is typed back.
+   */
+  #released(editor: LexicalEditor, refused: Refused, how: Release): void {
+    refused.released = how;
+    x958debug.released = how;
+    const give = how === 'key' || how === 'pointer-elsewhere';
+    if (refused.title) {
+      if (give) this.#fields?.title.release(true);
+      else this.#fields?.title.release(false);
+    } else if (give && refused.unsaved !== null && refused.marks && this.#session) {
+      this.#place = { mark: choosePlace(this.#mount?.doc ?? this.#session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
+      this.placeBack(editor);
+    } else if (!give) this.#place = null;
+    this.#offer(refused);
+    if (refused.unsaved !== null) this.#refused = null;
+  }
+
+  /** The fresh note has shown what it holds, or the note has ended. */
+  #back(editor: LexicalEditor, session: DocSession | null, refused: Refused, terminal: boolean, live: boolean): void {
+    refused.unsaved = unsavedBlocks(refused.pending, terminal || !session ? null : session.doc);
+    if (terminal || !live || !session) {
+      refused.hold?.stop();
+      this.#fields?.title.release(false);
+      this.#offer(refused);
+      this.#refused = null;
+      return;
+    }
+    const nothing = !refused.carried.length && !refused.unsaved.length && !refused.fields.length && !refused.events.length;
+    x958debug.back = { nothing, released: refused.released, unsaved: refused.unsaved, events: refused.events.length };
+    if (refused.released) {
+      // The person acted while the note was closed: the caret goes back now if they asked for it.
+      const give = refused.released === 'key' || refused.released === 'pointer-elsewhere';
+      if (give && refused.marks) {
+        this.#place = { mark: choosePlace(this.#mount?.doc ?? session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
+        queueMicrotask(() => this.placeBack(editor));
+      }
+      this.#offer(refused);
+      this.#refused = null;
+      return;
+    }
+    if (nothing) {
+      // Nothing was unsaved and nothing typed meanwhile: the note is what the person saw, and the caret goes straight back.
+      refused.hold?.stop();
+      refused.released = 'key';
+      if (refused.title) this.#fields?.title.release(true);
+      else if (refused.marks) {
+        this.#place = { mark: choosePlace(this.#mount?.doc ?? session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: true };
+        queueMicrotask(() => this.placeBack(editor));
+      }
+      this.#refused = null;
+      return;
+    }
+    // Something is held: the note is shown at the place, the keyboard stays out of it, and the record is offered.
+    if (refused.marks) {
+      this.#place = { mark: choosePlace(this.#mount?.doc ?? session.doc, refused.marks), scroll: !refused.pasted, tries: 0, focus: false };
+      queueMicrotask(() => this.placeBack(editor));
+    }
+    this.#offer(refused);
+  }
+
+  /**
+   * Puts the caret back once the root is editable and the editor holds the place (or, while keys are held, only
+   * scrolls the note to it): tried at the commit that opens the body and after each editor update.
+   */
+  placeBack(editor: LexicalEditor): void {
+    const place = this.#place;
+    if (!place || this.#editor !== editor) return;
+    const doc = editor.getRootElement()?.ownerDocument;
+    const active = doc?.activeElement ?? null;
+    const nowhere = !active || active === doc?.body;
+    if (this.#state.bodyState !== 'live' || (place.focus && !nowhere) || (place.tries += 1) > 40) {
+      x958debug.gaveUp = { body: this.#state.bodyState, nowhere, tries: place.tries, active: active?.tagName ?? null };
+      this.#place = null;
+      return;
+    }
+    if (!(place.focus ? restorePlace(editor, place.mark, place.scroll) : revealPlace(editor, place.mark))) return;
+    x958debug[place.focus ? 'placed' : 'revealed'] = place.tries;
+    this.#place = null;
+  }
+
+  /** The pane lets go of its editor: nothing is held any longer, and what was is offered back. */
+  #letGo(): void {
+    const refused = this.#refused;
+    this.#place = null;
+    if (!refused) return;
+    refused.unsaved ??= unsavedBlocks(refused.pending, null);
+    this.#fields?.title.release(false);
+    refused.hold?.stop();
+    this.#offer(refused);
+    this.#refused = null;
+  }
+
   #apply(state: SessionState): void {
     const editor = this.#editor;
     if (!editor) return;
@@ -541,6 +739,11 @@ class PaneBinding implements SuggestPane {
     // A session admitted below a raise writes nothing until the fresh one binds.
     const writes = !this.#rebind && (this.#mode === 'edit' ? state.canWrite && can(this.#role, 'edit') : this.#mode === 'suggest' && can(this.#role, 'suggest') && !this.#inputClosed);
     const bodyState: BindingState = terminal ? 'terminal' : !state.synced || state.resync || !this.#role || !this.#mountReady ? 'unbound' : writes && !state.writePaused ? 'live' : 'readonly';
+    const bound = this.#session !== null && this.#session.state === state;
+    // A refused write rebinds a note that stays writable: the person's place is kept before the body closes and blurs.
+    if (bound && this.#session && state.resync && this.#session.refused && !terminal && this.#state.bodyState === 'live' && x958('order')) {
+      this.#keep(editor, this.#session);
+    }
     editor.setEditable(bodyState === 'live');
     closeRoot(editor.getRootElement(), bodyState);
     this.#readouts();
@@ -557,6 +760,10 @@ class PaneBinding implements SuggestPane {
       resetting: state.resync || (this.#switching && this.#state.resetting),
       docState: terminal ? 'terminal' : state.retrying ? 'retrying' : !state.synced || state.resync ? 'binding' : state.connection === 'offline' ? 'offline' : 'live',
     });
+    const refused = this.#refused;
+    if (refused && refused.unsaved === null && (terminal || (bound && state.synced && !state.resync && this.#mountReady))) {
+      this.#back(editor, session, refused, terminal !== null, bodyState === 'live');
+    }
     const message = this.#announce && RAISED_NOTICE[this.#announce];
     if (message && session && !terminal && !this.#switching && state.synced && !state.resync && this.#mountReady) {
       this.#announce = null;
@@ -609,7 +816,12 @@ function BindingGate({ binding }: { binding: PaneBinding }): null {
   useLayoutEffect(() => {
     const root = editor.getRootElement();
     if (root) closeRoot(root, body);
-  }, [body, editor]);
+    if (body !== 'live') return undefined;
+    // The root is editable from this commit on: a caret kept through a refused write goes back now, or with the next frame.
+    binding.placeBack(editor);
+    const frame = requestAnimationFrame(() => binding.placeBack(editor));
+    return () => cancelAnimationFrame(frame);
+  }, [binding, body, editor]);
   useLayoutEffect(() => {
     const value = String(generation(editor));
     const stopRoot = editor.registerRootListener((root) => {
@@ -622,8 +834,11 @@ function BindingGate({ binding }: { binding: PaneBinding }): null {
       binding.set({ hasText: hasText(editorState) });
       const root = editor.getRootElement();
       if (root && binding.bodyState !== 'live') gateCheckItems(root, false);
+      queueMicrotask(() => binding.placeBack(editor));
     });
+    const stopGuard = x958('r10') ? guardTextLimit(editor, () => (binding.mode === 'edit' ? binding.body : null)) : () => undefined;
     return () => {
+      stopGuard();
       stopText();
       unbind();
       stopRoot();

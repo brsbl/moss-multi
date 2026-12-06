@@ -14,7 +14,7 @@ const chosen = new Map<string, EditMode>();
 const shown = new Map<string, EditMode>();
 const openCounts = new Map<string, number>();
 /** One closed suggestion's text that could not be kept, as it was typed, and when it was offered. */
-export interface UnsavedPayload { id: number; blocks: string[]; at: number }
+export interface UnsavedPayload { id: number; blocks: string[]; at: number; /** Text a refused write left unsaved, not a closed suggestion's (T9.63); `holding` while keys are still kept in it. */ refused?: 'holding' | 'held' }
 const unsaved = new Map<string, UnsavedPayload[]>();
 let nextPayload = 1;
 /** Notes with no room for more suggestions: the note limit the refusal named, or `room` for the state bytes. */
@@ -126,6 +126,30 @@ export function offerUnsaved(docId: string, blocks: string[], full = false, limi
     markKept(`suggest-unsaved:${docId}`, true);
   }
   if (full) noRoom.set(docId, limit ?? 'room');
+  notify();
+}
+
+/**
+ * Text a refused write left unsaved, and after it, in order, what the person typed while it was held (T9.63): one
+ * payload, offered back until dismissed, as a closed suggestion's is. `holding`: keys are still being kept in it.
+ * Returns the payload's id, which `updateRefused` keeps current while the hold lasts; null when there is nothing.
+ */
+export function offerRefused(docId: string, blocks: string[], holding: boolean): number {
+  const id = nextPayload++;
+  unsaved.set(docId, [...(unsaved.get(docId) ?? []), { id, blocks: [...blocks], at: Date.now(), refused: holding ? 'holding' : 'held' }]);
+  markKept(`suggest-unsaved:${docId}`, true);
+  notify();
+  return id;
+}
+
+/** The held record grew, or the hold ended: the payload shows it. Nothing when the person has dismissed it. */
+export function updateRefused(docId: string, id: number, blocks: string[], holding: boolean): void {
+  const all = unsaved.get(docId);
+  const at = all?.findIndex((entry) => entry.id === id) ?? -1;
+  if (!all || at < 0) return;
+  const next = [...all];
+  next[at] = { ...all[at]!, blocks: [...blocks], refused: holding ? 'holding' : 'held' };
+  unsaved.set(docId, next);
   notify();
 }
 

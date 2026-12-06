@@ -100,6 +100,12 @@ export class TitleField {
   #pendingFocus: string | null = null;
   #composing = false;
   #composition: { doc: Doc; base: Uint8Array } | null = null;
+  /** A refused write closed the field with the caret in it (T9.58d): the note, the caret and the text shown then. */
+  #kept: { noteId: string | null; selection: Selection | null; text: string } | null = null;
+  /** Told once the kept caret is back in the field or given up: the focus event alone does not say so (WebKit can leave the focus on a closed field, and focusing it again fires nothing). */
+  #placed: (() => void) | null = null;
+  /** Keys are held after a refused write (T9.63): the kept caret waits for the person to act before it goes back. */
+  #deferred = false;
 
   constructor(private readonly project: (docId: string, title: string) => void) {}
 
@@ -111,7 +117,84 @@ export class TitleField {
 
   /** The note the pane shows: writes land only in its own doc. */
   show(noteId: string | null): void {
+    if (noteId !== this.#noteId) {
+      this.#kept = null;
+      this.#deferred = false;
+    }
     this.#noteId = noteId;
+  }
+
+  /** Called before a refused write's rebind closes the field (T9.58d): true when the keyboard is in it, and its caret is kept. */
+  keepPlace(): boolean {
+    const el = this.#element?.current;
+    if (!el || !this.#open || el.ownerDocument.activeElement !== el) return false;
+    this.#kept = { noteId: this.#noteId, selection: selectionIn(el), text: el.textContent ?? '' };
+    // Closed from this tick, not from the commit that follows: a key typed in between would go into the session that
+    // was refused, and vanish with it.
+    this.#open = false;
+    changed();
+    return true;
+  }
+
+  /** The keyboard does not go back into the field. */
+  dropPlace(): void {
+    this.#kept = null;
+    this.#placed = null;
+  }
+
+  /** `done` runs once, when the kept caret has gone back with the field's next opening, or could not. */
+  whenPlaced(done: () => void): void {
+    this.#placed = done;
+  }
+
+  /** The kept caret waits for `release` instead of going back as the field opens. */
+  deferPlace(): void {
+    this.#deferred = true;
+  }
+
+  /** The person acted while keys were held: the caret goes back (now, or as the field opens), or is dropped. */
+  release(place: boolean): void {
+    this.#deferred = false;
+    if (!place) {
+      this.#kept = null;
+      this.#placed = null;
+      return;
+    }
+    if (this.#open) this.#placeBack();
+  }
+
+  /** `element` is this title field. */
+  owns(element: Element): boolean {
+    return this.#element?.current === element;
+  }
+
+  /** `node` is inside this title field. */
+  contains(node: Node): boolean {
+    return this.#element?.current?.contains(node) ?? false;
+  }
+
+  /** `element` is this field while it is closed: WebKit leaves the focus on it for a moment after it closes. */
+  isClosedField(element: Element): boolean {
+    return !this.#open && this.#element?.current === element;
+  }
+
+  /** The field is open again: the caret goes back, remapped onto the saved title, unless the keyboard is elsewhere now. */
+  #placeBack(): void {
+    const kept = this.#kept;
+    const done = this.#placed;
+    this.#kept = null;
+    this.#placed = null;
+    const el = this.#element?.current;
+    const doc = el?.ownerDocument;
+    const active = doc?.activeElement ?? null;
+    if (kept && el && doc && kept.noteId === this.#noteId && (!active || active === doc.body || active === el)) {
+      const text = el.textContent ?? '';
+      const delta = diffText(kept.text, text);
+      const at = Math.min(mapOffset((kept.selection ?? { start: kept.text.length, end: kept.text.length }).end, delta), text.length);
+      el.focus();
+      select(el, { start: at, end: at });
+    }
+    done?.();
   }
 
   get writable(): boolean { return this.#open && this.#binding?.docId === this.#noteId; }
@@ -201,6 +284,7 @@ export class TitleField {
   setOpen(open: boolean): void {
     this.#open = open && this.#binding !== null && this.#binding.docId === this.#noteId;
     changed();
+    if (this.#open && !this.#deferred) this.#placeBack();
     if (!this.#open || this.#pendingFocus === null) return;
     const wanted = this.#pendingFocus;
     this.#pendingFocus = null;

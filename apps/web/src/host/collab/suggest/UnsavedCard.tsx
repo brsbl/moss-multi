@@ -12,6 +12,10 @@ import { NOTICE_ACTION, NOTICE_DISMISS } from '../../notice-stack.ts';
 import { dismissUnsaved, useNoSuggestionRoom, useUnsaved, type UnsavedPayload } from './mode.ts';
 import { noRoomNotice } from './notices.ts';
 
+/** A refused write's text while keys are still kept in it, and once they are not (T9.63; the words are the owner's to settle). */
+export const REFUSED_HOLDING = 'Your last changes were not saved, so what you type is kept here until you press Esc or click the note.';
+export const REFUSED_HELD = 'Your last changes were not saved.';
+
 type Copy = 'idle' | 'copied' | 'failed';
 
 const textOf = (payload: UnsavedPayload): string => payload.blocks.join('\n\n');
@@ -113,9 +117,12 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
     );
   }
 
+  const refused = payloads.filter((payload) => payload.refused);
   const message = full
     ? noRoomNotice(full === 'room' ? null : full, payloads.length + held.length > 0)
-    : held.length > 0
+    : refused.length > 0 && refused.length === payloads.length && held.length === 0
+      ? (refused.some((payload) => payload.refused === 'holding') ? REFUSED_HOLDING : REFUSED_HELD)
+    : held.length > 0 || refused.length > 0
       ? 'Some of what you typed was not saved.'
       : payloads.length > 1
         ? `${payloads.length} suggestions were closed while you typed, so those changes were not saved.`
@@ -130,7 +137,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
     const only = payloads[0];
     const key = payloadKey(only);
     const detail = shown[key] ? <PayloadText text={textOf(only)} refused={copyOf(key) === 'failed'} /> : undefined;
-    return <Banner {...attrs} icon={icon} action={<>{actions(key, textOf(only), dropPayload(only), 'Copy what wasn’t saved')}{extra}</>} detail={detail}>{message}</Banner>;
+    return <Banner {...attrs} icon={icon} action={<>{actions(key, textOf(only), dropPayload(only), 'Copy what wasn’t saved', !!only.refused)}{extra}</>} detail={detail}>{message}</Banner>;
   }
   const list = (
     <ul className="flex flex-col gap-1.5">
@@ -139,8 +146,8 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
         return (
           <li key={key} className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="text-ink-faint">Suggestion {index + 1} · {timeOf(payload.at)}</span>
-              {actions(key, textOf(payload), dropPayload(payload), 'Copy')}
+              <span className="text-ink-faint">{payload.refused ? 'Note' : `Suggestion ${index + 1}`} · {timeOf(payload.at)}</span>
+              {actions(key, textOf(payload), dropPayload(payload), 'Copy', !!payload.refused)}
             </div>
             {shown[key] ? <PayloadText text={textOf(payload)} refused={copyOf(key) === 'failed'} /> : null}
           </li>

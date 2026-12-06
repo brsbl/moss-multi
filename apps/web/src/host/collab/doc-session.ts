@@ -33,6 +33,7 @@ import {
 import { Outbox, syncWrite, type Frame } from './outbox.ts';
 import { dropRollback, PASTE_PARTLY_KEPT, PASTE_ROLLED_BACK, saveRollback, storedRollbacks, storeRollback, type StoredPaste } from './paste-rollback.ts';
 import { clearTerminal, setTerminal, terminalOf } from './terminal.ts';
+import type { PendingText } from './rebind-place.ts';
 import { isSuggestReply, SuggestLedger } from './suggest-acks.ts';
 import { markSession, markUnacked } from './unacked.ts';
 import { heardRestore } from './restore-notice.ts';
@@ -450,6 +451,12 @@ export class DocSession {
   #state: SessionState = { synced: false, resync: false, unacked: false, retrying: false, connection: 'reconnecting', canWrite: true, writePaused: false };
   readonly #listeners = new Set<Listener>();
   #refusedMessage = HALTED_REFUSED;
+  /** Why the DocDO refused this session's write, once it said; null for a refusal that came with no reason (T9.58d). */
+  refusedFor: WriteRefusalReason | null = null;
+  /** This session's write was refused (close code 4409): its rebind is a refused write's, never a lowering's (T9.63). */
+  refused = false;
+  /** The tracked pastes the refusal stopped: their text is rolled back and said so, never offered back. */
+  readonly #refusedPastes: { client: number; from: number; to: number }[] = [];
   #disposed = false;
   /** Released by its pane while edits were unacked: connected, without a pane, until the DocDO acks them. */
   #lingering = false;
@@ -634,6 +641,78 @@ export class DocSession {
 
   get state(): SessionState {
     return this.#state;
+  }
+
+  /** The refusal stopped a tracked paste, which the next binding rolls back. */
+  get refusedPaste(): boolean {
+    return this.#refusedPastes.length > 0;
+  }
+
+  /**
+   * The text this session wrote into the note that no ack has covered, as written and in that order (T9.58d): what a
+   * refused write may have left unsaved. Not a tracked paste's, nor text the session deleted again.
+   */
+  pendingText(): PendingText[] {
+    const runs: PendingText[] = [];
+    const gone: [number, number, number][] = [];
+    for (const update of this.#ledger.pending()) {
+      let decoded: ReturnType<typeof Y.decodeUpdate>;
+      try {
+        decoded = Y.decodeUpdate(update);
+      } catch {
+        continue;
+      }
+      for (const [client, ranges] of decoded.ds.clients) for (const range of ranges) gone.push([client, range.clock, range.clock + range.len]);
+      for (const struct of decoded.structs) {
+        if (!(struct instanceof Y.Item)) continue;
+        const { client, clock } = struct.id;
+        if (this.#refusedPastes.some((paste) => paste.client === client && clock >= paste.from && clock < paste.to)) continue;
+        if (struct.content instanceof Y.ContentType) {
+          if (struct.content.type instanceof Y.XmlText) runs.push({ client, clock, text: '', block: true });
+        } else if (struct.content instanceof Y.ContentString) runs.push({ client, clock, text: struct.content.str, block: false });
+      }
+    }
+    if (gone.length === 0) return runs;
+    const deleted = (client: number, clock: number) => gone.some(([by, from, to]) => by === client && clock >= from && clock < to);
+    const kept: PendingText[] = [];
+    for (const run of runs) {
+      if (run.block) {
+        kept.push(run);
+        continue;
+      }
+      let from = -1;
+      for (let i = 0; i <= run.text.length; i += 1) {
+        const stays = i < run.text.length && !deleted(run.client, run.clock + i);
+        if (stays && from < 0) from = i;
+        if (!stays && from >= 0) {
+          kept.push({ client: run.client, clock: run.clock + from, text: run.text.slice(from, i), block: false });
+          from = -1;
+        }
+      }
+    }
+    return kept;
+  }
+
+  /**
+   * The text this session wrote into payload docs (a code, HTML or formula field) that no ack has covered, one block
+   * per field, in the order the fields were first written (T9.63): what a refused write left unsaved there.
+   */
+  pendingFieldText(): string[] {
+    const blocks: string[] = [];
+    for (const id of this.#ledger.pendingPayloads()) {
+      let text = '';
+      for (const update of this.#ledger.pending(id)) {
+        try {
+          for (const struct of Y.decodeUpdate(update).structs) {
+            if (struct instanceof Y.Item && struct.content instanceof Y.ContentString && !struct.deleted) text += struct.content.str;
+          }
+        } catch {
+          // An update this window wrote always decodes; one that does not is left out.
+        }
+      }
+      if (text) blocks.push(text);
+    }
+    return blocks;
   }
 
   trackPaste(abort: () => void): PasteTrack | null {
@@ -1058,6 +1137,7 @@ export class DocSession {
       case 'refused':
         this.#ended = true;
         this.provider.shouldConnect = false;
+        this.refused = true;
         refuseInput(this.#refusedMessage);
         this.#set({ resync: true });
         if (this.#lingering) this.dispose();
@@ -1251,6 +1331,7 @@ export class DocSession {
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
+      this.refusedFor = event.reason;
       this.#refusedMessage = event.reason === 'doc-cap' && event.limit && event.limit !== 'state'
         ? DOC_LIMIT_NOTICE[event.limit]
         : WRITE_REFUSED[event.reason] ?? WRITE_REFUSED.role;
@@ -1268,6 +1349,7 @@ export class DocSession {
           const record = track.record();
           if (unfinished) record.decided = 'cut';
           if (unfinished || !this.#landed(track)) cut = true;
+          this.#refusedPastes.push(record.note);
           storeRollback(this.docId, record);
         }
         this.#pastes.clear();
