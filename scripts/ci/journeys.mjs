@@ -88,6 +88,8 @@ export const GROUPS = {
   censusEdges: ['j16-census-edges'],
   // Text typed in a comment thread that the thread could not keep, offered back to its typist.
   heldText: ['j15-held-text'],
+  // A reset in the middle of a heavy step: the server's check of a suggestion, an automatic version, a push (T9.96).
+  heavySteps: ['j22-heavy-steps'],
 };
 
 /**
