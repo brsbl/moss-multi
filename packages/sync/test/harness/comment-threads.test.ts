@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import { DocDO } from '../../src/doc-do.ts';
 import { COMMENT_ORIGIN } from '../../src/doc/comments-guard.ts';
 import { COMMENT_STATE_SHARE, entryBytes } from '../../src/doc/comments.ts';
+import { captureContent } from '../../src/doc/version-content.ts';
 import { counts, openDoc, start, wake, type Opened } from './do-harness.ts';
 
 beforeEach(() => {
@@ -271,6 +272,19 @@ describe('the server gives each thread an id', () => {
     for (const names of [thread, 'another', undefined]) {
       expect(await opened.dobj.createComment({ author: 'ben', id: 'a1', text: 'once', parentId: 'a', ...(names ? { thread: names } : {}) })).toEqual({ ok: false, status: 409, error: 'exists' });
     }
+  });
+
+  it('the stamp counts toward no auto version, and a version captured after it holds the thread id', async () => {
+    const opened = await note();
+    await root(opened, 'a', 'quick brown');
+    strip(opened);
+    // As after an auto version: nothing counted since.
+    setMeta(opened, 'version-updates', '0');
+    const woken = await start(wake(opened));
+    expect(isThreadId(threadOf(woken, 'a')), 'stamped').toBe(true);
+    expect(metaOf(woken, 'version-updates'), 'the stamp is not a change a version waits for').toBe('0');
+    const captured = JSON.parse(captureContent(woken.dobj.document, 'note').comments) as Record<string, Rec>;
+    expect(captured['c:a']?.thread, 'a version keeps the thread id').toBe(threadOf(woken, 'a'));
   });
 
   it('the stamp leaves the search-fed meta as it was', async () => {
