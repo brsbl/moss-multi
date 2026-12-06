@@ -227,6 +227,35 @@ export function toNoteMetadata(doc: ApiDoc): NoteMetadata {
   };
 }
 
+/**
+ * The listed notes whose content moss's formula index reads again (T9.92): each listed note not in Trash that was
+ * listed before and that `named` holds or whose `updatedAt` moved since it was last named or first listed. Updates
+ * `contentAt` in place: a newly listed note is recorded, not named (moss reads it on its own); a note in Trash, and one
+ * the listing covers but no longer lists (every id when `whole`, else the `named` ones), is forgotten.
+ */
+export function changedContent(contentAt: Map<string, number>, rows: readonly ApiDoc[], { whole, named }: { whole: boolean; named: readonly string[] }): string[] {
+  const asked = new Set(named);
+  const listed = new Set<string>();
+  const changed: string[] = [];
+  for (const row of rows) {
+    if (row.trashedAt != null) {
+      contentAt.delete(row.id);
+      continue;
+    }
+    listed.add(row.id);
+    if (!contentAt.has(row.id)) {
+      contentAt.set(row.id, row.updatedAt);
+      continue;
+    }
+    if (contentAt.get(row.id) !== row.updatedAt || asked.has(row.id)) {
+      changed.push(row.id);
+      contentAt.set(row.id, row.updatedAt);
+    }
+  }
+  for (const id of whole ? [...contentAt.keys()] : named) if (!listed.has(id)) contentAt.delete(id);
+  return changed;
+}
+
 function readJson<T>(storage: BridgeOptions['storage'], key: string): T | undefined {
   try {
     const raw = storage?.getItem(key);
@@ -300,6 +329,8 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
 
   // Every doc this tab has seen, from the listing or from a create; the listing promise is the boot read.
   const known = new Map<string, NoteMetadata>();
+  /** Each listed note's `updatedAt` (not in Trash) as of when this tab first listed it or last named its content. */
+  const contentAt = new Map<string, number>();
   let listing: Promise<NoteMetadata[]> | null = null;
   let workspaceSnapshot: WorkspaceListing | null = null;
   const workspaceListeners = new Set<() => void>();
@@ -320,6 +351,11 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
   const pendingIds = new Set<string>();
   /** Docs a push named, offered to `reopenDocs` once a refresh has read them. */
   const reopenIds = new Set<string>();
+  /** Names notes whose content changed, after their metadata call: moss's formula index reads them again (T9.92). */
+  const nameContent = (changed: string[]) => {
+    if (changed.length === 0) return;
+    diskListeners.forEach((listener) => listener(changed, changed));
+  };
   const load = (vaultId: string | null, docId: string | null = null, folderId: string | null = null): Promise<NoteMetadata[]> => {
     const version = ++loadVersion;
     const query = new URLSearchParams();
@@ -334,7 +370,9 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       for (const row of data.docs) rememberRole(row.id, row.role);
       const docs = data.docs.map(toNoteMetadata);
       for (const doc of docs) known.set(doc.id, doc);
+      const changed = changedContent(contentAt, data.docs, { whole: true, named: [] });
       if (vaultsChanged) workspaceListeners.forEach((listener) => listener());
+      nameContent(changed);
       return docs;
     });
     listing = pending;
@@ -386,6 +424,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         listing = Promise.resolve(docs.map(toNoteMetadata));
         if (changedVaults) workspaceListeners.forEach((listener) => listener());
         diskListeners.forEach((listener) => listener(full ? [] : ids, []));
+        nameContent(changedContent(contentAt, data.docs, { whole: full, named: full ? [] : ids }));
         const namedAfter = named(data.docs);
         rereadBacklinks(full ? null : ids, (id) => namedBefore.get(id) !== namedAfter.get(id));
         // A pane terminal on a note that is live after all re-asks (A§8). A note this tab saw in Trash is left to the

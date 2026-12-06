@@ -494,7 +494,7 @@ V1 stores each node as a Yjs type (an `XmlText` for an element, an `XmlElement` 
 **Metadata for docs that aren't bound** comes over REST plus push:
 - `GET /api/workspace?vault=` returns the active vault's accessible docs and folders, the surfaced shared items (below), and the owner's trashed docs for the Trash view, mapped to `NoteMetadataRecord`.
 - Every change (create, rename or filename, move, trash, restore, share, `updated_at`) runs `fanout.publishMeta(docIds)`. That calls `PrincipalDO.publish` for each id in `principalsWithAccess`.
-- The tab's channel then calls `notes.onDiskChange(ids, [])`, metadata-only. A bound id never appears in `contentNoteIds`. Moss refetches `getMetadataByIds`. [S-ren §2.1; L§4.4]
+- The tab's channel then calls `notes.onDiskChange(ids, [])`, metadata-only, and then `notes.onDiskChange(changed, changed)` for the listed notes not in Trash that the event named or whose `updatedAt` moved, so moss's formula index reads them again (T9.92). A bound pane never reloads from it: `CanvasAreaContent`'s disk watcher is off for bound panes. Moss refetches `getMetadataByIds`. [S-ren §2.1; L§4.4]
 
 There is no polling and no per-doc watch socket. [S-prior §14.1] Bound docs ignore `updatedAt` entirely: no init refetch and no remount. [S-ren §3.5] Background content reads, such as the MathCalculation fan-out, pass through the 3-request limiter. [L§4.1 remounts mid-typing]
 

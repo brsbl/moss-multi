@@ -68,7 +68,7 @@ export const INVENTORY: Record<string, InventoryEntry> = {
   'notes.exportMarkdown': real('a download of GET /api/docs/:id/content, the DocDO export (A§12)'),
   'notes.onExternalFileOpen': stub('never fires'),
   'notes.onInternalFileOpen': real('fires on popstate to /d/$docId'),
-  'notes.onDiskChange': real('metadata-only events from the workspace channel (T2.1), and ([], []) after a vault switch or folder change'),
+  'notes.onDiskChange': real('metadata events from the workspace channel (T2.1), each followed by the listed notes whose content changed (T9.92), and ([], []) after a vault switch or folder change'),
   'notes.onMetadataReindexed': stub("silent: a vault switch's onDiskChange([], []) is moss's full hydrate"),
   'notes.onRequestFlush': stub('never fires: the Y.Doc persists every update'),
   'notes.flushComplete': stub('no-op'),
