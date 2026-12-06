@@ -1216,7 +1216,6 @@ test('j03-connection: probe2-KT after a refused write the keyboard is back in th
 import { NAMES as P3_NAMES } from '../lib/contract.ts';
 import { grantDoc as p3grant } from '../lib/grants.ts';
 import { importNote as p3import, pastePlain as p3paste } from '../lib/paste.ts';
-import { openIn as p3openIn, settled as p3settled, sharedNote as p3suggestNote } from '../lib/suggest.ts';
 import type { Stack as P3Stack } from '../lib/stack.ts';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1711,7 +1710,6 @@ test('j03-connection: probe3-S a write refused with one key in flight, in a list
   const sever = bea.sever!;
   const rounds: unknown[] = [];
   let error: string | undefined;
-  const line = (text: string) => body.getByText(text, { exact: true });
   // Each shape: where he puts the caret, what he does there with the server still listening, and what he does with
   // the frames lost on the way (the key in flight, and in two shapes the Enter before it).
   const end = (text: string) => async () => { await p3caret(bea, docId, text, text.length); };
@@ -1795,50 +1793,6 @@ test('j03-connection: probe3-L a write refused while he types at the end of a lo
     out.error = (caught as Error).message.split('\n')[0];
   }
   p3report('PROBE3-L', { engine: test.info().project.name, ...out, sockets: p2sockets(bea, zero) });
-});
-
-test('j03-connection: probe3-G a write refused while he suggests: where the keyboard is afterwards and what is offered back @p:col-4', async ({ actors }) => {
-  const zero = Date.now();
-  const { ada, ben, docId } = await p3suggestNote(actors, 'Draft line one.\n\nDraft line two.', { severable: true });
-  ben.expectReconnects(12);
-  const out: Record<string, unknown> = {};
-  const working = async () => (await (await ada.context.request.get(`/api/docs/${docId}/content?view=working`)).text()).slice(0, 300);
-  try {
-    await p3openIn(ben, docId);
-    await p2record(ben, docId);
-    const sever = ben.sever!;
-    await p3caret(ben, docId, 'Draft line one.', 15);
-    await ben.page.keyboard.type(' Online words.');
-    await p3settled(ben, docId, 'the online suggestion');
-    // 1. He never stops: at a person's pace through a refusal.
-    const typingAt = Date.now() - zero;
-    const typing = ben.page.keyboard.type(P2_UPPER, { delay: 150 });
-    await ben.page.waitForTimeout(1_000);
-    sever.reset(4409);
-    sever.restore();
-    await typing;
-    await expect(ui.body(ben, docId)).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: 20_000 }).catch(() => undefined);
-    await ui.waitAcked(ben, docId, ACK_TIMEOUT).catch(() => undefined);
-    await ben.page.waitForTimeout(2_000);
-    out.through = { lines: await p3lines(ben, docId), account: p3account(await p2recorded(ben, zero), typingAt, P2_UPPER), place: await p3place(ben, docId), card: await p3card(ben), working: await working() };
-    await p3dismiss(ben);
-    // 2. He paused; a write is refused; he types on without clicking.
-    await p3caret(ben, docId, 'Draft line two.', 15);
-    await ben.page.waitForTimeout(300);
-    sever.reset(4409);
-    sever.restore();
-    await expect(ui.body(ben, docId)).toHaveAttribute(BODY_BINDING_ATTR, 'unbound', { timeout: 5_000 }).catch(() => undefined);
-    await expect(ui.body(ben, docId)).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: 20_000 }).catch(() => undefined);
-    await ben.page.waitForTimeout(600);
-    const rebound = await p3place(ben, docId);
-    await ben.page.keyboard.type('XYZ', { delay: 150 });
-    await ui.waitAcked(ben, docId, ACK_TIMEOUT).catch(() => undefined);
-    await ben.page.waitForTimeout(1_500);
-    out.paused = { rebound, lines: await p3lines(ben, docId), place: await p3place(ben, docId), card: await p3card(ben), working: await working() };
-  } catch (caught) {
-    out.error = (caught as Error).message.split('\n')[0];
-  }
-  p3report('PROBE3-G', { engine: test.info().project.name, ...out, recorded: await p2recorded(ben, zero).catch(() => null), sockets: p2sockets(ben, zero) });
 });
 
 /** A note at its text limit: an inline paste the server refuses and rolls nothing back for, then typing at the limit. */
@@ -2224,7 +2178,6 @@ test('j03-connection: T963-E typing at 50 ms through a refused write with Enter 
 test('j03-connection: T963-cap a 300-character paste into a note with room for 200, then typing on without a click, then typing at the limit @p:col-4', async ({ actors, stack }) => {
   test.setTimeout(400_000);
   actors.solo('one person typing in her own note at its size limit');
-  const zero = Date.now();
   const owner = await actors.principal('ada');
   const ada = await windowFor(actors, owner, { label: 'ada', severable: true });
   // The window's own size check is the candidate's and is left off: the server refuses, as it does today.
@@ -2274,11 +2227,12 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     await ada.page.keyboard.press('Escape');
     await expect.poll(async () => (await p2focus(ada, docId)).where, { timeout: 3_000 }).toBe('body').catch(() => undefined);
     const card = await t963record(ada);
-    const held = { line: await firstLine(), served: await served(), card: card.texts.map((text) => `${text.slice(0, 6)}…${text.slice(-6)} (${text.length})`), sentence, refusals: refusals() - seen, place, after: await p3place(ada, docId) };
+    const heldLine = await firstLine();
+    const held = { line: heldLine.slice(-12), served: (await served()).slice(-12), whole: heldLine === line, wholeServed: (await served()).endsWith(line.slice(-40)), card: card.texts.map((text) => `${text.slice(0, 6)}…${text.slice(-6)} (${text.length})`), sentence, refusals: refusals() - seen, place, after: await p3place(ada, docId) };
     out.held = held;
     if (held.refusals < 1) failures.push('1: the server refused nothing: this is not the honest path');
-    if (held.line !== line) failures.push(`1: the first line changed while keys were held: ends ${JSON.stringify(held.line.slice(-12))}`);
-    if (!held.served.endsWith(line.slice(-40))) failures.push(`1: the served first line ends ${JSON.stringify(held.served.slice(-12))}`);
+    if (!held.whole) failures.push(`1: the first line changed while keys were held: ends ${JSON.stringify(held.line)}`);
+    if (!held.wholeServed) failures.push(`1: the served first line ends ${JSON.stringify(held.served)}`);
     const offered = t963flat(card.texts.join('\n'));
     if (offered !== `${'q'.repeat(300)}XYW`) failures.push(`1: the card offers ${JSON.stringify(offered.slice(0, 8))}…${JSON.stringify(offered.slice(-8))} (${offered.length})`);
     await ada.page.keyboard.type('ok', { delay: 150 });
@@ -2292,13 +2246,13 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     await first.click();
     await ada.page.keyboard.press('End');
     const left = P2_TEXT_CHAR_CAP - (await body.evaluate((el) => el.textContent?.length ?? 0));
-    if (left > 10) {
-      await ada.page.keyboard.insertText('r'.repeat(left - 10));
+    if (left > 30) {
+      await ada.page.keyboard.insertText('r'.repeat(left - 30));
       await ui.waitAcked(ada, docId, 60_000);
     }
     const line2 = await firstLine();
     const seen2 = refusals();
-    const letters = 'abcdefghijklmnopqrstuvwxyz0123';
+    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX';
     const startedAt = Date.now();
     await ada.page.keyboard.type(letters, { delay: 150 });
     const ms = Date.now() - startedAt;
