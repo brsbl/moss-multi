@@ -63,6 +63,8 @@ export const GROUPS = {
   hibernation: ['j04'],
   // Trash, folders, vaults, export.
   workspace: ['j05', 'j06', 'j13', 'export'],
+  // The notes panel's Shared section (T9.97).
+  sharedSection: ['j13-shared-section'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
   // Comments and agents.
