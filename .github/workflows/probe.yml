@@ -1,0 +1,162 @@
+# PROBE (T9.64 order-first): a throwaway branch's own jobs; never merged.
+name: probe
+on:
+  push:
+    branches: ['x/T9.64-order-first-*']
+permissions:
+  contents: read
+env:
+  CI: 'true'
+  NO_COLOR: '1'
+jobs:
+  table:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fixed cases, X1 to X8, the answer key, ruling 21, the pinned seeds
+        env:
+          PROBE_CONFIGS: 'stock,order:strict,order:diff,ruled:gated'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-TABLE|PROBE-SEEDS' > "$RUNNER_TEMP/table.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/table.log" || true
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ['20261129', '7919', '104729']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Ordinary arrangements over prose and a short dropped line, as a restore and as a push
+        env:
+          PROBE_CONFIGS: 'stock,order:strict,ruled:gated'
+          PROBE_CORPUS_N: '14'
+          PROBE_CORPUS_SEED: ${{ matrix.seed }}
+          PROBE_CORPUS_FORMS: 'restore,push'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-CORPUS' > "$RUNNER_TEMP/corpus.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/corpus.log" || true
+  docdo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Comments, a second client, restore, push and suggest through the DocDO
+        env:
+          PROBE_DO_CONFIGS: 'stock,order:strict'
+          PROBE_DO_EDIT_CONFIGS: 'stock,stock:gated,stock:strict'
+          PROBE_DO_SUGGEST_CONFIGS: 'stock,order:diff,order:strict'
+        run: |
+          pnpm exec vitest run --project sync-harness packages/sync/test/harness/zz-probe-pairing-do.test.ts -t 'pairing through the DocDO' > "$RUNNER_TEMP/docdo.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/docdo.log" || true
+  rate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ['1', '501']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The property under the design, 500 seeds a leg (the suite's generator widened, and three more)
+        env:
+          PROBE_CONFIGS: 'order:strict'
+          PROBE_RATE_FROM: ${{ matrix.from }}
+          PROBE_RATE_SEEDS: '500'
+          PROBE_RATE_VARIANTS: 'widened,suite,hard,reappear'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-RATE' > "$RUNNER_TEMP/rate.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/rate.log" || true
+  rate-today:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The new generator (a dropped block's words reappear) with the code as it is and with the last round's rule
+        env:
+          PROBE_CONFIGS: 'stock,ruled:gated'
+          PROBE_RATE_FROM: '1'
+          PROBE_RATE_SEEDS: '300'
+          PROBE_RATE_VARIANTS: 'reappear'
+        run: |
+          pnpm exec vitest run --project unit packages/sync/src/zz-probe-pairing.test.ts -t 'PROBE-RATE' > "$RUNNER_TEMP/rate.log" 2>&1 || true
+          grep -E "PROBE-|Test Files|Tests |FAIL|Error" "$RUNNER_TEMP/rate.log" || true
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shapes: ['gaps-3435x60', 'gaps-838x250,ordinary,big-blocks,same-start']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: CPU and heap of a restore and a push at the size limit in workerd
+        env:
+          PROBE_COST_CONFIGS: 'stock,order:diff,order:strict'
+          PROBE_COST_SHAPES: ${{ matrix.shapes }}
+        run: |
+          node scripts/zz-probe-order-cost.mjs > "$RUNNER_TEMP/cost.log" 2>&1 || true
+          grep -E "PROBE-" "$RUNNER_TEMP/cost.log" || tail -n 60 "$RUNNER_TEMP/cost.log"
+  need:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ['stock', 'order:strict']
+        form: ['restore', 'push']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The heap a restore or a push needs at the size limit (smallest --max-heap-size), 3,435 paragraphs of distinct words
+        env:
+          PROBE_COST_CONFIGS: ${{ matrix.config }}
+          PROBE_COST_FORMS: ${{ matrix.form }}
+          PROBE_COST_SHAPES: 'gaps-3435x60'
+          PROBE_HEAP_NEED: '1'
+        run: |
+          node scripts/zz-probe-order-cost.mjs > "$RUNNER_TEMP/need.log" 2>&1 || true
+          grep -E "PROBE-" "$RUNNER_TEMP/need.log" || tail -n 60 "$RUNNER_TEMP/need.log"
