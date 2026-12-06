@@ -857,3 +857,30 @@ test('j03-connection: closing the tab while an edit is unacked asks first and ke
   expect(dialogs, 'an acked window reloads without asking').toEqual(['beforeunload']);
   for (const text of [UNSYNCED, PEER_MEANWHILE]) expect(await bodyText(ben, docId), `the reloaded body holds "${text}"`).toContain(text);
 });
+
+// Measurement only (a throwaway branch, never merged): how long after a connection comes back the words typed during
+// the outage reach the server and the other window, for outages of several lengths. Printed as OUTAGE lines.
+test('j03-connection: x-storage outage probe', async ({ actors }) => {
+  test.setTimeout(600_000);
+  const shared = await sharedNote(actors, 'Outage probe');
+  const { ada, docId } = shared;
+  const bea = await peerWindow(actors, shared, true);
+  await actors.requireDistinct(2);
+  const sever = bea.sever;
+  if (!sever) throw new Error('the second window is not severable');
+  await ui.waitBodyLive(bea, docId);
+  bea.expectReconnects(40, docId);
+  for (const outage of [5_000, 20_000, 60_000, 120_000]) {
+    const word = ` w${outage}`;
+    sever.blackhole();
+    await ui.typeBody(bea, docId, word);
+    await bea.page.waitForTimeout(outage);
+    const back = Date.now();
+    sever.restore();
+    await ui.waitAcked(bea, docId, 120_000);
+    const acked = Date.now() - back;
+    await expect.poll(() => bodyText(ada, docId), { timeout: 120_000 }).toContain(word.trim());
+    const seen = Date.now() - back;
+    console.log(`OUTAGE ${JSON.stringify({ outageMs: outage, ackedAfterBackMs: acked, seenByOtherAfterBackMs: seen })}`);
+  }
+});
