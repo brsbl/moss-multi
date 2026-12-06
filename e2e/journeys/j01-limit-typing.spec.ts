@@ -70,8 +70,8 @@ for (const form of ['never', 'off'] as const) {
 
   test(`j01-limit-typing: a composition at the text limit is refused in the window, and one that fits lands [${form}] @p:col-1`, async ({ actors, stack }) => {
     test.setTimeout(420_000);
-    test.skip(test.info().project.name !== 'chromium', 'Playwright drives an input method only through Chromium\'s protocol');
     actors.solo('one person composing in her own note at its size limit');
+    test.skip(test.info().project.name !== 'chromium', 'Playwright drives an input method only through Chromium\'s protocol');
     const { ada, wire, docId, bodyStates, opensBefore, refusalsBefore } = await noteAtTextLimit(actors, stack, form, 2);
     const before = await firstLine(ada, docId);
     const cdp = await ada.context.newCDPSession(ada.page);
@@ -120,10 +120,10 @@ for (const form of ['never', 'off'] as const) {
     await ui.waitAcked(ada, docId, 30_000).catch(() => undefined);
     const shown = await field.inputValue().catch(() => null);
     const served = await exported(ada, docId);
-    const code = /```js\n([\s\S]*?)\n```/.exec(served)?.[1] ?? null;
+    const code = /```[a-z]*\n([\s\S]*?)\n```\s*$/.exec(served)?.[1] ?? null;
     const out = {
       form, refusals: wire.refusals.slice(refusalsBefore), opens: wire.opens - opensBefore, bodyStates: await bodyStates(),
-      shown, code, focus: await ada.page.evaluate(() => document.activeElement?.tagName ?? null), log: await gateLog(ada),
+      shown, code, servedEnd: served.slice(-60), focus: await ada.page.evaluate(() => document.activeElement?.tagName ?? null), log: await gateLog(ada),
     };
     report('code', out);
     expect(code, 'the server holds the ten keys that fit, in the code block').toBe('seedabcdefghij');
