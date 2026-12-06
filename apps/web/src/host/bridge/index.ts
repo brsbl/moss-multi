@@ -384,10 +384,50 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
   const pendingIds = new Set<string>();
   /** Docs a push named, offered to `reopenDocs` once a refresh has read them. */
   const reopenIds = new Set<string>();
+  /** Content reads on the wire, per note (T9.92). */
+  const wire = new Map<string, number>();
+  /** Notes named while a read of theirs was on the wire: named again once their last such read settles. */
+  const again = new Set<string>();
   /** Names notes whose content changed, after their metadata call: moss's formula index reads them again (T9.92). */
   const nameContent = (changed: string[]) => {
     if (changed.length === 0) return;
+    // moss answers a note named while its read is on the wire with that read, which may predate the change.
+    for (const id of changed) if (wire.has(id)) again.add(id);
     diskListeners.forEach((listener) => listener(changed, changed));
+  };
+  /** One content read on the wire; see `wire`, `again` and, for a read that settles unanswered, `contentAt`. */
+  const readContent = async (id: string) => {
+    wire.set(id, (wire.get(id) ?? 0) + 1);
+    const path = `/api/docs/${encodeURIComponent(id)}/content`;
+    const init: RequestInit = { headers: { accept: 'text/markdown' } };
+    let sends = 0;
+    let answered = false;
+    try {
+      // A read is sent again only after a leave cut it off; that one counts as unanswered too.
+      return await heldRead((signal) => {
+        sends += 1;
+        return request(path, signal ? { ...init, signal } : init);
+      }, async (response) => {
+        if (response.ok) {
+          const content = await response.text();
+          answered = true;
+          return { id, content, version: 1 };
+        }
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          answered = true;
+          return undefined;
+        }
+        throw new Error(`GET /api/docs/:id/content: ${response.status}`);
+      }, { leaving: follow });
+    } finally {
+      const left = (wire.get(id) ?? 1) - 1;
+      if (left > 0) wire.set(id, left);
+      else wire.delete(id);
+      // moss stores no formulas for a read that failed: the next listing that lists the note names it.
+      if ((!answered || sends > 1) && contentAt.has(id)) contentAt.set(id, Number.NaN);
+      // In a macrotask, once moss's own continuations of this read have run and its pending read is gone.
+      if (left <= 0 && again.delete(id)) setTimeout(() => { if (contentAt.has(id)) nameContent([id]); }, 0);
+    }
   };
   const load = (vaultId: string | null, docId: string | null = null, folderId: string | null = null): Promise<NoteMetadata[]> => {
     const version = ++loadVersion;
@@ -904,11 +944,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       // The DocDO export (A§12) for moss's reads of other notes; undefined for a note the caller cannot read, and a
       // failed read (a 5xx, the network) rejects, as moss's own read does. A bound pane never asks for it (the
       // bound-pane seam), so it never repaints an editor.
-      getContent: (id: string) => limited(() => heldRequest(`/api/docs/${encodeURIComponent(id)}/content`, async (response) => {
-        if (response.ok) return { id, content: await response.text(), version: 1 };
-        if (response.status === 401 || response.status === 403 || response.status === 404) return undefined;
-        throw new Error(`GET /api/docs/:id/content: ${response.status}`);
-      }, { headers: { accept: 'text/markdown' } })),
+      getContent: (id: string) => limited(() => readContent(id)),
       // moss asks only after its own REST save, which a bound note never runs.
       getFrontmatterSuggestions: async () => ({}),
       getHeadings: async (id: string) => {
