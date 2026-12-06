@@ -1947,6 +1947,25 @@ test('j03-connection: T963-E typing at 50 ms through a refused write with Enter 
   expect(failures, 'typing fast through a refused write').toEqual([]);
 });
 
+/** The caret at the very end of the note's first paragraph: End goes only to the end of a wrapped line. */
+async function t963endOfFirst(actor: Actor, docId: string): Promise<void> {
+  await ui.body(actor, docId).evaluate((root) => {
+    (root as HTMLElement).focus();
+    const first = root.querySelector('p');
+    const walker = document.createTreeWalker(first ?? root, NodeFilter.SHOW_TEXT);
+    let last: Node | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) last = node;
+    if (!last) throw new Error('no text in the first paragraph');
+    const range = document.createRange();
+    range.setStart(last, last.textContent?.length ?? 0);
+    range.collapse(true);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await actor.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 test('j03-connection: T963-cap a 300-character paste into a note with room for 200, then typing on without a click, then typing at the limit @p:col-4', async ({ actors, stack }) => {
   test.setTimeout(400_000);
   actors.solo('one person typing in her own note at its size limit');
@@ -1978,9 +1997,7 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     await ui.waitBodyLive(ada, docId, 240_000);
     await p2record(ada, docId);
     const body = ui.body(ada, docId);
-    const first = body.locator('p').first();
-    await first.click();
-    await ada.page.keyboard.press('End');
+    await t963endOfFirst(ada, docId);
     const length = await body.evaluate((el) => el.textContent?.length ?? 0);
     await ada.page.keyboard.insertText('p'.repeat(P2_TEXT_CHAR_CAP - length - 200));
     await ui.waitAcked(ada, docId, 60_000);
@@ -2016,20 +2033,14 @@ test('j03-connection: T963-cap a 300-character paste into a note with room for 2
     out.after = after;
     if (!after.line.endsWith('pok') || !after.served.endsWith('pok')) failures.push(`1: after Esc "ok" is not at the end of the line: ${JSON.stringify(after)}`);
 
-    // 2. The line filled to 10 under the limit, 30 keys at a person's pace: one refusal, the rest held in order.
-    await first.click();
-    await ada.page.keyboard.press('End');
-    const left = P2_TEXT_CHAR_CAP - (await body.evaluate((el) => el.textContent?.length ?? 0));
-    // Filled to about 30 under the limit (what the server counts may differ from the page's text by a few).
-    if (left > 30) {
-      await ada.page.keyboard.insertText('r'.repeat(left - 30));
-      await ui.waitAcked(ada, docId, 60_000);
-    }
+    // 2. 260 keys from the end of the line: one refusal at the limit, the rest held in order.
+    await t963endOfFirst(ada, docId);
     const line2 = await firstLine();
     const seen2 = Date.now() - zero;
-    const letters = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWX';
+    // About 200 characters of room are left: a run of 260 keys crosses the limit once, at a fast typist's pace.
+    const letters = Array.from({ length: 260 }, (_, i) => 'abcdefghijklmnopqrstuvwxyz0123456789'[i % 36]).join('');
     const startedAt = Date.now();
-    await ada.page.keyboard.type(letters, { delay: 150 });
+    await ada.page.keyboard.type(letters, { delay: 30 });
     const ms = Date.now() - startedAt;
     await ui.waitBodyLive(ada, docId, 240_000);
     await ada.page.waitForTimeout(1_000);
@@ -2081,14 +2092,18 @@ test('j03-connection: T963-co the other window types at 50 ms from before the re
     await body.press('End');
     await bea.page.keyboard.type(' abc', { delay: 40 });
     await ui.waitAcked(bea, docId, ACK_TIMEOUT);
+    out.stage = 'set up';
     const herLetters = 'qwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvcqwertyuiopasdfghjklmnbvc';
     const herTyping = ada.page.keyboard.type(herLetters, { delay: 50 });
     await bea.page.waitForTimeout(600);
     sever.reset(4409);
     await expect(body, 'the note closes').toHaveAttribute(BODY_BINDING_ATTR, 'unbound', { timeout: 5_000 });
+    out.stage = 'closed';
     await bea.page.keyboard.type('HELD', { delay: 120 });
     sever.restore();
+    out.stage = 'restored';
     await ui.waitBodyLive(bea, docId);
+    out.stage = 'back';
     await bea.page.waitForTimeout(500);
     await bea.page.keyboard.press('Escape');
     await bea.page.keyboard.type('XYZ', { delay: 120 });
