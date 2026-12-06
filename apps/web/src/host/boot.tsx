@@ -6,7 +6,7 @@ import { useEffect, type ComponentType } from 'react';
 import { readyWhenShellRenders } from './app-state.ts';
 import { auth } from './auth.ts';
 import { setSignedIn } from './vault-name.ts';
-import { closeDocsToWrites, endTrashedDocs, pauseDocWrites, reaskDocRoles, reopenDocs, severDocSessions, waitDocsAcked } from './collab/doc-session.ts';
+import { closeDocsToWrites, endTrashedDocs, liveAgain, pauseDocWrites, reaskDocRoles, reopenDocs, severDocSessions, waitDocsAcked } from './collab/doc-session.ts';
 import { anyTerminal, subscribeTerminal } from './collab/terminal.ts';
 import { ImageContextMenu } from './media/ImageContextMenu.tsx';
 import { ReloadConfirmation } from './surfaces/ReloadConfirmation.tsx';
@@ -75,6 +75,7 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
       reaskDocRoles(event);
     },
     reopenDocs,
+    liveAgain,
   );
   // HTML blocks run live in the Worker's sandboxed frame document (A§16).
   enableFrameDocument();
