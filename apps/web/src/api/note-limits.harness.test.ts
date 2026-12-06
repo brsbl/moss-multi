@@ -84,7 +84,7 @@ describe('the text limit, 1,020,000 characters', () => {
     const before = await rows();
     const response = await create(text(1_020_001));
     expect(response.status).toBe(413);
-    expect(await response.json()).toEqual({ error: 'doc-cap', limit: 'text', message: 'This note has reached its size limit (1.02 million characters).' });
+    expect(await response.json()).toEqual({ error: 'doc-cap', limit: 'text', message: 'This note has reached its size limit (1.02 million characters). Continue in a new note.' });
     expect(await rows(), 'the provisional row is removed').toBe(before);
   });
 });
