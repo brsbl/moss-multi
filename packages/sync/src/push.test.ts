@@ -5,7 +5,7 @@
 import { $createTextNode, $getRoot, $isElementNode, $isTextNode, type LexicalNode } from 'lexical';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { liveUnits } from '@moss-multi/core/anchor-frame';
+import { anchorText, liveUnits, mintAnchor } from '@moss-multi/core/anchor-frame';
 import { readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, mergeBudget } from '@moss-multi/core/merge';
 import { payloadDocsFor } from './payload-docs.ts';
@@ -527,4 +527,56 @@ describe('a push into a note a person is typing in keeps her paragraph hers (B34
       for (const doc of [live, peer, observer]) expect(blockWith(doc, 'Ada types here'), 'her paragraph keeps its identity').toBe(paragraph);
     });
   }
+});
+
+// T9.58f (T9.64): a push pairs blocks as a restore does. Pairs of blocks that share nothing count after every other
+// pair, and a paired text is edited word by word, so an edited paragraph keeps its items and a comment on a replaced
+// word is detached, never left on the word that replaced it.
+describe('T9.58f a push keeps an edited block across blocks that share nothing with it @p:agt-1 @p:tech-5', () => {
+  /** Pushes `after` onto `before`; a peer typed ` PEER` after `needle` first, and its frame arrives after the push. */
+  function pushed(before: string[], after: string[], token: string, quote: string, needle: string) {
+    const live = docOf(before.join('\n\n'));
+    const { text, units } = liveUnits(live);
+    const at = text.indexOf(quote, text.indexOf(token));
+    expect(at, `"${quote}" follows "${token}"`).toBeGreaterThanOrEqual(0);
+    const anchor = mintAnchor(units[at]!, units[at + quote.length - 1]!);
+    const ids = blockIds(live);
+    const peer = fork(live);
+    typeAfter(peer, needle, ' PEER');
+    const result = landPush(live, NOTE, { base: exported(live), newText: `${after.join('\n\n')}\n`, force: true }, PUSH);
+    expect(result).toMatchObject({ ok: true });
+    const reads = anchorText(live, anchor);
+    const now = blockIds(live);
+    share(peer, live);
+    share(live, peer);
+    return { at: ids.map((id) => now.indexOf(id)), reads, blocks: exported(live).split('\n\n') };
+  }
+
+  it('an edited summary between two dropped and two added paragraphs keeps its item, its comment and a late word', () => {
+    const out = pushed(
+      ['Notes from the call', 'Open points from last week', 'Summary: the launch moves to May.', 'Tail line.'],
+      ['Summary, first draft: the launch moves to May, we think.', 'Next steps are with Sam', 'Budget review is on Friday', 'Tail line.'],
+      'Summary', 'the launch moves to May', 'the launch',
+    );
+    expect(out.at[2]).toBe(0);
+    expect(out.reads).toBe('the launch moves to May');
+    expect(out.blocks.find((block) => block.includes('PEER'))).toContain('first draft');
+  });
+
+  it('a line removed above a paragraph in which one word changes: the paragraph keeps its item and comment, as today', () => {
+    const out = pushed(
+      ['Next steps', 'The next steps are with Sam: call the vendor on Friday and confirm the date.', 'Tail line.'],
+      ['The next steps are with Sam: call the vendor on Monday and confirm the date.', 'Tail line.'],
+      'The next', 'call the vendor', 'call the',
+    );
+    expect(out.at[1]).toBe(0);
+    expect(out.reads).toBe('call the vendor');
+    expect(out.blocks.find((block) => block.includes('PEER'))).toContain('Monday');
+  });
+
+  it('a heading word replaced by another word: its comment is detached, not left on the new word', () => {
+    const out = pushed(['Opening words.', '## Tent', 'Tail line.'], ['Opening words.', '## Toast', 'Tail line.'], 'Tent', 'Tent', 'Tent');
+    expect(out.at[1]).toBe(1);
+    expect(out.reads).toBeNull();
+  });
 });
