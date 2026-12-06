@@ -132,5 +132,27 @@ for (const form of ['never', 'off'] as const) {
     expect(out.opens, 'the doc socket never closed and reopened').toBe(0);
     await expect(ada.page.locator(`[${INPUT_REFUSAL_ATTR}]`), 'the size-limit sentence was shown').toContainText(TEXT_NOTICE).catch(() => undefined);
   });
+
+  test(`j01-limit-typing: a Backspace typed right after a refused key removes none of her saved text [${form}] @p:col-1`, async ({ actors, stack }) => {
+    test.setTimeout(420_000);
+    actors.solo('one person typing in her own note at its size limit');
+    const { ada, wire, docId, opensBefore, refusalsBefore } = await noteAtTextLimit(actors, stack, form, 2);
+    const before = await firstLine(ada, docId);
+    // e and f fit, g is refused; the first Backspace is aimed at g, the second at f.
+    await ada.page.keyboard.type('efg', { delay: 60 });
+    await ada.page.keyboard.press('Backspace');
+    await ada.page.waitForTimeout(60);
+    await ada.page.keyboard.press('Backspace');
+    await ada.page.waitForTimeout(1_500);
+    await ui.waitBodyLive(ada, docId, 240_000).catch(() => undefined);
+    await ui.waitAcked(ada, docId, 30_000).catch(() => undefined);
+    const after = await firstLine(ada, docId);
+    const served = (await exported(ada, docId)).split('\n')[0] ?? '';
+    const out = { form, refusals: wire.refusals.slice(refusalsBefore), opens: wire.opens - opensBefore, lineEnd: after.slice(-12), served: served.slice(-12), log: await gateLog(ada) };
+    report('backspace', out);
+    expect(after, 'only f, the key the second Backspace was aimed at, is gone').toBe(`${before}e`);
+    expect(served.endsWith(`${before.slice(-10)}e`), 'and the server holds the same').toBe(true);
+    expect(out.refusals, 'no write was refused at the server').toEqual([]);
+  });
 }
 
