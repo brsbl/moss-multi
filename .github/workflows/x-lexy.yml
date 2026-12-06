@@ -1,0 +1,76 @@
+# T9.57 lexy experiment (throwaway branch only): two headless Lexical editors, Ada and Ben, bound to two Yjs documents
+# with updates exchanged by hand, for each way a block Ben is typing in can be removed. Prints one table per binding.
+name: x-lexy
+
+on:
+  push:
+    branches: ['x/T9.57-lexy-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x-lexy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_ENV: development
+  NO_COLOR: '1'
+
+jobs:
+  npm:
+    name: ${{ matrix.env }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [old-0.48.0, new-0.54.0, new-nightly]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - name: Install (outside the repository)
+        run: |
+          dir="$RUNNER_TEMP/${{ matrix.env }}"
+          mkdir -p "$dir"
+          cp "x-lexy/envs/${{ matrix.env }}/package.json" "$dir/"
+          cp x-lexy/*.mjs "$dir/"
+          cd "$dir"
+          npm install --no-audit --no-fund --ignore-scripts
+          npm ls --all lexical yjs @y/y @lexical/yjs @lexical/y || true
+      - name: Run (old binding)
+        if: startsWith(matrix.env, 'old-')
+        run: cd "$RUNNER_TEMP/${{ matrix.env }}" && node old.mjs "@lexical/yjs 0.48.0 stock (npm)"
+      - name: Run (new binding, editor with no root element)
+        if: startsWith(matrix.env, 'new-')
+        run: cd "$RUNNER_TEMP/${{ matrix.env }}" && node new.mjs "@lexical/y ${{ matrix.env }}" plain
+      - name: Run (new binding, @lexical/headless editor)
+        if: ${{ !cancelled() && startsWith(matrix.env, 'new-') }}
+        run: cd "$RUNNER_TEMP/${{ matrix.env }}" && node new.mjs "@lexical/y ${{ matrix.env }}" headless
+
+  pnpm:
+    name: ${{ matrix.env }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [m9-pins, keep-at-merge-prototype]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Take the keep-at-merge prototype's patches and lockfile (x/T9.57-judge-1)
+        if: matrix.env == 'keep-at-merge-prototype'
+        run: |
+          git fetch --no-tags --depth=1 origin x/T9.57-judge-1
+          echo "prototype head: $(git rev-parse FETCH_HEAD)"
+          git checkout FETCH_HEAD -- patches pnpm-lock.yaml
+          git status --short
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+      - name: Run (old binding as the repository installs it, patches applied)
+        run: node x-lexy/old.mjs "@lexical/yjs 0.48.0, ${{ matrix.env }} (pnpm, patches applied)"

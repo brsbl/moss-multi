@@ -1,0 +1,15 @@
+{
+  "name": "x-lexy-old-0-48-0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@lexical/headless": "0.48.0",
+    "@lexical/list": "0.48.0",
+    "@lexical/rich-text": "0.48.0",
+    "@lexical/selection": "0.48.0",
+    "@lexical/table": "0.48.0",
+    "@lexical/yjs": "0.48.0",
+    "lexical": "0.48.0",
+    "yjs": "13.6.31"
+  }
+}
