@@ -30,6 +30,20 @@ export function announceRefusal(text: string): AnnouncedRefusal {
   return new AnnouncedRefusal(text);
 }
 
+/**
+ * Keeps `text` shown, with no timer, until the returned release: while keys typed after a refused write are held
+ * (T9.63), the notice that says the change was not saved stays up. The release lets it clear as a settled one does.
+ */
+export function keepRefusal(text: string): () => void {
+  show(text, null);
+  let kept = true;
+  return () => {
+    if (!kept) return;
+    kept = false;
+    settleRefusal(text);
+  };
+}
+
 /** Lets `text`, if it is still shown, clear sooner: its cause has passed. */
 export function settleRefusal(text: string, ms = 1_200): void {
   if (message === text) show(text, ms);

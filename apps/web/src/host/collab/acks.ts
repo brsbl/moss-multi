@@ -51,6 +51,11 @@ export class AckLedger {
     pending.writes.push({ update, ends: Y.parseUpdateMeta(update).to });
   }
 
+  /** The unacknowledged writes of the note or payload `id`, one update per local transaction, in order (T9.63: what a refused write left unsaved). */
+  pending(id: string = NOTE): readonly Uint8Array[] {
+    return this.#pending.get(id)?.writes.map((write) => write.update) ?? [];
+  }
+
   /** Sets payload `id`'s writes aside (true), or counts them as unacked again (false). */
   park(id: string, parked: boolean): void {
     if (parked) this.#parked.add(id);
