@@ -9,7 +9,7 @@ import type { Anchor } from '@moss-multi/core/anchor-frame';
 import type { Doc } from 'yjs';
 import { shareToken } from '../media/web-asset-url.ts';
 import { refuseInput } from '../refusal.ts';
-import { handBack, sameRecord, type Stamped } from './held.ts';
+import { handBack, replySlot, sameRecord, threadHead, threadOf, type Stamped } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor, type CommentRecord } from './model.ts';
 import { myPrincipalId } from './people.ts';
@@ -76,13 +76,24 @@ export interface Draft {
   id: string; text: string; anchor?: Minted; parentId?: string; failed?: string; done: Promise<Completion>;
   /** A reply's: the record under `parentId` when it was sent (comments.md §12), to tell it from another one later. */
   under?: { doc: Doc; record: Stamped | undefined };
+  /** A reply's: the thread id its parent carried when it was sent (T9.66). */
+  thread?: string;
+}
+
+/** The doc's comments, each with its id. */
+function recordsOf(doc: Doc): Record<string, CommentRecord & { id: string }> {
+  const out: Record<string, CommentRecord & { id: string }> = {};
+  for (const [id, record] of modelFor(doc).records()) out[id] = { ...record, id };
+  return out;
 }
 
 /**
- * Whether a reply draft's parent id still holds the record the reply was sent under. Any other draft, and a reply sent
- * where the doc showed no record under that id, has nothing to compare and is taken as still under it.
+ * Whether a reply draft is still under its thread: for one sent under a thread id, a first comment carries that id
+ * (T9.66); else its parent id still holds the record the reply was sent under. Any other draft, and a reply sent where
+ * the doc showed no record under that id, has nothing to compare and is taken as still under it.
  */
 export function stillUnder(draft: Draft): boolean {
+  if (draft.thread !== undefined && draft.under) return threadHead(draft.thread, recordsOf(draft.under.doc)) !== undefined;
   if (!draft.under?.record || draft.parentId === undefined) return true;
   const now = modelFor(draft.under.doc).record(draft.parentId);
   return sameRecord(draft.under.record, now && { id: draft.parentId, ...now });
@@ -226,9 +237,15 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
 /** The failed drafts a reply box holds (it was offered their text), per thread, while its submit runs: `carrying`. */
 const carried = new Map<string, ReadonlySet<string>>();
 
-/** Runs `send` with the reply box of `parentId` holding the failed drafts `ids`, so the reply it sends replaces them. */
-export function carrying<T>(docId: string, parentId: string, ids: Iterable<string>, send: () => T): T {
-  const key = draftKey(docId, `reply:${parentId}`);
+/** A reply slot, given as one or as the first comment's id. */
+export const slotOf = (at: string): DraftSlot => (at.startsWith('reply:') ? (at as DraftSlot) : `reply:${at}`);
+
+/**
+ * Runs `send` with the reply box of the slot `at` (or of the first comment `at`) holding the failed drafts `ids`, so
+ * the reply it sends replaces them.
+ */
+export function carrying<T>(docId: string, at: string, ids: Iterable<string>, send: () => T): T {
+  const key = draftKey(docId, slotOf(at));
   carried.set(key, new Set(ids));
   try {
     return send();
@@ -243,14 +260,21 @@ export function carrying<T>(docId: string, parentId: string, ids: Iterable<strin
  * and the failed drafts its reply box holds (`carrying`); any other failed reply stays to be offered.
  */
 export function replyTo(docId: string, doc: Doc, parentId: string, text: string): string {
-  const slot: DraftSlot = `reply:${parentId}`;
-  const holds = carried.get(draftKey(docId, slot)) ?? new Set<string>();
-  const failed = failedDrafts(docId, slot).filter((draft) => draft.text === text);
-  const id = (failed.find((draft) => holds.has(draft.id)) ?? failed[0])?.id ?? crypto.randomUUID();
   const parent = modelFor(doc).record(parentId);
+  const thread = parent && parent.parentId === undefined ? threadOf(parent) : undefined;
+  // Kept under the thread id when the parent carries one (T9.66), so a resubmit from the box of the comment that leads
+  // the thread after a promotion is the same reply; a reply failed under the first comment's id before its thread had
+  // one is that box's too.
+  const slot = replySlot({ id: parentId, ...(thread !== undefined ? { thread } : {}) });
+  const legacy: DraftSlot | null = thread !== undefined ? `reply:${parentId}` : null;
+  const holds = carried.get(draftKey(docId, slot)) ?? new Set<string>();
+  const failed = [...failedDrafts(docId, slot), ...(legacy ? failedDrafts(docId, legacy) : [])].filter((draft) => draft.text === text);
+  const id = (failed.find((draft) => holds.has(draft.id)) ?? failed[0])?.id ?? crypto.randomUUID();
+  const replaces = (old: Draft) => old.id === id || holds.has(old.id);
+  if (legacy) for (const old of failedDrafts(docId, legacy)) if (replaces(old)) place(docId, legacy, old, true);
   const under = { doc, record: parent && { id: parentId, author: parent.author, seq: parent.seq, createdAt: parent.createdAt } };
   modelFor(doc).addPending(id, pendingRecord(text, parentId));
-  submit(docId, slot, { id, text, parentId, under }, () => send(docId, doc, id, { text, parentId }), (old) => old.id === id || holds.has(old.id));
+  submit(docId, slot, { id, text, parentId, under, ...(thread !== undefined ? { thread } : {}) }, () => send(docId, doc, id, { text, parentId }), replaces);
   return id;
 }
 

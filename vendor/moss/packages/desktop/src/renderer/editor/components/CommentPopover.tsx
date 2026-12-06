@@ -58,8 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, onDraftFailed, sameRecord, stillConfirming,
-  submitted, threadChange, threadOf, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, onDraftFailed, replySlot, sameRecord,
+  stillConfirming, submitted, threadChange, threadOf, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -571,6 +571,8 @@ export function CommentPopover({
   const root = useMemo(() => resolveThreadRoot(comment, commentsMap), [comment, commentsMap]);
   const replyRootRef = useRef(root.id); // moss-multi seam: comments: the thread when a bound reply settles
   replyRootRef.current = root.id;
+  // moss-multi seam: comments (T9.66): where this thread's failed replies are kept, under its thread id when it has one
+  const threadSlot = replySlot(root);
   const replies = useMemo(() => {
     return collectCommentSubtreeIds(commentsMap, root.id)
       .filter(id => id !== root.id)
@@ -744,7 +746,9 @@ export function CommentPopover({
     const cause = change.handBack;
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
     const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
-    const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
+    // moss-multi seam: comments (T9.66): the slots of the first comment it showed
+    const shownRoot = shown.commentsMap[shown.rootId] ?? shown.rootId;
+    const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shownRoot, offeredRef.current, editingId ?? undefined);
     if (!handed && !editingId && !deleteTarget) return;
     setEditingId(null);
     setEditText('');
@@ -942,7 +946,7 @@ export function CommentPopover({
         replyImageUrls.length > 0 ? replyImageUrls : undefined
       );
       // moss-multi seam: comments: the reply replaces the failed replies this box was given, and no others
-      const created = shared ? carrying(noteId, root.id, offeredRef.current, send) : send();
+      const created = shared ? carrying(noteId, threadSlot, offeredRef.current, send) : send();
       if (!created) return;
       // Force-clear the still-mounted composer (the anti-echo guard would
       // otherwise keep the just-typed text) and keep focus for the next comment.
@@ -950,7 +954,7 @@ export function CommentPopover({
       // moss-multi seam: comments (comments.md §12): the reply shows at once as pending; if the server refuses or loses
       // it, its text comes back to the reply box of the same thread (after anything typed since), and a resubmit of
       // that text retries the draft; a thread opened later offers its failed replies again
-      const answer = shared ? submitted(noteId, `reply:${root.id}`) : null;
+      const answer = shared ? submitted(noteId, threadSlot) : null;
       const images = replyImageUrls;
       const rootId = root.id;
       void answer?.then((result) => {
@@ -958,16 +962,16 @@ export function CommentPopover({
         if (!replyTextRef.current.trim()) setReplyImageUrls(images);
       });
     },
-    [noteId, onReply, replyText, replyImageUrls, resetReplyComposer, root.id, shared]
+    [noteId, onReply, replyText, replyImageUrls, resetReplyComposer, root.id, shared, threadSlot]
   );
 
   // moss-multi seam: comments: the reply box of an open bound thread takes back each reply that failed in it, when it
-  // opens and whenever one fails later (whichever popover sent it), each once, as a resubmit from it replaces them
+  // opens and whenever one fails later (whichever popover sent it), each once, as a resubmit from it replaces them; a
+  // thread's are kept under its thread id, and those failed before it had one under its first comment's id (T9.66)
   useEffect(() => {
     if (!open || !shared) return;
-    const slot = `reply:${root.id}` as const;
     const offer = () => {
-      const failed = failedReplies(noteId, slot).filter(draft => !offeredRef.current.has(draft.id));
+      const failed = failedReplies(noteId, root).filter(draft => !offeredRef.current.has(draft.id));
       if (!failed.length) return;
       for (const draft of failed) offeredRef.current.add(draft.id);
       // An updater, so replies that fail in the same tick all come back
@@ -977,17 +981,18 @@ export function CommentPopover({
     offer();
     // Failures arriving close together rewrite the box once per frame, not once each
     let frame = 0;
-    const stop = onDraftFailed(noteId, slot, () => {
+    const listen = () => {
       frame ||= window.requestAnimationFrame(() => {
         frame = 0;
         offer();
       });
-    });
+    };
+    const stops = [...new Set([threadSlot, `reply:${root.id}` as const])].map(slot => onDraftFailed(noteId, slot, listen));
     return () => {
-      stop();
+      for (const stop of stops) stop();
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [noteId, open, root.id, shared]);
+  }, [noteId, open, root.id, shared, threadSlot]);
 
   const handleDeleteConfirm = useCallback(() => {
     if (!deleteTarget) return;

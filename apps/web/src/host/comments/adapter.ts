@@ -12,7 +12,7 @@ import {
   carrying, createComment, deleteComment, draftOf, dropAll, dropFailed, editComment, editNeedsSave, failedDrafts, failedUnder, onDraftFailed,
   reactTo, replyTo, resolveThread, type Completion, type DraftSlot,
 } from './api.ts';
-import { handBack as hold, type HeldCause } from './held.ts';
+import { handBack as hold, replySlot, threadOf, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
 import {
   commentsAtPoint, isShared, noteBound, painterOf, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint, trackCommentHover,
@@ -20,7 +20,7 @@ import {
 import { myPrincipalId } from './people.ts';
 
 export { commentsAtPoint, isShared as bound, setActive, setHover, subscribePaint, trackCommentHover };
-export { carrying, editNeedsSave, onDraftFailed };
+export { carrying, editNeedsSave, onDraftFailed, replySlot };
 export { followOpen, heldControl, lostUnder, sameRecord, stillConfirming, threadChange, threadOf } from './held.ts';
 export type { Completion, DraftSlot };
 
@@ -219,8 +219,9 @@ export function submitted(noteId: string, slot: DraftSlot): Promise<Completion> 
  * The text of `slot`'s failed submits, for a composer to offer again (a reply box that opens, an edit that starts): a
  * thread's failed replies together, a comment's latest failed edit. Null when none failed.
  */
-export function failedDraftText(noteId: string, slot: DraftSlot): string | null {
-  const failed = slot.startsWith('reply:') ? failedUnder(noteId, slot) : failedDrafts(noteId, slot);
+export function failedDraftText(noteId: string, at: DraftSlot | ThreadRoot): string | null {
+  const slot = typeof at === 'string' ? at : replySlot(at);
+  const failed = slot.startsWith('reply:') ? slotsOf(at).flatMap((each) => failedUnder(noteId, each)) : failedDrafts(noteId, slot);
   if (!failed.length) return null;
   return slot.startsWith('edit:') ? failed.at(-1)!.text : failed.map((draft) => draft.text).join('\n\n');
 }
@@ -230,20 +231,36 @@ export function failedDraftText(noteId: string, slot: DraftSlot): string | null 
  * thread's first comment is still the record they were sent under. The others are handed back to the person here and
  * leave the slot, so a box under another record with the same id is never given them (comments.md §12).
  */
-export function failedReplies(noteId: string, slot: DraftSlot): { id: string; text: string }[] {
-  return failedUnder(noteId, slot).map(({ id, text }) => ({ id, text }));
+export function failedReplies(noteId: string, at: DraftSlot | ThreadRoot): { id: string; text: string }[] {
+  return slotsOf(at).flatMap((slot) => failedUnder(noteId, slot)).map(({ id, text }) => ({ id, text }));
+}
+
+/** A thread's first comment, as a reply box knows it. */
+type ThreadRoot = { id: string; thread?: unknown };
+
+/**
+ * The slots of a thread's failed replies: its `replySlot`, and for a thread slot also its first comment's id slot,
+ * where a reply failed before its thread had an id (T9.66).
+ */
+export function slotsOf(at: DraftSlot | ThreadRoot | string): DraftSlot[] {
+  if (typeof at === 'string') return [at.startsWith('reply:') || at === 'root' || at.startsWith('edit:') ? (at as DraftSlot) : `reply:${at}`];
+  return threadOf(at) !== undefined ? [replySlot(at), `reply:${at.id}`] : [replySlot(at)];
 }
 
 /**
- * A thread view hands its reply box's text and its edit's unsaved text back (held.ts). `rootId` is its first comment's
- * id as last shown and `offered` the failed replies the box was given: their text is in the box's, so they leave the
- * slot and are never offered or handed back again. `editId` is the comment its edit mode was open on: its saves, failed
- * or on their way, carry what the edit box held, so they leave too and Edit opened again starts from the stored text.
+ * A thread view hands its reply box's text and its edit's unsaved text back (held.ts). `root` is its first comment as
+ * last shown (or its id) and `offered` the failed replies the box was given: their text is in the box's, so they leave
+ * its slots and are never offered or handed back again. `editId` is the comment its edit mode was open on: its saves,
+ * failed or on their way, carry what the edit box held, so they leave too and Edit opened again starts from the stored
+ * text.
  */
 export function handBack(
-  docId: string, cause: HeldCause, reply: string, edit: string, rootId?: string, offered: Iterable<string> = [], editId?: string,
+  docId: string, cause: HeldCause, reply: string, edit: string, root?: string | ThreadRoot, offered: Iterable<string> = [], editId?: string,
 ): boolean {
-  if (rootId !== undefined) dropFailed(docId, `reply:${rootId}`, offered);
+  if (root !== undefined) {
+    const ids = [...offered];
+    for (const slot of slotsOf(root)) dropFailed(docId, slot, ids);
+  }
   if (editId !== undefined) dropAll(docId, `edit:${editId}`);
   return hold(docId, cause, reply, edit);
 }
