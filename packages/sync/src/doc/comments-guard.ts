@@ -11,8 +11,11 @@ export const CLIENT_ROOTS: ReadonlySet<string> = new Set(['root', 'title', 'fron
 /** The origin of every comments write; the anchor engine and the client UndoManagers skip it. */
 export const COMMENT_ORIGIN = 'server-comments';
 
+/** The origin of the start's write that gives first comments stored without a thread id one (T9.66). */
+export const COMMENT_STAMP_ORIGIN = 'server-comments-stamp';
+
 /** Origins the anchor engine never reads: replay from storage, the seed, and comments writes themselves. */
-export const ENGINE_SKIPPED_ORIGINS: ReadonlySet<unknown> = new Set(['persistence', 'server-seed', COMMENT_ORIGIN]);
+export const ENGINE_SKIPPED_ORIGINS: ReadonlySet<unknown> = new Set(['persistence', 'server-seed', COMMENT_ORIGIN, COMMENT_STAMP_ORIGIN]);
 
 export type GuardRefusal = 'r-struct' | 'r-reference' | 'protected-root' | 'r-delete';
 
@@ -44,17 +47,17 @@ export class CommentsWriter {
    * The only code that touches `comments`. Never call it from an observer or afterTransaction: it runs after the
    * frame's applyUpdate returns, in the same synchronous turn.
    */
-  write(fn: (comments: Y.Map<unknown>) => void): void {
+  write(fn: (comments: Y.Map<unknown>) => void, origin: string = COMMENT_ORIGIN): void {
     const own = this.doc.clientID;
     const before = Y.getState(this.doc.store, this.client);
     let deleted: Y.Transaction['deleteSet'] | null = null;
     const capture = (txn: Y.Transaction) => {
-      if (txn.origin === COMMENT_ORIGIN) deleted = txn.deleteSet;
+      if (txn.origin === origin) deleted = txn.deleteSet;
     };
     this.doc.on('afterTransaction', capture);
     this.doc.clientID = this.client;
     try {
-      this.doc.transact(() => fn(this.doc.getMap('comments')), COMMENT_ORIGIN);
+      this.doc.transact(() => fn(this.doc.getMap('comments')), origin);
     } finally {
       this.doc.clientID = own;
       this.doc.off('afterTransaction', capture);
