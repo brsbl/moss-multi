@@ -2,7 +2,7 @@ import { CONNECTION_ATTR, CONNECTION_BANNER_ATTR, NOTICE_BAND_ATTR, type Termina
 import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
-import { leaveTo } from '../navigation.ts';
+import { leaveAskingFirst } from '../navigation.ts';
 import { useDocConnection } from './connection.ts';
 import { retryDoc } from './doc-session.ts';
 import { useTerminal } from './terminal.ts';
@@ -37,7 +37,7 @@ export function ConnectionNotice({ docId }: { docId: string | null }) {
   return <div {...{ [NOTICE_BAND_ATTR]: '' }} className="relative z-10 shrink-0">
     {kind ? <Banner {...{ [CONNECTION_BANNER_ATTR]: kind }} action={terminal === 'conn-limit'
       ? <button type="button" className="underline" onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>
-      : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
+      : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveAskingFirst(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
     <RefusalAnnouncer />
   </div>;
 }

@@ -24,7 +24,7 @@ import {
 import { Outbox, syncWrite, type Frame } from './outbox.ts';
 import { dropRollback, PASTE_PARTLY_KEPT, PASTE_ROLLED_BACK, saveRollback, storedRollbacks, storeRollback, type StoredPaste } from './paste-rollback.ts';
 import { clearTerminal, setTerminal, terminalOf } from './terminal.ts';
-import { markSession, markUnacked } from './unacked.ts';
+import { hasUnacked, markSession, markUnacked } from './unacked.ts';
 
 const PARTY = 'doc-d-o';
 const ACCESS_TIMEOUT_MS = 10_000;
@@ -813,10 +813,16 @@ export class DocSession {
     // Dispatched before the provider schedules its reconnect, so a stop here is never raced (A§10.6).
     const action = closeAction(event?.code ?? 1006);
     switch (action.kind) {
-      case 'terminal':
+      case 'terminal': {
+        // Read before end(): ending a session that lingers without its pane disposes it, and dispose() clears its
+        // mark, so a reading taken after would find nothing unsent.
+        const unsent = hasUnacked();
         this.end(action.reason);
-        if (event?.code === CLOSE.noPrincipal) leaveTo(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+        // No session: sign in again, unless the tab holds unsent edits. Then the window stays with its session-ended
+        // banner, whose Sign in lets the browser ask first (A§10.5).
+        if (event?.code === CLOSE.noPrincipal && !unsent) leaveTo(`/login?next=${encodeURIComponent(window.location.pathname)}`);
         return;
+      }
       case 'reask':
         this.provider.shouldConnect = false;
         void this.#reask('revoked');

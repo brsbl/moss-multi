@@ -1,20 +1,29 @@
 // The one owner of programmatic navigation (A§9): sign-in, sign-out, stale-chunk reloads, invites and the bell's
 // notices all go through here. `location.assign`, `replace` and `reload` cannot be wrapped (L§4.6), so nothing else in
 // host code calls them. A full load after an auth change drops every in-memory moss and bridge cache. The unload
-// guard stands aside: sign-out and chunk reload have already waited or asked, and an ended session (4401, A§10.5)
-// can never sync what it holds, so asking would not save it.
+// guard stands aside: sign-out and chunk reload have already waited or asked. An ended session can never sync what
+// it holds, but the person can still copy it: a 4401 leaves at once only a tab with nothing unsent (A§10.5), and the
+// session-ended banner's Sign in leaves through leaveAskingFirst, which keeps the guard armed while anything is
+// unsent, so the browser asks first.
 //
 // A notice opens its note in place through moss's own note switch, never a page load, so a sentence typed up to the
 // click is kept whole (L§4.6 navigation mid-typing). From the click until the note is live, keys aimed at nothing are
 // refused visibly rather than landing on the bell or vanishing.
 import { BODY_BINDING_ATTR, DOC_ID_ATTR, DOC_STATE_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { allowUnload, waitForAllAcked } from './collab/unacked.ts';
+import { allowUnload, allowUnloadUnlessUnsent, waitForAllAcked } from './collab/unacked.ts';
 import { armOpeningGuard } from './opening-guard.ts';
 import { refuseInput } from './refusal.ts';
 
 /** Replaces this history entry with `href`, so Back never returns to the page that was left. */
 export function leaveTo(href: string): void {
   allowUnload();
+  window.location.replace(href);
+}
+
+/** Replaces this history entry with `href` like leaveTo, for a leave nothing has waited for or asked about: while the
+ * tab holds unsent edits the browser's own question comes first, and staying keeps the page and its words. */
+export function leaveAskingFirst(href: string): void {
+  allowUnloadUnlessUnsent();
   window.location.replace(href);
 }
 

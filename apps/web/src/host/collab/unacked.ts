@@ -19,6 +19,14 @@ export function allowUnload(): void {
   window.addEventListener('pageshow', () => { leaving = false; }, { once: true });
 }
 
+/** A leave nothing has waited for or asked about (the session-ended banner's Sign in): the guard stands aside only
+ * while no edit is unacked; otherwise it stays armed and the browser asks. Returns whether it stood aside. */
+export function allowUnloadUnlessUnsent(): boolean {
+  if (holding.size > 0) return false;
+  allowUnload();
+  return true;
+}
+
 export function markUnacked(session: object, unacked: boolean): void {
   if (unacked) holding.add(session);
   else holding.delete(session);
