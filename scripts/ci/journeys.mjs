@@ -46,6 +46,8 @@ export const GROUPS = {
   pasteheld: ['j01-paste-held'],
   // A paste cut short near the cap by another writer, rolled back: the notice, convergence, undo and a resumed rollback.
   pastetail: ['j01-paste-tail'],
+  // A note at the text and the structure limit: refusals and deletions (T9.65).
+  limit: ['j01-limit'],
   // A peer's edits while a large paste is checked, its redo after a peer's new block, and a check list's order.
   pasterace: ['j01-paste-race', 'j01-paste-check'],
   // Titles and properties.

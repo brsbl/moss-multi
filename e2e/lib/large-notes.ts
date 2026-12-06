@@ -83,6 +83,21 @@ export function mixedMarkdownOfText(chars: number): { markdown: string; chars: n
   return { markdown: parts.join('\n\n'), chars: total };
 }
 
+/**
+ * Plain prose in paragraphs of about 500 characters of `prose()`, holding exactly `chars` characters of text (the text
+ * limit counts text, A§5.1), with how many it holds.
+ */
+export function proseOfText(chars: number): { markdown: string; chars: number } {
+  const paragraphs: string[] = [];
+  let total = 0;
+  for (let i = 0; total < chars; i += 1) {
+    const length = Math.min(500, chars - total);
+    paragraphs.push(length > 1 ? `${prose(i, length).slice(0, length - 1).trimEnd().padEnd(length - 1, 's')}.` : 'A');
+    total += length;
+  }
+  return { markdown: paragraphs.join('\n\n'), chars: total };
+}
+
 /** `count` short paragraphs, blank-line separated, ending with a known last line (j01-paste-blocks). */
 export function shortParagraphs(count: number): string {
   const lines: string[] = [];
