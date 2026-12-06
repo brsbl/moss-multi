@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// DocDO memory in workerd (T3.B31a, T3.B31c). A Cloudflare isolate may use 128 MB. Each note at the caps (A§5.1: the
-// text cap in mixed markdown; the structure cap in one-line paragraphs, list items, and a table imported as large as
-// the converter takes it, then grown by appended rows; and each structure shape taken on to the cap and its headroom by
-// one-character deletions over a socket, where the next deletion must be refused) is created through the real DocDO
+// DocDO memory in workerd (T3.B31a, T3.B31c, T9.65). A Cloudflare isolate may use 128 MB. Each note at the caps (A§5.1:
+// the text cap in prose; the structure cap in one-line paragraphs, list items, the most mixed markdown an import takes,
+// and a table imported at 60% of the cap, then grown by appended rows; each structure shape taken on to the cap and its
+// headroom by one-character deletions over a socket, where the next deletion must be refused; and a note stored past the
+// cap under the earlier limit, taken by deletions to STRUCT_DELETE_CEILING) is created through the real DocDO
 // (packages/sync/measure/doc-worker.ts) in a fresh workerd that runs with V8's `--trace-gc` and `--expose-gc`, in
 // phases: the create, its debounced save, an export (what the search feed and a download read), each followed by a full
 // GC. Every GC line gives the heap before and after it, so a phase's figures are its highest heap in use before a GC
@@ -28,7 +29,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bundle } from './measure-converter.mjs';
-import { STATE_BYTES_PER_STRUCT, STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '../packages/protocol/src/limits.ts';
+import { STATE_BYTES_PER_STRUCT, STRUCT_CAP, STRUCT_DELETE_CEILING, STRUCT_HEADROOM, TEXT_CHAR_CAP } from '../packages/protocol/src/limits.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const OUT = join(REPO, '.cache/measure');
@@ -48,6 +49,14 @@ export const REST_LIMIT_MB = REST_BUDGET_MB * (1 - BUDGET_MARGIN);
  * ruling 2). A note there spends the budgets' margin, so it is held to HEAP_BUDGET_MB and REST_BUDGET_MB themselves.
  */
 export const STRUCT_CEILING = STRUCT_CAP + STRUCT_HEADROOM;
+/**
+ * The structure limit before it was lowered (owner ruling 2026-12-06): a note stored then may hold up to this many
+ * structs, and deletions take it on to STRUCT_DELETE_CEILING. Its notes are held to HEAP_BUDGET_MB and REST_BUDGET_MB, as
+ * a note at the ceiling is, for what they still do: wake, save and export.
+ */
+export const EARLIER_STRUCT_CAP = 165_000;
+/** The resolution, in characters, of the most mixed markdown an import takes. */
+const MIXED_STEP_CHARS = 10_000;
 /** How close to its cap a note at a cap must be: within 2% below it. */
 export const AT_CAP = 0.98;
 const REQUEST_TIMEOUT_MS = 300_000;
@@ -71,21 +80,27 @@ export const STRUCT_BOUNDS = { paragraph: 5, 'list item': 6, 'table row': 16 };
  */
 async function cases() {
   const notes = await import('../e2e/lib/large-notes.ts');
-  const atText = notes.mixedMarkdownOfText(TEXT_CHAR_CAP);
-  const pastText = notes.mixedMarkdownOfText(TEXT_CHAR_CAP + 2_000);
+  const atText = notes.proseOfText(TEXT_CHAR_CAP);
+  const pastText = notes.proseOfText(TEXT_CHAR_CAP + 2_000);
   // A one-line paragraph is 5 structs and a list item 6 (A§10.11), beside a few for the note itself.
   const lines = Math.floor((STRUCT_CAP - 8) / 5);
   const items = Math.floor((STRUCT_CAP - 24) / 6);
   const deleted = 'then one-character deletions to the cap and its headroom';
+  const stored = Math.floor((EARLIER_STRUCT_CAP - 8) / 5);
   return [
-    { name: `text cap: ${atText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: atText.markdown, budget: true, cap: 'text', chars: atText.chars },
+    { name: `text cap: ${atText.chars.toLocaleString('en-US')} characters of prose`, markdown: atText.markdown, budget: true, cap: 'text', chars: atText.chars },
     { name: `structure cap: ${lines.toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines), budget: true, cap: 'structure', block: 'paragraph' },
     { name: `structure cap: ${items.toLocaleString('en-US')} list items`, markdown: notes.flatList(items), budget: true, cap: 'structure', block: 'list item' },
     { name: 'structure cap: the largest table an import takes, grown to the cap', make: (rows) => notes.table(rows), budget: true, cap: 'structure', block: 'table row', grow: true },
+    { name: 'structure cap: mixed markdown, the most an import takes', mixed: (chars) => notes.mixedMarkdownOfText(chars).markdown, budget: true, cap: 'structure' },
     { name: `structure ceiling: ${lines.toLocaleString('en-US')} one-line paragraphs, ${deleted}`, markdown: notes.numberedLines(lines), budget: true, cap: 'ceiling', ceiling: true },
     { name: `structure ceiling: ${items.toLocaleString('en-US')} list items, ${deleted}`, markdown: notes.flatList(items), budget: true, cap: 'ceiling', ceiling: true },
     { name: `structure ceiling: the largest table an import takes, grown to the cap, ${deleted}`, make: (rows) => notes.table(rows), budget: true, cap: 'ceiling', grow: true, ceiling: true },
-    { name: `past the text cap: ${pastText.chars.toLocaleString('en-US')} characters of mixed markdown`, markdown: pastText.markdown, refused: 'text' },
+    {
+      name: `stored past the cap: ${stored.toLocaleString('en-US')} one-line paragraphs stored under the earlier limit, then one-character deletions to the earlier ceiling`,
+      markdown: notes.numberedLines(stored), budget: true, cap: 'stored',
+    },
+    { name: `past the text cap: ${pastText.chars.toLocaleString('en-US')} characters of prose`, markdown: pastText.markdown, refused: 'text' },
     { name: `past the structure cap: ${(lines + 2).toLocaleString('en-US')} one-line paragraphs`, markdown: notes.numberedLines(lines + 2), refused: 'structure' },
     { name: '200k of mixed markdown', markdown: notes.mixedMarkdown(200_000) },
     { name: 'scattered edits: 100,000 on a 200k mixed note', markdown: notes.mixedMarkdown(200_000), edits: 100_000 },
@@ -102,6 +117,37 @@ async function largestTable(make, port) {
     if (!(await fits(low))) throw new Error(`a table of ${low} rows does not import`);
     while (high - low > 50) {
       const mid = Math.round((low + high) / 2);
+      if (await fits(mid)) low = mid;
+      else high = mid;
+    }
+    return low;
+  } finally {
+    await stopWorkerd(server.child);
+  }
+}
+
+/**
+ * The most characters of `make(chars)` (mixed markdown) a create takes before the structure limit refuses it, to
+ * MIXED_STEP_CHARS, bisected by creates in one workerd, each into a doc of its own.
+ */
+async function largestMixed(make, port) {
+  const server = await startWorkerd(port, []);
+  let doc = 0;
+  try {
+    const fits = async (chars) => {
+      doc += 1;
+      const response = await fetch(`${server.origin}/create?lean&doc=mixed-${doc}`, { method: 'POST', body: make(chars), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      const body = await response.text();
+      if (response.ok) return true;
+      if (response.status === 413 && JSON.parse(body).limit === 'structure') return false;
+      throw new Error(`/create of ${chars} characters: HTTP ${response.status} ${body.slice(0, 200)}`);
+    };
+    let low = 500_000;
+    let high = TEXT_CHAR_CAP - (TEXT_CHAR_CAP % MIXED_STEP_CHARS);
+    if (!(await fits(low))) throw new Error(`${low} characters of mixed markdown do not import`);
+    if (await fits(high)) return high;
+    while (high - low > MIXED_STEP_CHARS) {
+      const mid = low + Math.floor((high - low) / (2 * MIXED_STEP_CHARS)) * MIXED_STEP_CHARS;
       if (await fits(mid)) low = mid;
       else high = mid;
     }
@@ -241,7 +287,7 @@ async function settle(server, count) {
  * One note in a fresh workerd, phase by phase. Returns each phase's figures and the base heap, or where it failed:
  * under a heap cap, V8 aborts the isolate's process once a phase cannot fit.
  */
-async function measureNote(markdown, port, flags, { trace = false, wake = false, grow = false, ceiling = false, refused = null } = {}) {
+async function measureNote(markdown, port, flags, { trace = false, wake = false, grow = false, ceiling = false, stored = false, refused = null } = {}) {
   const server = await startWorkerd(port, ['--expose-gc', '--trace-gc', ...flags]);
   const doc = `memory-${port}`;
   const result = { phases: {} };
@@ -275,9 +321,11 @@ async function measureNote(markdown, port, flags, { trace = false, wake = false,
     result.baseMb = phaseFigures(gcEvents(server.logs.value)).restMb;
     const steps = {
       create: async () => {
-        await call(server.origin, `/create?lean&doc=${doc}`, { method: 'POST', body: markdown });
+        // A note stored past the cap is created under the earlier limit, then deleted from under the real ones.
+        await call(server.origin, `/${stored ? 'create-stored' : 'create'}?lean&doc=${doc}`, { method: 'POST', body: markdown });
         if (grow) await call(server.origin, `/grow-table?doc=${doc}&structs=${STRUCT_CAP}`);
         if (ceiling) result.deletions = await deleteToCeiling(server.origin, doc);
+        if (stored) result.deletions = await deleteToCeiling(server.origin, doc, STRUCT_DELETE_CEILING);
       },
       save: () => new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS)),
       export: () => call(server.origin, `/export?lean&doc=${doc}`),
@@ -360,12 +408,13 @@ function updateFrame(update) {
 const DELETIONS_PER_FRAME = 500;
 
 /**
- * Takes a note at the structure cap to STRUCT_CEILING as an editor's client would (coordinator ruling 2): frames of
- * one-character deletions from the middle of separate text runs, over a real socket to the DocDO, each admitted while
- * the note stays within the headroom; then one more such deletion, which must be refused with the structure limit.
- * Returns how many deletions landed, the structs they left, and the last frame's refusal (null if it landed).
+ * Takes a note at the structure cap to `ceiling` (STRUCT_CEILING; a note stored past the cap, STRUCT_DELETE_CEILING) as
+ * an editor's client would (coordinator ruling 2): frames of one-character deletions from the middle of separate text
+ * runs, over a real socket to the DocDO, each admitted while the note stays within the ceiling; then one more such
+ * deletion, which must be refused with the structure limit. Returns how many deletions landed, the structs they left,
+ * and the last frame's refusal (null if it landed).
  */
-async function deleteToCeiling(origin, doc) {
+async function deleteToCeiling(origin, doc, ceiling = STRUCT_CEILING) {
   const Y = requireFromSync('yjs');
   const { CUSTOM_PREFIX } = await import('../packages/protocol/src/sync.ts');
   const mirror = new Y.Doc();
@@ -441,8 +490,8 @@ async function deleteToCeiling(origin, doc) {
   try {
     let structs = await size();
     let landed = 0;
-    while (STRUCT_CEILING - structs >= 2) {
-      const count = Math.min(DELETIONS_PER_FRAME, Math.floor((STRUCT_CEILING - structs) / 2));
+    while (ceiling - structs >= 2) {
+      const count = Math.min(DELETIONS_PER_FRAME, Math.floor((ceiling - structs) / 2));
       const after = await send(count);
       if (after === null) return { landed, structs, refused: `${refused ?? `closed ${closed}`} within the headroom` };
       landed += count;
@@ -558,22 +607,22 @@ async function fitsUnder(cap, port, storage, request) {
  * storage an uncapped workerd left once the note was created and saved. `guess` gives each search's
  * starting bounds.
  */
-async function measureNeeds(markdown, port, guess, { grow = false, ceiling = false } = {}) {
+async function measureNeeds(markdown, port, guess, { grow = false, ceiling = false, stored = false } = {}) {
   const storage = (name) => join(OUT, 'state', `needs-${port}-${name}`);
   const fresh = (name) => {
     rmSync(storage(name), { recursive: true, force: true });
     mkdirSync(storage(name), { recursive: true });
     return storage(name);
   };
-  const create = (origin) => call(origin, `/create?lean&doc=${NEED_DOC}`, { method: 'POST', body: markdown });
+  const create = (origin) => call(origin, `/${stored ? 'create-stored' : 'create'}?lean&doc=${NEED_DOC}`, { method: 'POST', body: markdown });
   // The note, created and saved, for the wake and export searches to copy.
   const saved = fresh('saved');
   const writer = await startWorkerd(port, [], saved);
   try {
     await create(writer.origin);
     if (grow) await call(writer.origin, `/grow-table?doc=${NEED_DOC}&structs=${STRUCT_CAP}`);
-    if (ceiling) {
-      const deletions = await deleteToCeiling(writer.origin, NEED_DOC);
+    if (ceiling || stored) {
+      const deletions = await deleteToCeiling(writer.origin, NEED_DOC, stored ? STRUCT_DELETE_CEILING : STRUCT_CEILING);
       if (deletions.refused !== 'structure') throw new Error(`the deletions to the ceiling ended ${JSON.stringify(deletions)}`);
     }
     // A save in the request, so the note is compacted and fed before workerd stops; then the debounced one it causes.
@@ -595,8 +644,9 @@ async function measureNeeds(markdown, port, guess, { grow = false, ceiling = fal
     return ok;
   };
   const needs = {};
-  // A grown table's create is the import of the largest table an import takes; the rows added after it are edits.
-  needs.create = await reliableCap(logged('create', (cap) => fitsUnder(cap, port, fresh('probe'), create)), guess.low, guess.create);
+  // A grown table's create is the import of the table; the rows added after it are edits. A note stored past the cap
+  // was created by an earlier build: only what it still does is measured.
+  if (!stored) needs.create = await reliableCap(logged('create', (cap) => fitsUnder(cap, port, fresh('probe'), create)), guess.low, guess.create);
   needs.wake = await reliableCap(logged('wake', (cap) => fitsUnder(cap, port, fromSaved(), (origin) => call(origin, `/wake?doc=${NEED_DOC}`))), guess.low, guess.wake);
   needs.save = await reliableCap(logged('save', (cap) => fitsUnder(cap, port, fromSaved(), (origin) => call(origin, `/save?doc=${NEED_DOC}`))), guess.low, guess.save);
   needs.export = await reliableCap(logged('export', (cap) => fitsUnder(cap, port, fromSaved(), (origin) => call(origin, `/export?lean&doc=${NEED_DOC}`))), guess.low, guess.export);
@@ -609,7 +659,7 @@ async function measureNeeds(markdown, port, guess, { grow = false, ceiling = fal
 export const stateAllowance = ({ chars, structs }) => chars * 3 + structs * STATE_BYTES_PER_STRUCT;
 
 /** A budgeted note's limits per phase and at rest: the budgets less their margin, or the budgets at the ceiling. */
-const limitsFor = (n) => (n.cap === 'ceiling' ? [HEAP_BUDGET_MB, REST_BUDGET_MB] : [PHASE_LIMIT_MB, REST_LIMIT_MB]);
+const limitsFor = (n) => (n.cap === 'ceiling' || n.cap === 'stored' ? [HEAP_BUDGET_MB, REST_BUDGET_MB] : [PHASE_LIMIT_MB, REST_LIMIT_MB]);
 
 /**
  * Every way the measured notes miss a budget (empty when they meet them). The note at rest is the untraced run's: the
@@ -633,10 +683,12 @@ export function memoryProblems(notes) {
     }
     const size = n.plain?.size;
     const ceiling = n.cap === 'ceiling';
+    const stored = n.cap === 'stored';
     if (n.cap) {
-      const [value, cap] = n.cap === 'text' ? [size?.chars, TEXT_CHAR_CAP] : [size?.structs, ceiling ? STRUCT_CEILING : STRUCT_CAP];
+      const [value, cap] = n.cap === 'text' ? [size?.chars, TEXT_CHAR_CAP] : [size?.structs, stored ? STRUCT_DELETE_CEILING : ceiling ? STRUCT_CEILING : STRUCT_CAP];
+      const at = stored ? 'earlier ceiling' : ceiling ? 'ceiling' : 'cap';
       if (typeof value !== 'number') problems.push(`${n.name}: its size is unknown`);
-      else if (value > cap || value < cap * AT_CAP) problems.push(`${n.name}: it holds ${value} ${n.cap === 'text' ? 'characters' : 'structs'}, not at the ${ceiling ? 'ceiling' : 'cap'} of ${cap}`);
+      else if (value > cap || value < cap * AT_CAP) problems.push(`${n.name}: it holds ${value} ${n.cap === 'text' ? 'characters' : 'structs'}, not at the ${at} of ${cap}`);
       if (n.cap === 'text' && typeof size?.chars === 'number' && n.chars !== undefined && size.chars !== n.chars) {
         problems.push(`${n.name}: it holds ${size.chars} characters where its markdown counts ${n.chars}`);
       }
@@ -645,6 +697,12 @@ export function memoryProblems(notes) {
       const deletions = n.plain?.deletions;
       if (!(deletions?.landed > 0)) problems.push(`${n.name}: no deletion landed in the headroom`);
       if (deletions?.refused !== 'structure') problems.push(`${n.name}: the deletion past the ceiling was not refused with the structure limit (${deletions?.refused ?? 'admitted'})`);
+    }
+    if (stored) {
+      // Its deletions land past where a note within the cap stops, up to the earlier ceiling, and the next is refused.
+      const deletions = n.plain?.deletions;
+      if (!(deletions?.landed > 0 && deletions.structs > STRUCT_CEILING)) problems.push(`${n.name}: no deletion landed past the cap and its headroom (${STRUCT_CEILING})`);
+      if (deletions?.refused !== 'structure') problems.push(`${n.name}: the deletion past the earlier ceiling was not refused with the structure limit (${deletions?.refused ?? 'admitted'})`);
     }
     const state = n.plain?.stateBytes;
     if (size && typeof state === 'number' && state > stateAllowance(size)) {
@@ -658,7 +716,7 @@ export function memoryProblems(notes) {
     if (typeof rest !== 'number') problems.push(`${n.name}: the note at rest is unknown`);
     else if (rest > restLimit) problems.push(`${n.name}: at rest it takes ${rest} MB, over ${restLimit.toFixed(1)} MB`);
     if (!n.needs) continue;
-    for (const phase of ['create', 'wake', 'save', 'export']) {
+    for (const phase of stored ? ['wake', 'save', 'export'] : ['create', 'wake', 'save', 'export']) {
       const need = n.needs[phase];
       if (typeof need !== 'number') problems.push(`${n.name}: the ${phase}'s need is unknown`);
       else if (need > phaseLimit) problems.push(`${n.name}: the ${phase} needs ${need} MB, over ${phaseLimit.toFixed(1)} MB`);
@@ -693,6 +751,7 @@ async function main() {
   const bisect = process.env.MEASURE_MEMORY_NEEDS !== '0';
   for (const note of (await cases()).filter(({ name }) => !only || only.test(name))) {
     const { name, budget = false, block = null, grow = false, ceiling = false, refused = null, edits } = note;
+    const stored = note.cap === 'stored';
     if (edits) {
       const figures = await measureEdits(note.markdown, port, edits);
       port += 1;
@@ -701,23 +760,31 @@ async function main() {
       continue;
     }
     if (note.make) {
-      note.rows = await largestTable(note.make, port);
+      const largest = await largestTable(note.make, port);
       port += 1;
+      // 60% of the cap imported, so 40% of the grown table's structs are appended edits.
+      note.rows = Math.min(largest, Math.floor((STRUCT_CAP * 0.6) / 16));
       note.markdown = note.make(note.rows);
-      console.error(`measure-memory: the largest table an import takes has ${note.rows} rows`);
+      console.error(`measure-memory: the largest table an import takes has ${largest} rows; ${note.rows} are imported`);
+    }
+    if (note.mixed) {
+      note.importChars = await largestMixed(note.mixed, port);
+      port += 1;
+      note.markdown = note.mixed(note.importChars);
+      console.error(`measure-memory: the most mixed markdown an import takes is ${note.importChars} characters`);
     }
     const { markdown } = note;
     // Untraced first: its figures (the note at rest among them) bound the bisection's searches.
-    const plain = await measureNote(markdown, port, [], { wake: true, grow, ceiling, refused });
-    const measured = refused ? { phases: {} } : await measureNote(markdown, port + 1, (process.env.MEASURE_MEMORY_V8_FLAGS ?? '').split(' ').filter(Boolean), { trace: true, grow, ceiling });
+    const plain = await measureNote(markdown, port, [], { wake: true, grow, ceiling, stored, refused });
+    const measured = refused ? { phases: {} } : await measureNote(markdown, port + 1, (process.env.MEASURE_MEMORY_V8_FLAGS ?? '').split(' ').filter(Boolean), { trace: true, grow, ceiling, stored });
     const rest = plain.phases.save?.restMb ?? measured.phases.save?.restMb ?? 8;
     const high = (phase) => Math.max(plain.phases[phase]?.highMb ?? 0, measured.phases[phase]?.liveMb ?? 0, rest) + 8;
     // Every phase so far has needed more than 1.2x the note at rest, which bounds each search from below.
     const needs = bisect && budget && !plain.failed
-      ? await measureNeeds(markdown, port + 2, { low: rest * 1.15, create: high('create'), wake: rest * 1.4, save: Math.max(high('save'), high('export')), export: high('export') }, { grow, ceiling })
+      ? await measureNeeds(markdown, port + 2, { low: rest * 1.15, create: high('create'), wake: rest * 1.4, save: Math.max(high('save'), high('export')), export: high('export') }, { grow, ceiling, stored })
       : null;
     port += 3;
-    notes.push({ ...note, make: undefined, markdown: undefined, budget, block, markdownBytes: Buffer.byteLength(markdown), measured, plain, needs });
+    notes.push({ ...note, make: undefined, mixed: undefined, markdown: undefined, budget, block, markdownBytes: Buffer.byteLength(markdown), measured, plain, needs });
     const at = (run, phase) => `${run.phases[phase]?.highMb ?? '?'}/${run.phases[phase]?.liveMb ?? '?'}`;
     console.error(`measure-memory: ${name} done: ${refused ? `refused ${plain.refused}` : `at rest ${rest} MB; untraced high/live create ${at(plain, 'create')}, export ${at(plain, 'export')}, wake ${at(plain, 'wake')}`}; size ${JSON.stringify(plain.size)}; deletions ${JSON.stringify(plain.deletions ?? null)}; needs ${JSON.stringify(needs)}`);
   }
@@ -744,7 +811,7 @@ async function main() {
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ...kept.map((n) => {
       const { name, markdownBytes, plain: p } = n;
-      return `| ${name}${n.rows ? ` (${n.rows} rows imported)` : ''} | ${mb(markdownBytes / 2 ** 20)} | ${sized(n)} | ${p.stateBytes ? mb(p.stateBytes / 2 ** 20) : '?'} | ${perBlock(n)} | ${mb(p.baseMb)} | ${figures(p.phases.create)} | ${figures(p.phases.save)} | ${figures(p.phases.export)} | ${mb(p.phases.save?.restMb)} | ${figures(p.phases.wake)} | ${mb(p.phases.wake?.restMb)} |`;
+      return `| ${name}${n.rows ? ` (${n.rows} rows imported)` : ''}${n.importChars ? ` (${n.importChars.toLocaleString('en-US')} characters)` : ''} | ${mb(markdownBytes / 2 ** 20)} | ${sized(n)} | ${p.stateBytes ? mb(p.stateBytes / 2 ** 20) : '?'} | ${perBlock(n)} | ${mb(p.baseMb)} | ${figures(p.phases.create)} | ${figures(p.phases.save)} | ${figures(p.phases.export)} | ${mb(p.phases.save?.restMb)} | ${figures(p.phases.wake)} | ${mb(p.phases.wake?.restMb)} |`;
     }),
   ];
   const refusals = notes.filter((n) => n.refused);
@@ -754,7 +821,7 @@ async function main() {
   if (bisect && kept.some((n) => n.needs)) {
     lines.push(
       '',
-      `Heap each phase needs: the smallest \`--max-heap-size\` (to ${NEED_STEP_MB} MB) it completes under in ${NEED_RUNS} of ${NEED_RUNS} fresh workerds. Wake: a DocDO loading the saved note; save: a wake, one small write, then the save (compaction and search feed); export: a wake, then the export (what the search feed and a download run). Budgets for the notes at the caps: each phase at most ${PHASE_LIMIT_MB.toFixed(1)} MB (${HEAP_BUDGET_MB} MB less ${BUDGET_MARGIN * 100}%), at rest at most ${REST_LIMIT_MB.toFixed(1)} MB (${REST_BUDGET_MB} MB less ${BUDGET_MARGIN * 100}%). A grown table's create is the import of the largest table an import takes. Notes at the structure ceiling (${STRUCT_CEILING.toLocaleString('en-US')} structs: the cap and its headroom, reached by one-character deletions over a socket, the next one refused) are held to ${HEAP_BUDGET_MB} MB and ${REST_BUDGET_MB} MB, the margin the headroom spends.`,
+      `Heap each phase needs: the smallest \`--max-heap-size\` (to ${NEED_STEP_MB} MB) it completes under in ${NEED_RUNS} of ${NEED_RUNS} fresh workerds. Wake: a DocDO loading the saved note; save: a wake, one small write, then the save (compaction and search feed); export: a wake, then the export (what the search feed and a download run). Budgets for the notes at the caps: each phase at most ${PHASE_LIMIT_MB.toFixed(1)} MB (${HEAP_BUDGET_MB} MB less ${BUDGET_MARGIN * 100}%), at rest at most ${REST_LIMIT_MB.toFixed(1)} MB (${REST_BUDGET_MB} MB less ${BUDGET_MARGIN * 100}%). A grown table's create is the import of the largest table an import takes. Notes at the structure ceiling (${STRUCT_CEILING.toLocaleString('en-US')} structs: the cap and its headroom, reached by one-character deletions over a socket, the next one refused) are held to ${HEAP_BUDGET_MB} MB and ${REST_BUDGET_MB} MB, the margin the headroom spends. A note stored past the cap under the earlier limit of ${EARLIER_STRUCT_CAP.toLocaleString('en-US')} and taken by deletions to the earlier ceiling (${STRUCT_DELETE_CEILING.toLocaleString('en-US')}) is held to the same for its wake, save and export; its create was the earlier build's.`,
       '',
       '| Note | At rest | Create needs | Wake needs | Save needs | Export needs |',
       '| --- | --- | --- | --- | --- | --- |',
@@ -768,7 +835,7 @@ async function main() {
   for (const e of edited) {
     lines.push(
       '',
-      `${e.name}: ${e.start.structs.toLocaleString('en-US')} structs (${e.start.chars.toLocaleString('en-US')} characters) before; structs every ${e.every.toLocaleString('en-US')} edits (information only; the guard is ${STRUCT_CAP.toLocaleString('en-US')}):`,
+      `${e.name}: ${e.start.structs.toLocaleString('en-US')} structs (${e.start.chars.toLocaleString('en-US')} characters) before; structs every ${e.every.toLocaleString('en-US')} edits (information only; the structure guard is ${STRUCT_CAP.toLocaleString('en-US')}, ${STRUCT_CEILING.toLocaleString('en-US')} for a write of only deletions):`,
       '',
       `| Edits | ${e.counts.map((_, i) => ((i + 1) * e.every).toLocaleString('en-US')).join(' | ')} |`,
       `| ${['---', ...e.counts.map(() => '---')].join(' | ')} |`,

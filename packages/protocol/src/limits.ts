@@ -8,23 +8,29 @@
 export const TEXT_CHAR_CAP = 1_020_000;
 
 /**
- * The structure guard: the Yjs structs a note's doc and its named payload docs hold, live, deleted and collected alike,
- * so edit history counts too. Each struct costs the DocDO about 250 bytes of heap; at this cap a note in any shape
- * creates, wakes, saves and exports under a 96 MB heap with 10% to spare (the `memory` CI job; a grown table's export needed
- * 91 MB at 180,000 and 88 MB at 170,000). About 33,000 one-line paragraphs (5 structs each, A§10.11), 27,500 list
- * items (6) or 10,300 two-column table rows (16).
+ * The structure guard (owner ruling 2026-12-06): the Yjs structs a note's doc and its named payload docs hold, live,
+ * deleted and collected alike, so edit history counts too. At this cap a note in any shape creates, wakes, saves,
+ * exports, previews and accepts a suggestion, saves a version, restores and takes a push under the `memory` job's
+ * 86.4 MB phase limit, on the layers that have those actions. About 10,000 one-line paragraphs (5 structs each,
+ * A§10.11), 8,300 list items (6), 3,100 two-column table rows (16) or 670,000 characters of mixed markdown. It replaces
+ * 165,000, where the `memory` job measured those heavier actions to need 153 to 274 MB.
  */
-export const STRUCT_CAP = 165_000;
+export const STRUCT_CAP = 50_000;
 
 /**
  * How far past STRUCT_CAP a write that adds no text or block may take a note: one of only deletions (each split of a
  * run is a struct) or of only formats and properties. 5% of the cap, which the `memory` job holds at 96 MB a phase and
- * 64 MB at rest, the budget's margin. A deletion that adds no struct is admitted past it too (A§5.1).
+ * 64 MB at rest, the budget's margin. A deletion that adds no struct is admitted too (A§5.1).
  */
 export const STRUCT_HEADROOM = STRUCT_CAP / 20;
 
-/** The most a UTF-16 code unit encodes to in UTF-8 (a surrogate pair is 4 bytes for 2 units). */
-const UTF8_BYTES_PER_CHAR = 3;
+/**
+ * How far a write of only deletions may take a note that is already past STRUCT_CAP + STRUCT_HEADROOM: the structure
+ * limit and headroom before T9.65 (165,000 + 8,250), where the `memory` job held every shape to 96 MB to create, wake,
+ * save and export. Only a note stored before the limit was lowered can be past STRUCT_CAP + STRUCT_HEADROOM, so such a
+ * note always takes deletions, and no write takes any note past what was measured to open (owner ruling 2026-12-06).
+ */
+export const STRUCT_DELETE_CEILING = 173_250;
 
 /**
  * Encoded state bytes per struct, beyond its text, that a note within the caps may need: ids, origins, parents and
@@ -34,10 +40,12 @@ const UTF8_BYTES_PER_CHAR = 3;
 export const STATE_BYTES_PER_STRUCT = 64;
 
 /**
- * The storage bound every entry point also checks: the encoded state of the note plus every stored payload. Derived from
- * the two caps with a quarter to spare, so a note within them is always typeable and never meets this first.
+ * The storage bound every entry point also checks: the encoded state of the note plus every stored payload. Derived
+ * with the earlier structure limit, (TEXT_CHAR_CAP x 3 + 165,000 x STATE_BYTES_PER_STRUCT) x 1.25, and kept when that
+ * limit was lowered, so that no limit derived from it moves (owner ruling 2026-12-06). It is above what the caps derive,
+ * so a note within them is always typeable and never meets this first.
  */
-export const STATE_CAP_BYTES = Math.round((TEXT_CHAR_CAP * UTF8_BYTES_PER_CHAR + STRUCT_CAP * STATE_BYTES_PER_STRUCT) * 1.25);
+export const STATE_CAP_BYTES = 17_025_000;
 
 /**
  * The longest markdown a create reads: room for TEXT_CHAR_CAP characters of any script and their markup. A transport

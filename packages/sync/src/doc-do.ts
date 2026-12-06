@@ -9,7 +9,7 @@ import { FRONTMATTER_EXPANSION_ERROR, splitFrontmatter } from '@moss-desktop/com
 import { IMPORT_BUDGET_SPENT } from '@moss-desktop/renderer/editor/markdown/linear-import';
 import {
   ACCESS_DEADLINE_MS, ACCESS_TICK_MS, ANONYMOUS_SOCKETS_PER_ADDRESS, ACK_COALESCE_MS, ANSWER_BUDGET, ANSWER_PIECE_BYTES, AWARENESS_MAX_BYTES, DOC_SOCKET_MAX_MS, MAX_CONNECTIONS, STATE_CAP_BYTES, STRUCT_CAP,
-  STRUCT_HEADROOM, TEXT_CHAR_CAP, WRITE_RATE,
+  STRUCT_DELETE_CEILING, STRUCT_HEADROOM, TEXT_CHAR_CAP, WRITE_RATE,
 } from '@moss-multi/protocol/limits';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import {
@@ -60,6 +60,8 @@ export interface DocLimits {
   structCap: number;
   /** How far past it a write of only deletions, or only formats and properties, may take the note (STRUCT_HEADROOM). */
   structHeadroom: number;
+  /** How far a write of only deletions may take a note already past the cap and its headroom (STRUCT_DELETE_CEILING). */
+  structDeleteCeiling: number;
   maxConnections: number;
   writeRate: { max: number; windowMs: number };
   awarenessMaxBytes: number;
@@ -278,6 +280,9 @@ const SLOW_FRAME_MS = 1_000;
 
 /** A slow save waits for this long without a client write. */
 const WRITE_PAUSE_MS = 2_000;
+/** A write's kind for the structure guard (#limitMet): it adds text or a block, it only formats, or it only deletes. */
+type Room = 'none' | 'headroom' | 'deletes';
+const roomOf = ({ deletes, headroom }: { deletes: boolean; headroom: boolean }): Room => (deletes ? 'deletes' : headroom ? 'headroom' : 'none');
 export class DocDO extends YServer<SyncEnv> {
   static options = { hibernate: true };
   /** Static so the Node harness can shrink them. */
@@ -286,6 +291,7 @@ export class DocDO extends YServer<SyncEnv> {
     textCharCap: TEXT_CHAR_CAP,
     structCap: STRUCT_CAP,
     structHeadroom: STRUCT_HEADROOM,
+    structDeleteCeiling: STRUCT_DELETE_CEILING,
     maxConnections: MAX_CONNECTIONS,
     writeRate: WRITE_RATE,
     awarenessMaxBytes: AWARENESS_MAX_BYTES,
@@ -1476,7 +1482,7 @@ export class DocDO extends YServer<SyncEnv> {
   #admitServerWrite(store: DocStore, diff: Uint8Array, payloads: [string, Uint8Array][], extra = 0): void {
     const before = this.#size();
     const after = this.#sizeAfter(before, diff);
-    const limit = this.#serverWriteLimit(before, after.size, payloads, after.headroom && !payloads.length);
+    const limit = this.#serverWriteLimit(before, after.size, payloads, payloads.length ? 'none' : roomOf(after));
     if (limit) throw new DocCapError(limit);
     // A write that only deletes (a shortened title) adds no bytes to speak of: a note stored past the cap can shrink.
     if (after.deletes && !payloads.length) return;
@@ -1490,14 +1496,20 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   /**
-   * The limit a write from `before` to `after` passes while growing past it, or null: shrinking is always admitted.
-   * A write that adds no text or block (`headroom`: only deletions, or only formats and properties) passes the
-   * structure guard up to STRUCT_HEADROOM past it, so a full note can still be edited down; past that it lands only if
-   * it adds no struct (coordinator ruling 2).
+   * The limit a write from `before` to `after` passes while growing past it, or null: a write that grows no figure is
+   * always admitted. The text is held to its cap. The structs are held to a guard by the write's kind (`room`):
+   * STRUCT_CAP for one that adds text or a block (`none`); STRUCT_CAP + STRUCT_HEADROOM for one of only formats and
+   * properties (`headroom`), and for one of only deletions (`deletes`) to a note within that, so a full note can still
+   * be edited down (coordinator ruling 2); and STRUCT_DELETE_CEILING for one of only deletions to a note already past
+   * STRUCT_CAP + STRUCT_HEADROOM, which only a note stored before the limit was lowered can be (owner ruling 2026-12-06).
+   * Past its guard a write lands only if it adds no struct.
    */
-  #limitMet(before: NoteSize, after: NoteSize, headroom = false): DocLimit | null {
+  #limitMet(before: NoteSize, after: NoteSize, room: Room = 'none'): DocLimit | null {
     if (after.chars > this.#limits.textCharCap && after.chars > before.chars) return 'text';
-    const guard = this.#limits.structCap + (headroom ? this.#limits.structHeadroom : 0);
+    const headroom = this.#limits.structCap + this.#limits.structHeadroom;
+    const guard = room === 'none' ? this.#limits.structCap
+      : room === 'deletes' && before.structs > headroom ? Math.max(headroom, this.#limits.structDeleteCeiling)
+        : headroom;
     if (after.structs > guard && after.structs > before.structs) return 'structure';
     return null;
   }
@@ -1540,7 +1552,7 @@ export class DocDO extends YServer<SyncEnv> {
     const before = this.#size();
     const after = this.#sizeAfter(before, update);
     after.size.structs += repairs.count;
-    const limit = this.#limitMet(before, after.size, after.headroom);
+    const limit = this.#limitMet(before, after.size, roomOf(after));
     if (limit || (after.deletes && !repairs.count)) return limit;
     return this.#overCap(store, update, repairs.bytes) ? 'state' : null;
   }
@@ -1549,7 +1561,7 @@ export class DocDO extends YServer<SyncEnv> {
    * Which limit a server write (an import's diff, a copy's state) would pass, with the payloads it writes, each new and
    * named by the write, or null.
    */
-  #serverWriteLimit(before: NoteSize, after: NoteSize, payloads: [string, Uint8Array][], headroom = false): DocLimit | null {
+  #serverWriteLimit(before: NoteSize, after: NoteSize, payloads: [string, Uint8Array][], room: Room = 'none'): DocLimit | null {
     for (const [id, payload] of payloads) {
       const doc = new Y.Doc();
       try {
@@ -1563,7 +1575,7 @@ export class DocDO extends YServer<SyncEnv> {
         doc.destroy();
       }
     }
-    return this.#limitMet(before, after, headroom);
+    return this.#limitMet(before, after, room);
   }
 
   #connected(): boolean {
@@ -1610,10 +1622,10 @@ export class DocDO extends YServer<SyncEnv> {
         }
         const growth = growthOf(target, data, 'all');
         // A payload the note names counts toward its text and structure; a withheld one only once something names it.
-        // A write of only deletions has the structure headroom, as the note's does.
+        // A write of only deletions has the deletions' guard, as the note's does.
         if (payloads.named(id)) {
           const before = this.#size();
-          const limit = this.#limitMet(before, { chars: before.chars + growth.chars, structs: before.structs + growth.structs }, !growth.inserts);
+          const limit = this.#limitMet(before, { chars: before.chars + growth.chars, structs: before.structs + growth.structs }, !growth.inserts ? 'deletes' : 'none');
           if (limit) return limit;
         }
         // One that only deletes adds no bytes to speak of, so a note stored past the byte cap can shrink.

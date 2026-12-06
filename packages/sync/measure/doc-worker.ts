@@ -4,7 +4,7 @@ import { $getRoot, $isElementNode, $parseSerializedNode, type LexicalNode, type 
 import { getServerByName, routePartykitRequest } from 'partyserver';
 import * as Y from 'yjs';
 import { docLimitOf, encodePartyPrincipal, isDocCapError, TRUSTED } from '@moss-multi/protocol/sync';
-import { DocDO, type SearchFeed } from '../src/doc-do.ts';
+import { DocDO, type DocLimits, type SearchFeed } from '../src/doc-do.ts';
 import { structCount } from '../src/note-size.ts';
 import type { PayloadWork } from '../src/payloads.ts';
 import { importBody, phases, serverWrite } from '../src/server-doc.ts';
@@ -40,8 +40,14 @@ function firstRun(type: Y.XmlText, depth = 0): Y.Item | null {
   return null;
 }
 
+/** The structure limit before T9.65, under which `/create-stored` makes a note a person may still hold. */
+const EARLIER_STRUCT_CAP = 165_000;
+
 /** The DocDO, plus a method that reports its payload work (a getter is not an RPC method). */
 export class MeasuredDocDO extends DocDO {
+  /** Its own copy, so `createStored` can lift the structure limit for one create without touching DocDO's. */
+  static override limits: DocLimits = { ...DocDO.limits };
+
   /**
    * Search as the Worker feeds it (doc-do.ts #feedSearch), so a save runs the export and the feed: the entry is
    * structured-cloned, as an RPC serialises it in the sender, and held until the call returns.
@@ -53,6 +59,18 @@ export class MeasuredDocDO extends DocDO {
       return { linksChanged: false };
     },
   });
+
+  /** Creates the note under the earlier structure limit, as a note stored before it was lowered; the real limits after. */
+  async createStored(markdown: string): Promise<void> {
+    const limits = (this.constructor as typeof MeasuredDocDO).limits;
+    const cap = limits.structCap;
+    limits.structCap = EARLIER_STRUCT_CAP;
+    try {
+      await this.create({ folderId: 'measure', ownerId: 'measure-owner', markdown });
+    } finally {
+      limits.structCap = cap;
+    }
+  }
 
   work(): PayloadWork {
     return { ...this.payloadWork };
@@ -283,6 +301,11 @@ export default {
       }
       const { state } = await stub.snapshotForDuplicate();
       return Response.json({ ids: namedIds(state), work: linearImportStats.spent - work, stateBytes: state.byteLength });
+    }
+    if (url.pathname === '/create-stored') {
+      // Measurement only: a note stored past the structure cap, made under the earlier limit (scripts/measure-memory.mjs).
+      await (await getServerByName(env.DocDO, docId)).createStored(await request.text());
+      return new Response('ok');
     }
     if (url.pathname === '/export') {
       const markdown = await (await getServerByName(env.DocDO, docId)).exportMarkdown();
