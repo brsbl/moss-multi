@@ -25,6 +25,7 @@ import { refuseInput } from '../refusal.ts';
 import { isSessionDoc } from './doc-session.ts';
 import { isLanding } from './landing.ts';
 import { LIMIT_ORIGIN } from './origins.ts';
+import { clearUndoOf } from './undo.ts';
 
 export type Limit = Exclude<DocLimit, 'state'>;
 
@@ -450,8 +451,6 @@ function listen(): void {
   window.addEventListener('drop', onEdit, true);
 }
 
-const COLLAB_UNDO_MANAGER = Symbol.for('@lexical/yjs/UndoManager');
-
 /**
  * Takes out a refused composition: every character this window wrote in the note since it started (an input method
  * writes its provisional text as it goes), as deletions only, under an origin the undo stack does not track. Never
@@ -460,7 +459,7 @@ const COLLAB_UNDO_MANAGER = Symbol.for('@lexical/yjs/UndoManager');
  * as the window's editor drops a text node with no text; left in the note, it would part the editor from the note. The
  * body's undo stacks are cleared, as a rebind clears them, so an undo never pops past the emptied steps.
  */
-export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: number): void {
+export function takeOutComposition(doc: Y.Doc, from: number): void {
   const client = doc.clientID;
   const structs = doc.store.clients.get(client) ?? [];
   const ranges: Ranges = [];
@@ -492,7 +491,7 @@ export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: numb
     if (!kept) ranges.push([client, map.id.clock, 1]);
   }
   if (ranges.length) applyDeletes(doc, ranges, LIMIT_ORIGIN);
-  (editor as LexicalEditor & Record<symbol, { clear(): void } | undefined>)[COLLAB_UNDO_MANAGER]?.clear();
+  clearUndoOf(doc);
 }
 
 /** The gate for `editor` bound to `binding` (the vendored plugin's `limits` seam). */
@@ -566,7 +565,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
           editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
           gate.settled = back.read(() => $getSelection());
         }
-        if (composition) takeOutComposition(editor, doc, composition.from);
+        if (composition) takeOutComposition(doc, composition.from);
         // The refused edit scrolled its caret into view; the note goes back to where it was scrolled.
         if (view) view.scroller.scrollTop = view.top;
       });

@@ -16,6 +16,7 @@ import { countChars } from '@moss-multi/sync/note-size';
 import { refusalMessage } from '../refusal.ts';
 import { bindLimitGate, changeOf, fieldKeyDown, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
 import { LIMIT_ORIGIN } from './origins.ts';
+import { registerUndoClear } from './undo.ts';
 
 const sessionDocs = vi.hoisted(() => new WeakSet<object>());
 vi.mock('@moss-multi/protocol/limits', async (original) => ({ ...(await original<object>()), TEXT_CHAR_CAP: 200, STRUCT_CAP: 1_000 }));
@@ -374,7 +375,7 @@ describe('compositions', () => {
   it('takes out a refused composition whole, counts it as one refused key, and clears the undo stacks', async () => {
     const page = note('x'.repeat(TEXT_CHAR_CAP - 2));
     const undo = new Y.UndoManager(page.binding.root.getSharedType(), { trackedOrigins: new Set([page.binding]), captureTimeout: 0 });
-    (page.editor as unknown as Record<symbol, unknown>)[Symbol.for('@lexical/yjs/UndoManager')] = undo;
+    cleanups.push(registerUndoClear(page.doc, () => { undo.clear(); }));
     cleanups.push(() => { undo.destroy(); });
     page.caret();
     const origins: unknown[] = [];
