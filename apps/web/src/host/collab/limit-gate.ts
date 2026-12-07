@@ -264,6 +264,10 @@ const isCharacter = (event: KeyboardEvent): boolean => [...event.key].length ===
 
 /** The cheap path: a key, a space or a line break at a collapsed caret, refused before Lexical applies it. */
 function onBeforeInput(event: InputEvent): void {
+  if (formulaInput(event.target)) {
+    onFormulaInput(event, event.target as HTMLInputElement);
+    return;
+  }
   if (!INSERTS.has(event.inputType)) return;
   const gate = gateAt(event.target);
   // An input method's text is checked as Lexical applies it.
@@ -287,6 +291,11 @@ function onBeforeInput(event: InputEvent): void {
 
 /** The Backspace rule, on the keydown Lexical deletes on; and every other key that clears the count. */
 function onKeyDown(event: KeyboardEvent): void {
+  const formula = formulaInput(event.target);
+  if (formula) {
+    fieldKeyDown(event, formula);
+    return;
+  }
   if (event.isComposing || PENDING.has(event.key)) return;
   if (event.key === 'Backspace') {
     if (refused === 0) return;
@@ -303,8 +312,73 @@ function onKeyDown(event: KeyboardEvent): void {
   refused = 0;
 }
 
-function onPointerDown(): void {
+function onPointerDown(event: PointerEvent): void {
   refused = 0;
+  fieldRefused.clear();
+  if (!(event.target instanceof Node)) return;
+  for (const [root, gate] of gates) if (root.contains(event.target)) lastGate = gate;
+}
+
+/** Refused keys of each field inside a body (a code or HTML block's text area, a formula's input), each its own. */
+const fieldRefused = new Map<Element, { keys: number; limit: Limit }>();
+/** The note a click last went to: the formula popover, outside the body, edits that note's formula. */
+let lastGate: Gate | null = null;
+
+/**
+ * The rule for an edit of a field inside the body, a code or HTML block's text or a formula, adding `added` characters
+ * and removing `removed`, before it is written to its payload: true when the note has no room for it. The notice then
+ * says so and `field` counts one more refused key.
+ */
+export function refuseFieldEdit(noteDoc: Y.Doc | undefined, added: number, removed: number, field: Element | null): boolean {
+  if (!noteDoc || !isSessionDoc(noteDoc) || added === 0) return false;
+  const started = performance.now();
+  const change: Change = { chars: added - removed, inserts: true, removes: removed > 0 };
+  const held = heldCount(noteDoc, change.chars);
+  const limit = limitOf(held, change);
+  if (!limit) {
+    if (field) fieldRefused.delete(field);
+    if (nearLimit(held, change.chars)) measure(started, { refused: false, field: true, chars: held.chars, structs: held.structs });
+    return false;
+  }
+  measure(started, { refused: limit, field: true, chars: held.chars, structs: held.structs });
+  if (field) fieldRefused.set(field, { keys: (fieldRefused.get(field)?.keys ?? 0) + 1, limit });
+  refuseInput(DOC_LIMIT_NOTICE[limit]);
+  return true;
+}
+
+/**
+ * The Backspace rule in a field, from its own capturing keydown: a Backspace at a collapsed caret while the field counts
+ * refused keys removes nothing, spends one (a word or line deletion spends all) and says the sentence again; true then.
+ * A key that is no character, Enter, Backspace or a modifier clears the field's count.
+ */
+export function fieldKeyDown(event: KeyboardEvent, field: HTMLInputElement | HTMLTextAreaElement): boolean {
+  if (event.isComposing || PENDING.has(event.key)) return false;
+  const counted = fieldRefused.get(field);
+  if (event.key === 'Backspace') {
+    if (!counted || field.selectionStart !== field.selectionEnd) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.altKey || event.ctrlKey || event.metaKey || counted.keys <= 1) fieldRefused.delete(field);
+    else counted.keys -= 1;
+    refuseInput(DOC_LIMIT_NOTICE[counted.limit]);
+    return true;
+  }
+  if (!isCharacter(event) && event.key !== 'Enter' && !MODIFIERS.has(event.key)) fieldRefused.delete(field);
+  return false;
+}
+
+/** The formula popover's inputs (moss's FormulaPlugin writes the formula's payload itself, as each input changes). */
+const formulaInput = (target: EventTarget | null): HTMLInputElement | null =>
+  target instanceof HTMLInputElement && target.closest('[data-formula-edit-popover]') ? target : null;
+
+/** A formula input's edit, checked before the input takes it: its text less the selection it replaces. */
+function onFormulaInput(event: InputEvent, input: HTMLInputElement): void {
+  if (!event.inputType.startsWith('insert') || event.isComposing || !lastGate || input.readOnly) return;
+  const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? '';
+  const selected = Math.abs((input.selectionEnd ?? 0) - (input.selectionStart ?? 0));
+  if (!refuseFieldEdit(lastGate.doc, text.length, selected, input)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
 }
 
 let listening = false;
@@ -363,6 +437,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     },
     dispose() {
       stopRoot();
+      if (lastGate === gate) lastGate = null;
       if (root && gates.get(root) === gate) gates.delete(root);
       root = null;
     },
