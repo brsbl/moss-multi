@@ -439,6 +439,8 @@ describe('compositions', () => {
     await settle();
     expect(page.held(), 'nothing of it is written').toBe(TEXT_CHAR_CAP - 1);
     expect(page.text(), 'nothing of it is in the note').not.toMatch(/[にほ]/);
+    const paragraphs = page.doc.get('root', Y.XmlText).toDelta() as { insert: Y.XmlText }[];
+    expect(paragraphs[1].insert.toDelta(), 'nor the text node it made: the empty line is as it was').toEqual([]);
     expect(refusedKeys()).toBe(1);
   });
 });
