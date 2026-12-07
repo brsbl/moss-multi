@@ -6,8 +6,8 @@ import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Bi
 import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { DOC_LIMIT_NOTICE } from '@moss-multi/protocol/sync';
 import {
-  $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, createEditor, SKIP_COLLAB_TAG,
-  type ElementNode, type TextNode, type UpdateListener,
+  $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_LOW, createEditor,
+  SELECTION_CHANGE_COMMAND, SKIP_COLLAB_TAG, type ElementNode, type TextNode, type UpdateListener,
 } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
@@ -206,6 +206,24 @@ describe('refusing in the window', () => {
     expect(refusedKeys(), 'and clears the count').toBe(0);
   });
 
+  it('keeps the selection change a refused paste and its revert make from everyone: the caret did not move', async () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 10));
+    page.caret(5);
+    page.insert('y'.repeat(11));
+    await settle();
+    const heard = vi.fn(() => false);
+    cleanups.push(page.editor.registerCommand(SELECTION_CHANGE_COMMAND, heard, COMMAND_PRIORITY_LOW));
+    page.editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined);
+    expect(heard, 'the selection change after the revert is no move').not.toHaveBeenCalled();
+    page.editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined);
+    expect(heard, 'the next one is heard').toHaveBeenCalledTimes(1);
+    page.insert('y'.repeat(11));
+    await settle();
+    page.caret(2);
+    page.editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined);
+    expect(heard, 'a selection that did move is heard').toHaveBeenCalledTimes(2);
+  });
+
   it('admits a deletion at the cap', () => {
     const page = note('x'.repeat(TEXT_CHAR_CAP));
     page.caret();
@@ -362,17 +380,19 @@ describe('compositions', () => {
     const origins: unknown[] = [];
     page.doc.on('afterTransaction', (transaction: Y.Transaction) => { origins.push(transaction.origin); });
     compose(page.root, 'compositionstart');
+    // Each step of an input method replaces the text it composed so far (Lexical selects it while composing).
     page.insert('に');
-    page.insert('ほ');
+    page.insert('にほ');
     expect(page.held(), 'what fits is written as it is composed').toBe(TEXT_CHAR_CAP);
     expect(undo.undoStack.length, 'and is on the undo stack').toBeGreaterThan(0);
-    page.insert('ん');
+    page.insert('にほん');
     await settle();
     expect(page.held(), 'the refused composition is taken out whole').toBe(TEXT_CHAR_CAP - 2);
     expect(page.line(), 'nothing of it is in her line').toBe('x'.repeat(TEXT_CHAR_CAP - 2));
     expect(refusedKeys(), 'one refused key').toBe(1);
     expect(origins, 'taken out under an origin of its own, which no undo stack tracks').toContain(LIMIT_ORIGIN);
-    page.insert('んご');
+    page.insert('にほんご');
+    await settle();
     page.insert('日本語');
     await settle();
     expect(refusedKeys(), 'however many of its updates are refused').toBe(1);
@@ -396,11 +416,14 @@ describe('compositions', () => {
     page.caret();
     compose(page.root, 'compositionstart');
     page.insert('に');
-    ben.type(5, 'ab');
-    expect(page.held(), 'declared setup: the note is full').toBe(TEXT_CHAR_CAP);
-    page.insert('ほ');
+    // His caret is at the end of her line, after what she is composing.
+    ben.type(TEXT_CHAR_CAP - 2, 'ab');
     await settle();
-    expect(page.line(), 'his characters stay; nothing of her composition does').toBe(`xxxxxab${'x'.repeat(TEXT_CHAR_CAP - 8)}`);
+    expect(page.held(), 'declared setup: the note is full').toBe(TEXT_CHAR_CAP);
+    expect(page.line(), 'declared setup: his characters reach her line').toBe(`${'x'.repeat(TEXT_CHAR_CAP - 3)}にab`);
+    page.insert('にほ');
+    await settle();
+    expect(page.line(), 'his characters stay; nothing of her composition does').toBe(`${'x'.repeat(TEXT_CHAR_CAP - 3)}ab`);
     expect(page.held()).toBe(TEXT_CHAR_CAP - 1);
     Y.applyUpdate(ben.peer, Y.encodeStateAsUpdate(page.doc, Y.encodeStateVector(ben.peer)));
     expect(countChars(ben.peer), 'and his copy converges on the same').toBe(TEXT_CHAR_CAP - 1);
@@ -412,7 +435,7 @@ describe('compositions', () => {
     compose(page.root, 'compositionstart');
     page.insert('に');
     expect(page.held(), 'declared setup: the note is full').toBe(TEXT_CHAR_CAP);
-    page.insert('ほ');
+    page.insert('にほ');
     await settle();
     expect(page.held(), 'nothing of it is written').toBe(TEXT_CHAR_CAP - 1);
     expect(page.text(), 'nothing of it is in the note').not.toMatch(/[にほ]/);
