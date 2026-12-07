@@ -455,21 +455,41 @@ const COLLAB_UNDO_MANAGER = Symbol.for('@lexical/yjs/UndoManager');
 /**
  * Takes out a refused composition: every character this window wrote in the note since it started (an input method
  * writes its provisional text as it goes), as deletions only, under an origin the undo stack does not track. Never
- * another client's characters, a property or an element. The body's undo stacks are cleared, as a rebind clears them,
- * so an undo never pops past the emptied steps.
+ * another client's characters, a property or an element, with one exception: a text node this window made in the
+ * composition (Lexical makes one for text composed in an empty line) goes with its characters when none is left in it,
+ * as the window's editor drops a text node with no text; left in the note, it would part the editor from the note. The
+ * body's undo stacks are cleared, as a rebind clears them, so an undo never pops past the emptied steps.
  */
 export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: number): void {
   const client = doc.clientID;
   const structs = doc.store.clients.get(client) ?? [];
   const ranges: Ranges = [];
+  const made: Y.Item[] = [];
   if (Y.getState(doc.store, client) > from) {
     for (let i = Math.max(0, Y.findIndexSS(structs, from)); i < structs.length; i += 1) {
       const struct = structs[i];
-      if (!(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentString)) continue;
+      if (!(struct instanceof Y.Item) || struct.deleted) continue;
+      if (struct.content instanceof Y.ContentType && struct.content.type instanceof Y.Map && struct.parent instanceof Y.XmlText) {
+        if (struct.id.clock >= from) made.push(struct);
+        continue;
+      }
+      if (!(struct.content instanceof Y.ContentString)) continue;
       const start = Math.max(struct.id.clock, from);
       const end = struct.id.clock + struct.length;
       if (end > start) ranges.push([client, start, end - start]);
     }
+  }
+  // A text node's characters follow its property map up to the next node; one taken out whole goes with them.
+  const taken = (item: Y.Item): boolean => item.id.client === client && item.id.clock >= from;
+  for (const map of made) {
+    let kept = false;
+    for (let item = map.right; item && (item.deleted || item.content instanceof Y.ContentString); item = item.right) {
+      if (!item.deleted && !taken(item)) {
+        kept = true;
+        break;
+      }
+    }
+    if (!kept) ranges.push([client, map.id.clock, 1]);
   }
   if (ranges.length) applyDeletes(doc, ranges, LIMIT_ORIGIN);
   (editor as LexicalEditor & Record<symbol, { clear(): void } | undefined>)[COLLAB_UNDO_MANAGER]?.clear();
