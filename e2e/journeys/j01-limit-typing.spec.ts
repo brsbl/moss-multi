@@ -7,7 +7,7 @@ import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import {
   caretAtBlockEnd, caretAtEnd, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
-  watchPage, watchWire,
+  editorCaret, watchPage, watchWire,
 } from '../lib/limit-typing.ts';
 import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -197,9 +197,14 @@ test('j01-limit-typing: in a note with a table that has a saved layout, keys typ
   await refusedPaste(long, 'a table cell\'s end');
   await lands('Cell end', 'Cell endXYZ', 'a table cell\'s end');
 
+  // Each caret key waits until the editor has taken the one before it: a key pressed sooner acts on the caret before it.
   await caretAtEnd(ada, docId, 'Mid line here.');
   await ada.page.keyboard.press('Home');
-  for (let i = 0; i < 4; i += 1) await ada.page.keyboard.press('ArrowRight');
+  await expect.poll(() => editorCaret(ada, docId), { message: 'declared setup: her caret is at the start of the line' }).toBe('Mid line here.@0');
+  for (let i = 1; i <= 4; i += 1) {
+    await ada.page.keyboard.press('ArrowRight');
+    await expect.poll(() => editorCaret(ada, docId), { message: 'declared setup: her caret moves along the line' }).toBe(`Mid line here.@${i}`);
+  }
   await refusedPaste(long, 'mid-line');
   await lands('Mid ', 'Mid XYZline here.', 'mid-line');
 
