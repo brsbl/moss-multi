@@ -1,7 +1,7 @@
 // The DocDO core in the Node harness (BUILDPLAN T0.7; A§5.1): replay, chunking, compaction identity, the seed,
 // admission, the write classifier with loud refusal, acks, limits and the RPC guard.
 import * as decoding from 'lib0/decoding';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $isElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
 import { base64ToBytes, CLOSE } from '@moss-multi/protocol/sync';
@@ -1397,10 +1397,12 @@ describe("the window's struct floor (T9.63)", () => {
       expect(structFloor(ada.doc), `${step}: the floor is at or under the DocDO's structs`).toBeLessThanOrEqual(size.structs);
       expect(size.chars, `${step}: the DocDO counts the client's text`).toBe(text.chars);
     };
+    let typed = '';
     /** Removes `count` characters at `at` of the typed line and inserts `insert` there, as one undo step. */
     const splice = (at: number, count: number, insert = ''): void => {
       ada.editor.update(() => {
-        const line = $getRoot().getChildren().find((node) => $isElementNode(node) && node.getTextContent().startsWith('Typing'));
+        // Found by key: an edit near its start leaves the line no longer starting with 'Typing'.
+        const line = $getNodeByKey(typed);
         if (!$isElementNode(line)) throw new Error('no typed line');
         // The run holding offset `at` (typing and undo can leave the line in several runs).
         let offset = at;
@@ -1420,6 +1422,7 @@ describe("the window's struct floor (T9.63)", () => {
       ada.insertParagraph('Typing line.');
       ada.insertParagraph('A second line to delete.');
       ada.undo.stopCapturing();
+      typed = ada.editor.getEditorState().read(() => $getRoot().getChildren().find((node) => node.getTextContent() === 'Typing line.')?.getKey() ?? '');
       await check('opened');
       for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
         ada.appendToParagraph('Typing', letter);
