@@ -438,7 +438,7 @@ export function useMossMultiPane(note: { id: string; trashedAt?: number | null }
     return {
       bound: false,
       readOnly: true,
-      noticeBand: <ConnectionNotice docId={null} />,
+      noticeBand: <ConnectionNotice docId={null} trashed />,
       collaboration: null,
       bodyLive: false,
       bodyVisible: true,
