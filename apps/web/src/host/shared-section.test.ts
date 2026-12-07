@@ -1,5 +1,6 @@
 // The Shared section's split (T9.97; A§11): rows the listing marks shared with the caller go to the section, in the
 // order given; every other row stays in the vault's tree, and no row is lost or doubled.
+import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Bridge } from './bridge/index.ts';
 
@@ -69,4 +70,9 @@ it('with no bridge, everything stays in the tree', () => {
   const split = splitShared([{ id: 'a' }], [{ path: 'Notes/Own' }]);
   expect(split.own).toEqual({ notes: [{ id: 'a' }], folders: [{ path: 'Notes/Own' }] });
   expect(split.shared).toEqual({ notes: [], folders: [] });
+});
+
+it('is read by the notes panel through the hook its large render memo depends on', () => {
+  const panel = readFileSync(new URL('../../../../vendor/moss/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx', import.meta.url), 'utf8');
+  expect(panel, 'the notes panel reads the split through useSharedSplit').toContain('const split = useSharedSplit(rootNotes, topLevelFolders);');
 });

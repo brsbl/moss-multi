@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 // The split the notes panel reads (T9.97; A§11): on a render whose rows and listing are unchanged it is the same object,
 // so the panel's large render memo, which depends on it, does not run again; new rows or a new listing split again.
-import { readFileSync } from 'node:fs';
 import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -59,8 +58,6 @@ afterEach(async () => {
 });
 
 it('is the same split on a render with unchanged rows and listing, so the memo that depends on it does not run again', async () => {
-  const panel = readFileSync(new URL('../../../../vendor/moss/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx', import.meta.url), 'utf8');
-  expect(panel, 'the notes panel reads this split').toContain('const split = useSharedSplit(rootNotes, topLevelFolders);');
   await draw(1);
   await draw(2);
   expect(splits, 'two renders').toHaveLength(2);
