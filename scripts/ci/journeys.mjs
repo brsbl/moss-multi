@@ -63,6 +63,8 @@ export const GROUPS = {
   hibernation: ['j04'],
   // Trash, folders, vaults, export.
   workspace: ['j05', 'j06', 'j13', 'export'],
+  // A note restored from Trash while the Trash view's read of it is on its way, and a row pressed again after a failed read.
+  trashRestore: ['j05-restore'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
   // Comments and agents.
