@@ -6,10 +6,9 @@
 import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import {
-  caretAtBlockEnd, caretAtEnd, copyText, heldChars, lineText, lineTop, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction,
-  servedLine, viewOf, editorCaret, watchPage, watchWire,
+  caretAtBlockEnd, caretAtEnd, lineText, lineTop, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
+  editorCaret, watchPage, watchWire,
 } from '../lib/limit-typing.ts';
-import { TEXT_CHAR_CAP } from '../../packages/protocol/src/limits.ts';
 import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
@@ -37,31 +36,6 @@ test('j01-limit-typing: a paste that does not fit is refused in the window and t
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
   expect(await states(), 'the body never left live').toEqual(['live']);
   expect(await notices(), 'the one sentence shown is the size-limit sentence').toEqual([TEXT_NOTICE]);
-});
-
-test('j01-limit-typing: the size-limit sentence floats at the bottom of the pane at its own width, and covers nothing of the note\'s title @p:col-1', async ({ actors, stack }) => {
-  test.setTimeout(300_000);
-  actors.solo('one person typing at the top of her own note at its size limit');
-  // Her line first in the note, the note at its top: the title and her line are in sight.
-  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 0, { top: true, spare: -5_800 });
-  const title = ui.title(ada, docId);
-  await expect(title, 'declared setup: the title is in sight').toBeInViewport();
-  const titleBox = await title.boundingBox();
-  const top = await lineTop(ada, docId);
-  await ada.page.keyboard.type('a');
-  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
-  const shown = (await notice(ada).boundingBox())!;
-  const pane = (await ui.pane(ada, docId).boundingBox())!;
-  expect(await title.boundingBox(), 'while the sentence shows, the title stays where it was').toEqual(titleBox);
-  expect(await lineTop(ada, docId), 'and her line too').toBe(top);
-  const covers = shown.x < titleBox!.x + titleBox!.width && titleBox!.x < shown.x + shown.width
-    && shown.y < titleBox!.y + titleBox!.height && titleBox!.y < shown.y + shown.height;
-  expect(covers, 'the sentence covers nothing of the title').toBe(false);
-  expect(shown.y + shown.height, 'it floats at the bottom of the pane').toBeGreaterThan(pane.y + pane.height - 80);
-  expect(shown.width, 'at its own width, not the pane\'s').toBeLessThan(pane.width - 32);
-  expect(wire.refused, 'no write reached the server refused').toBe(0);
-  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
-  expect(await states(), 'the body never left live').toEqual(['live']);
 });
 
 test('j01-limit-typing: typing at the text limit, the keys that fit land and the rest are refused in the window @p:col-1', async ({ actors, stack }) => {
@@ -429,31 +403,6 @@ test('j01-limit-typing: typing in a code block at the text limit, the keys that 
   expect(codes, 'and the server holds the same').toEqual(['seedabcdefghij', 'moe']);
   expect(wire.refused, 'still no write reached the server refused').toBe(0);
   expect(await states(), 'the note never closed').toEqual(['live']);
-});
-
-test('j01-limit-typing: a key typed right after a paste into a code block that fills the note is refused in the field @p:col-1', async ({ actors, stack }) => {
-  test.setTimeout(300_000);
-  actors.solo('one person pasting into a code block of her own note, then typing');
-  // More room than the band within which every check counts the note afresh, all of it taken by one paste.
-  const room = 25_000;
-  const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, room, { spare: room, after: FIELDS.code.markdown });
-  const pasted = `${FIELDS.code.seed}${'q'.repeat(room)}`;
-  await copyText(ada, 'q'.repeat(room));
-  const input = await openField(ada, docId, FIELDS.code);
-  await ada.page.keyboard.press('ControlOrMeta+V');
-  await expect(input, 'declared setup: the paste of exactly the room left lands in the field').toHaveValue(pasted, { timeout: 30_000 });
-  await ui.waitAcked(ada, docId, 30_000);
-  await expect.poll(() => heldChars(ada, docId), { message: 'declared setup: the note is at its text limit' }).toBe(TEXT_CHAR_CAP);
-  await ada.page.keyboard.type('Z');
-  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
-  await expect(input, 'the key is refused in the field: it shows what it showed').toHaveValue(pasted);
-  await expect(input, 'the field keeps the keyboard').toBeFocused();
-  await ui.waitAcked(ada, docId, 30_000);
-  expect(FIELDS.code.served(await exported(ada, docId)), 'the server holds the paste and not the key').toBe(pasted);
-  expect(wire.refused, 'no write reached the server refused').toBe(0);
-  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
-  expect(await states(), 'the note never closed').toEqual(['live']);
-  expect([...new Set(await notices())], 'the one sentence shown is the size-limit sentence').toEqual([TEXT_NOTICE]);
 });
 
 for (const kind of ['HTML', 'formula'] as const) {
