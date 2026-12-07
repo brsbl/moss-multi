@@ -25,6 +25,14 @@ const PHONE: Viewport = { width: 390, height: 844, mobile: true };
 /** The notes panel while it overlays the note (below 640 px). */
 const PANEL = '[data-overlay-surface]';
 const SECTION = `[${SIDEBAR_SECTION_ATTR}="shared"]`;
+/**
+ * Ada's rows in leg 3's page with nothing shared, recorded on the build without the section (m3 277d96f0 and
+ * m9 a779c853, the same in Chromium and WebKit at 1440 x 1000).
+ */
+const WITHOUT_SECTION = {
+  recipes: { x: 12, y: 118, width: 235, height: 25 },
+  groceries: { x: 12, y: 145, width: 235, height: 43 },
+};
 
 type Where = 'shared' | 'pinned' | 'tree';
 type Target = { docId: string } | { folder: string };
@@ -319,7 +327,7 @@ test('j13-shared-section: with nothing shared there is no Shared section; follow
   await expect(ada.page.locator(`[${SIDEBAR_SECTION_ATTR}]`), 'with nothing shared there is no section').toHaveCount(0);
   await expect(ada.page.getByText('Shared', { exact: true }), 'and no "Shared" anywhere').toHaveCount(0);
   const ownRows = async () => ({ recipes: await boxOf(ui.folderRow(ada, 'Recipes')), groceries: await boxOf(noteRow(ada, groceries)) });
-  const before = await ownRows();
+  expect(await ownRows(), 'with nothing shared her rows are where they are on the build without the section').toEqual(WITHOUT_SECTION);
 
   // Ben shares his note; Ada follows the invite in her open tab.
   const headers = { origin: stack.baseUrl, 'content-type': 'application/json' };
@@ -341,7 +349,7 @@ test('j13-shared-section: with nothing shared there is no Shared section; follow
   expect((await ben.context.request.delete(`/api/docs/${plans}/members`, { headers, data: { principalId: adaPrincipal.id } })).status()).toBeLessThan(300);
   await expectPlaces(ada, { docId: plans }, [], 'the removed note leaves');
   await expect(section(ada), 'with the last row the section goes').toHaveCount(0);
-  expect(await ownRows(), 'her own rows are where they were with nothing shared').toEqual(before);
+  expect(await ownRows(), 'her own rows are where they were with nothing shared').toEqual(WITHOUT_SECTION);
 
   // The same for a folder. Following the invite loads a new document.
   ada.observations.clear();
@@ -353,7 +361,7 @@ test('j13-shared-section: with nothing shared there is no Shared section; follow
   expect((await ben.context.request.delete(`/api/folders/${empty}/members`, { headers, data: { principalId: adaPrincipal.id } })).status()).toBeLessThan(300);
   await expectPlaces(ada, { folder: 'Packing' }, [], 'the removed folder leaves');
   await expect(section(ada), 'with the last row the section goes').toHaveCount(0);
-  expect(await ownRows(), 'her own rows are where they were with nothing shared').toEqual(before);
+  expect(await ownRows(), 'her own rows are where they were with nothing shared').toEqual(WITHOUT_SECTION);
   await actors.checkpoint('shared-removed');
 });
 
