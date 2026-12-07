@@ -594,3 +594,30 @@ it("a reply failed under a first comment's id before its thread had one is still
   expect([...server.landed.keys()]).toEqual([failed!.id]);
   expect(failedReplies('doc-stamped', { id: 'r1', thread: 'T' }), 'and leaves no draft').toEqual([]);
 });
+
+it("a reply failed under a first comment's id before its thread had one, given to that thread's box, lands once when sent from the box of the comment that leads the thread after a promotion", async () => {
+  const { doc, editor } = boundEditor('doc-stamped-promoted');
+  writeRecord(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1 });
+  writeRecord(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, parentId: 'r1' });
+  // The server takes the reply and its answer is lost, before the thread has an id.
+  server.mode = 'network-after';
+  mutate(editor, { type: 'reply', parentId: 'r1', text: 'Sent before the stamp' });
+  expect(await submitted('doc-stamped-promoted', 'reply:r1')).toEqual({ ok: false, error: 'network' });
+  // The server's start gives the first comment its thread id, and the thread's box is given the failed reply.
+  writeRoot(doc, 'r1', { author: 'ada', text: 'First', createdAt: 100, seq: 1, thread: 'T' });
+  const [failed] = failedReplies('doc-stamped-promoted', { id: 'r1', thread: 'T' });
+  expect(failed?.text).toBe('Sent before the stamp');
+  expect(server.landed.has(failed!.id)).toBe(true);
+  // Ada deletes her first comment; the answer is promoted with the thread id, and the view follows it with the text.
+  doc.transact(() => {
+    doc.getMap('comments').delete('c:r1');
+    writeRoot(doc, 'r2', { author: 'ben', text: 'An answer', createdAt: 101, seq: 2, thread: 'T' });
+  });
+  server.mode = 'ok';
+  carrying('doc-stamped-promoted', 'reply:t:T', [failed!.id], () => mutate(editor, { type: 'reply', parentId: 'r2', text: 'Sent before the stamp' }));
+  expect(await submitted('doc-stamped-promoted', 'reply:t:T')).toEqual({ ok: true });
+  expect([...server.landed.keys()], 'one reply, under its first proposed id').toEqual([failed!.id]);
+  expect(failedReplies('doc-stamped-promoted', { id: 'r2', thread: 'T' }), 'and no draft is left to offer').toEqual([]);
+  expect(draftOf('doc-stamped-promoted', 'reply:r1'), 'nor under the deleted first comment').toBeUndefined();
+  expect(heldOf('doc-stamped-promoted'), 'nothing handed back').toEqual([]);
+});

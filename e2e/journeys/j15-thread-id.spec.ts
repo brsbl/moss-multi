@@ -299,17 +299,23 @@ test("j15-thread-id: an unsaved edit of one's own reply stays when the thread's 
   await post(ben, id, origin, { text: 'A later reply', parentId: root });
   await expect(message(ben, 'A later reply'), 'Ben: his later reply is in the thread').toHaveCount(1, { timeout: PEER_TIMEOUT });
   await editTo(ben, 'A later reply', 'Words Ben has not saved');
+  // The caret back one word.
+  for (let i = 0; i < 'saved'.length; i += 1) await ben.page.keyboard.press('ArrowLeft');
+  expect(await caretBefore(editBox(ben)), 'Ben: the caret is one word back').toBe('Words Ben has not ');
   const benSaid = await alerts(ben);
 
   await remove(ada, id, origin, root);
   await expect(thread(ben).getByText('The first word'), 'Ben: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
   await expect(editBox(ben), 'Ben: the edit stays open with his words').toHaveText('Words Ben has not saved');
   await expect(editBox(ben), 'Ben: the keyboard stays in the edit box').toBeFocused();
+  expect(await caretBefore(editBox(ben)), 'Ben: the caret stays where it was in the edit').toBe('Words Ben has not ');
+  await ben.page.keyboard.type('yet ');
+  await expect(editBox(ben), 'Ben: his next keys land at the caret in the edit').toHaveText('Words Ben has not yet saved');
   await nothingSaid(ben, benSaid);
   await ben.page.keyboard.press(SUBMIT);
   await expect(editBox(ben), 'Ben: Save closes edit mode').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  await expect(message(ben, 'Words Ben has not saved'), 'Ben: his words are saved').toHaveCount(1);
-  await expect(message(ada, 'Words Ben has not saved'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
+  await expect(message(ben, 'Words Ben has not yet saved'), 'Ben: his words are saved').toHaveCount(1);
+  await expect(message(ada, 'Words Ben has not yet saved'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
   await nothingSaid(ben, benSaid);
   await ben.page.keyboard.press('Escape');
   await expect(thread(ben), 'Ben: Escape closes the thread').toHaveCount(0);
@@ -319,20 +325,25 @@ test("j15-thread-id: an unsaved edit of one's own reply stays when the thread's 
   const lead = await post(ben, id, origin, { text: 'Ben will lead this thread', parentId: other });
   await openById(ben, other, 'Ben will lead this thread');
   await editTo(ben, 'Ben will lead this thread', 'His words at the head');
+  for (let i = 0; i < 'head'.length; i += 1) await ben.page.keyboard.press('ArrowLeft');
+  expect(await caretBefore(editBox(ben)), 'Ben: the caret is one word back').toBe('His words at the ');
   await remove(ada, id, origin, other);
   await expect(thread(ben).getByText('Another first comment'), 'Ben: the first comment is gone').toHaveCount(0, { timeout: PEER_TIMEOUT });
   await expect(editBox(ben), 'Ben: the edit stays open with his words').toHaveText('His words at the head');
   await expect(thread(ben).locator('[data-comment-message]').first().locator('[data-comment-edit-composer]'), 'Ben: at the head of the thread').toHaveCount(1);
   await expect(editBox(ben), 'Ben: the keyboard is in the edit box').toBeFocused();
+  expect(await caretBefore(editBox(ben)), 'Ben: the caret stays where it was in the edit at the head').toBe('His words at the ');
+  await ben.page.keyboard.type('new ');
+  await expect(editBox(ben), 'Ben: his next keys land at the caret in the edit at the head').toHaveText('His words at the new head');
   await nothingSaid(ben, benSaid);
   await ben.page.keyboard.press(SUBMIT);
   await expect(editBox(ben), 'Ben: Save closes edit mode').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  await expect(message(ben, 'His words at the head'), 'Ben: his words are saved').toHaveCount(1);
+  await expect(message(ben, 'His words at the new head'), 'Ben: his words are saved').toHaveCount(1);
   // Ada's first thread is still open over the line; she closes it to reach the other one.
   await ada.page.keyboard.press('Escape');
   await expect(thread(ada), 'Ada: Escape closes the thread').toHaveCount(0);
-  await openById(ada, lead, 'His words at the head');
-  await expect(message(ada, 'His words at the head'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
+  await openById(ada, lead, 'His words at the new head');
+  await expect(message(ada, 'His words at the new head'), 'and reach Ada').toHaveCount(1, { timeout: PEER_TIMEOUT });
 });
 
 test("j15-thread-id: the author's own typed reply stays in its box, with the focus, when she deletes her own first comment @p:mean-1", async ({ actors, stack }) => {
