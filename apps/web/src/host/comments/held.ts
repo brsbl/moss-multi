@@ -86,9 +86,20 @@ export function threadChange<T extends Threaded>(
 ): { follow: T } | { handBack: HeldCause } | null {
   const lowered = could && !can;
   if (!led || sameRecord(led, now[led.id])) return lowered ? { handBack: 'read-only' } : null;
-  const head = threadHead(threadOf(led), now);
+  const head = followedHead(led, now);
   if (!head) return { handBack: 'deleted' };
   return lowered ? { handBack: 'read-only' } : { follow: head };
+}
+
+/**
+ * The first comment that leads the thread of `led` in `now`, when `led` (a first comment as the previous commit's
+ * records had it) is no longer the same record there: the one first comment carrying its thread id. Undefined while it
+ * is the same record, or when none or two carry the id. A thread view draws this one in the commit that brings the
+ * change, so its messages never go without their first comment for a commit.
+ */
+export function followedHead<T extends Threaded>(led: T | undefined, now: Readonly<Record<string, T>>): T | undefined {
+  if (!led || sameRecord(led, now[led.id])) return undefined;
+  return threadHead(threadOf(led), now);
 }
 
 /**

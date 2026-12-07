@@ -58,7 +58,7 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, onDraftFailed, replySlot, sameRecord,
+  carrying, editNeedsSave, failedDraftText, failedReplies, followedHead, handBack, heldControl, isMine, onDraftFailed, replySlot, sameRecord,
   stillConfirming, submitted, threadChange, threadOf, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
@@ -568,7 +568,17 @@ export function CommentPopover({
   );
 
   // Derive the thread: root + chronological child comments (flattened subtree).
-  const root = useMemo(() => resolveThreadRoot(comment, commentsMap), [comment, commentsMap]);
+  // moss-multi seam: comments (T9.66): on a bound note, once the first comment is no longer the record the previous
+  // commit had, the first comment that carries its thread id now, in that same commit (host/comments/held.ts)
+  const followsThread = useNoteBound(noteId);
+  const recordsShownRef = useRef(commentsMap);
+  useLayoutEffect(() => {
+    recordsShownRef.current = commentsMap;
+  });
+  const root = useMemo(() => {
+    const resolved = resolveThreadRoot(comment, commentsMap);
+    return (followsThread ? followedHead(recordsShownRef.current[resolved.id], commentsMap) : undefined) ?? resolved;
+  }, [comment, commentsMap, followsThread]);
   const replyRootRef = useRef(root.id); // moss-multi seam: comments: the thread when a bound reply settles
   replyRootRef.current = root.id;
   // moss-multi seam: comments (T9.66): where this thread's failed replies are kept, under its thread id when it has one
@@ -1271,7 +1281,10 @@ export function CommentPopover({
               data-scrolling={isScrolling ? 'true' : 'false'}
               className="comment-thread-scroll min-h-0 flex-1 overflow-y-auto"
             >
-              <CommentMessage
+              {/* moss-multi seam: comments (T9.66): the first comment and the replies are one keyed list, so on a bound
+                  note the reply a root delete promotes keeps its message, and an edit open in it its text, caret and focus */}
+              {[<CommentMessage
+                key={shared ? root.id : 'moss-multi:first-message'}
                 comment={root}
                 noteId={noteId}
                 isEditing={editingId === root.id}
@@ -1296,9 +1309,9 @@ export function CommentPopover({
                 onNavigateToMention={onNavigateToMention}
                 resolved={isResolvedThread}
                 openViewLightbox={openLightbox}
-              />
+              />,
 
-              {replies.map((reply, index) => (
+              ...replies.map((reply, index) => (
                 <CommentMessage
                   key={reply.id}
                   comment={reply}
@@ -1329,7 +1342,7 @@ export function CommentPopover({
                   resolved={isResolvedThread}
                   openViewLightbox={openLightbox}
                 />
-              ))}
+              ))]}
             </div>
             {showBottomFade && (
               <div className="pointer-events-none relative h-0" aria-hidden>
