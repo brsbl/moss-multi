@@ -6,7 +6,7 @@
 import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import {
-  caretAtEnd, LINE, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
+  caretAtEnd, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
   watchPage, watchWire,
 } from '../lib/limit-typing.ts';
 import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
@@ -118,18 +118,19 @@ test('j01-limit-typing: a Markdown paste is measured by the text it makes @p:col
   actors.solo('one person pasting into her own note at its size limit');
   const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 4);
   const before = await servedLine(ada, docId);
-  // Six characters of markup make two of text: they fit.
-  await pastePlain(ada, docId, '**ab**');
+  // Ten characters of Markdown make four of text: they fit. (Moss reads plain text as Markdown when it holds two
+  // kinds of inline markup, here bold and code.)
+  await pastePlain(ada, docId, '**ab** `c`');
   await ui.waitAcked(ada, docId, 30_000);
-  expect(await servedLine(ada, docId), 'a paste of **ab** lands as bold "ab"').toBe(`${before}**ab**`);
-  // Then six characters of text with two left.
-  await pastePlain(ada, docId, '**abcdef**');
+  expect(await servedLine(ada, docId), 'a paste of **ab** `c` lands as bold "ab" and code "c"').toBe(`${before}**ab** \`c\``);
+  // Then eight characters of text with none left.
+  await pastePlain(ada, docId, '**abcdef** `gh`');
   await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
   expect(wire.refused, 'no write reached the server refused').toBe(0);
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
   expect(await states(), 'the note never closed').toEqual(['live']);
   await ui.waitAcked(ada, docId, 30_000);
-  expect(await servedLine(ada, docId), 'nothing of the refused paste is served').toBe(`${before}**ab**`);
+  expect(await servedLine(ada, docId), 'nothing of the refused paste is served').toBe(`${before}**ab** \`c\``);
 });
 
 /** A note with a table and a tab group whose widths she saved, and a list, a bold line and a mid line beside her line. */
