@@ -14,12 +14,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { countChars } from '@moss-multi/sync/note-size';
+import { payloadDocsFor, payloadText } from '@moss-multi/sync/payload-docs';
 import { refusalMessage } from '../refusal.ts';
 import { bindLimitGate, changeOf, fieldKeyDown, formulaInput, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
 import { LIMIT_ORIGIN } from './origins.ts';
 
 const sessionDocs = vi.hoisted(() => new WeakSet<object>());
-vi.mock('@moss-multi/protocol/limits', async (original) => ({ ...(await original<object>()), TEXT_CHAR_CAP: 200, STRUCT_CAP: 1_000 }));
+// The text cap is read when used, so a case can raise it above the band counted afresh on every key.
+const caps = vi.hoisted(() => ({ text: 200 }));
+vi.mock('@moss-multi/protocol/limits', async (original) => ({
+  ...(await original<object>()), get TEXT_CHAR_CAP() { return caps.text; }, STRUCT_CAP: 1_000,
+}));
 // Only a session's note doc is gated; the session itself (sockets, IndexedDB) is not this test's.
 vi.mock('./doc-session.ts', () => ({ isSessionDoc: (doc: object) => sessionDocs.has(doc) }));
 
@@ -53,13 +58,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** A live note's editor, bound to a session doc as the vendored plugin binds it, its gate in the update listener. */
-function note(text: string) {
+/**
+ * A live note's editor, bound to a session doc as the vendored plugin binds it, its gate in the update listener; with
+ * `blocks`, a block after the line for each payload id, as a code, HTML or formula block names its payload.
+ */
+function note(text: string, blocks: string[] = []) {
   const root = document.createElement('div');
   root.contentEditable = 'true';
   root.setAttribute(BODY_BINDING_ATTR, 'live');
   document.body.appendChild(root);
-  const editor = createEditor({ namespace: 'limit-gate-test', onError: (error) => { throw error; } });
+  const editor = createEditor({ namespace: 'limit-gate-test', nodes: [Block], onError: (error) => { throw error; } });
   editor.setRootElement(root);
   const doc = new Y.Doc();
   sessionDocs.add(doc);
@@ -79,7 +87,9 @@ function note(text: string) {
     if (transaction.origin !== binding) syncYjsChangesToLexical(binding, provider, events as never, transaction.origin instanceof Y.UndoManager, noop);
   };
   shared.observeDeep(observer);
-  editor.update(() => { $getRoot().clear().append($createParagraphNode().append($createTextNode(text))); }, { discrete: true });
+  editor.update(() => {
+    $getRoot().clear().append($createParagraphNode().append($createTextNode(text)), ...blocks.map((id) => new Block(id)));
+  }, { discrete: true });
   cleanups.push(() => { stop(); shared.unobserveDeep(observer); gate.dispose(); editor.setRootElement(null); doc.destroy(); });
   const run = (): TextNode => {
     const node = $getRoot().getFirstChildOrThrow<ElementNode>().getFirstChild();
@@ -391,6 +401,30 @@ describe('fields inside the body', () => {
     expect(refuseFieldEdit(undefined, 9, 0, field), 'a field of a note that is not bound').toBe(false);
     sessionDocs.delete(page.doc);
     expect(refuseFieldEdit(page.doc, 9, 0, field), 'a doc that is no session\'s').toBe(false);
+  });
+
+  it('counts a field\'s write before the next check: after a paste into a field that fills the note, one key is refused in the window', () => {
+    // A cap far above the band within which every check counts the note afresh, as the real one is.
+    caps.text = 100_000;
+    cleanups.push(() => { caps.text = 200; });
+    expect(TEXT_CHAR_CAP, 'declared setup: the cap is read when used').toBe(100_000);
+    const page = note('x'.repeat(10), ['code-1']);
+    page.caret();
+    // The block's payload arrives after the gate is bound, as a session holds it once the tree names it.
+    const payload = payloadText(payloadDocsFor(page.doc).hold('code-1'));
+    payload.insert(0, 'seed');
+    const field = document.createElement('textarea');
+    const room = TEXT_CHAR_CAP - 10 - 4;
+    expect(refuseFieldEdit(page.doc, room, 0, field), 'a paste of exactly the room left').toBe(false);
+    // Written to the payload as the field writes it, in the payload's own doc.
+    payload.insert(4, 'q'.repeat(room));
+    expect(refuseFieldEdit(page.doc, 1, 0, field), 'one key in the field after it is refused').toBe(true);
+    expect(refusalMessage()).toBe(DOC_LIMIT_NOTICE.text);
+    expect(key(page.root, 'a'), 'and one key in the body').toBe(true);
+    // A co-editor's deletion in the payload makes room again, before any recount off the key path.
+    payload.doc!.transact(() => payload.delete(4, 3), 'peer');
+    expect(refuseFieldEdit(page.doc, 3, 0, field), 'the three characters a co-editor took out fit').toBe(false);
+    expect(refuseFieldEdit(page.doc, 4, 0, field), 'a fourth does not').toBe(true);
   });
 
   it('counts each field\'s refused keys as its own, apart from the body\'s', () => {
