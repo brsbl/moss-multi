@@ -7,7 +7,7 @@ import { COMMENT_HELD_ATTR, SUGGEST_UNSAVED_ATTR } from '@moss-multi/protocol/do
 import { AlertTriangle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Banner } from '../../../../../../packages/ui/src/Banner.tsx';
-import { dismissHeld, heldNotice, KEEPS_THREAD, shownText, useHeld, type HeldText } from '../../comments/held.ts';
+import { dismissHeld, heldNotice, shownText, useHeld, type HeldText } from '../../comments/held.ts';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../../notice-stack.ts';
 import { dismissUnsaved, useNoSuggestionRoom, useUnsaved, type UnsavedPayload } from './mode.ts';
 import { noRoomNotice } from './notices.ts';
@@ -18,7 +18,7 @@ const textOf = (payload: UnsavedPayload): string => payload.blocks.join('\n\n');
 
 /**
  * One payload's actions: Copy (said only once the clipboard took it), Show text, and Dismiss, which drops only it.
- * A press leaves an open comment thread and the keyboard where they are (comments.md §12).
+ * A press leaves an open comment thread and the keyboard where they are (NoticeStack, comments.md §12).
  */
 function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel }: {
   text: string; onDismiss: () => void; copy: Copy; onCopy: (copy: Copy) => void; shown: boolean; onShow: (shown: boolean) => void;
@@ -33,7 +33,6 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
       <button
         type="button"
         className={NOTICE_ACTION}
-        {...KEEPS_THREAD}
         onClick={() => {
           const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
           if (!clipboard) {
@@ -45,10 +44,10 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
       >
         {copy === 'copied' ? 'Copied' : copyLabel}
       </button>
-      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} {...KEEPS_THREAD} onClick={() => onShow(!shown)}>
+      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onClick={() => onShow(!shown)}>
         {shown ? 'Hide text' : 'Show text'}
       </button>
-      <button type="button" className={NOTICE_DISMISS} {...KEEPS_THREAD} onClick={onDismiss}>
+      <button type="button" className={NOTICE_DISMISS} onClick={onDismiss}>
         Dismiss
       </button>
     </>
@@ -118,7 +117,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   const attrs = { [SUGGEST_UNSAVED_ATTR]: '', role: 'alert' };
   const dropPayload = (payload: UnsavedPayload) => () => dismissUnsaved(docId, payload.id);
   if (payloads.length === 0 && held.length === 0) {
-    const dismiss = <button type="button" className={NOTICE_DISMISS} {...KEEPS_THREAD} onClick={() => dismissUnsaved(docId)}>Dismiss</button>;
+    const dismiss = <button type="button" className={NOTICE_DISMISS} onClick={() => dismissUnsaved(docId)}>Dismiss</button>;
     return <Banner {...attrs} icon={icon} action={<>{dismiss}{extra}</>}>{message}</Banner>;
   }
   if (payloads.length === 1 && held.length === 0) {

@@ -149,18 +149,9 @@ export function shownText(text: string): string {
 }
 
 /**
- * Whether a press landed on an offered text or its controls, or on a control of the notice stack. Neither is a click
- * away from the thread the person has open, so the thread stays open with what is typed in it.
+ * Whether a press landed on an offered text or its controls, or anywhere inside a notice of the notice stack. Neither
+ * is a click away from the thread the person has open, so the thread stays open with what is typed in it.
  */
 export function heldControl(target: EventTarget | null): boolean {
   return typeof Element !== 'undefined' && target instanceof Element && target.closest(`[${COMMENT_HELD_ATTR}], [${KEEPS_THREAD_ATTR}]`) !== null;
 }
-
-/**
- * For every control of the pane's notice stack: a press on it is not a click away from an open thread, and it leaves
- * the keyboard where it is, so words typed in the thread are never thrown away by it.
- */
-export const KEEPS_THREAD = {
-  [KEEPS_THREAD_ATTR]: '',
-  onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(),
-};

@@ -106,7 +106,7 @@ export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
  */
 export const COMMENT_HELD_ATTR = 'data-comment-held';
 
-/** A control of the pane's notice stack: a press on it is not a click away from an open comment thread either. */
+/** The notice stack's container: a press anywhere inside it is not a click away from an open comment thread either. */
 export const KEEPS_THREAD_ATTR = 'data-keeps-thread';
 
 /** moss's own floating selection toolbar. */

@@ -11,7 +11,6 @@ import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { AlertTriangle, Cloud, CloudOff, CloudUpload } from 'lucide-react';
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
-import { KEEPS_THREAD } from '../comments/held.ts';
 import { SESSION_ENDED_COPY, useSessionEnded } from '../session-fetch.ts';
 import { leaveTo } from '../navigation.ts';
 import { NOTICE_ACTION as ACTION } from '../notice-stack.ts';
@@ -43,7 +42,7 @@ const SUGGEST_BUSY = 'This note is open for suggesting in other windows. Close o
 function terminalAction(terminal: TerminalReason | null, docId: string | null) {
   switch (terminal) {
     case 'conn-limit':
-      return <button type="button" className={ACTION} {...KEEPS_THREAD} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
+      return <button type="button" className={ACTION} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
     case 'session-ended':
       return <button type="button" className={ACTION} onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button>;
     // This bundle can no longer write; the reload loads the deployed one, asking first while edits are unacked.
@@ -96,8 +95,7 @@ export function NoticeCard({ docId, notice, extra }: { docId: string | null; not
     ? <AlertTriangle aria-hidden className="h-4 w-4 shrink-0 text-accent-terracotta/80" /* Moss's Trash notice icon */ />
     : <CloudOff aria-hidden className={`${ICON} text-ink-faint`} />;
   const own = notice.kind === 'suggest-busy'
-    // A refused Suggest window can hold offered text and an open thread: its Retry leaves the thread open.
-    ? <button type="button" className={ACTION} {...KEEPS_THREAD} onClick={() => { if (docId) retrySuggest(docId); }}>Retry</button>
+    ? <button type="button" className={ACTION} onClick={() => { if (docId) retrySuggest(docId); }}>Retry</button>
     : terminalAction(notice.terminal, docId);
   return (
     <Banner {...{ [CONNECTION_BANNER_ATTR]: notice.kind }} icon={icon} action={own || extra ? <>{extra}{own}</> : undefined}>
