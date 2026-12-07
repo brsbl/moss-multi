@@ -56,6 +56,25 @@ function presses(): Record<string, { keepsThread: boolean; keepsKeyboard: boolea
 
 const everyKept = (all: Record<string, unknown>) => Object.fromEntries(Object.keys(all).map((key) => [key, { keepsThread: true, keepsKeyboard: true }]));
 
+/**
+ * For every element the stack draws: whether an open thread takes a press on it for a click away, and whether the
+ * press takes the keyboard. Named by its place, its tag and its own text.
+ */
+function pressesAnywhere(): Record<string, { keepsThread: boolean; keepsKeyboard: boolean }> {
+  return Object.fromEntries([...container.querySelectorAll('*')].map((element, index) => {
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    element.dispatchEvent(down);
+    const own = [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join('');
+    return [`${index} ${element.tagName.toLowerCase()} ${own}`, { keepsThread: heldControl(element), keepsKeyboard: down.defaultPrevented }];
+  }));
+}
+
+/** Every element keeps the thread; only a press on a button keeps the keyboard, so a drag on text still selects it. */
+const keptAnywhere = (all: Record<string, unknown>) => Object.fromEntries([...container.querySelectorAll('*')].map((element, index) => {
+  const key = Object.keys(all)[index];
+  return [key, { keepsThread: true, keepsKeyboard: element.closest('button') !== null }];
+}));
+
 describe('T9.56 a press on any control of the notice stack keeps an open comment thread', () => {
   it('in a refused Suggest window holding a closed suggestion\'s text, with a peer\'s restore: the lead, the card and the restore details', async () => {
     offerUnsaved(DOC, ['Kept words']);
@@ -99,5 +118,34 @@ describe('T9.56 a press on any control of the notice stack keeps an open comment
     expect(labels()).toEqual(['Dismiss']);
     all = presses();
     expect(all).toEqual(everyKept(all));
+  });
+});
+
+describe('T9.56 a press or a drag anywhere inside a notice the stack draws keeps an open comment thread', () => {
+  it('in a refused Suggest window holding a closed suggestion\'s text: its sentence, the card\'s body, the shown text and Copy\'s fallback', async () => {
+    offerUnsaved(DOC, ['Kept words']);
+    suggestBusy(DOC, () => undefined);
+    heardRestore(DOC, { by: 'Ada', point: null });
+    await render();
+    await press('Recover unsaved text (1)');
+    await press('Restore details');
+    // This window has no clipboard: Copy shows the text and asks for it to be selected by hand.
+    await press('Copy what wasn’t saved');
+    expect(container.textContent).toContain('Couldn’t copy. Select the text to copy it.');
+    const shown = container.querySelector('pre');
+    expect(shown?.textContent).toBe('Kept words');
+    expect(heldControl(shown), 'the shown text').toBe(true);
+    const all = pressesAnywhere();
+    expect(all).toEqual(keptAnywhere(all));
+  });
+
+  it('on a card listing several texts, each shown, beside the no-room notice', async () => {
+    offerUnsaved(DOC, ['First words']);
+    offerUnsaved(DOC, ['Second words'], true);
+    await render();
+    for (const each of buttons().filter((button) => button.textContent === 'Show text')) await act(async () => each.click());
+    expect([...container.querySelectorAll('pre')].map((pre) => pre.textContent)).toEqual(['First words', 'Second words']);
+    const all = pressesAnywhere();
+    expect(all).toEqual(keptAnywhere(all));
   });
 });
