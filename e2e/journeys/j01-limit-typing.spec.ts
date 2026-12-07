@@ -344,9 +344,12 @@ test('j01-limit-typing: typing in a code block at the text limit, the keys that 
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
   expect(await states(), 'the note never closed').toEqual(['live']);
   // A second block: two Backspaces make room for two, then e and f fit, g is refused, and the Backspace aimed at g removes nothing.
+  // The first field is closed first (Escape), so the click on the second block lands where it was aimed: a field that
+  // closes under the click takes its hint line with it and moves the blocks below.
+  await ada.page.keyboard.press('Escape');
+  await expect(FIELDS.code.input(ada, docId), 'declared setup: the first field closes').toHaveCount(0);
   await ui.body(ada, docId).locator('.moss-codeblock-pre').filter({ hasText: /^more$/ }).click();
-  // The second block's field follows the first's in the note, whether or not the first's is still open.
-  const second = FIELDS.code.input(ada, docId).last();
+  const second = FIELDS.code.input(ada, docId);
   await expect(second, 'declared setup: the second field opens on its text').toHaveValue('more', { timeout: 30_000 });
   await expect(second, 'declared setup: the second field takes typing').toHaveJSProperty('readOnly', false, { timeout: 30_000 });
   await second.evaluate((element) => {
