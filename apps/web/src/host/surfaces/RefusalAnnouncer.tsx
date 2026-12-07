@@ -49,7 +49,7 @@ export function RefusalAnnouncer({ aboveTrash = false }: { aboveTrash?: boolean 
       style={{ bottom }}
     >
       {message ? (
-        <div className="pointer-events-auto flex max-w-full items-center rounded-lg border border-border-subtle/50 bg-surface-raised-card px-4 py-2.5 shadow-floating backdrop-blur-sm">
+        <div className="pointer-events-none flex max-w-full items-center rounded-lg border border-border-subtle/50 bg-surface-raised-card px-4 py-2.5 shadow-floating backdrop-blur-sm">
           <span className="min-w-0 text-xs text-ink-muted">{message}</span>
         </div>
       ) : null}
