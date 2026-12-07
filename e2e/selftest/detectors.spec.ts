@@ -89,6 +89,19 @@ test('a declared 4xx is not a finding', async ({ actors, server }) => {
   expect(await actors.findings()).toEqual([]);
 });
 
+test("a stamp read that runs in a document still loading is no finding; that document's own load is read (invariant 2)", async ({ actors, server }) => {
+  const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'held' });
+  // The read a load starts can run in the next document while it still parses: an invite page leaves for what it
+  // shares as it loads (run 47751614473). Here the next document has its build meta and not yet its client stamp.
+  await actor.page.goto(`${server.url}/held.html`, { waitUntil: 'commit' });
+  await actor.telemetry.stamp(actor.page);
+  server.release();
+  await actor.page.waitForLoadState('load');
+  expect(await actors.findings()).toEqual([]);
+  const held = actor.telemetry.stamps.filter((s) => s.url.endsWith('/held.html'));
+  expect(held.map((s) => s.client), "the held document's own load is read, with its client stamp").toContain('selftest:client0');
+});
+
 test('a declared reconnect allows a second socket once the first has closed', async ({ actors, server }) => {
   const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'reconnect' });
   actor.expectReconnects(1, DOC);
