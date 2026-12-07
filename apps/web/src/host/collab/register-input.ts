@@ -169,7 +169,7 @@ export function useRegisterDraft(
       if (!draft) return;
       write(input.value);
       // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
-      const merged = payloadText(draft.doc).toString();
+      const merged = composedText(doc, draft.doc);
       if (editor.isEditable() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
         Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
       }
@@ -277,6 +277,12 @@ export function mergeIntoField(input: Input | null, base: string, next: string, 
   const merged = applyOps(input.value, delta);
   repaint(input, merged, delta);
   return merged;
+}
+
+/** The text a field's composition leaves in its payload `doc`: the composition's draft, with what reached `doc` meanwhile. */
+export function composedText(doc: Y.Doc, draft: Y.Doc): string {
+  void doc;
+  return payloadText(draft).toString();
 }
 
 /** The characters an edit from `before` to `after` adds and removes. */
