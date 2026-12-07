@@ -67,6 +67,8 @@ import {bindLocalLayout} from '@moss-multi/host/collab/layout-local';
 import {bindCommentPaint} from '@moss-multi/host/comments/paint';
 import {bindRegisters} from '@moss-multi/host/collab/registers';
 import {createBindingUndoManager} from '@moss-multi/host/collab/undo';
+// moss-multi seam: limits (T9.63)
+import {bindLimitGate} from '@moss-multi/host/collab/limit-gate';
 import {
   type Doc,
   type Snapshot,
@@ -140,6 +142,8 @@ export function useYjsCollaboration(
 
     // This updates the local editor state when we receive updates from other clients
     root.getSharedType().observeDeep(onYjsTreeChanges);
+    // moss-multi seam: limits (T9.63): an edit the note has no room for is refused in the window, never synced
+    const limitGate = bindLimitGate(editor, binding);
     const removeListener = editor.registerUpdateListener(
       ({
         prevEditorState,
@@ -149,7 +153,17 @@ export function useYjsCollaboration(
         normalizedNodes,
         tags,
       }) => {
-        if (!tags.has(SKIP_COLLAB_TAG)) {
+        if (
+          !tags.has(SKIP_COLLAB_TAG) &&
+          // moss-multi seam: limits (T9.63)
+          !limitGate.refuses({
+            dirtyElements,
+            dirtyLeaves,
+            editorState,
+            prevEditorState,
+            tags,
+          })
+        ) {
           // moss-multi seam: plugin-b (A§10.2 b): derived updates reach Yjs under DERIVED_ORIGIN
           syncUnderOrigin(binding, tags, () =>
             syncLexicalUpdateToYjs(
@@ -172,6 +186,8 @@ export function useYjsCollaboration(
     // moss-multi seam: comments (comments.md §11): comment paint is derived from this binding's doc
     const stopComments = bindCommentPaint(editor, binding);
     return () => {
+      // moss-multi seam: limits (T9.63)
+      limitGate.dispose();
       stopRegisters();
       stopLayout();
       stopComments();
