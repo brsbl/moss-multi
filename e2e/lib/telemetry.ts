@@ -186,12 +186,19 @@ export class Telemetry {
 
   /**
    * The last read, at the end of a journey: waits for the current document to finish loading, then records its stamps.
-   * A document still loading by then, or replaced during the read, is recorded as unchecked and never passed over.
+   * A navigation still in flight is waited through: a read that the next document's commit throws away, or that finds
+   * the next document still loading, waits for that document's load and reads again, until a loaded document reads or
+   * FINAL_LOAD_MS ends. A document still loading at the deadline is recorded as unchecked and never passed over.
    */
   async finalStamp(page: Page): Promise<void> {
-    await page.waitForLoadState('load', { timeout: FINAL_LOAD_MS }).catch(() => undefined);
-    const read = await page.evaluate(readStamps, { names: NAMES }).catch(() => null);
-    if (page.isClosed()) return;
+    const deadline = Date.now() + FINAL_LOAD_MS;
+    let read: { meta: string | null; client: string | null; loaded: boolean } | null = null;
+    for (;;) {
+      await page.waitForLoadState('load', { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined);
+      read = await page.evaluate(readStamps, { names: NAMES }).catch(() => null);
+      if (page.isClosed()) return;
+      if (read?.loaded || Date.now() >= deadline) break;
+    }
     this.stamps.push({
       url: page.url(), status: this.documentStatus, meta: read?.meta ?? null, client: read?.client ?? null, at: Date.now(),
       ...(read?.loaded ? {} : { unchecked: true as const }),
