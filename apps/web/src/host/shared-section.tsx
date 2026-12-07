@@ -5,7 +5,7 @@
 // notes panel away.
 import { atom, useAtom } from 'jotai';
 import { ChevronDown, ChevronRight, Users } from 'lucide-react';
-import type { MouseEvent, ReactNode } from 'react';
+import { useMemo, type MouseEvent, type ReactNode } from 'react';
 import { getBridge, WORKSPACE } from './bridge/index.ts';
 import { useNarrow } from './viewport.ts';
 
@@ -52,9 +52,13 @@ export function splitShared<N extends { id: string }, F extends { path: string }
   };
 }
 
-/** The split the notes panel reads at each render; its large render memo depends on it. */
+/**
+ * The split the notes panel reads, kept while its rows and the bridge's listing are the same objects: the panel's large
+ * render memo depends on it. The listing is replaced whole on every read, so a new one splits again.
+ */
 export function useSharedSplit<N extends { id: string }, F extends { path: string }>(rootNotes: readonly N[], topLevelFolders: readonly F[]) {
-  return splitShared(rootNotes, topLevelFolders);
+  const listing = getBridge()?.[WORKSPACE].getSnapshot() ?? null;
+  return useMemo(() => splitShared(rootNotes, topLevelFolders), [rootNotes, topLevelFolders, listing]);
 }
 
 interface SharedSectionProps<F> {
