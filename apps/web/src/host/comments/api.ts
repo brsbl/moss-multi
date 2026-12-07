@@ -134,6 +134,12 @@ const drafts = new Map<string, Draft[]>();
 const draftKey = (docId: string, slot: DraftSlot) => `${docId}\n${slot}`;
 const held = (docId: string, slot: DraftSlot): Draft[] => drafts.get(draftKey(docId, slot)) ?? [];
 
+/** The doc's reply slots that hold a submit. */
+function replySlots(docId: string): DraftSlot[] {
+  const prefix = draftKey(docId, 'reply:');
+  return [...drafts.keys()].filter((key) => key.startsWith(prefix)).map((key) => key.slice(docId.length + 1) as DraftSlot);
+}
+
 /** The slot's latest submit still held: in flight, or failed. */
 export function draftOf(docId: string, slot: DraftSlot): Draft | undefined {
   return held(docId, slot).at(-1);
@@ -268,10 +274,17 @@ export function replyTo(docId: string, doc: Doc, parentId: string, text: string)
   const slot = replySlot({ id: parentId, ...(thread !== undefined ? { thread } : {}) });
   const legacy: DraftSlot | null = thread !== undefined ? `reply:${parentId}` : null;
   const holds = carried.get(draftKey(docId, slot)) ?? new Set<string>();
-  const failed = [...failedDrafts(docId, slot), ...(legacy ? failedDrafts(docId, legacy) : [])].filter((draft) => draft.text === text);
+  // Also the failed replies this box was given that are kept in another slot: one failed under a first comment's id
+  // before its thread had one stays there after that comment is deleted and the box follows the thread.
+  const elsewhere: [DraftSlot, Draft][] = [];
+  for (const other of replySlots(docId)) {
+    if (other === slot) continue;
+    for (const draft of failedDrafts(docId, other)) if (other === legacy || holds.has(draft.id)) elsewhere.push([other, draft]);
+  }
+  const failed = [...failedDrafts(docId, slot), ...elsewhere.map(([, draft]) => draft)].filter((draft) => draft.text === text);
   const id = (failed.find((draft) => holds.has(draft.id)) ?? failed[0])?.id ?? crypto.randomUUID();
   const replaces = (old: Draft) => old.id === id || holds.has(old.id);
-  if (legacy) for (const old of failedDrafts(docId, legacy)) if (replaces(old)) place(docId, legacy, old, true);
+  for (const [other, old] of elsewhere) if (replaces(old)) place(docId, other, old, true);
   const under = { doc, record: parent && { id: parentId, author: parent.author, seq: parent.seq, createdAt: parent.createdAt } };
   modelFor(doc).addPending(id, pendingRecord(text, parentId));
   // The request names the thread, so the server writes it only in that thread (T9.66).
