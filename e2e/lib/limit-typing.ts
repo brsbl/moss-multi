@@ -142,6 +142,18 @@ export const heldChars = (actor: Actor, docId: string) =>
     });
   });
 
+/**
+ * The editor's own caret, as `text@offset` of the text node it is in. A caret key is moved by the browser and Lexical
+ * takes the move on the selectionchange after it, so a key pressed before then acts on the caret before the move.
+ */
+export const editorCaret = (actor: Actor, docId: string) =>
+  ui.body(actor, docId).evaluate((element) => {
+    const state = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor.getEditorState();
+    const anchor = (state._selection as { anchor?: { key: string; offset: number } } | null)?.anchor;
+    const node = anchor && state._nodeMap.get(anchor.key);
+    return anchor && node ? `${state.read(() => node.getTextContent())}@${anchor.offset}` : 'no caret';
+  });
+
 /** Clicks the block starting with `start` and puts the caret at its end. */
 export async function caretAtEnd(actor: Actor, docId: string, start = LINE): Promise<void> {
   const block = ui.body(actor, docId).locator('p, li').filter({ hasText: new RegExp(`^${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) });
