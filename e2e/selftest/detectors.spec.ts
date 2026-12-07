@@ -102,6 +102,32 @@ test("a stamp read that runs in a document still loading is no finding; that doc
   expect(await actors.findings()).toEqual([]);
 });
 
+test('a document still loading at the end is reported unchecked, not passed (invariant 2)', async ({ actors, server }) => {
+  const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'held' });
+  await actor.telemetry.settle();
+  await actor.page.goto(`${server.url}/held.html`, { waitUntil: 'commit' });
+  try {
+    const findings = await actors.findings();
+    test.info().annotations.push({ type: 'findings', description: JSON.stringify(findings) });
+    expect(findings.map((f) => f.invariant), 'invariant 2 alone flags the held document').toEqual([2]);
+    expect(findings[0].detail, 'as unchecked').toMatch(/\/held\.html: still loading at the end, its build stamps are unchecked/);
+  } finally {
+    server.release();
+  }
+});
+
+test('a document that finishes loading without its client stamp after the last read is flagged (invariant 2)', async ({ actors, server }) => {
+  const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'held' });
+  await actor.telemetry.settle();
+  await actor.page.goto(`${server.url}/held.html?stamp=0`, { waitUntil: 'commit' });
+  const pending = actors.findings();
+  server.release();
+  const findings = await pending;
+  test.info().annotations.push({ type: 'findings', description: JSON.stringify(findings) });
+  expect(findings.filter((f) => f.invariant !== 2), 'only invariant 2 flags it').toEqual([]);
+  expect(findings.map((f) => f.detail), 'its missing client stamp').toContainEqual(expect.stringMatching(/\/held\.html\?stamp=0: html data-client-build is missing/));
+});
+
 test('a declared reconnect allows a second socket once the first has closed', async ({ actors, server }) => {
   const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'reconnect' });
   actor.expectReconnects(1, DOC);
