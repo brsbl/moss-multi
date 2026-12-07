@@ -30,6 +30,8 @@ export const ROLES: Role[] = ['editor', 'suggester'];
 export const START: Record<LineKey, string> = { one: 'Draft line one.', two: 'Draft line two.', three: 'Draft line three.' };
 export const NOTE = [START.one, START.two, START.three].join('\n\n');
 export const COOLDOWN_CLOSE = 4429;
+/** What the window the person's other Suggest windows leave no room for says. */
+export const BUSY = 'This note is open for suggesting in other windows. Close one to suggest here.';
 /** Close codes no leg should hear: the cooldown, a refused write, a revoked role, a silent socket, the write rate. */
 export const BAD_CLOSES = [4429, 4409, 4403, 4408, 4420];
 export const KEY_DELAY = 30;
