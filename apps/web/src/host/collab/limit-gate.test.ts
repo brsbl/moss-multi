@@ -30,7 +30,7 @@ const provider = {
 } as unknown as Provider;
 
 const measure = vi.fn();
-let cleanups: (() => void)[] = [];
+const cleanups: (() => void)[] = [];
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   const measureWas = Object.getOwnPropertyDescriptor(performance, 'measure');
@@ -97,7 +97,13 @@ function note(text: string) {
     },
     /** Deletes the character before the caret, as a Backspace Lexical applies does. */
     erase() {
-      editor.update(() => { const selection = $getSelection(); if ($isRangeSelection(selection)) selection.deleteCharacter(true); }, { discrete: true });
+      editor.update(() => {
+        const selection = $getSelection();
+        const node = $isRangeSelection(selection) ? selection.anchor.getNode() : null;
+        if (!$isTextNode(node) || !selection || !$isRangeSelection(selection) || selection.anchor.offset === 0) return;
+        const at = selection.anchor.offset - 1;
+        node.spliceText(at, 1, '', true);
+      }, { discrete: true });
     },
     line: () => editor.getEditorState().read(() => run().getTextContent()),
     /** The body's characters as the DocDO counts them. */

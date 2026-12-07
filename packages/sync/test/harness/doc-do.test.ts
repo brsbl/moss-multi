@@ -1,7 +1,7 @@
 // The DocDO core in the Node harness (BUILDPLAN T0.7; A§5.1): replay, chunking, compaction identity, the seed,
 // admission, the write classifier with loud refusal, acks, limits and the RPC guard.
 import * as decoding from 'lib0/decoding';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, $isParagraphNode, $isTextNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
 import { base64ToBytes, CLOSE } from '@moss-multi/protocol/sync';
@@ -1405,10 +1405,19 @@ describe("the window's struct floor (T9.63)", () => {
     /** Removes `count` characters at `at` of the typed line and inserts `insert` there, as one undo step. */
     const splice = (at: number, count: number, insert = ''): void => {
       ada.editor.update(() => {
-        const line = $getRoot().getChildren().find((node) => $isParagraphNode(node) && node.getTextContent().startsWith('Typing'));
-        const run = $isParagraphNode(line) ? line.getFirstChild() : null;
-        if (!$isTextNode(run)) throw new Error('no typed line');
-        run.spliceText(at, count, insert);
+        const line = $getRoot().getChildren().find((node) => $isElementNode(node) && node.getTextContent().startsWith('Typing'));
+        if (!$isElementNode(line)) throw new Error('no typed line');
+        // The run holding offset `at` (typing and undo can leave the line in several runs).
+        let offset = at;
+        for (const run of line.getAllTextNodes()) {
+          const size = run.getTextContentSize();
+          if (offset <= size && (offset + count <= size || run === line.getAllTextNodes().at(-1))) {
+            run.spliceText(offset, Math.min(count, size - offset), insert);
+            return;
+          }
+          offset -= size;
+        }
+        throw new Error(`no run at ${at}`);
       }, { discrete: true });
       ada.undo.stopCapturing();
     };
