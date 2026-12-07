@@ -1,6 +1,7 @@
 // Static fixture server for the selftest projects: each /<name>.html is base.html with faults/<name>.html
 // spliced in, /api/version answers like the Worker, and /parties/doc-d-o/* is a WebSocket echo. /held.html is the
-// clean page sent up to the end of its head and finished by `release()`, its client stamp set by a script after that.
+// clean page sent up to the end of its head and finished by `release()`, its client stamp set by a script after that
+// (none with `?stamp=0`).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -19,10 +20,10 @@ export interface FixtureServer {
 }
 
 /** The clean page cut at the end of its head; the client stamp comes from a script in the second part. */
-function heldPage(): [string, string] {
+function heldPage(stamped: boolean): [string, string] {
   const base = readFileSync(join(FIXTURES, 'base.html'), 'utf8').replace(' data-client-build="selftest:client0"', '');
   const cut = base.indexOf('</head>');
-  const stamp = `<script>document.documentElement.setAttribute('data-client-build', '${FIXTURE_VERSION.commit}:${FIXTURE_VERSION.clientHash}');</script>`;
+  const stamp = stamped ? `<script>document.documentElement.setAttribute('data-client-build', '${FIXTURE_VERSION.commit}:${FIXTURE_VERSION.clientHash}');</script>` : '';
   return [base.slice(0, cut), `${stamp}${base.slice(cut)}`];
 }
 
@@ -78,14 +79,14 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   const open = new Set<Socket>();
   const held: Array<{ res: ServerResponse; rest: string }> = [];
   const server = createServer((req, res) => {
-    const { pathname } = new URL(req.url ?? '/', 'http://fixture');
+    const { pathname, searchParams } = new URL(req.url ?? '/', 'http://fixture');
     if (pathname === '/api/version') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(FIXTURE_VERSION));
       return;
     }
     if (pathname === '/held.html') {
-      const [head, rest] = heldPage();
+      const [head, rest] = heldPage(searchParams.get('stamp') !== '0');
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.write(head);
       held.push({ res, rest });
