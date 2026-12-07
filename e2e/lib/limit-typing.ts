@@ -148,6 +148,15 @@ export async function caretAtEnd(actor: Actor, docId: string, start = LINE): Pro
   await block.scrollIntoViewIfNeeded();
   await block.click();
   await actor.page.keyboard.press('End');
+  // End goes to the end of the line on screen; a long block wraps, so the caret is put at the end of the block.
+  await block.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.collapse(false);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
 }
 
 /** Prose paragraphs of about `size` characters holding `chars` characters in all. */
@@ -207,6 +216,22 @@ export async function noteAtTextLimit(actors: Actors, stack: Stack, room: number
   await ada.page.keyboard.insertText('p'.repeat(pad));
   await ui.waitAcked(ada, docId, 60_000);
   expect(await heldChars(ada, docId), `declared setup: the note is ${room} characters under its text limit`).toBe(TEXT_CHAR_CAP - room);
+  // Her caret in the middle of the note's window: Moss scrolls a caret its toolbar covers into sight on its own, later,
+  // smoothly and in some engines only, which a leg reading the scroll would take for the gate's.
+  await ui.body(ada, docId).evaluate((element) => {
+    let scroller: Element | null = element;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    const box = scroller!.getBoundingClientRect();
+    scroller!.scrollTop += caret.top - (box.top + box.height / 2);
+  });
+  await expect.poll(() => ui.body(ada, docId).evaluate((element) => {
+    let scroller: Element | null = element;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    const box = scroller!.getBoundingClientRect();
+    return Math.abs(caret.top - (box.top + box.height / 2)) < 40;
+  }), { message: 'declared setup: her caret is in the middle of the window' }).toBe(true);
   const { states, notices } = await watchPage(ada, docId);
   return { ada, docId, wire, opens: wire.opens, states, notices };
 }
