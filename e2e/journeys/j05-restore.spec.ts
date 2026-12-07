@@ -11,6 +11,7 @@ import type { Actor, Actors } from '../lib/actors.ts';
 import {
   APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_STATE_ATTR, NAMES, SIDEBAR_ROW_ATTR, TRASH_ROW_ATTR, paneSelector,
 } from '../lib/contract.ts';
+import type { Stack } from '../lib/stack.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { TRASH_COPY } from '../../packages/protocol/src/retention.ts';
 
@@ -99,11 +100,12 @@ const sentencesSeen = (actor: Actor): Promise<string[]> =>
  * opens the note and trashes it from its sidebar row's menu while it is open, so its session ends `deleted`; Moss
  * opens the second note live.
  */
-async function trashedNote(actors: Actors, reason: string): Promise<{ ada: Actor; docId: string; origin: string }> {
-  const ada = await actors.open(await actors.principal('ada'));
-  await ada.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: BOOT_TIMEOUT });
+async function trashedNote(actors: Actors, stack: Stack, reason: string): Promise<{ ada: Actor; docId: string; origin: string }> {
   actors.solo(reason);
-  const origin = new URL(ada.page.url()).origin;
+  // Both notes are made before the shell loads, so it lands on the note itself: a shell already open picks the newest
+  // note a listing shows, and a listing read between the two creates would open the second note once more than declared.
+  const ada = await actors.session(await actors.principal('ada'));
+  const origin = new URL(stack.baseUrl).origin;
   const create = async (title: string, markdown: string) => {
     const made = await ada.context.request.post(`${origin}/api/docs`, { headers: { origin }, data: { title, markdown } });
     expect(made.status(), `declared setup: "${title}"`).toBe(201);
@@ -111,9 +113,10 @@ async function trashedNote(actors: Actors, reason: string): Promise<{ ada: Actor
   };
   const otherId = await create('Other plan', 'Still here.');
   const docId = await create(TITLE, BODY);
+  await ada.goto(`/d/${docId}`);
+  await ada.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: BOOT_TIMEOUT });
   await expect(noteRow(ada, otherId)).toBeVisible({ timeout: PEER_MS });
   await expect(noteRow(ada, docId)).toBeVisible({ timeout: PEER_MS });
-  await ui.openNote(ada, docId);
   await expect(editorRoot(ada, docId)).toContainText(BODY, { timeout: BIND_TIMEOUT });
 
   // The one 4xx a trash may cause: a backlinks read of the note on the wire when the trash commits (as j05-trash).
@@ -166,8 +169,8 @@ async function letReadGo(ada: Actor, docId: string, reads: Gate): Promise<number
   return (await answered).status();
 }
 
-test('j05-restore: a note restored while the Trash view’s read of it is on its way opens live at once, and the late answer changes nothing @p:note-5', async ({ actors }) => {
-  const { ada, docId } = await trashedNote(actors, 'one owner trashes and restores her own note');
+test('j05-restore: a note restored while the Trash view’s read of it is on its way opens live at once, and the late answer changes nothing @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId } = await trashedNote(actors, stack, 'one owner trashes and restores her own note');
   // Moss's prefetch for the switch to the Trash view is answered 404, so the pane reads the note on its own path.
   const reads = await new Gate('hold', 1).install(ada, isTrashRead(docId));
   ada.expectHttp(404, trashPath(docId));
@@ -188,8 +191,8 @@ test('j05-restore: a note restored while the Trash view’s read of it is on its
   expect(await sentencesSeen(ada), 'neither sentence ever showed in the pane').toEqual([]);
 });
 
-test('j05-restore: a Trash read answered after the restore’s answer, before the window switches to the note, never shows the note as missing @p:note-5', async ({ actors }) => {
-  const { ada, docId } = await trashedNote(actors, 'one owner trashes and restores her own note');
+test('j05-restore: a Trash read answered after the restore’s answer, before the window switches to the note, never shows the note as missing @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId } = await trashedNote(actors, stack, 'one owner trashes and restores her own note');
   const reads = await new Gate('hold', 1).install(ada, isTrashRead(docId));
   const listings = await new Gate('pass').install(ada, isListing);
   ada.expectHttp(404, trashPath(docId));
@@ -211,8 +214,8 @@ test('j05-restore: a Trash read answered after the restore’s answer, before th
   expect(await sentencesSeen(ada), 'neither sentence ever showed in the pane').toEqual([]);
 });
 
-test('j05-restore: a Trash read answered before the restore’s answer reaches the window never shows the note as missing @p:note-5', async ({ actors }) => {
-  const { ada, docId } = await trashedNote(actors, 'one owner trashes and restores her own note');
+test('j05-restore: a Trash read answered before the restore’s answer reaches the window never shows the note as missing @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId } = await trashedNote(actors, stack, 'one owner trashes and restores her own note');
   const reads = await new Gate('hold', 1).install(ada, isTrashRead(docId));
   const listings = await new Gate('pass').install(ada, isListing);
   // The restore's answer is held once the server has given it.
@@ -244,8 +247,8 @@ test('j05-restore: a Trash read answered before the restore’s answer reaches t
   expect(await sentencesSeen(ada), 'neither sentence ever showed in the pane').toEqual([]);
 });
 
-test('j05-restore: a note restored in another window while this window’s Trash read is on its way opens live here once this window learns of it @p:note-5', async ({ actors }) => {
-  const { ada, docId, origin } = await trashedNote(actors, 'one owner restores her own note from another window');
+test('j05-restore: a note restored in another window while this window’s Trash read is on its way opens live here once this window learns of it @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId, origin } = await trashedNote(actors, stack, 'one owner restores her own note from another window');
   const reads = await new Gate('hold', 1).install(ada, isTrashRead(docId));
   const listings = await new Gate('pass').install(ada, isListing);
   ada.expectHttp(404, trashPath(docId));
@@ -267,8 +270,8 @@ test('j05-restore: a note restored in another window while this window’s Trash
   await typeAfterRestore(ada, docId);
 });
 
-test('j05-restore: a click on the row of a Trash view whose read failed reads the note again @p:note-5', async ({ actors }) => {
-  const { ada, docId } = await trashedNote(actors, 'one owner reads her trashed note');
+test('j05-restore: a click on the row of a Trash view whose read failed reads the note again @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId } = await trashedNote(actors, stack, 'one owner reads her trashed note');
   const reads = await new Gate('refuse').install(ada, isTrashRead(docId));
   ada.expectHttp(404, trashPath(docId));
   await openTrash(ada, docId);
@@ -285,8 +288,8 @@ test('j05-restore: a click on the row of a Trash view whose read failed reads th
   await expect(ui.pane(ada, docId), 'the error is gone').not.toContainText(MISSING);
 });
 
-test('j05-restore: a restore with no read on its way, and a click on the open note’s row, are as before @p:note-5', async ({ actors }) => {
-  const { ada, docId } = await trashedNote(actors, 'one owner trashes and restores her own note');
+test('j05-restore: a restore with no read on its way, and a click on the open note’s row, are as before @p:note-5', async ({ actors, stack }) => {
+  const { ada, docId } = await trashedNote(actors, stack, 'one owner trashes and restores her own note');
   const reads = await new Gate('pass').install(ada, isTrashRead(docId));
   await openTrash(ada, docId);
   await expect(editorRoot(ada, docId), 'the content shows').toContainText(BODY, { timeout: BIND_TIMEOUT });
