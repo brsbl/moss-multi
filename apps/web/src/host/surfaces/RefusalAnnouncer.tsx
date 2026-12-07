@@ -15,7 +15,10 @@ const ABOVE_TRASH_PX = 80;
 /** How far above the pane's bottom the top of Moss's docked toolbar over `pane` stands, or 0 when none shows. */
 function toolbarTop(pane: Element): number {
   const box = pane.getBoundingClientRect();
-  for (const bar of document.querySelectorAll('[data-toolbar-note][data-floating-selection-toolbar]')) {
+  for (const bar of document.querySelectorAll<HTMLElement>('[data-toolbar-note][data-floating-selection-toolbar]')) {
+    // Moss's selection toolbar carries the same marks but is placed by its top, beside the selection; only the docked
+    // toolbar, at the bottom, lifts the notice.
+    if (bar.style.top) continue;
     const rect = bar.getBoundingClientRect();
     const middle = rect.left + rect.width / 2;
     if (rect.height > 0 && middle >= box.left && middle <= box.right) return Math.max(0, box.bottom - rect.top);
