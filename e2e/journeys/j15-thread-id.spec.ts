@@ -588,6 +588,8 @@ test('j15-thread-id: a reply whose answer was lost is in its thread once after t
   const createPath = `/api/docs/${id}/comments`;
   let lose = true;
   ben.expectHttp(408, createPath);
+  // Sent again under the id it was written with, the reply is answered `exists` (409), which the window takes as landed.
+  ben.expectHttp(409, createPath);
   await ben.page.route((url) => url.pathname === createPath, async (route) => {
     if (route.request().method() !== 'POST' || !lose) return route.fallback();
     lose = false;
