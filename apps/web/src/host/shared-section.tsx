@@ -68,10 +68,12 @@ interface SharedSectionProps<F> {
   renderFolderTree: (folder: F) => ReactNode;
   /** Puts the notes panel away (moss's `onCollapse`); called below 640 px after a tap on a note of the section. */
   onCollapse?: () => void;
+  /** Pinned is drawn above, ending in its rule. */
+  afterPinned?: boolean;
 }
 
 /** The section, or nothing while nothing is shared with the caller. Pinned's markup, class for class. */
-export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderTree, onCollapse }: SharedSectionProps<F>): ReactNode {
+export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderTree, onCollapse, afterPinned = false }: SharedSectionProps<F>): ReactNode {
   const [expanded, setExpanded] = useAtom(sharedSectionExpandedAtom);
   const narrow = useNarrow();
   if (notes.length === 0 && folders.length === 0) return null;
@@ -83,7 +85,8 @@ export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderT
   };
   const count = notes.length + folders.length;
   return (
-    <div className="shrink-0 bg-surface-notes-list pb-1" data-sidebar-section="shared">
+    // Below Pinned's rule and its pb-1, pt-2 makes the 12 px (panel-section-gap) that Pinned's header has below the rule above it.
+    <div className={afterPinned ? 'shrink-0 bg-surface-notes-list pb-1 pt-2' : 'shrink-0 bg-surface-notes-list pb-1'} data-sidebar-section="shared">
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
