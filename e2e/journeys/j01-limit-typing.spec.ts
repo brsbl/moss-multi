@@ -39,6 +39,31 @@ test('j01-limit-typing: a paste that does not fit is refused in the window and t
   expect(await notices(), 'the one sentence shown is the size-limit sentence').toEqual([TEXT_NOTICE]);
 });
 
+test('j01-limit-typing: the size-limit sentence floats at the bottom of the pane at its own width, and covers nothing of the note\'s title @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing at the top of her own note at its size limit');
+  // Her line first in the note, the note at its top: the title and her line are in sight.
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 0, { top: true, spare: -5_800 });
+  const title = ui.title(ada, docId);
+  await expect(title, 'declared setup: the title is in sight').toBeInViewport();
+  const titleBox = await title.boundingBox();
+  const top = await lineTop(ada, docId);
+  await ada.page.keyboard.type('a');
+  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+  const shown = (await notice(ada).boundingBox())!;
+  const pane = (await ui.pane(ada, docId).boundingBox())!;
+  expect(await title.boundingBox(), 'while the sentence shows, the title stays where it was').toEqual(titleBox);
+  expect(await lineTop(ada, docId), 'and her line too').toBe(top);
+  const covers = shown.x < titleBox!.x + titleBox!.width && titleBox!.x < shown.x + shown.width
+    && shown.y < titleBox!.y + titleBox!.height && titleBox!.y < shown.y + shown.height;
+  expect(covers, 'the sentence covers nothing of the title').toBe(false);
+  expect(shown.y + shown.height, 'it floats at the bottom of the pane').toBeGreaterThan(pane.y + pane.height - 80);
+  expect(shown.width, 'at its own width, not the pane\'s').toBeLessThan(pane.width - 32);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the body never left live').toEqual(['live']);
+});
+
 test('j01-limit-typing: typing at the text limit, the keys that fit land and the rest are refused in the window @p:col-1', async ({ actors, stack }) => {
   test.setTimeout(300_000);
   actors.solo('one person typing in her own note at its size limit');

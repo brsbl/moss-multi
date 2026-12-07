@@ -246,6 +246,8 @@ export interface LimitNote {
   viewport?: { width: number; height: number };
   /** Another principal granted editing before Ada opens the note. */
   peer?: Principal;
+  /** Her line first in the note and the note at its top, its title in sight; else half way down, scrolled to. */
+  top?: boolean;
 }
 
 /**
@@ -257,9 +259,10 @@ export async function noteAtTextLimit(actors: Actors, stack: Stack, room: number
   const wire = watchWire(ada);
   const paragraphs = filler(TEXT_CHAR_CAP - 6_000 - (note.spare ?? 0));
   const half = Math.floor(paragraphs.length / 2);
-  const markdown = [
-    ...paragraphs.slice(0, half), ...(note.before ? [note.before] : []), LINE, ...paragraphs.slice(half), ...(note.after ? [note.after] : []),
-  ].join('\n\n');
+  const markdown = (note.top
+    ? [LINE, ...paragraphs, ...(note.after ? [note.after] : [])]
+    : [...paragraphs.slice(0, half), ...(note.before ? [note.before] : []), LINE, ...paragraphs.slice(half), ...(note.after ? [note.after] : [])]
+  ).join('\n\n');
   const docId = await importNote(ada, stack, 'At the limit', markdown);
   if (note.peer) await grantDoc(ada, docId, note.peer);
   await ada.goto(`/d/${docId}`);
@@ -271,6 +274,16 @@ export async function noteAtTextLimit(actors: Actors, stack: Stack, room: number
   await ada.page.keyboard.insertText('p'.repeat(pad));
   await ui.waitAcked(ada, docId, 60_000);
   expect(await heldChars(ada, docId), `declared setup: the note is ${room} characters under its text limit`).toBe(TEXT_CHAR_CAP - room);
+  if (note.top) {
+    await ui.body(ada, docId).evaluate((element) => {
+      let scroller: Element | null = element;
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+      scroller!.scrollTop = 0;
+    });
+    await expect.poll(() => scrolledFraction(ada, docId), { message: 'declared setup: the note is at its top' }).toBe(0);
+    const { states, notices } = await watchPage(ada, docId);
+    return { ada, docId, wire, opens: wire.opens, states, notices };
+  }
   // Her caret in the middle of the note's window: Moss scrolls a caret its toolbar covers into sight on its own, later,
   // smoothly and in some engines only, which a leg reading the scroll would take for the gate's.
   await ui.body(ada, docId).evaluate((element) => {
