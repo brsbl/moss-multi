@@ -341,3 +341,16 @@ export async function caretInMiddle(actor: Actor, docId: string): Promise<void> 
   await actor.page.keyboard.press('End');
   for (let i = 0; i < MIDDLE.length; i += 1) await actor.page.keyboard.press('ArrowLeft');
 }
+
+/** Puts `text` on the clipboard by a real copy, from a field of its own that is then removed. */
+export async function copyText(actor: Actor, text: string): Promise<void> {
+  await actor.page.evaluate((value) => {
+    const area = document.createElement('textarea');
+    area.id = 'limit-clipboard';
+    area.value = value;
+    document.body.append(area);
+    area.select();
+  }, text);
+  await actor.page.keyboard.press('ControlOrMeta+C');
+  await actor.page.evaluate(() => document.getElementById('limit-clipboard')?.remove());
+}
