@@ -2,7 +2,7 @@
 // The limit gate (T9.63): an edit of a note's body the DocDO would refuse is refused in the window, with the DocDO's
 // sentence, before it reaches Yjs; nothing the DocDO would admit is refused. The caps are shrunk here so each note is
 // small; the journeys hold the real ones.
-import { createBinding, syncLexicalUpdateToYjs, type Binding, type Provider } from '@lexical/yjs';
+import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Binding, type Provider } from '@lexical/yjs';
 import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { DOC_LIMIT_NOTICE } from '@moss-multi/protocol/sync';
 import {
@@ -12,8 +12,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
+import { countChars } from '@moss-multi/sync/note-size';
 import { refusalMessage } from '../refusal.ts';
 import { bindLimitGate, changeOf, fieldKeyDown, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
+import { LIMIT_ORIGIN } from './origins.ts';
 
 const sessionDocs = vi.hoisted(() => new WeakSet<object>());
 vi.mock('@moss-multi/protocol/limits', async (original) => ({ ...(await original<object>()), TEXT_CHAR_CAP: 200, STRUCT_CAP: 1_000 }));
@@ -70,8 +72,14 @@ function note(text: string) {
       syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags);
     }
   });
+  // What reaches the doc from elsewhere (a co-editor, the takeout of a composition) reaches the editor.
+  const shared = binding.root.getSharedType();
+  const observer: Parameters<typeof shared.observeDeep>[0] = (events, transaction) => {
+    if (transaction.origin !== binding) syncYjsChangesToLexical(binding, provider, events as never, transaction.origin instanceof Y.UndoManager, noop);
+  };
+  shared.observeDeep(observer);
   editor.update(() => { $getRoot().clear().append($createParagraphNode().append($createTextNode(text))); }, { discrete: true });
-  cleanups.push(() => { stop(); gate.dispose(); editor.setRootElement(null); doc.destroy(); });
+  cleanups.push(() => { stop(); shared.unobserveDeep(observer); gate.dispose(); editor.setRootElement(null); doc.destroy(); });
   const run = (): TextNode => {
     const node = $getRoot().getFirstChildOrThrow<ElementNode>().getFirstChild();
     if (!$isTextNode(node)) throw new Error('no text');
@@ -92,7 +100,11 @@ function note(text: string) {
       editor.update(() => { const selection = $getSelection(); if ($isRangeSelection(selection)) selection.deleteCharacter(true); }, { discrete: true });
     },
     line: () => editor.getEditorState().read(() => run().getTextContent()),
-    held: () => doc.get('root', Y.XmlText).toString(),
+    /** The body's characters as the DocDO counts them. */
+    held: () => countChars(doc),
+    /** The body's text in the editor, its paragraphs joined by newlines. */
+    text: () => editor.getEditorState().read(() => $getRoot().getTextContent()),
+    binding,
     last: () => last!,
   };
 }
@@ -160,7 +172,7 @@ describe('refusing in the window', () => {
     expect(key(page.root, 'a'), 'the last character that fits').toBe(false);
     expect(refusedKeys()).toBe(0);
     page.insert('a');
-    expect(page.held()).toHaveLength(TEXT_CHAR_CAP);
+    expect(page.held()).toBe(TEXT_CHAR_CAP);
     expect(key(page.root, 'b'), 'a key past the cap').toBe(true);
     expect(refusedKeys()).toBe(1);
     expect(refusalMessage(), 'the DocDO\'s sentence').toBe(DOC_LIMIT_NOTICE.text);
@@ -184,7 +196,7 @@ describe('refusing in the window', () => {
       return $isRangeSelection(selection) ? [selection.anchor.offset, selection.isCollapsed()] : null;
     }), 'the caret where it was').toEqual([5, true]);
     page.insert('y'.repeat(10));
-    expect(page.held(), 'a paste that fits lands').toHaveLength(TEXT_CHAR_CAP);
+    expect(page.held(), 'a paste that fits lands').toBe(TEXT_CHAR_CAP);
     expect(refusedKeys(), 'and clears the count').toBe(0);
   });
 
@@ -192,7 +204,7 @@ describe('refusing in the window', () => {
     const page = note('x'.repeat(TEXT_CHAR_CAP));
     page.caret();
     page.erase();
-    expect(page.held()).toHaveLength(TEXT_CHAR_CAP - 1);
+    expect(page.held()).toBe(TEXT_CHAR_CAP - 1);
     expect(refusedKeys()).toBe(0);
   });
 
@@ -257,7 +269,7 @@ describe('refusing in the window', () => {
     sessionDocs.delete(page.doc);
     expect(key(page.root, 'a'), 'a fork or a scratch doc').toBe(false);
     page.insert('a');
-    expect(page.held(), 'its updates are not checked').toHaveLength(TEXT_CHAR_CAP + 1);
+    expect(page.held(), 'its updates are not checked').toBe(TEXT_CHAR_CAP + 1);
     expect(refusedKeys()).toBe(0);
   });
 });
@@ -312,5 +324,92 @@ describe('fields inside the body', () => {
     refuseFieldEdit(page.doc, 1, 0, first);
     window.dispatchEvent(new Event('pointerdown'));
     expect(backspace(first), 'a click does').toBe(false);
+  });
+});
+
+describe('compositions', () => {
+  const compose = (root: HTMLElement, type: 'compositionstart' | 'compositionend') => root.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+  /** A second client of the note, as a co-editor's window holds it. */
+  function peerOf(doc: Y.Doc) {
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    cleanups.push(() => { peer.destroy(); });
+    return {
+      peer,
+      /** Inserts `text` at `at` of the first paragraph's text, as the co-editor typing into the same text node. */
+      type(at: number, text: string) {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(peer)));
+        const paragraph = (peer.get('root', Y.XmlText).toDelta() as { insert: unknown }[])[0].insert as Y.XmlText;
+        // The text node's property map is the paragraph's first item; its characters follow it.
+        paragraph.insert(1 + at, text);
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(doc)), 'peer');
+      },
+    };
+  }
+
+  it('takes out a refused composition whole, counts it as one refused key, and clears the undo stacks', async () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 2));
+    const undo = new Y.UndoManager(page.binding.root.getSharedType(), { trackedOrigins: new Set([page.binding]), captureTimeout: 0 });
+    (page.editor as unknown as Record<symbol, unknown>)[Symbol.for('@lexical/yjs/UndoManager')] = undo;
+    cleanups.push(() => { undo.destroy(); });
+    page.caret();
+    const origins: unknown[] = [];
+    page.doc.on('afterTransaction', (transaction: Y.Transaction) => { origins.push(transaction.origin); });
+    compose(page.root, 'compositionstart');
+    page.insert('に');
+    page.insert('ほ');
+    expect(page.held(), 'what fits is written as it is composed').toBe(TEXT_CHAR_CAP);
+    expect(undo.undoStack.length, 'and is on the undo stack').toBeGreaterThan(0);
+    page.insert('ん');
+    await settle();
+    expect(page.held(), 'the refused composition is taken out whole').toBe(TEXT_CHAR_CAP - 2);
+    expect(page.line(), 'nothing of it is in her line').toBe('x'.repeat(TEXT_CHAR_CAP - 2));
+    expect(refusedKeys(), 'one refused key').toBe(1);
+    expect(origins, 'taken out under an origin of its own, which no undo stack tracks').toContain(LIMIT_ORIGIN);
+    page.insert('んご');
+    page.insert('日本語');
+    await settle();
+    expect(refusedKeys(), 'however many of its updates are refused').toBe(1);
+    expect(undo.undoStack.length + undo.redoStack.length, 'the undo stacks are cleared').toBe(0);
+    compose(page.root, 'compositionend');
+    vi.advanceTimersByTime(0);
+    expect(page.held()).toBe(TEXT_CHAR_CAP - 2);
+    expect(refusalMessage()).toBe(DOC_LIMIT_NOTICE.text);
+    // A composition that fits lands.
+    compose(page.root, 'compositionstart');
+    page.insert('日本');
+    compose(page.root, 'compositionend');
+    vi.advanceTimersByTime(0);
+    expect(page.line()).toBe(`${'x'.repeat(TEXT_CHAR_CAP - 2)}日本`);
+    expect(page.held()).toBe(TEXT_CHAR_CAP);
+  });
+
+  it('takes out only this window\'s characters: a co-editor\'s typed into the same text node stay', async () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 3));
+    const ben = peerOf(page.doc);
+    page.caret();
+    compose(page.root, 'compositionstart');
+    page.insert('に');
+    ben.type(5, 'ab');
+    expect(page.held(), 'declared setup: the note is full').toBe(TEXT_CHAR_CAP);
+    page.insert('ほ');
+    await settle();
+    expect(page.line(), 'his characters stay; nothing of her composition does').toBe(`xxxxxab${'x'.repeat(TEXT_CHAR_CAP - 8)}`);
+    expect(page.held()).toBe(TEXT_CHAR_CAP - 1);
+    Y.applyUpdate(ben.peer, Y.encodeStateAsUpdate(page.doc, Y.encodeStateVector(ben.peer)));
+    expect(countChars(ben.peer), 'and his copy converges on the same').toBe(TEXT_CHAR_CAP - 1);
+  });
+
+  it('takes out a refused composition started in an empty paragraph', async () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 1));
+    page.editor.update(() => { const empty = $createParagraphNode(); $getRoot().append(empty); empty.select(); }, { discrete: true });
+    compose(page.root, 'compositionstart');
+    page.insert('に');
+    expect(page.held(), 'declared setup: the note is full').toBe(TEXT_CHAR_CAP);
+    page.insert('ほ');
+    await settle();
+    expect(page.held(), 'nothing of it is written').toBe(TEXT_CHAR_CAP - 1);
+    expect(page.text(), 'nothing of it is in the note').not.toMatch(/[にほ]/);
+    expect(refusedKeys()).toBe(1);
   });
 });
