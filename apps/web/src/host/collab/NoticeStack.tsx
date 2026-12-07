@@ -2,13 +2,13 @@
 // a closed suggestion's unsaved text, a peer's restore and an update never stack up as competing cards. One card
 // leads (notice-stack.ts's precedence); what it hides stays reachable from it, and every payload stays in its own store
 // until it is dismissed there, whatever the pane shows meanwhile.
-import { BOTTOM_REGION_ATTR, NOTICE_BAND_ATTR } from '@moss-multi/protocol/dom-contract';
+import { BOTTOM_REGION_ATTR, KEEPS_THREAD_ATTR, NOTICE_BAND_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useState, type ReactNode } from 'react';
 import { RestoreNoticeBand } from '../history/HistoryView.tsx';
-import { arrangeNotices, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
+import { arrangeNotices, classifyConnectionNotice, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
 import { useHeld } from '../comments/held.ts';
 import { RefusalAnnouncer, useRefusalMessage } from '../surfaces/RefusalAnnouncer.tsx';
-import { BOTTOM_REGION } from './bottom-row.ts';
+import { BOTTOM_REGION, keepCaretInNote } from './bottom-row.ts';
 import { NoticeCard, PendingCue, useNotice } from './ConnectionNotice.tsx';
 import { useCue } from './connection.ts';
 import { useRestoreNotice } from './restore-notice.ts';
@@ -24,6 +24,10 @@ function Disclose({ open, onToggle, children }: { open: boolean; onToggle: () =>
  * The notices of `docId`'s pane, top to bottom: a card the lead discloses, the lead, then the pending-write cue while
  * no connection notice stands in for it. With Moss's own Trash notice showing (`trashNotice`), that is the note's
  * terminal notice, and unsaved text leads above it.
+ *
+ * A press or a drag anywhere inside them keeps an open comment thread and what is typed in it (comments.md §12): their
+ * container carries the keeps-thread marker, and a press on a button there leaves the keyboard where it is, while text
+ * takes a drag as a selection. It lays out nothing itself (display: contents), wherever the stack is drawn.
  */
 export function NoticeStack({ docId, trashNotice = false }: { docId: string; trashNotice?: boolean }): ReactNode {
   const notice = useNotice(docId);
@@ -37,13 +41,10 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
   const [opened, setOpened] = useState<{ docId: string; recover: boolean; restore: boolean }>({ docId, recover: false, restore: false });
   const open = opened.docId === docId ? opened : { docId, recover: false, restore: false };
   const toggle = (which: 'recover' | 'restore') => setOpened({ ...open, [which]: !open[which] });
-  const outdated = notice?.terminal === 'outdated';
   const arranged = arrangeNotices({
-    terminal: notice !== null && notice.terminal !== null && !outdated,
+    ...classifyConnectionNotice(notice),
     unsaved: payloads.length > 0 || held.length > 0 || noRoom !== null,
-    outage: notice !== null && notice.terminal === null,
     restore: restore !== null,
-    update: outdated,
     trashNotice,
   });
   // Recovery is offered only for text this window really holds.
@@ -69,12 +70,12 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
     }
   })();
   return (
-    <>
+    <div {...{ [KEEPS_THREAD_ATTR]: '' }} className="contents" onMouseDown={keepCaretInNote}>
       {recover && open.recover ? <UnsavedCard docId={docId} /> : null}
       {arranged.restoreDetails && open.restore ? <RestoreNoticeBand docId={docId} /> : null}
       {lead}
       {notice === null && cue !== 'hidden' ? <PendingCue docId={docId} cue={cue} /> : null}
-    </>
+    </div>
   );
 }
 

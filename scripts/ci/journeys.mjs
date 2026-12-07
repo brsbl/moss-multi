@@ -98,6 +98,8 @@ export const GROUPS = {
   // a shard with legs every lane runs).
   suggestDropCuts: ['j16-suggest-drop-cuts'],
   suggestDropTabs: ['j16-suggest-drop-tabs'],
+  // A press on a refused Suggest window's notice that leaves an open comment thread alone (suggestDropTabs is full).
+  suggestDropReply: ['j16-suggest-drop-reply'],
   suggestDropReturn: ['j16-suggest-drop-return'],
   suggestDropFresh: ['j16-suggest-drop-fresh', 'j16-suggest-drop-cooldown'],
   // Large pastes in Suggest mode: admitted whole or refused whole, one frame, one undo step.

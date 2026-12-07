@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeNotices, type NoticeInputs } from './notice-stack.ts';
+import { arrangeNotices, classifyConnectionNotice, type NoticeInputs } from './notice-stack.ts';
 
 const none: NoticeInputs = { terminal: false, unsaved: false, outage: false, restore: false, update: false, trashNotice: false };
 const arrange = (input: Partial<NoticeInputs>) => arrangeNotices({ ...none, ...input });
@@ -40,5 +40,24 @@ describe('T9.41 one notice leads the pane\'s bottom region, in precedence order'
     const held = { unsaved: true };
     expect(arrange({ ...held, outage: true, restore: true })).toEqual({ lead: 'unsaved', recover: false, restoreDetails: true });
     expect(arrange({ ...held, terminal: true })).toMatchObject({ lead: 'terminal', recover: true });
+  });
+});
+
+describe('T9.56 the connection notice\'s class', () => {
+  const classed = (kind: string, terminal: string | null) => classifyConnectionNotice({ kind, terminal });
+
+  it('ranks a Suggest window refused its lease with the notices that close the note until the person acts', () => {
+    expect(classed('suggest-busy', null)).toEqual({ terminal: true, outage: false, update: false });
+    // It holds kept text: the refusal and its Retry lead, and the text is one press away on it.
+    expect(arrange({ ...classed('suggest-busy', null), unsaved: true })).toEqual({ lead: 'terminal', recover: true, restoreDetails: false });
+  });
+
+  it('keeps every other notice where it was', () => {
+    expect(classifyConnectionNotice(null)).toEqual({ terminal: false, outage: false, update: false });
+    expect(classed('offline', null)).toEqual({ terminal: false, outage: true, update: false });
+    expect(classed('retrying', null)).toEqual({ terminal: false, outage: true, update: false });
+    expect(classed('conn-limit', 'conn-limit')).toEqual({ terminal: true, outage: false, update: false });
+    expect(classed('outdated', 'outdated')).toEqual({ terminal: false, outage: false, update: true });
+    expect(arrange({ ...classed('offline', null), unsaved: true }).lead, 'the card still leads over a lost connection').toBe('unsaved');
   });
 });

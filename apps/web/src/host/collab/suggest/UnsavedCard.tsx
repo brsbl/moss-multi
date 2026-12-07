@@ -16,28 +16,23 @@ type Copy = 'idle' | 'copied' | 'failed';
 
 const textOf = (payload: UnsavedPayload): string => payload.blocks.join('\n\n');
 
-/** A held text's controls leave the keyboard where it is: in the reply box the person may paste into. */
-const keepFocus = (event: { preventDefault(): void }) => event.preventDefault();
-
 /**
  * One payload's actions: Copy (said only once the clipboard took it), Show text, and Dismiss, which drops only it.
- * A `held` text's press does not take the focus (comments.md §12).
+ * A press leaves an open comment thread and the keyboard where they are (NoticeStack, comments.md §12).
  */
-function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel, held = false }: {
+function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabel }: {
   text: string; onDismiss: () => void; copy: Copy; onCopy: (copy: Copy) => void; shown: boolean; onShow: (shown: boolean) => void;
-  copyLabel: string; held?: boolean;
+  copyLabel: string;
 }): ReactNode {
   const failed = () => {
     onCopy('failed');
     onShow(true);
   };
-  const onMouseDown = held ? keepFocus : undefined;
   return (
     <>
       <button
         type="button"
         className={NOTICE_ACTION}
-        onMouseDown={onMouseDown}
         onClick={() => {
           const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
           if (!clipboard) {
@@ -49,10 +44,10 @@ function PayloadActions({ text, onDismiss, copy, onCopy, shown, onShow, copyLabe
       >
         {copy === 'copied' ? 'Copied' : copyLabel}
       </button>
-      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onMouseDown={onMouseDown} onClick={() => onShow(!shown)}>
+      <button type="button" aria-expanded={shown} className={NOTICE_ACTION} onClick={() => onShow(!shown)}>
         {shown ? 'Hide text' : 'Show text'}
       </button>
-      <button type="button" className={NOTICE_DISMISS} onMouseDown={onMouseDown} onClick={onDismiss}>
+      <button type="button" className={NOTICE_DISMISS} onClick={onDismiss}>
         Dismiss
       </button>
     </>
@@ -85,20 +80,19 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   const [shown, setShown] = useState<Record<string, boolean>>({});
   if (payloads.length === 0 && held.length === 0 && !full) return null;
   const copyOf = (key: string): Copy => copies[key] ?? 'idle';
-  const actions = (key: string, text: string, onDismiss: () => void, copyLabel: string, isHeld = false): ReactNode => (
+  const actions = (key: string, text: string, onDismiss: () => void, copyLabel: string): ReactNode => (
     <PayloadActions
       text={text}
       onDismiss={onDismiss}
       copy={copyOf(key)}
       copyLabel={copyLabel}
-      held={isHeld}
       onCopy={(copy) => setCopies((all) => ({ ...all, [key]: copy }))}
       shown={shown[key] ?? false}
       onShow={(next) => setShown((all) => ({ ...all, [key]: next }))}
     />
   );
   const heldActions = (entry: HeldText, copyLabel: string): ReactNode =>
-    actions(heldKey(entry), shownText(entry.text), () => dismissHeld(docId, entry.id), copyLabel, true);
+    actions(heldKey(entry), shownText(entry.text), () => dismissHeld(docId, entry.id), copyLabel);
   const icon = <AlertTriangle aria-hidden className="h-3.5 w-3.5 shrink-0 text-accent-terracotta/80" />;
 
   // One text a comment thread could not keep, and nothing else: its own sentence.
