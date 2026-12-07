@@ -381,3 +381,93 @@ for (const kind of ['HTML', 'formula'] as const) {
     expect(await states(), 'the note never closed').toEqual(['live']);
   });
 }
+
+/** An input method in a window, driven through Chromium's protocol: the text it composes, then the text it commits. */
+async function inputMethod(actor: Actor) {
+  const cdp = await actor.context.newCDPSession(actor.page);
+  return {
+    compose: (text: string) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length }),
+    commit: (text: string) => cdp.send('Input.insertText', { text }),
+  };
+}
+/** The characters of a composition anywhere in the body, in order. */
+const composed = (actor: Actor, docId: string) =>
+  ui.body(actor, docId).evaluate((element) => (element.textContent ?? '').replace(/[^぀-ヿ一-鿿]/g, ''));
+
+test.describe('compositions', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'Playwright drives an input method only through Chromium\'s protocol');
+
+  for (const [where, title] of [
+    ['her line', 'a composition at the text limit is refused whole, and one that fits lands (Chromium)'],
+    ['an empty line', 'a composition started in an empty line at the text limit leaves nothing of itself (Chromium)'],
+  ] as const) {
+    test(`j01-limit-typing: ${title} @p:col-1`, async ({ actors, stack }) => {
+      test.setTimeout(300_000);
+      actors.solo('one person composing in her own note at its size limit');
+      const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 2);
+      const before = (await lineText(ada, docId))!;
+      if (where === 'an empty line') {
+        await ada.page.keyboard.press('Enter');
+        await ui.waitAcked(ada, docId, 30_000);
+      }
+      const ime = await inputMethod(ada);
+      // Four characters composed, three committed: past the two that fit.
+      for (const text of ['に', 'にほ', 'にほん', 'にほんご']) await ime.compose(text);
+      await ime.commit('日本語');
+      await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+      await ui.waitAcked(ada, docId, 30_000);
+      await expect.poll(() => composed(ada, docId), { message: 'nothing of the composition that does not fit is in her line' }).toBe('');
+      expect(await lineText(ada, docId), 'her line is as it was').toBe(before);
+      // Two composed, two committed: they fit.
+      for (const text of ['に', 'にほ']) await ime.compose(text);
+      await ime.commit('日本');
+      await expect.poll(() => composed(ada, docId), { message: 'the composition that fits lands' }).toBe('日本');
+      await ui.waitAcked(ada, docId, 30_000);
+      const served = (await exported(ada, docId)).split('\n');
+      if (where === 'her line') {
+        expect(await lineText(ada, docId), 'at the end of her line').toBe(`${before}日本`);
+        expect(served, 'and the server holds it there').toContain(`${before}日本`);
+      } else {
+        expect(await lineText(ada, docId, '日本', true), 'in the empty line').toBe('日本');
+        expect(served, 'and the server holds it there').toContain('日本');
+        expect(served, 'her line is served as it was').toContain(before);
+      }
+      expect(served.join('\n'), 'nothing of the refused composition is served').not.toMatch(/[にほんご語]/);
+      expect(wire.refused, 'no write reached the server refused').toBe(0);
+      expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+      expect(await states(), 'the note never closed').toEqual(['live']);
+    });
+  }
+
+  test('j01-limit-typing: a co-editor\'s characters typed into her line during a refused composition all stay (Chromium) @p:col-1', async ({ actors, stack }) => {
+    test.setTimeout(300_000);
+    const benPrincipal = await actors.principal('ben');
+    const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 4, { peer: benPrincipal });
+    const before = await lineText(ada, docId);
+    const ben = await actors.session(benPrincipal);
+    await ben.goto(`/d/${docId}`);
+    await ui.waitBodyLive(ben, docId, OPEN_TIMEOUT);
+    await ben.observeEditor(docId);
+    await caretAtEnd(ben, docId);
+    const ime = await inputMethod(ada);
+    await ime.compose('に');
+    await ime.compose('にほ');
+    await expect.poll(() => lineText(ben, docId), { message: 'declared setup: her composition reaches Ben', timeout: 30_000 }).toContain('にほ');
+    // Ben types two characters into her line while she composes: they take the last of the room.
+    await ben.page.keyboard.type('xy');
+    await expect.poll(() => lineText(ada, docId), { message: 'declared setup: Ben\'s characters reach Ada', timeout: 30_000 }).toContain('xy');
+    await ime.compose('にほん');
+    await ime.compose('にほんご');
+    await ime.commit('日本語');
+    await expect(notice(ada), 'the size-limit sentence is shown to Ada').toHaveText(TEXT_NOTICE);
+    for (const actor of [ada, ben]) {
+      await ui.waitAcked(actor, docId, 30_000);
+      await expect.poll(() => composed(actor, docId), { message: `${actor.label}: nothing of her composition is saved` }).toBe('');
+      await expect.poll(() => lineText(actor, docId), { message: `${actor.label}: Ben's characters all stay` }).toBe(`${before}xy`);
+    }
+    expect(await servedLine(ada, docId), 'and the server holds them, and nothing of hers').toBe(`${before}xy`);
+    expect(wire.refused, 'no write reached the server refused').toBe(0);
+    expect(wire.opens, 'her doc socket never reopened').toBe(opens);
+    expect(await states(), 'her note never closed').toEqual(['live']);
+  });
+});
