@@ -52,6 +52,11 @@ export function splitShared<N extends { id: string }, F extends { path: string }
   };
 }
 
+/** The split the notes panel reads at each render; its large render memo depends on it. */
+export function useSharedSplit<N extends { id: string }, F extends { path: string }>(rootNotes: readonly N[], topLevelFolders: readonly F[]) {
+  return splitShared(rootNotes, topLevelFolders);
+}
+
 interface SharedSectionProps<F> {
   notes: readonly RootNote[];
   folders: readonly F[];

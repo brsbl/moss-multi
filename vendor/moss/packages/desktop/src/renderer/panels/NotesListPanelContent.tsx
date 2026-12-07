@@ -64,7 +64,7 @@ import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
 import { refuseInput } from '@moss-multi/host/refusal';
 // moss-multi seam: shared-section (A§11, T9.97): what was shared with the caller directly has a section of its own
-import { SharedSection, splitShared } from '@moss-multi/host/shared-section';
+import { SharedSection, useSharedSplit } from '@moss-multi/host/shared-section';
 
 const NOTES_FOLDER_NAME = 'Notes';
 const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
@@ -582,8 +582,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
       }
       return { topLevelFolders: top, childFoldersByParent: children };
     }, [folderList]);
-    // moss-multi seam: shared-section (A§11, T9.97): read at each render, as the listing changes before moss rereads
-    const split = splitShared(rootNotes, topLevelFolders);
+    // moss-multi seam: shared-section (A§11, T9.97): what was shared with the caller, split from the vault's own rows
+    const split = useSharedSplit(rootNotes, topLevelFolders);
 
     useImperativeHandle(ref, () => ({
       focusSearch: () => panelRef.current?.focusSearch(),
