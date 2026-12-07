@@ -1,0 +1,283 @@
+// j01-limit-typing (T9.63; T9.58 addendum 2, ruling 10): before an edit leaves the window, the window counts what the
+// note would hold after it, as the server counts, and refuses there an edit the server would have to refuse, with the
+// sentence the server's refusal shows. The note stays open, the caret and the scroll do not move, the keys that fit
+// land, the keys typed next land where she is typing, and a Backspace typed after refused keys removes none of her
+// saved text. Every note is reached honestly: imported through POST /api/docs and brought to an exact room by typing.
+import type { Locator } from '@playwright/test';
+import type { Actor } from '../lib/actors.ts';
+import {
+  caretAtEnd, LINE, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
+  watchPage, watchWire,
+} from '../lib/limit-typing.ts';
+import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
+import { expect, test, ui } from '../lib/test.ts';
+
+test('j01-limit-typing: a paste that does not fit is refused in the window and the keys typed next land where she was typing @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in her own note at its size limit');
+  const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, 200);
+  const before = await lineText(ada, docId);
+  expect(await scrolledFraction(ada, docId), 'declared setup: her line is half way down a long note, scrolled to').toBeGreaterThan(0.3);
+  const view = await viewOf(ada, docId);
+  expect(view.caret, 'declared setup: the caret is at the end of her line').toBe(before!.length);
+  // She pastes 300 characters into the line, 100 more than fit, then types XYZ without a click.
+  await pastePlain(ada, docId, 'q'.repeat(300));
+  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+  expect(await lineText(ada, docId), 'nothing is pasted: her line is unchanged').toBe(before);
+  expect(await viewOf(ada, docId), 'the scroll and the caret did not move').toEqual(view);
+  await ada.page.keyboard.type('XYZ');
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await lineText(ada, docId), 'XYZ, typed without a click, is at the end of her line').toBe(`${before}XYZ`);
+  expect(await servedLine(ada, docId), 'and the server holds it there').toBe(`${before}XYZ`);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the body never left live').toEqual(['live']);
+  expect(await notices(), 'the one sentence shown is the size-limit sentence').toEqual([TEXT_NOTICE]);
+});
+
+test('j01-limit-typing: typing at the text limit, the keys that fit land and the rest are refused in the window @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in her own note at its size limit');
+  const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, 10);
+  const before = await lineText(ada, docId);
+  await ada.page.keyboard.type('abcdefghijklmnopqrst', { delay: 100 });
+  expect(await lineText(ada, docId), 'the ten keys that fit are in her line').toBe(`${before}abcdefghij`);
+  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'the ten keys are served, in order').toBe(`${before}abcdefghij`);
+  // End clears the refused keys: the two Backspaces after it remove j and i, and YZ then fits.
+  await ada.page.keyboard.press('End');
+  await ada.page.keyboard.press('Backspace');
+  await ada.page.keyboard.press('Backspace');
+  expect(await lineText(ada, docId), 'End, then two Backspaces remove j and i').toBe(`${before}abcdefgh`);
+  await ada.page.keyboard.type('YZ', { delay: 100 });
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await lineText(ada, docId), 'YZ then lands').toBe(`${before}abcdefghYZ`);
+  expect(await servedLine(ada, docId), 'and the server holds it').toBe(`${before}abcdefghYZ`);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the body never left live').toEqual(['live']);
+  expect([...new Set(await notices())], 'the one sentence shown is the size-limit sentence').toEqual([TEXT_NOTICE]);
+});
+
+test('j01-limit-typing: a Backspace typed after refused keys removes none of her saved text @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in her own note at its size limit');
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 2);
+  const before = await lineText(ada, docId);
+  // (a) e and f fit, g is refused; typed in one run, the first Backspace is aimed at g, the second at f.
+  await ada.page.keyboard.type('efg', { delay: 60 });
+  await ada.page.keyboard.press('Backspace', { delay: 60 });
+  await ada.page.keyboard.press('Backspace', { delay: 60 });
+  expect(await lineText(ada, docId), 'only f, the key the second Backspace was aimed at, is gone').toBe(`${before}e`);
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'and the server holds the same').toBe(`${before}e`);
+  // (b) One character fits: u lands, then v, w and x are refused. After the notice has gone, three Backspaces each
+  // remove nothing and show the sentence again; the fourth removes u.
+  await ada.page.keyboard.type('uvwx', { delay: 60 });
+  expect(await lineText(ada, docId), 'u lands and v, w and x are refused').toBe(`${before}eu`);
+  for (let i = 1; i <= 3; i += 1) {
+    await noticeGone(ada, `the notice has gone before Backspace ${i}`);
+    await ada.page.keyboard.press('Backspace');
+    await expect(notice(ada), `Backspace ${i} shows the sentence again`).toHaveText(TEXT_NOTICE);
+    expect(await lineText(ada, docId), `Backspace ${i}, aimed at a refused key, removes nothing`).toBe(`${before}eu`);
+  }
+  await ada.page.keyboard.press('Backspace');
+  expect(await lineText(ada, docId), 'the fourth Backspace removes her last character').toBe(`${before}e`);
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'and the server holds the same').toBe(`${before}e`);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the body never left live').toEqual(['live']);
+});
+
+test('j01-limit-typing: a Backspace typed right after a refused paste removes none of her saved text @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in her own note at its size limit');
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 5);
+  const before = await lineText(ada, docId);
+  await pastePlain(ada, docId, 'q'.repeat(20));
+  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+  await ada.page.keyboard.press('Backspace');
+  await expect(notice(ada), 'the Backspace aimed at the refused paste shows the sentence').toHaveText(TEXT_NOTICE);
+  await ui.waitBodyLive(ada, docId, OPEN_TIMEOUT);
+  expect(await lineText(ada, docId), 'the line is unchanged').toBe(before);
+  await ada.page.keyboard.press('Backspace');
+  expect(await lineText(ada, docId), 'the second Backspace removes her last character').toBe(before!.slice(0, -1));
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'and the server holds the same').toBe(before!.slice(0, -1));
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the body never left live').toEqual(['live']);
+});
+
+test('j01-limit-typing: a Markdown paste is measured by the text it makes @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person pasting into her own note at its size limit');
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 4);
+  const before = await servedLine(ada, docId);
+  // Six characters of markup make two of text: they fit.
+  await pastePlain(ada, docId, '**ab**');
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'a paste of **ab** lands as bold "ab"').toBe(`${before}**ab**`);
+  // Then six characters of text with two left.
+  await pastePlain(ada, docId, '**abcdef**');
+  await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(await servedLine(ada, docId), 'nothing of the refused paste is served').toBe(`${before}**ab**`);
+});
+
+/** A note with a table and a tab group whose widths she saved, and a list, a bold line and a mid line beside her line. */
+const LAYOUT_BLOCKS = [
+  '| Original | Value |\n| --- | --- |\n| Cell start | Cell end |',
+  ':::tabs\n=== First\nFirst panel\n=== Second\nSecond panel\n:::',
+  '- List item',
+  'Mid line here.',
+  'Bold here',
+  'New paragraph after this.',
+].join('\n\n');
+
+/** Drags a resize handle with the real pointer, in steps, as a person does. */
+async function drag(actor: Actor, handle: Locator, dx: number) {
+  await handle.scrollIntoViewIfNeeded();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error('resize handle not visible');
+  const x = box.x + box.width / 2; const y = box.y + box.height / 2;
+  await actor.page.mouse.move(x, y); await actor.page.mouse.down();
+  await actor.page.mouse.move(x + dx / 2, y, { steps: 4 }); await actor.page.mouse.move(x + dx, y, { steps: 4 });
+  await actor.page.mouse.up();
+}
+
+test('j01-limit-typing: in a note with a table that has a saved layout, keys typed after a refused paste land where she was typing @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(420_000);
+  const benPrincipal = await actors.principal('ben');
+  const { ada, docId } = await noteAtTextLimit(actors, stack, 100, { before: LAYOUT_BLOCKS, peer: benPrincipal });
+  const body = () => ui.body(ada, docId);
+  // Her saved layout: a column resize and a tab title resize through their real handles, then a reload restores them.
+  await body().getByRole('cell', { name: 'Cell start', exact: true }).click();
+  await drag(ada, ada.page.getByRole('separator', { name: 'Resize table columns 1 and 2', exact: true }), 80);
+  await drag(ada, body().getByRole('separator', { name: 'Resize First tab title', exact: true }), 60);
+  await ui.waitAcked(ada, docId, 30_000);
+  await ada.page.reload();
+  await ui.waitBodyLive(ada, docId, OPEN_TIMEOUT);
+  await ada.declareRemount(docId);
+  ada.expectReconnects(1, docId);
+  const wire = watchWire(ada);
+  const ben = await actors.session(benPrincipal);
+  await ben.goto(`/d/${docId}`);
+  await ui.waitBodyLive(ben, docId, OPEN_TIMEOUT);
+  await ben.observeEditor(docId);
+  const page = await watchPage(ada, docId);
+  const benPage = await watchPage(ben, docId);
+  const refusedPaste = async (text: string, where: string) => {
+    await pastePlain(ada, docId, text);
+    await expect(notice(ada), `${where}: the size-limit sentence is shown`).toHaveText(TEXT_NOTICE);
+    await ada.page.keyboard.type('XYZ');
+  };
+  const lands = async (start: string, want: string, where: string, exact = false) => {
+    expect(await lineText(ada, docId, start, exact), `${where}: XYZ lands where she typed it`).toBe(want);
+    await ui.waitAcked(ada, docId, 30_000);
+    await expect.poll(() => lineText(ben, docId, start, exact), { message: `${where}: and Ben sees it there`, timeout: 30_000 }).toBe(want);
+  };
+  const long = 'q'.repeat(300);
+
+  await body().getByRole('cell', { name: 'Cell start', exact: true }).click();
+  await ada.page.keyboard.press('Home');
+  await refusedPaste(long, 'a table cell\'s start');
+  await lands('XYZCell start', 'XYZCell start', 'a table cell\'s start');
+
+  await body().getByRole('cell', { name: 'Cell end', exact: true }).click();
+  await ada.page.keyboard.press('End');
+  await refusedPaste(long, 'a table cell\'s end');
+  await lands('Cell end', 'Cell endXYZ', 'a table cell\'s end');
+
+  await caretAtEnd(ada, docId, 'Mid line here.');
+  await ada.page.keyboard.press('Home');
+  for (let i = 0; i < 4; i += 1) await ada.page.keyboard.press('ArrowRight');
+  await refusedPaste(long, 'mid-line');
+  await lands('Mid ', 'Mid XYZline here.', 'mid-line');
+
+  await caretAtEnd(ada, docId, 'List item');
+  await refusedPaste(long, 'a list item\'s end');
+  await lands('List item', 'List itemXYZ', 'a list item\'s end');
+
+  await caretAtEnd(ada, docId, 'Bold here');
+  await ada.page.keyboard.press('ControlOrMeta+b');
+  await refusedPaste(long, 'after a bold toggle');
+  await lands('Bold here', 'Bold hereXYZ', 'after a bold toggle');
+  expect((await exported(ada, docId)).split('\n'), 'after a bold toggle: XYZ is bold').toContain('Bold here**XYZ**');
+
+  await caretAtEnd(ada, docId, 'New paragraph after this.');
+  await ada.page.keyboard.press('Enter');
+  await refusedPaste(long, 'a new paragraph');
+  await lands('XYZ', 'XYZ', 'a new paragraph', true);
+
+  const table = `| ${'a'.repeat(80)} | ${'b'.repeat(80)} |\n| --- | --- |\n| ${'c'.repeat(80)} | ${'d'.repeat(80)} |`;
+  await caretAtEnd(ada, docId, 'Mid XYZline here.');
+  await refusedPaste(table, 'a Markdown table');
+  await lands('Mid XYZline here.', 'Mid XYZline here.XYZ', 'a Markdown table');
+
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(0);
+  expect(await page.states(), 'her note never closed').toEqual(['live']);
+  expect(await benPage.states(), 'nor Ben\'s').toEqual(['live']);
+});
+
+test('j01-limit-typing: Ben\'s keys typed through Ada\'s refused paste all land in order, and neither note closes @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  const benPrincipal = await actors.principal('ben');
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 200, { after: 'Ben line.', peer: benPrincipal });
+  const ben = await actors.session(benPrincipal);
+  await ben.goto(`/d/${docId}`);
+  await ui.waitBodyLive(ben, docId, OPEN_TIMEOUT);
+  await ben.observeEditor(docId);
+  const benPage = await watchPage(ben, docId);
+  await caretAtEnd(ben, docId, 'Ben line.');
+  const view = await viewOf(ada, docId);
+  const keys = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const typing = ben.page.keyboard.type(keys, { delay: 50 });
+  // Her paste goes in while his keys are arriving.
+  await expect.poll(() => lineText(ada, docId, 'Ben line.'), { message: 'Ben\'s first keys reach Ada', timeout: 30_000 }).toMatch(/^Ben line\.abc/);
+  await pastePlain(ada, docId, 'q'.repeat(300));
+  await expect(notice(ada), 'the size-limit sentence is shown to Ada').toHaveText(TEXT_NOTICE);
+  await typing;
+  expect(await states(), 'her note never closed').toEqual(['live']);
+  for (const actor of [ben, ada]) {
+    await ui.waitAcked(actor, docId, 30_000);
+    await expect.poll(() => lineText(actor, docId, 'Ben line.'), { message: `${actor.label}: Ben's line is whole and in order`, timeout: 30_000 }).toBe(`Ben line.${keys}`);
+  }
+  expect(await servedLine(ada, docId, 'Ben line.'), 'and the server holds it').toBe(`Ben line.${keys}`);
+  expect(await viewOf(ada, docId), 'her caret and her scroll did not move').toEqual(view);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'her doc socket never reopened').toBe(opens);
+  expect(await benPage.states(), 'nor did Ben\'s note close').toEqual(['live']);
+});
+
+test('j01-limit-typing: under Note stats at the text limit a key changes nothing and nothing is said @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in her own note at its size limit');
+  const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, 0);
+  const before = await lineText(ada, docId);
+  const more = ada.page.getByRole('button', { name: 'More actions', exact: true });
+  const stats = ada.page.getByRole('dialog', { name: 'Note stats' });
+  await more.click();
+  await ada.page.getByRole('menuitem', { name: 'Note stats', exact: true }).click();
+  await expect(stats, 'Note stats opens').toBeVisible();
+  await ada.page.keyboard.press('q');
+  await pastePlain(ada, docId, 'q'.repeat(20));
+  // A caret key first (WebKit then puts the focus in the note under the dialog), then a letter.
+  await ada.page.keyboard.press('ArrowLeft');
+  await ada.page.keyboard.press('q');
+  await ada.page.keyboard.press('Escape');
+  await expect(stats, 'Escape closes Note stats').toBeHidden();
+  expect(await lineText(ada, docId), 'a letter and a paste under Note stats change nothing').toBe(before);
+  expect(await notices(), 'and nothing is said').toEqual([]);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+});
