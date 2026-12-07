@@ -169,7 +169,9 @@ async function headerLook(actor: Actor, word: 'Shared' | 'Pinned') {
       };
     };
     const glyphLook = glyph && { ...look(glyph), fill: getComputedStyle(glyph).fill, stroke: getComputedStyle(glyph).stroke, strokeWidth: getComputedStyle(glyph).strokeWidth };
-    return { button: look(button, false), iconBox: look(iconBox), glyph: glyphLook, chevron: look(chevron), label: look(label, false), labelText: label?.textContent?.trim() ?? null };
+    // lucide names each icon in its class list (lucide-pin, lucide-users).
+    const glyphName = [...(glyph?.classList ?? [])].find((name) => name.startsWith('lucide-')) ?? null;
+    return { button: look(button, false), iconBox: look(iconBox), glyph: glyphLook, chevron: look(chevron), label: look(label, false), labelText: label?.textContent?.trim() ?? null, glyphName };
   }, word);
 }
 
@@ -246,8 +248,9 @@ test('j13-shared-section: the Shared header is drawn and behaves as the Pinned h
 
   const [shared, pinned] = [await headerLook(ada, 'Shared'), await headerLook(ada, 'Pinned')];
   expect(pinned, 'the Pinned header is there').not.toBeNull();
-  expect(shared && { ...shared, labelText: null }, "the Shared header is drawn as Pinned's").toEqual(pinned && { ...pinned, labelText: null });
+  expect(shared && { ...shared, labelText: null, glyphName: null }, "the Shared header is drawn as Pinned's").toEqual(pinned && { ...pinned, labelText: null, glyphName: null });
   expect(shared?.labelText).toBe('Shared');
+  expect({ shared: shared?.glyphName, pinned: pinned?.glyphName }, "the Shared glyph is lucide's Users in the pin's place").toEqual({ shared: 'lucide-users', pinned: 'lucide-pin' });
   const sharedRow = await boxOf(noteRow(ada, plans));
   const pinnedRow = await boxOf(noteRow(ada, groceries));
   expect({ x: sharedRow.x, height: sharedRow.height }, 'a shared row and a pinned row are the same height at the same left edge')
@@ -490,13 +493,19 @@ test('j13-shared-section: at phone width the Shared section is in the notes pane
   await expect(sharedHeader(ada), 'a second tap opens it').toHaveAttribute('aria-expanded', 'true');
   await expectPlaces(ada, { docId: plans }, ['shared'], 'its rows show again');
 
+  // A tap on the shared folder opens it in place and leaves the panel up.
+  await expandFolder(ada, 'Trip');
+  await expect(sharedHeader(ada), 'a tap on the shared folder leaves the panel up').toBeVisible();
+
+  // A tap on a shared row opens its note and puts the panel away.
   await noteRow(ada, plans).click();
   await ui.waitOpen(ada, plans, 'readonly');
   await ada.declareRemount(plans);
-  await expect(noteRow(ada, plans), 'the shared row is the active row').toHaveAttribute(ACTIVE_ATTR, 'true');
-  // A tap on the note puts the panel away, as for any row.
-  await ada.page.mouse.click(PHONE.width - 12, PHONE.height / 2);
-  await expect(noteRow(ada, plans), 'the panel is put away').toBeHidden();
+  await expect(ada.page.locator(PANEL).filter({ has: section(ada) }), 'a tap on a shared row puts the panel away').toHaveCount(0);
+  await expect(noteRow(ada, plans), 'the shared row is out of sight').toBeHidden();
   expect((await ada.page.evaluate(layoutFit, { selector: null })).overflowX, 'no sideways overflow').toBe(0);
+  await ada.page.getByRole('button', { name: 'Show notes panel', exact: true }).click();
+  await expectPlaces(ada, { docId: plans }, ['shared'], 'shown again, the opened note is under Shared');
+  await expect(noteRow(ada, plans), 'and it is the active row').toHaveAttribute(ACTIVE_ATTR, 'true');
   await actors.checkpoint('shared-phone');
 });
