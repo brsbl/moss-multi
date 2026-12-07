@@ -196,7 +196,8 @@ describe('the covered-note guard (T9.58e)', () => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-remote-web-surface-blocking-dialog', 'true');
     dialog.dataset.state = 'open';
-    document.body.append(field, elsewhere);
+    document.body.appendChild(field);
+    document.body.appendChild(elsewhere);
     try {
       expect(coveredField(inner), 'nothing open: the note is not covered').toBeNull();
       expect(aim(edit('beforeinput'), inner), 'nothing open: the guard drops nothing').toEqual(THROUGH);
