@@ -66,6 +66,8 @@ export const GROUPS = {
   social: ['j15-social', 'j08-agents', 'j15-comments-guard', 'j15-comments-offline'],
   // Text typed in a comment thread that the thread could not keep, offered back to its typist.
   heldText: ['j15-held-text'],
+  // A thread's own id: what is typed in an open thread stays in its box when its first comment is deleted.
+  threadId: ['j15-thread-id'],
 };
 
 /**
