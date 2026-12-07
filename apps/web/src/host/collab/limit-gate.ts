@@ -43,8 +43,14 @@ const REFRESH_MS = 1_000;
 
 interface Tally {
   text: TextCount;
-  /** The named payloads' characters and struct floors, as last counted. */
+  /**
+   * The named payloads' characters, kept exact as each payload's transactions apply, and their struct floors, as last
+   * counted plus each payload's struct growth since (an estimate, counted exactly again near a limit).
+   */
   payloads: Held;
+  /** The payload ids the note named at the last count, and each held payload's size as last read. */
+  named: Set<string>;
+  sizes: WeakMap<Y.Doc, Held>;
   /** The note's structs less its floor, as last counted. */
   apart: number;
   at: number;
@@ -56,32 +62,64 @@ const tallies = new WeakMap<Y.Doc, Tally>();
 function recount(doc: Y.Doc, tally: Tally): void {
   const payloads: Held = { chars: 0, structs: 0 };
   const docs = payloadDocsFor(doc);
+  const named = namedPayloadIds(doc);
   // A payload the note no longer names counts nothing, as the DocDO stops counting it.
-  for (const id of namedPayloadIds(doc)) {
+  for (const id of named) {
     const payload = docs.get(id);
     if (!payload) continue;
-    payloads.chars += payloadSize(payload).chars;
+    const size = payloadSize(payload);
+    tally.sizes.set(payload, size);
+    payloads.chars += size.chars;
     payloads.structs += structFloor(payload);
   }
   tally.payloads = payloads;
+  tally.named = named;
   tally.apart = structCount(doc) - structFloor(doc);
   tally.at = performance.now();
   tally.stale = false;
 }
 
-/** The note's running count: its body's characters kept exact per transaction, the rest counted when asked. */
+/**
+ * A payload's write (a field's edit, a co-editor's, its state arriving) moves the count by what it changed, before any
+ * later check reads it: a check never decides on a count that misses what this window already wrote to a field.
+ */
+function payloadChanged(tally: Tally, payload: Y.Doc): void {
+  if (!tally.named.has(payload.guid)) return;
+  const size = payloadSize(payload);
+  const last = tally.sizes.get(payload) ?? { chars: 0, structs: 0 };
+  tally.sizes.set(payload, size);
+  tally.payloads.chars += size.chars - last.chars;
+  tally.payloads.structs += size.structs - last.structs;
+  // The floors are counted exactly again off the key path.
+  tally.stale = true;
+}
+
+/** The note's running count: its body's and its payloads' characters kept exact per transaction, the rest counted when asked. */
 function tallyOf(doc: Y.Doc): Tally {
   const known = tallies.get(doc);
   if (known) return known;
   const text = new TextCount(doc);
-  const made: Tally = { text, payloads: { chars: 0, structs: 0 }, apart: 0, at: 0, stale: true, timer: null };
+  const made: Tally = {
+    text, payloads: { chars: 0, structs: 0 }, named: new Set(), sizes: new WeakMap(), apart: 0, at: 0, stale: true, timer: null,
+  };
   tallies.set(doc, made);
   recount(doc, made);
   doc.on('afterTransaction', () => {
     made.stale = true;
   });
+  const docs = payloadDocsFor(doc);
+  const watch = (payload: Y.Doc): void => {
+    payload.on('afterTransaction', () => payloadChanged(made, payload));
+  };
+  for (const payload of docs.docs.values()) watch(payload);
+  const stopHold = docs.onHold((_id, payload) => {
+    watch(payload);
+    // Held with the state it loaded, which no transaction of its own reports.
+    payloadChanged(made, payload);
+  });
   doc.on('destroy', () => {
     text.dispose();
+    stopHold();
     if (made.timer) clearTimeout(made.timer);
   });
   return made;
