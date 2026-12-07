@@ -80,7 +80,9 @@ test('j01-limit-structure: at the text limit, the size-limit sentence floats at 
   const covers = shown.x < titleBox!.x + titleBox!.width && titleBox!.x < shown.x + shown.width
     && shown.y < titleBox!.y + titleBox!.height && titleBox!.y < shown.y + shown.height;
   expect(covers, 'the sentence covers nothing of the title').toBe(false);
-  expect(shown.y + shown.height, 'it floats at the bottom of the pane').toBeGreaterThan(pane.y + pane.height - 80);
+  // At the bottom of the pane, above Moss's docked toolbar when that shows.
+  expect(shown.y, 'it floats at the bottom of the pane').toBeGreaterThan(pane.y + pane.height * 0.75);
+  expect(shown.y + shown.height, 'inside the pane').toBeLessThanOrEqual(pane.y + pane.height);
   expect(shown.width, 'at its own width, not the pane\'s').toBeLessThan(pane.width - 32);
   expect(wire.refused, 'no write reached the server refused').toBe(0);
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
