@@ -281,3 +281,103 @@ test('j01-limit-typing: under Note stats at the text limit a key changes nothing
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
   expect(await states(), 'the note never closed').toEqual(['live']);
 });
+
+/** A field inside the body: how the note holds it, how she opens it, its input, and its text in the server's export. */
+interface Field {
+  markdown: string;
+  seed: string;
+  open: (actor: Actor, docId: string) => Promise<void>;
+  input: (actor: Actor, docId: string) => Locator;
+  served: (markdown: string) => string | null;
+}
+const fence = (language: string) => (markdown: string) => new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\\n\`\`\``).exec(markdown)?.[1] ?? null;
+const FORMULA_INPUT = (actor: Actor) => actor.page.getByRole('dialog', { name: /^Edit formula$/ }).getByLabel('Formula expression');
+const FIELDS: Record<'code' | 'HTML' | 'formula', Field> = {
+  code: {
+    markdown: '```js\nseed\n```', seed: 'seed',
+    open: (actor, docId) => ui.body(actor, docId).locator('.moss-codeblock-pre').filter({ hasText: /^seed$/ }).click(),
+    input: (actor, docId) => ui.body(actor, docId).getByPlaceholder('Enter code...'),
+    served: fence('js'),
+  },
+  HTML: {
+    markdown: '```moss-html\n<p>seed</p>\n```', seed: '<p>seed</p>',
+    open: ui.openHtmlSource,
+    input: (actor, docId) => ui.body(actor, docId).locator('textarea.moss-codeblock-textarea'),
+    served: fence('moss-html'),
+  },
+  formula: {
+    markdown: 'Total {{2+3|5}} here.', seed: '2+3',
+    open: (actor, docId) => ui.body(actor, docId).locator('[data-formula-node-key]').click(),
+    input: FORMULA_INPUT,
+    served: (markdown) => /^Total \{\{([^|}]*)\|/m.exec(markdown)?.[1] ?? null,
+  },
+};
+
+/** Opens the field, waits until it takes typing, and puts its caret at its end. */
+async function openField(actor: Actor, docId: string, field: Field): Promise<Locator> {
+  await field.open(actor, docId);
+  const input = field.input(actor, docId);
+  await expect(input, 'declared setup: the field opens on its text').toHaveValue(field.seed, { timeout: 30_000 });
+  await expect(input, 'declared setup: the field takes typing').toHaveJSProperty('readOnly', false, { timeout: 30_000 });
+  await input.evaluate((element) => {
+    const field = element as HTMLTextAreaElement;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  });
+  return input;
+}
+
+test('j01-limit-typing: typing in a code block at the text limit, the keys that fit land, the rest are refused in the field, and a Backspace after them removes none of her saved text @p:col-1', async ({ actors, stack }) => {
+  test.setTimeout(300_000);
+  actors.solo('one person typing in a code block of her own note at its size limit');
+  const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, 10, { after: `${FIELDS.code.markdown}\n\n\`\`\`js\nmore\n\`\`\`` });
+  const input = await openField(ada, docId, FIELDS.code);
+  await ada.page.keyboard.type('abcdefghijklmnopqrst', { delay: 100 });
+  await ui.waitAcked(ada, docId, 30_000);
+  expect(FIELDS.code.served(await exported(ada, docId)), 'the server holds the ten keys that fit').toBe('seedabcdefghij');
+  await expect(input, 'the field shows them').toHaveValue('seedabcdefghij');
+  await expect(input, 'the field keeps the keyboard').toBeFocused();
+  expect(await notices(), 'the size-limit sentence is shown').toContain(TEXT_NOTICE);
+  expect(wire.refused, 'no write reached the server refused').toBe(0);
+  expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+  // A second block: two Backspaces make room for two, then e and f fit, g is refused, and the Backspace aimed at g removes nothing.
+  await ui.body(ada, docId).locator('.moss-codeblock-pre').filter({ hasText: /^more$/ }).click();
+  const second = ada.page.locator('textarea.moss-codeblock-textarea:focus');
+  await expect(second, 'declared setup: the second field opens on its text').toHaveValue('more', { timeout: 30_000 });
+  await expect(second, 'declared setup: the second field takes typing').toHaveJSProperty('readOnly', false, { timeout: 30_000 });
+  await ada.page.keyboard.press('End');
+  await ada.page.keyboard.press('Backspace');
+  await ada.page.keyboard.press('Backspace');
+  await expect(second, 'two Backspaces in a field with no refused keys land').toHaveValue('mo');
+  await ui.waitAcked(ada, docId, 30_000);
+  await ada.page.keyboard.type('efg', { delay: 60 });
+  await ada.page.keyboard.press('Backspace', { delay: 60 });
+  await ada.page.keyboard.press('Backspace', { delay: 60 });
+  await expect(second, 'only f, the key the second Backspace was aimed at, is gone').toHaveValue('moe');
+  await ui.waitAcked(ada, docId, 30_000);
+  const codes = [...(await exported(ada, docId)).matchAll(/```js\n([\s\S]*?)\n```/g)].map((match) => match[1]);
+  expect(codes, 'and the server holds the same').toEqual(['seedabcdefghij', 'moe']);
+  expect(wire.refused, 'still no write reached the server refused').toBe(0);
+  expect(await states(), 'the note never closed').toEqual(['live']);
+});
+
+for (const kind of ['HTML', 'formula'] as const) {
+  test(`j01-limit-typing: in an HTML block and in a formula at the text limit, the keys that fit land and the rest are refused in the field [${kind}] @p:col-1`, async ({ actors, stack }) => {
+    test.setTimeout(300_000);
+    actors.solo(`one person typing in a ${kind} field of her own note at its size limit`);
+    const field = FIELDS[kind];
+    const { ada, docId, wire, opens, states, notices } = await noteAtTextLimit(actors, stack, 10, { after: field.markdown });
+    const input = await openField(ada, docId, field);
+    // Digits, so every formula on the way is one the popover writes.
+    await ada.page.keyboard.type('12345678901234567890', { delay: 100 });
+    await ui.waitAcked(ada, docId, 30_000);
+    expect(field.served(await exported(ada, docId)), 'the server holds the ten keys that fit').toBe(`${field.seed}1234567890`);
+    await expect(input, 'the field shows them').toHaveValue(`${field.seed}1234567890`);
+    await expect(input, 'the field keeps the keyboard').toBeFocused();
+    expect(await notices(), 'the size-limit sentence is shown').toContain(TEXT_NOTICE);
+    expect(wire.refused, 'no write reached the server refused').toBe(0);
+    expect(wire.opens, 'the doc socket never reopened').toBe(opens);
+    expect(await states(), 'the note never closed').toEqual(['live']);
+  });
+}
