@@ -154,12 +154,40 @@ export const editorCaret = (actor: Actor, docId: string) =>
     return anchor && node ? `${state.read(() => node.getTextContent())}@${anchor.offset}` : 'no caret';
   });
 
-/** Clicks the block starting with `start` and puts the caret at its end. */
+/**
+ * Whether the editor's own caret is where the page's is, as a block and a character offset in it: Lexical takes a click
+ * or a caret key on the selectionchange after it, and a key pressed before then acts on the caret before the move.
+ */
+const caretTaken = (actor: Actor, docId: string) =>
+  ui.body(actor, docId).evaluate((element) => {
+    const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    const anchor = (editor.getEditorState()._selection as { anchor?: { key: string; offset: number; type: string } } | null)?.anchor;
+    const selection = getSelection();
+    if (!anchor || !selection?.anchorNode) return false;
+    const at = (node: Node, offset: number) => {
+      const block = (node instanceof Element ? node : node.parentElement)?.closest('p, li, td, th, h1, h2, h3, h4, h5, h6');
+      if (!block) return null;
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      const size = node.nodeType === Node.TEXT_NODE ? (node as Text).length : node.childNodes.length;
+      if (offset > size) return null;
+      range.setEnd(node, offset);
+      return { block, offset: range.toString().length };
+    };
+    const own = editor.getElementByKey(anchor.key);
+    const ownNode = own && anchor.type === 'text' ? own.firstChild ?? own : own;
+    const mine = ownNode ? at(ownNode, anchor.offset) : null;
+    const page = at(selection.anchorNode, selection.anchorOffset);
+    return !!mine && !!page && mine.block === page.block && mine.offset === page.offset;
+  });
+
+/** Clicks the block starting with `start` and puts the caret at its end, once the editor has taken it there. */
 export async function caretAtEnd(actor: Actor, docId: string, start = LINE): Promise<void> {
   const block = ui.body(actor, docId).locator('p, li').filter({ hasText: new RegExp(`^${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) });
   await block.scrollIntoViewIfNeeded();
   await block.click();
   await actor.page.keyboard.press('End');
+  await expect.poll(() => caretTaken(actor, docId), { message: 'declared setup: the editor has taken her caret' }).toBe(true);
 }
 
 /** The caret at the end of a block that wraps: End goes only to the end of the line on screen. */
