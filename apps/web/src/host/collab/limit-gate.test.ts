@@ -6,15 +6,16 @@ import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Bi
 import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { DOC_LIMIT_NOTICE } from '@moss-multi/protocol/sync';
 import {
-  $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_LOW, createEditor,
-  SELECTION_CHANGE_COMMAND, SKIP_COLLAB_TAG, type ElementNode, type TextNode, type UpdateListener,
+  $createParagraphNode, $createRangeSelection, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, $setSelection,
+  COMMAND_PRIORITY_LOW, createEditor, DecoratorNode, SELECTION_CHANGE_COMMAND, SKIP_COLLAB_TAG, type ElementNode, type NodeKey, type TextNode,
+  type UpdateListener,
 } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { countChars } from '@moss-multi/sync/note-size';
 import { refusalMessage } from '../refusal.ts';
-import { bindLimitGate, changeOf, fieldKeyDown, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
+import { bindLimitGate, changeOf, fieldKeyDown, formulaInput, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
 import { LIMIT_ORIGIN } from './origins.ts';
 import { registerUndoClear } from './undo.ts';
 
@@ -129,6 +130,22 @@ function press(target: Element, name: string, init: KeyboardEventInit = {}): boo
 }
 const settle = () => Promise.resolve().then(() => Promise.resolve());
 
+/** A block whose text is in a payload, named by its `__regId`, as a code, HTML or formula block is. */
+class Block extends DecoratorNode<null> {
+  __regId: string;
+  static getType(): string { return 'code-block'; }
+  static clone(node: Block): Block { return new Block(node.__regId, node.__key); }
+  static importJSON(): Block { return new Block(''); }
+  constructor(id: string, key?: NodeKey) {
+    super(key);
+    this.__regId = id;
+  }
+  createDOM(): HTMLElement { return document.createElement('div'); }
+  updateDOM(): false { return false; }
+  decorate(): null { return null; }
+  isInline(): false { return false; }
+}
+
 describe('limitOf', () => {
   it('refuses text exactly past TEXT_CHAR_CAP and admits it at the cap', () => {
     const insert = (chars: number) => ({ chars, inserts: true, removes: false });
@@ -169,6 +186,63 @@ describe('changeOf', () => {
     editor.update(() => { for (const block of $getRoot().getChildren().slice(1)) block.remove(); }, { discrete: true });
     const { prevEditorState, editorState, dirtyLeaves, dirtyElements } = last();
     expect(changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements)).toEqual({ chars: -8, inserts: false, removes: true });
+  });
+
+  it('counts a removed block by its payload\'s characters, unless a node after the update still names the payload', () => {
+    const editor = createEditor({ namespace: 'limit-gate-blocks', nodes: [Block], onError: (error) => { throw error; } });
+    let last: Parameters<UpdateListener>[0] | null = null;
+    editor.registerUpdateListener((update) => { last = update; });
+    const sizes: Record<string, number> = { a: 50, b: 30 };
+    const changed = () => {
+      const { prevEditorState, editorState, dirtyLeaves, dirtyElements } = last!;
+      return changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements, (id) => sizes[id] ?? 0);
+    };
+    editor.update(() => {
+      $getRoot().append(
+        $createParagraphNode().append($createTextNode('AA')), new Block('a'), $createParagraphNode().append($createTextNode('BB')),
+        new Block('b'), new Block('b'),
+      );
+    }, { discrete: true });
+    // AA through BB replaced by six characters: four characters and the block's fifty go.
+    editor.update(() => {
+      const [first, , third] = $getRoot().getChildren<ElementNode>();
+      const selection = $createRangeSelection();
+      selection.anchor.set(first.getFirstChildOrThrow<TextNode>().getKey(), 0, 'text');
+      selection.focus.set(third.getFirstChildOrThrow<TextNode>().getKey(), 2, 'text');
+      $setSelection(selection);
+      selection.insertText('Merged');
+    }, { discrete: true });
+    expect(changed(), 'a replacement holding a block').toEqual({ chars: 6 - 4 - 50, inserts: true, removes: true });
+    // One of two blocks naming the same payload goes: the payload is still named, so its characters stay.
+    editor.update(() => { $getRoot().getChildren()[1].remove(); }, { discrete: true });
+    expect(changed(), 'a block whose payload another still names').toEqual({ chars: 0, inserts: false, removes: true });
+    editor.update(() => { $getRoot().getChildren()[1].remove(); }, { discrete: true });
+    expect(changed(), 'the last block naming it').toEqual({ chars: -30, inserts: false, removes: true });
+  });
+});
+
+describe('the formula popover', () => {
+  /** The popover's two inputs, for a formula or a variable. */
+  function popover(variable: boolean) {
+    const box = document.createElement('div');
+    box.setAttribute('data-formula-edit-popover', 'true');
+    const name = document.createElement('input');
+    name.setAttribute('aria-label', 'Formula name');
+    const value = document.createElement('input');
+    value.setAttribute('aria-label', variable ? 'Variable value' : 'Formula expression');
+    box.append(name, value);
+    document.body.append(box);
+    return { name, value };
+  }
+
+  it('gates the input that writes the payload: a formula\'s expression, a variable\'s name', () => {
+    const formula = popover(false);
+    expect(formulaInput(formula.value), 'a formula\'s expression').toBe(formula.value);
+    expect(formulaInput(formula.name), 'a formula\'s name is a property').toBeNull();
+    const variable = popover(true);
+    expect(formulaInput(variable.name), 'a variable\'s name').toBe(variable.name);
+    expect(formulaInput(variable.value), 'a variable\'s value is a property').toBeNull();
+    expect(formulaInput(document.createElement('input')), 'an input outside the popover').toBeNull();
   });
 });
 
