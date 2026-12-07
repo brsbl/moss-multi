@@ -6,7 +6,7 @@
 import {
   caretInMiddle, copyText, heldChars, LINE, lineTop, MIDDLE, notice, noteAtStructureLimit, noteAtTextLimit, servedLine,
 } from '../lib/limit-typing.ts';
-import { exported, STRUCTURE_NOTICE, TEXT_NOTICE } from '../lib/paste.ts';
+import { exported, pastePlain, STRUCTURE_NOTICE, TEXT_NOTICE } from '../lib/paste.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { TEXT_CHAR_CAP } from '../../packages/protocol/src/limits.ts';
 
@@ -77,13 +77,31 @@ test('j01-limit-structure: at the text limit, the size-limit sentence floats at 
   const pane = (await ui.pane(ada, docId).boundingBox())!;
   expect(await title.boundingBox(), 'while the sentence shows, the title stays where it was').toEqual(titleBox);
   expect(await lineTop(ada, docId), 'and her line too').toBe(top);
-  const covers = shown.x < titleBox!.x + titleBox!.width && titleBox!.x < shown.x + shown.width
-    && shown.y < titleBox!.y + titleBox!.height && titleBox!.y < shown.y + shown.height;
-  expect(covers, 'the sentence covers nothing of the title').toBe(false);
+  const covers = (box: { x: number; y: number; width: number; height: number }) => box.x < titleBox!.x + titleBox!.width
+    && titleBox!.x < box.x + box.width && box.y < titleBox!.y + titleBox!.height && titleBox!.y < box.y + box.height;
+  expect(covers(shown), 'the sentence covers nothing of the title').toBe(false);
   // At the bottom of the pane, above Moss's docked toolbar when that shows.
   expect(shown.y, 'it floats at the bottom of the pane').toBeGreaterThan(pane.y + pane.height * 0.75);
   expect(shown.y + shown.height, 'inside the pane').toBeLessThanOrEqual(pane.y + pane.height);
   expect(shown.width, 'at its own width, not the pane\'s').toBeLessThan(pane.width - 32);
+  // With words of her first line selected, Moss's selection toolbar shows by them near the top of the note (Moss
+  // places it by its top; its docked toolbar sits by its bottom). The sentence stays at the bottom of the pane, both
+  // when she selects while it shows and when a paste over the selection is refused.
+  const selectionBar = ada.page.locator('[data-floating-selection-toolbar][style*="top"]');
+  const stillAtBottom = async (when: string) => {
+    await expect(notice(ada), `${when}: the size-limit sentence is shown`).toHaveText(TEXT_NOTICE);
+    const box = (await notice(ada).boundingBox())!;
+    expect(box.y, `${when}: it floats at the bottom of the pane`).toBeGreaterThan(pane.y + pane.height * 0.75);
+    expect(covers(box), `${when}: it covers nothing of the title`).toBe(false);
+  };
+  await pastePlain(ada, docId, 'r'.repeat(300));
+  for (let i = 0; i < 6; i += 1) await ada.page.keyboard.press('Shift+ArrowLeft');
+  await expect(selectionBar, 'declared setup: Moss\'s selection toolbar shows by her selection').toBeVisible();
+  await stillAtBottom('words selected while the sentence shows');
+  await pastePlain(ada, docId, 'r'.repeat(300));
+  await stillAtBottom('a paste over the selection refused');
+  await expect(selectionBar, 'her selection stays').toBeVisible();
+  expect(await title.boundingBox(), 'the title never moved').toEqual(titleBox);
   expect(wire.refused, 'no write reached the server refused').toBe(0);
   expect(wire.opens, 'the doc socket never reopened').toBe(opens);
   expect(await states(), 'the body never left live').toEqual(['live']);
