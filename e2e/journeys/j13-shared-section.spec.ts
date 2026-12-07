@@ -179,7 +179,12 @@ async function headerLook(actor: Actor, word: 'Shared' | 'Pinned') {
     const glyphLook = glyph && { ...look(glyph), fill: getComputedStyle(glyph).fill, stroke: getComputedStyle(glyph).stroke, strokeWidth: getComputedStyle(glyph).strokeWidth };
     // lucide names each icon in its class list (lucide-pin, lucide-users).
     const glyphName = [...(glyph?.classList ?? [])].find((name) => name.startsWith('lucide-')) ?? null;
-    return { button: look(button, false), iconBox: look(iconBox), glyph: glyphLook, chevron: look(chevron), label: look(label, false), labelText: label?.textContent?.trim() ?? null, glyphName };
+    // The space between the header and the nearest one-pixel rule drawn above it, across its width.
+    const top = button.getBoundingClientRect();
+    const rules = [...document.querySelectorAll('div')].map((el) => el.getBoundingClientRect())
+      .filter((box) => box.height > 0 && box.height <= 1.5 && box.bottom <= top.top + 0.5 && box.left < top.right && box.right > top.left);
+    const gapAbove = rules.length ? Math.round((top.top - Math.max(...rules.map((box) => box.bottom))) * 2) / 2 : null;
+    return { button: look(button, false), iconBox: look(iconBox), glyph: glyphLook, chevron: look(chevron), label: look(label, false), labelText: label?.textContent?.trim() ?? null, glyphName, gapAbove };
   }, word);
 }
 
