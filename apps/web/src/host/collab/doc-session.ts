@@ -343,6 +343,9 @@ export function retryDoc(docId: string): void {
 
 const byDoc = new WeakMap<Y.Doc, DocSession>();
 
+/** Whether `doc` is a session's note doc, the one the DocDO counts: never a Suggest fork or a scratch doc (T9.63). */
+export const isSessionDoc = (doc: Y.Doc): boolean => byDoc.has(doc);
+
 /** A heartbeat tick this late means the main thread was busy (T3.S6). */
 const BUSY_TICK_MS = 2 * HEARTBEAT_CHECK_MS;
 

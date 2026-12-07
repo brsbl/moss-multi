@@ -1,0 +1,263 @@
+// @vitest-environment jsdom
+// The limit gate (T9.63): an edit of a note's body the DocDO would refuse is refused in the window, with the DocDO's
+// sentence, before it reaches Yjs; nothing the DocDO would admit is refused. The caps are shrunk here so each note is
+// small; the journeys hold the real ones.
+import { createBinding, syncLexicalUpdateToYjs, type Binding, type Provider } from '@lexical/yjs';
+import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
+import { DOC_LIMIT_NOTICE } from '@moss-multi/protocol/sync';
+import {
+  $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $isTextNode, createEditor, SKIP_COLLAB_TAG,
+  type ElementNode, type TextNode, type UpdateListener,
+} from 'lexical';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
+import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
+import { refusalMessage } from '../refusal.ts';
+import { bindLimitGate, changeOf, limitOf, refusedKeys } from './limit-gate.ts';
+
+const sessionDocs = vi.hoisted(() => new WeakSet<object>());
+vi.mock('@moss-multi/protocol/limits', async (original) => ({ ...(await original<object>()), TEXT_CHAR_CAP: 200, STRUCT_CAP: 1_000 }));
+// Only a session's note doc is gated; the session itself (sockets, IndexedDB) is not this test's.
+vi.mock('./doc-session.ts', () => ({ isSessionDoc: (doc: object) => sessionDocs.has(doc) }));
+
+
+const noop = () => {};
+const provider = {
+  awareness: { getLocalState: () => null, getStates: () => new Map(), on: noop, off: noop, setLocalState: noop, setLocalStateField: noop },
+  connect: noop, disconnect: noop, on: noop, off: noop,
+} as unknown as Provider;
+
+const measure = vi.fn();
+let cleanups: (() => void)[] = [];
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const measureWas = Object.getOwnPropertyDescriptor(performance, 'measure');
+  const clearWas = Object.getOwnPropertyDescriptor(performance, 'clearMeasures');
+  Object.defineProperty(performance, 'measure', { configurable: true, writable: true, value: measure });
+  Object.defineProperty(performance, 'clearMeasures', { configurable: true, writable: true, value: noop });
+  cleanups.push(() => {
+    if (measureWas) Object.defineProperty(performance, 'measure', measureWas); else delete (performance as { measure?: unknown }).measure;
+    if (clearWas) Object.defineProperty(performance, 'clearMeasures', clearWas); else delete (performance as { clearMeasures?: unknown }).clearMeasures;
+  });
+  measure.mockClear();
+  // The count is the window's: each case starts from a click.
+  window.dispatchEvent(new Event('pointerdown'));
+});
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  vi.advanceTimersByTime(10_000);
+  vi.useRealTimers();
+  document.body.replaceChildren();
+});
+
+/** A live note's editor, bound to a session doc as the vendored plugin binds it, its gate in the update listener. */
+function note(text: string) {
+  const root = document.createElement('div');
+  root.contentEditable = 'true';
+  root.setAttribute(BODY_BINDING_ATTR, 'live');
+  document.body.appendChild(root);
+  const editor = createEditor({ namespace: 'limit-gate-test', onError: (error) => { throw error; } });
+  editor.setRootElement(root);
+  const doc = new Y.Doc();
+  sessionDocs.add(doc);
+  const binding = createBinding(editor, provider, 'root', doc, new Map([['root', doc]])) as Binding;
+  const gate = bindLimitGate(editor, binding);
+  let last: Parameters<UpdateListener>[0] | null = null;
+  const stop = editor.registerUpdateListener((update) => {
+    last = update;
+    const { prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags } = update;
+    if (!tags.has(SKIP_COLLAB_TAG) && !gate.refuses({ prevEditorState, editorState, dirtyElements, dirtyLeaves, tags })) {
+      syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags);
+    }
+  });
+  editor.update(() => { $getRoot().clear().append($createParagraphNode().append($createTextNode(text))); }, { discrete: true });
+  cleanups.push(() => { stop(); gate.dispose(); editor.setRootElement(null); doc.destroy(); });
+  const run = (): TextNode => {
+    const node = $getRoot().getFirstChildOrThrow<ElementNode>().getFirstChild();
+    if (!$isTextNode(node)) throw new Error('no text');
+    return node;
+  };
+  return {
+    root, editor, doc,
+    /** The caret at `at` of the line (the end by default). */
+    caret(at?: number) {
+      editor.update(() => { const node = run(); const offset = at ?? node.getTextContentSize(); node.select(offset, offset); }, { discrete: true });
+    },
+    /** Inserts `text` at the selection in one Lexical update, as a paste or Lexical's own key handling does. */
+    insert(text: string) {
+      editor.update(() => { const selection = $getSelection(); if ($isRangeSelection(selection)) selection.insertText(text); }, { discrete: true });
+    },
+    /** Deletes the character before the caret, as a Backspace Lexical applies does. */
+    erase() {
+      editor.update(() => { const selection = $getSelection(); if ($isRangeSelection(selection)) selection.deleteCharacter(true); }, { discrete: true });
+    },
+    line: () => editor.getEditorState().read(() => run().getTextContent()),
+    held: () => doc.get('root', Y.XmlText).toString(),
+    last: () => last!,
+  };
+}
+
+/** A key's text reaching the window; true when the gate refused it. */
+function key(target: Element, data: string, inputType = 'insertText'): boolean {
+  const event = new InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+function press(target: Element, name: string, init: KeyboardEventInit = {}): boolean {
+  const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+const settle = () => Promise.resolve().then(() => Promise.resolve());
+
+describe('limitOf', () => {
+  it('refuses text exactly past TEXT_CHAR_CAP and admits it at the cap', () => {
+    const insert = (chars: number) => ({ chars, inserts: true, removes: false });
+    expect(limitOf({ chars: TEXT_CHAR_CAP - 3, structs: 0 }, insert(3)), 'up to the cap').toBeNull();
+    expect(limitOf({ chars: TEXT_CHAR_CAP - 3, structs: 0 }, insert(4)), 'one past it').toBe('text');
+    expect(limitOf({ chars: TEXT_CHAR_CAP + 50, structs: 0 }, { chars: 0, inserts: true, removes: true }), 'a note over the cap: a change adding no text').toBeNull();
+    expect(limitOf({ chars: TEXT_CHAR_CAP + 50, structs: 0 }, { chars: -1, inserts: false, removes: true }), 'a deletion').toBeNull();
+    expect(limitOf({ chars: TEXT_CHAR_CAP, structs: 0 }, { chars: 2, inserts: true, removes: true }), 'a replacement that adds text past it').toBe('text');
+  });
+
+  it('refuses an insert only at the struct floor\'s cap, and never a change that removes', () => {
+    const insert = { chars: 1, inserts: true, removes: false };
+    expect(limitOf({ chars: 0, structs: STRUCT_CAP - 1 }, insert), 'under the cap').toBeNull();
+    expect(limitOf({ chars: 0, structs: STRUCT_CAP }, insert), 'at the cap').toBe('structure');
+    expect(limitOf({ chars: 0, structs: STRUCT_CAP + 10 }, { chars: 1, inserts: true, removes: true }), 'a change that removes').toBeNull();
+    expect(limitOf({ chars: 0, structs: STRUCT_CAP + 10 }, { chars: -3, inserts: false, removes: true }), 'a deletion').toBeNull();
+  });
+});
+
+describe('changeOf', () => {
+  it('counts a replaced selection by its net characters', () => {
+    const { editor, last } = note('hello world');
+    editor.update(() => {
+      const node = $getRoot().getFirstChildOrThrow<ElementNode>().getFirstChildOrThrow<TextNode>();
+      node.select(6, 11);
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.insertText('xy');
+    }, { discrete: true });
+    const { prevEditorState, editorState, dirtyLeaves, dirtyElements } = last();
+    expect(changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements)).toEqual({ chars: -3, inserts: true, removes: true });
+  });
+
+  it('counts a removed subtree by all its text', () => {
+    const { editor, last } = note('kept');
+    editor.update(() => {
+      $getRoot().append($createParagraphNode().append($createTextNode('abc')), $createParagraphNode().append($createTextNode('defgh')));
+    }, { discrete: true });
+    editor.update(() => { for (const block of $getRoot().getChildren().slice(1)) block.remove(); }, { discrete: true });
+    const { prevEditorState, editorState, dirtyLeaves, dirtyElements } = last();
+    expect(changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements)).toEqual({ chars: -8, inserts: false, removes: true });
+  });
+});
+
+describe('refusing in the window', () => {
+  it('refuses a key with no room before Lexical applies it, and admits a key that fits', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 1));
+    page.caret();
+    expect(key(page.root, 'a'), 'the last character that fits').toBe(false);
+    expect(refusedKeys()).toBe(0);
+    page.insert('a');
+    expect(page.held()).toHaveLength(TEXT_CHAR_CAP);
+    expect(key(page.root, 'b'), 'a key past the cap').toBe(true);
+    expect(refusedKeys()).toBe(1);
+    expect(refusalMessage(), 'the DocDO\'s sentence').toBe(DOC_LIMIT_NOTICE.text);
+    expect(measure, 'the check is timed').toHaveBeenCalledWith('moss-limit-gate', expect.objectContaining({ detail: expect.objectContaining({ refused: 'text' }) }));
+    expect(key(page.root, '', 'insertParagraph'), 'Enter adds no text: the text limit does not refuse it').toBe(false);
+  });
+
+  it('refuses a paste with no room whole: nothing reaches Yjs, and the editor is set back', async () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 10));
+    page.caret(5);
+    const vector = Y.encodeStateVector(page.doc);
+    const before = page.line();
+    page.insert('y'.repeat(11));
+    expect(Y.encodeStateVector(page.doc), 'nothing was written').toEqual(vector);
+    expect(refusedKeys(), 'a paste is one refused key').toBe(1);
+    expect(refusalMessage()).toBe(DOC_LIMIT_NOTICE.text);
+    await settle();
+    expect(page.line(), 'the editor is set back').toBe(before);
+    expect(page.editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      return $isRangeSelection(selection) ? [selection.anchor.offset, selection.isCollapsed()] : null;
+    }), 'the caret where it was').toEqual([5, true]);
+    page.insert('y'.repeat(10));
+    expect(page.held(), 'a paste that fits lands').toHaveLength(TEXT_CHAR_CAP);
+    expect(refusedKeys(), 'and clears the count').toBe(0);
+  });
+
+  it('admits a deletion at the cap', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP));
+    page.caret();
+    page.erase();
+    expect(page.held()).toHaveLength(TEXT_CHAR_CAP - 1);
+    expect(refusedKeys()).toBe(0);
+  });
+
+  it('spends a refused key per Backspace, all of them per word deletion, and clears them on a click, a caret key or a key that lands, never on time', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP));
+    page.caret();
+    for (const letter of 'abc') expect(key(page.root, letter)).toBe(true);
+    expect(refusedKeys()).toBe(3);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(refusalMessage(), 'the sentence has cleared').toBe('');
+    expect(refusedKeys(), 'time spends nothing').toBe(3);
+    expect(press(page.root, 'Backspace'), 'a Backspace aimed at a refused key removes nothing').toBe(true);
+    expect(refusalMessage(), 'and says the sentence again').toBe(DOC_LIMIT_NOTICE.text);
+    expect(refusedKeys()).toBe(2);
+    expect(press(page.root, 'Shift'), 'a modifier alone').toBe(false);
+    expect(press(page.root, 'Backspace', { altKey: true }), 'a word deletion').toBe(true);
+    expect(refusedKeys(), 'spends them all').toBe(0);
+    expect(press(page.root, 'Backspace'), 'with none counted a Backspace is Lexical\'s').toBe(false);
+
+    for (const [name, clear] of [
+      ['a click', () => page.root.dispatchEvent(new Event('pointerdown', { bubbles: true }))],
+      ['a caret key', () => press(page.root, 'ArrowLeft')],
+      ['Escape', () => press(page.root, 'Escape')],
+    ] as const) {
+      key(page.root, 'd');
+      expect(refusedKeys()).toBe(1);
+      clear();
+      expect(refusedKeys(), name).toBe(0);
+    }
+    key(page.root, 'd');
+    page.erase();
+    expect(refusedKeys(), 'a Backspace Lexical applies is no key that lands').toBe(1);
+    page.caret();
+    expect(key(page.root, 'e'), 'a key that fits').toBe(false);
+    expect(refusedKeys(), 'a key that lands clears the count').toBe(0);
+  });
+
+  it('leaves a Backspace over a selection to Lexical', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP));
+    page.caret();
+    key(page.root, 'a');
+    page.editor.update(() => {
+      const node = $getRoot().getFirstChildOrThrow<ElementNode>().getFirstChildOrThrow<TextNode>();
+      node.select(0, 3);
+    }, { discrete: true });
+    expect(press(page.root, 'Backspace')).toBe(false);
+  });
+
+  it('leaves alone a note the covered-note guard covers, a note open to read, and a doc that is no session\'s', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP));
+    page.caret();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-remote-web-surface-blocking-dialog', 'true');
+    dialog.dataset.state = 'open';
+    document.body.appendChild(dialog);
+    expect(key(page.root, 'a'), 'under an open dialog').toBe(false);
+    expect(refusedKeys()).toBe(0);
+    dialog.remove();
+    page.editor.setEditable(false);
+    expect(key(page.root, 'a'), 'not editable').toBe(false);
+    page.editor.setEditable(true);
+    sessionDocs.delete(page.doc);
+    expect(key(page.root, 'a'), 'a fork or a scratch doc').toBe(false);
+    page.insert('a');
+    expect(page.held(), 'its updates are not checked').toHaveLength(TEXT_CHAR_CAP + 1);
+    expect(refusedKeys()).toBe(0);
+  });
+});

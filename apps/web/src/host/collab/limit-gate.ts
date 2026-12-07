@@ -1,0 +1,370 @@
+// T9.63 (T9.58 addendum 2, ruling 10): before an edit of a note's body leaves the window, the window counts what the
+// note would hold after it, as the DocDO counts (A§5.1 Limits; `#size` and `#limitMet` in doc-do.ts), and refuses
+// there an edit the DocDO would have to refuse, with the sentence its refusal shows (DOC_LIMIT_NOTICE). A refused edit
+// never reaches Yjs: no write, no caret move, no scroll. It never refuses an edit the DocDO would admit: text is
+// counted exactly as the DocDO counts it, and structs by a floor of its count (`structFloor`).
+//
+// A refused edit counts as one refused key. A Backspace typed while refused keys are counted is aimed at one of them:
+// it removes nothing, spends one (a word or line deletion spends all) and shows the sentence again. A click, a caret
+// key or a key that lands clears the count; time never does.
+import type { Binding } from '@lexical/yjs';
+import { DIRTY_TRACKER_DERIVED_TAGS } from '@moss-desktop/renderer/editor/utils/editorUpdateTags';
+import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
+import { DOC_LIMIT_NOTICE, type DocLimit } from '@moss-multi/protocol/sync';
+import { payloadSize, structCount, structFloor, TextCount } from '@moss-multi/sync/note-size';
+import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
+import {
+  $getSelection, $isRangeSelection, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG, TextNode, type EditorState, type LexicalEditor,
+  type LexicalNode,
+} from 'lexical';
+import type * as Y from 'yjs';
+import { coveredField } from '../opening-guard.ts';
+import { refuseInput } from '../refusal.ts';
+import { isSessionDoc } from './doc-session.ts';
+import { isLanding } from './landing.ts';
+
+export type Limit = Exclude<DocLimit, 'state'>;
+
+/** A note's size as the DocDO counts it: characters, and structs (here a floor of the DocDO's count). */
+export interface Held {
+  chars: number;
+  structs: number;
+}
+
+/** Within this of a limit, the payloads and the struct floor are counted afresh inside a key's handling. */
+const NEAR_CHARS = 20_000;
+const NEAR_STRUCTS = 4_000;
+/** Far from a limit, the payloads and the floor are counted again off the key path at most this often. */
+const REFRESH_MS = 1_000;
+
+interface Tally {
+  text: TextCount;
+  /** The named payloads' characters and struct floors, as last counted. */
+  payloads: Held;
+  /** The note's structs less its floor, as last counted. */
+  apart: number;
+  at: number;
+  stale: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const tallies = new WeakMap<Y.Doc, Tally>();
+
+function recount(doc: Y.Doc, tally: Tally): void {
+  const payloads: Held = { chars: 0, structs: 0 };
+  const docs = payloadDocsFor(doc);
+  // A payload the note no longer names counts nothing, as the DocDO stops counting it.
+  for (const id of namedPayloadIds(doc)) {
+    const payload = docs.get(id);
+    if (!payload) continue;
+    payloads.chars += payloadSize(payload).chars;
+    payloads.structs += structFloor(payload);
+  }
+  tally.payloads = payloads;
+  tally.apart = structCount(doc) - structFloor(doc);
+  tally.at = performance.now();
+  tally.stale = false;
+}
+
+/** The note's running count: its body's characters kept exact per transaction, the rest counted when asked. */
+function tallyOf(doc: Y.Doc): Tally {
+  let tally = tallies.get(doc);
+  if (tally) return tally;
+  const text = new TextCount(doc);
+  const made: Tally = { text, payloads: { chars: 0, structs: 0 }, apart: 0, at: 0, stale: true, timer: null };
+  tally = made;
+  tallies.set(doc, made);
+  recount(doc, made);
+  doc.on('afterTransaction', () => {
+    made.stale = true;
+  });
+  doc.on('destroy', () => {
+    text.dispose();
+    if (made.timer) clearTimeout(made.timer);
+  });
+  return made;
+}
+
+/**
+ * The note's characters and its struct floor, as the DocDO counts them: its body's text, the text of every payload it
+ * names, and the structs of the note and those payloads less what this window holds apart for its undo. `adds` is
+ * what the edit being checked would add, so a check near a limit counts everything afresh.
+ */
+export function heldCount(doc: Y.Doc, adds = 0): Held {
+  const tally = tallyOf(doc);
+  const count = (): Held => ({
+    chars: tally.text.chars + tally.payloads.chars,
+    structs: structCount(doc) - tally.apart + tally.payloads.structs,
+  });
+  let held = count();
+  if (TEXT_CHAR_CAP - held.chars - Math.max(0, adds) < NEAR_CHARS || STRUCT_CAP - held.structs < NEAR_STRUCTS) {
+    recount(doc, tally);
+    held = count();
+  } else if ((tally.stale || performance.now() - tally.at > REFRESH_MS) && !tally.timer) {
+    tally.timer = setTimeout(() => {
+      tally.timer = null;
+      recount(doc, tally);
+    }, 0);
+  }
+  return held;
+}
+
+/** What an edit does to the note, read before it reaches Yjs. */
+export interface Change {
+  /** Characters added less characters removed, exactly as the binding writes them as Yjs text. */
+  chars: number;
+  /** It makes something the note lacks (text, a node). */
+  inserts: boolean;
+  /** It removes something (text, a node): Yjs may then merge structs, so its growth has no floor above 0. */
+  removes: boolean;
+}
+
+/**
+ * The limit the change would pass in a note holding `held`, or null: text when it adds characters past
+ * TEXT_CHAR_CAP (exact), structure when it inserts, removes nothing and the note is already at STRUCT_CAP.
+ */
+export function limitOf(held: Held, change: Change): Limit | null {
+  if (change.chars > 0 && held.chars + change.chars > TEXT_CHAR_CAP) return 'text';
+  if (change.inserts && !change.removes && held.structs >= STRUCT_CAP) return 'structure';
+  return null;
+}
+
+const textOf = (node: LexicalNode | undefined): string | null => (node instanceof TextNode ? node.__text : null);
+
+/** The change a Lexical update makes, from the nodes it marked dirty; a removed subtree is walked in the state before. */
+export function changeOf(prev: EditorState, next: EditorState, dirtyLeaves: Set<string>, dirtyElements: Map<string, boolean>): Change {
+  const before = prev._nodeMap;
+  const after = next._nodeMap;
+  const change: Change = { chars: 0, inserts: false, removes: false };
+  const seen = new Set<string>();
+  const leaf = (key: string): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const was = textOf(before.get(key));
+    const now = textOf(after.get(key));
+    if (was === now) return;
+    if (was === null) {
+      change.chars += now!.length;
+      if (now!.length) change.inserts = true;
+      return;
+    }
+    if (now === null) {
+      change.chars -= was.length;
+      if (was.length) change.removes = true;
+      return;
+    }
+    let head = 0;
+    while (head < was.length && head < now.length && was.charCodeAt(head) === now.charCodeAt(head)) head += 1;
+    let tail = 0;
+    while (tail < was.length - head && tail < now.length - head && was.charCodeAt(was.length - 1 - tail) === now.charCodeAt(now.length - 1 - tail)) tail += 1;
+    const removed = was.length - head - tail;
+    const added = now.length - head - tail;
+    change.chars += added - removed;
+    if (added > 0) change.inserts = true;
+    if (removed > 0) change.removes = true;
+  };
+  // Everything under a removed element that is not in the note after it is removed with it.
+  const gone = (key: string): void => {
+    const node = before.get(key);
+    if (!node || after.has(key)) return;
+    if (node instanceof ElementNode) {
+      change.removes = true;
+      for (let child = node.__first; child; child = before.get(child)?.__next ?? null) gone(child);
+    } else {
+      if (!(node instanceof TextNode)) change.removes = true;
+      leaf(key);
+    }
+  };
+  for (const key of dirtyLeaves) {
+    if (!before.has(key) && after.has(key) && !(after.get(key) instanceof TextNode)) change.inserts = true;
+    if (before.has(key) && !after.has(key)) gone(key);
+    else leaf(key);
+  }
+  for (const key of dirtyElements.keys()) {
+    if (!before.has(key) && after.has(key)) change.inserts = true;
+    else if (before.has(key) && !after.has(key)) gone(key);
+  }
+  return change;
+}
+
+/** A Lexical update as the vendored plugin's update listener sees it. */
+export interface Update {
+  prevEditorState: EditorState;
+  editorState: EditorState;
+  dirtyLeaves: Set<string>;
+  dirtyElements: Map<string, boolean>;
+  tags: Set<string>;
+}
+
+export interface LimitGate {
+  /** True when the update is refused: it must not reach Yjs. The gate sets the editor back itself. */
+  refuses(update: Update): boolean;
+  dispose(): void;
+}
+
+interface Gate {
+  editor: LexicalEditor;
+  doc: Y.Doc;
+}
+
+const gates = new Map<HTMLElement, Gate>();
+/** Keys refused in the body since the last click, caret key or key that landed. */
+let refused = 0;
+/** The limit the last refused key met: a Backspace spent on refused keys says it again. */
+let lastLimit: Limit = 'text';
+
+/** How many refused keys the body counts now. */
+export const refusedKeys = (): number => refused;
+
+const MEASURE = 'moss-limit-gate';
+let measures = 0;
+/** The time a check took, as a User Timing entry, for a refusal and for every check near a limit. */
+function measure(started: number, detail: Record<string, unknown>): void {
+  // A long session keeps a bounded timeline.
+  if ((measures += 1) % 1_000 === 0) performance.clearMeasures(MEASURE);
+  performance.measure(MEASURE, { start: started, detail });
+}
+
+const nearLimit = (held: Held, chars: number): boolean =>
+  TEXT_CHAR_CAP - held.chars - Math.max(0, chars) < NEAR_CHARS || STRUCT_CAP - held.structs < NEAR_STRUCTS;
+
+/**
+ * The gate whose editable root holds `target` in its own text, unless a dialog or a menu covers it (the covered-note
+ * guard's case). A field inside the body (a code or HTML block's text area) is not the body's text: its edits are its own.
+ */
+function gateAt(target: EventTarget | null): Gate | null {
+  if (!(target instanceof Node) || coveredField(target)) return null;
+  const element = target instanceof Element ? target : target.parentElement;
+  if (!element || element.closest('textarea, input, [contenteditable="false"]')) return null;
+  for (const [root, gate] of gates) {
+    if (!root.contains(target)) continue;
+    return gate.editor.isEditable() && isSessionDoc(gate.doc) ? gate : null;
+  }
+  return null;
+}
+
+const collapsed = (editor: LexicalEditor): boolean =>
+  editor.getEditorState().read(() => {
+    const selection = $getSelection();
+    return $isRangeSelection(selection) && selection.isCollapsed();
+  });
+
+function refuseKey(limit: Limit): void {
+  refused += 1;
+  lastLimit = limit;
+  refuseInput(DOC_LIMIT_NOTICE[limit]);
+}
+
+const INSERTS = new Set(['insertText', 'insertReplacementText', 'insertParagraph', 'insertLineBreak']);
+const MODIFIERS = new Set(['Shift', 'Alt', 'Control', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'OS', 'Hyper', 'Super']);
+/** Keys an input method or a dead key sends before its text: they neither land nor move the caret. */
+const PENDING = new Set(['Process', 'Dead', 'Unidentified']);
+
+/** A printable character, typed without a command modifier. */
+const isCharacter = (event: KeyboardEvent): boolean => [...event.key].length === 1 && !event.ctrlKey && !event.metaKey;
+
+/** The cheap path: a key, a space or a line break at a collapsed caret, refused before Lexical applies it. */
+function onBeforeInput(event: InputEvent): void {
+  if (!INSERTS.has(event.inputType)) return;
+  const gate = gateAt(event.target);
+  // An input method's text is checked as Lexical applies it.
+  if (!gate || event.isComposing || !collapsed(gate.editor)) return;
+  const started = performance.now();
+  const text = event.inputType === 'insertText' || event.inputType === 'insertReplacementText'
+    ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? '') : '';
+  const change: Change = { chars: text.length, inserts: true, removes: false };
+  const held = heldCount(gate.doc, change.chars);
+  const limit = limitOf(held, change);
+  if (!limit) {
+    refused = 0;
+    if (nearLimit(held, change.chars)) measure(started, { refused: false, chars: held.chars, structs: held.structs });
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  measure(started, { refused: limit, chars: held.chars, structs: held.structs });
+  refuseKey(limit);
+}
+
+/** The Backspace rule, on the keydown Lexical deletes on; and every other key that clears the count. */
+function onKeyDown(event: KeyboardEvent): void {
+  if (event.isComposing || PENDING.has(event.key)) return;
+  if (event.key === 'Backspace') {
+    if (refused === 0) return;
+    const gate = gateAt(event.target);
+    // A selection is what a Backspace removes then, and a selection is made by a click or a caret key.
+    if (!gate || !collapsed(gate.editor)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    refused = event.altKey || event.ctrlKey || event.metaKey ? 0 : refused - 1;
+    refuseInput(DOC_LIMIT_NOTICE[lastLimit]);
+    return;
+  }
+  if (isCharacter(event) || event.key === 'Enter' || MODIFIERS.has(event.key)) return;
+  refused = 0;
+}
+
+function onPointerDown(): void {
+  refused = 0;
+}
+
+let listening = false;
+function listen(): void {
+  if (listening) return;
+  listening = true;
+  window.addEventListener('beforeinput', onBeforeInput, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('pointerdown', onPointerDown, true);
+}
+
+/** The gate for `editor` bound to `binding` (the vendored plugin's `limits` seam). */
+export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGate {
+  const doc = binding.doc;
+  const gate: Gate = { editor, doc };
+  // Counted now, so no key pays for the first count.
+  tallyOf(doc);
+  listen();
+  let root: HTMLElement | null = null;
+  const stopRoot = editor.registerRootListener((next) => {
+    if (root && gates.get(root) === gate) gates.delete(root);
+    root = next;
+    if (!root) return;
+    gates.set(root, gate);
+  });
+  /** Set back to this state; every local update until then is refused too (it was made on top of the refused one). */
+  let reverting: EditorState | null = null;
+  return {
+    refuses({ prevEditorState, editorState, dirtyLeaves, dirtyElements, tags }) {
+      if (reverting) return true;
+      if (tags.has(COLLABORATION_TAG) || tags.has(SKIP_COLLAB_TAG)) return false;
+      for (const tag of DIRTY_TRACKER_DERIVED_TAGS) if (tags.has(tag)) return false;
+      if (dirtyLeaves.size === 0 && dirtyElements.size === 0) return false;
+      if (!isSessionDoc(doc) || !editor.isEditable() || isLanding(editor)) return false;
+      const started = performance.now();
+      const change = changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements);
+      if (change.chars <= 0 && !change.inserts) return false;
+      const held = heldCount(doc, change.chars);
+      const limit = limitOf(held, change);
+      if (!limit) {
+        refused = 0;
+        if (nearLimit(held, change.chars)) measure(started, { refused: false, chars: held.chars, structs: held.structs });
+        return false;
+      }
+      reverting = prevEditorState;
+      // Out of the update listeners, before any socket message (a task): the editor goes back to the state before
+      // the refused update, its selection included.
+      queueMicrotask(() => {
+        const back = reverting;
+        reverting = null;
+        if (back) editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
+      });
+      measure(started, { refused: limit, chars: held.chars, structs: held.structs });
+      refuseKey(limit);
+      return true;
+    },
+    dispose() {
+      stopRoot();
+      if (root && gates.get(root) === gate) gates.delete(root);
+      root = null;
+    },
+  };
+}

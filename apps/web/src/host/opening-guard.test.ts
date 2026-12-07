@@ -212,4 +212,39 @@ describe('the covered-note guard (T9.58e)', () => {
       other.remove();
     }
   });
+
+  it('exports its own test of an event target, which answers as the guard decides (T9.63)', () => {
+    vi.useRealTimers();
+    // Looked up by name, so that this file runs before the test is exported.
+    const coveredField = (openingGuard as Record<string, unknown>).coveredField as (node: EventTarget | Node | null) => Element | null;
+    expect(typeof coveredField, 'the test is exported').toBe('function');
+    const uninstall = installCoveredNoteGuard();
+    const field = document.createElement('div');
+    field.setAttribute(BODY_BINDING_ATTR, 'live');
+    const inner = document.createElement('p');
+    const words = document.createTextNode('words');
+    inner.appendChild(words);
+    field.appendChild(inner);
+    const elsewhere = document.createElement('button');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-remote-web-surface-blocking-dialog', 'true');
+    dialog.dataset.state = 'open';
+    document.body.append(field, elsewhere);
+    try {
+      expect(coveredField(inner), 'nothing open: the note is not covered').toBeNull();
+      expect(aim(edit('beforeinput'), inner), 'nothing open: the guard drops nothing').toEqual(THROUGH);
+      document.body.appendChild(dialog);
+      expect(coveredField(inner), 'a dialog open over the note: its field').toBe(field);
+      expect(coveredField(words), 'a text node in it: its field').toBe(field);
+      expect(aim(edit('beforeinput'), inner), 'the guard drops what is aimed at it').toEqual(DROPPED);
+      expect(coveredField(elsewhere), 'a target in no note').toBeNull();
+      expect(coveredField(null), 'no target').toBeNull();
+      field.setAttribute(BODY_BINDING_ATTR, 'readonly');
+      expect(coveredField(inner), 'a note open to read is not the guard\'s').toBeNull();
+      expect(aim(edit('beforeinput'), inner), 'the guard leaves it alone').toEqual(THROUGH);
+    } finally {
+      uninstall();
+      for (const element of [field, elsewhere, dialog]) element.remove();
+    }
+  });
 });
