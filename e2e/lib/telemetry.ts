@@ -21,7 +21,14 @@ export interface SocketEntry {
   /** When it first received sync step 2. */
   syncedAt?: number;
 }
-export interface StampEntry { url: string; status: number | null; meta: string | null; client: string | null; at: number }
+export interface StampEntry {
+  url: string; status: number | null; meta: string | null; client: string | null; at: number;
+  /** The final read found the document still loading, or lost it mid-read: its stamps were never checked. */
+  unchecked?: true;
+}
+
+/** How long the final stamp read waits for the current document to finish loading (the expect timeout). */
+const FINAL_LOAD_MS = 10_000;
 
 /** The page reports each doc socket it closes through this binding (Telemetry.install). */
 const PAGE_CLOSE_BINDING = '__e2eDocSocketClosed';
@@ -232,5 +239,19 @@ export class Telemetry {
     } catch {
       // navigated or closed; the next load records its own stamps
     }
+  }
+
+  /**
+   * The last read, at the end of a journey: waits for the current document to finish loading, then records its stamps.
+   * A document still loading by then, or replaced during the read, is recorded as unchecked and never passed over.
+   */
+  async finalStamp(page: Page): Promise<void> {
+    await page.waitForLoadState('load', { timeout: FINAL_LOAD_MS }).catch(() => undefined);
+    const read = await page.evaluate(readStamps, { names: NAMES }).catch(() => null);
+    if (page.isClosed()) return;
+    this.stamps.push({
+      url: page.url(), status: this.documentStatus, meta: read?.meta ?? null, client: read?.client ?? null, at: Date.now(),
+      ...(read?.loaded ? {} : { unchecked: true as const }),
+    });
   }
 }
