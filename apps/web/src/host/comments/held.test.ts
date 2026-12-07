@@ -2,7 +2,7 @@
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
 import { expect, it } from 'vitest';
 import {
-  dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, threadChange, threadHead, threadOf, type Stamped,
+  dismissHeld, followedHead, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, threadChange, threadHead, threadOf, type Stamped,
 } from './held.ts';
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
@@ -195,4 +195,17 @@ it('an open thread follows its thread id to a head it never saw, promoted twice,
   expect(followOpen(records(rec('a', { thread: T }), rec('b', { parentId: 'a', seq: 2 })), records(reused, kept), 'a'), 'its old id given to another thread').toBe(kept);
   expect(followOpen(records(rec('a', { thread: T }), rec('b', { parentId: 'a', seq: 2 })), records(reused, kept), 'b'), 'open on a reply that now leads').toBe(null);
   expect(followOpen(before, records(rec('x', { thread: 'other' })), 'a'), 'no head: as before').toBe('close');
+});
+
+it('a thread view draws the first comment that carries the thread id once its own is no longer the same record', () => {
+  const led = rec('a', { thread: T });
+  const promoted = rec('b', { thread: T, seq: 2 });
+  expect(followedHead(led, records(led)), 'the same record: its own').toBeUndefined();
+  expect(followedHead(undefined, records(promoted)), 'nothing shown').toBeUndefined();
+  expect(followedHead(led, records(promoted)), 'promoted').toBe(promoted);
+  expect(followedHead(led, records(led, promoted)), 'both carry it: its own until it leaves').toBeUndefined();
+  const reused = rec('a', { thread: 'other', seq: 9, createdAt: 300, author: 'cara' });
+  expect(followedHead(led, records(reused, promoted)), 'its id given to another thread').toBe(promoted);
+  expect(followedHead(rec('a'), records(rec('b', { seq: 2 }))), 'no thread id: as before').toBeUndefined();
+  expect(followedHead(led, records()), 'the thread gone').toBeUndefined();
 });
