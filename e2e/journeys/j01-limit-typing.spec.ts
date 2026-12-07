@@ -345,10 +345,15 @@ test('j01-limit-typing: typing in a code block at the text limit, the keys that 
   expect(await states(), 'the note never closed').toEqual(['live']);
   // A second block: two Backspaces make room for two, then e and f fit, g is refused, and the Backspace aimed at g removes nothing.
   await ui.body(ada, docId).locator('.moss-codeblock-pre').filter({ hasText: /^more$/ }).click();
-  const second = ada.page.locator('textarea.moss-codeblock-textarea:focus');
+  // The second block's field follows the first's in the note, whether or not the first's is still open.
+  const second = FIELDS.code.input(ada, docId).last();
   await expect(second, 'declared setup: the second field opens on its text').toHaveValue('more', { timeout: 30_000 });
   await expect(second, 'declared setup: the second field takes typing').toHaveJSProperty('readOnly', false, { timeout: 30_000 });
-  await ada.page.keyboard.press('End');
+  await second.evaluate((element) => {
+    const field = element as HTMLTextAreaElement;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  });
   await ada.page.keyboard.press('Backspace');
   await ada.page.keyboard.press('Backspace');
   await expect(second, 'two Backspaces in a field with no refused keys land').toHaveValue('mo');
