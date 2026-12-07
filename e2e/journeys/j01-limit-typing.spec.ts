@@ -6,7 +6,7 @@
 import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import {
-  caretAtBlockEnd, caretAtEnd, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
+  caretAtBlockEnd, caretAtEnd, lineText, lineTop, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
   editorCaret, watchPage, watchWire,
 } from '../lib/limit-typing.ts';
 import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
@@ -20,12 +20,14 @@ test('j01-limit-typing: a paste that does not fit is refused in the window and t
   expect(await scrolledFraction(ada, docId), 'declared setup: her line is half way down a long note, scrolled to').toBeGreaterThan(0.3);
   const view = await viewOf(ada, docId);
   expect(view.caret, 'declared setup: the caret is at the end of her line').toBe(before!.length);
+  const top = await lineTop(ada, docId);
   // She pastes 300 characters into the line, 100 more than fit, then types XYZ without a click.
   await pastePlain(ada, docId, 'q'.repeat(300));
   await expect(notice(ada), 'the size-limit sentence is shown').toHaveText(TEXT_NOTICE);
   expect(await states(), 'the note never closed').toEqual(['live']);
   expect(await lineText(ada, docId), 'nothing is pasted: her line is unchanged').toBe(before);
   expect(await viewOf(ada, docId), 'the scroll and the caret did not move').toEqual(view);
+  expect(await lineTop(ada, docId), 'while the sentence shows, her line stays where it was on the screen').toBe(top);
   await ada.page.keyboard.type('XYZ');
   await ui.waitAcked(ada, docId, 30_000);
   expect(await lineText(ada, docId), 'XYZ, typed without a click, is at the end of her line').toBe(`${before}XYZ`);
@@ -116,7 +118,7 @@ test('j01-limit-typing: a Backspace typed right after a refused paste removes no
 test('j01-limit-typing: a Markdown paste is measured by the text it makes @p:col-1', async ({ actors, stack }) => {
   test.setTimeout(300_000);
   actors.solo('one person pasting into her own note at its size limit');
-  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 4);
+  const { ada, docId, wire, opens, states } = await noteAtTextLimit(actors, stack, 4, { after: CODE_BETWEEN });
   const before = await servedLine(ada, docId);
   // Ten characters of Markdown make four of text: they fit. (Moss reads plain text as Markdown when it holds two
   // kinds of inline markup, here bold and code.)
@@ -131,7 +133,33 @@ test('j01-limit-typing: a Markdown paste is measured by the text it makes @p:col
   expect(await states(), 'the note never closed').toEqual(['live']);
   await ui.waitAcked(ada, docId, 30_000);
   expect(await servedLine(ada, docId), 'nothing of the refused paste is served').toBe(`${before}**ab** \`c\``);
+  // With no room left, she selects from Q1 through the code block to Q2 and pastes six characters over it: four
+  // characters of text and the block's fifty go, six come, so the note shrinks.
+  await ui.body(ada, docId).evaluate((element) => {
+    const blocks = [...element.querySelectorAll('p')];
+    const first = blocks.find((block) => block.textContent === 'Q1');
+    const last = blocks.find((block) => block.textContent === 'Q2');
+    if (!first || !last) throw new Error('declared setup: Q1 and Q2 are in the note');
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, last.childNodes.length);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await expect.poll(() => editorCaret(ada, docId), { message: 'declared setup: the editor has taken her selection' }).toMatch(/^Q1@0$/);
+  await pastePlain(ada, docId, 'Merged');
+  await ui.waitAcked(ada, docId, 30_000);
+  const served = await exported(ada, docId);
+  expect(served.split('\n'), 'a paste over a selection holding a code block, which shrinks the note, lands').toContain('Merged');
+  expect(served, 'and the block it replaced is gone').not.toContain(CODE_TEXT);
+  expect(wire.refused, 'still no write reached the server refused').toBe(0);
+  expect(await states(), 'the note still never closed').toEqual(['live']);
 });
+
+/** A code block of fifty characters between two short lines. */
+const CODE_TEXT = 'c'.repeat(50);
+const CODE_BETWEEN = ['Q1', `\`\`\`js\n${CODE_TEXT}\n\`\`\``, 'Q2'].join('\n\n');
 
 /** A note with a table and a tab group whose widths she saved, and a list, a bold line and a mid line beside her line. */
 const LAYOUT_BLOCKS = [
@@ -394,6 +422,15 @@ for (const kind of ['HTML', 'formula'] as const) {
     expect(wire.refused, 'no write reached the server refused').toBe(0);
     expect(wire.opens, 'the doc socket never reopened').toBe(opens);
     expect(await states(), 'the note never closed').toEqual(['live']);
+    if (kind !== 'formula') return;
+    // A formula's name is a property of it, not text the note counts: with no room left, the name she types is taken.
+    const name = ada.page.getByRole('dialog', { name: /^Edit formula$/ }).getByLabel('Formula name');
+    await name.click();
+    await ada.page.keyboard.type('total', { delay: 60 });
+    await expect(name, 'the name she types at the text limit is taken').toHaveValue('total');
+    await ui.waitAcked(ada, docId, 30_000);
+    expect(wire.refused, 'still no write reached the server refused').toBe(0);
+    expect(await states(), 'the note still never closed').toEqual(['live']);
   });
 }
 
