@@ -1,11 +1,13 @@
 // The notes panel's Shared section (T9.97; A§11): docs and folders shared with the caller directly, listed apart from
 // the active vault's tree and drawn as moss's Pinned section (NotesListPanelContent.tsx @ 762abb777). The vendored
 // notes list calls in through the shared-section seam. The section is not a folder: nothing is created in it or
-// dropped on it, and its header only opens and closes it.
+// dropped on it, and its header only opens and closes it. Below 640 px a tap on one of its notes puts the overlaid
+// notes panel away.
 import { atom, useAtom } from 'jotai';
 import { ChevronDown, ChevronRight, Users } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { getBridge, WORKSPACE } from './bridge/index.ts';
+import { useNarrow } from './viewport.ts';
 
 /** Open or closed for the session of the page, never stored, as moss's `pinnedSectionExpandedAtom`. */
 export const sharedSectionExpandedAtom = atom(true);
@@ -55,12 +57,21 @@ interface SharedSectionProps<F> {
   folders: readonly F[];
   renderNoteItem: (note: SharedNoteItem, options?: { draggable?: boolean }) => ReactNode;
   renderFolderTree: (folder: F) => ReactNode;
+  /** Puts the notes panel away (moss's `onCollapse`); called below 640 px after a tap on a note of the section. */
+  onCollapse?: () => void;
 }
 
 /** The section, or nothing while nothing is shared with the caller. Pinned's markup, class for class. */
-export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderTree }: SharedSectionProps<F>): ReactNode {
+export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderTree, onCollapse }: SharedSectionProps<F>): ReactNode {
   const [expanded, setExpanded] = useAtom(sharedSectionExpandedAtom);
+  const narrow = useNarrow();
   if (notes.length === 0 && folders.length === 0) return null;
+  // After the row's own click has opened the note. A folder row only opens in place; a menu item is not in the list.
+  const onListClick = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    if (!narrow || !onCollapse || !event.currentTarget.contains(target) || !target.closest('[data-sidebar-row]')) return;
+    onCollapse();
+  };
   const count = notes.length + folders.length;
   return (
     <div className="shrink-0 bg-surface-notes-list pb-1" data-sidebar-section="shared">
@@ -86,7 +97,7 @@ export function SharedSection<F>({ notes, folders, renderNoteItem, renderFolderT
       </button>
 
       {expanded && (
-        <div className="ml-sidebar-indent flex flex-col gap-sidebar-list-gap pl-2">
+        <div className="ml-sidebar-indent flex flex-col gap-sidebar-list-gap pl-2" onClick={onListClick}>
           {folders.map((folder) => renderFolderTree(folder))}
           {notes.map((note) => renderNoteItem({
             id: note.id,
