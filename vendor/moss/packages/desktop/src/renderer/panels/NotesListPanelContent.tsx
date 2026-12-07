@@ -1514,7 +1514,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
           <div className="sidebar-scroll min-h-0 flex-1 overflow-y-auto pb-6">
             <div className="flex flex-col gap-sidebar-list-gap">
               {/* moss-multi seam: shared-section (A§11, T9.97) */}
-              <SharedSection notes={split.shared.notes} folders={split.shared.folders} renderNoteItem={renderNoteItem} renderFolderTree={renderFolderTree} />
+              <SharedSection notes={split.shared.notes} folders={split.shared.folders} renderNoteItem={renderNoteItem} renderFolderTree={renderFolderTree} onCollapse={onCollapse} />
               <SystemFolderSection renderNoteItem={renderNoteItem} />
 
               {isCreatingFolder && !creatingFolderParentPath && (
@@ -1626,7 +1626,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
       pinnedSectionExpanded,
       setPinnedSectionExpanded,
       rootNotes,
-      split, // moss-multi seam: shared-section (A§11, T9.97)
+      split, onCollapse, // moss-multi seam: shared-section (A§11, T9.97)
       handleTogglePin,
       handleShowInFinder,
       handleCloseExternalNote,
