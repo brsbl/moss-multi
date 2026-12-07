@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { refusalMessage } from '../refusal.ts';
-import { bindLimitGate, changeOf, limitOf, refusedKeys } from './limit-gate.ts';
+import { bindLimitGate, changeOf, fieldKeyDown, limitOf, refusedKeys, refuseFieldEdit } from './limit-gate.ts';
 
 const sessionDocs = vi.hoisted(() => new WeakSet<object>());
 vi.mock('@moss-multi/protocol/limits', async (original) => ({ ...(await original<object>()), TEXT_CHAR_CAP: 200, STRUCT_CAP: 1_000 }));
@@ -259,5 +259,58 @@ describe('refusing in the window', () => {
     page.insert('a');
     expect(page.held(), 'its updates are not checked').toHaveLength(TEXT_CHAR_CAP + 1);
     expect(refusedKeys()).toBe(0);
+  });
+});
+
+describe('fields inside the body', () => {
+  /** A Backspace in `field`; true when the gate took it for a refused key. */
+  const backspace = (field: HTMLTextAreaElement, init: KeyboardEventInit = {}): boolean => {
+    const event = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true, ...init });
+    return fieldKeyDown(event, field) && event.defaultPrevented;
+  };
+
+  it('refuses a field edit the note has no room for, and admits one that fits or adds no characters', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP - 2));
+    const field = document.createElement('textarea');
+    expect(refuseFieldEdit(page.doc, 2, 0, field), 'two characters that fit').toBe(false);
+    expect(refuseFieldEdit(page.doc, 3, 0, field), 'one past the cap').toBe(true);
+    expect(refusalMessage()).toBe(DOC_LIMIT_NOTICE.text);
+    expect(refuseFieldEdit(page.doc, 3, 3, field), 'a replacement of as many characters').toBe(false);
+    expect(refuseFieldEdit(page.doc, 0, 4, field), 'a deletion').toBe(false);
+    expect(refuseFieldEdit(undefined, 9, 0, field), 'a field of a note that is not bound').toBe(false);
+    sessionDocs.delete(page.doc);
+    expect(refuseFieldEdit(page.doc, 9, 0, field), 'a doc that is no session\'s').toBe(false);
+  });
+
+  it('counts each field\'s refused keys as its own, apart from the body\'s', () => {
+    const page = note('x'.repeat(TEXT_CHAR_CAP));
+    page.caret();
+    const first = document.createElement('textarea');
+    const second = document.createElement('textarea');
+    refuseFieldEdit(page.doc, 1, 0, first);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    refuseFieldEdit(page.doc, 1, 0, second);
+    expect(refusedKeys(), 'the body counts none of them').toBe(0);
+    expect(press(page.root, 'Backspace'), 'a Backspace in the body is the body\'s').toBe(false);
+    expect(backspace(second), 'the second field\'s one refused key').toBe(true);
+    expect(backspace(second), 'spent').toBe(false);
+    expect(backspace(first)).toBe(true);
+    expect(backspace(first)).toBe(true);
+    expect(backspace(first), 'the first field\'s two, spent').toBe(false);
+    key(page.root, 'a');
+    expect(backspace(first), 'a key refused in the body is not the field\'s').toBe(false);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    expect(backspace(first, { metaKey: true }), 'a line deletion').toBe(true);
+    expect(backspace(first), 'spends them all').toBe(false);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    fieldKeyDown(new KeyboardEvent('keydown', { key: 'ArrowLeft' }), first);
+    expect(backspace(first), 'a caret key clears the field\'s count').toBe(false);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(backspace(first), 'time does not').toBe(true);
+    refuseFieldEdit(page.doc, 1, 0, first);
+    window.dispatchEvent(new Event('pointerdown'));
+    expect(backspace(first), 'a click does').toBe(false);
   });
 });
