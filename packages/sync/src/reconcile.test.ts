@@ -686,8 +686,8 @@ describe('T9.64 a paired text is edited word by word @p:mean-3', () => {
   it('a paragraph replaced by an unrelated one keeps its item and a late peer insert, and no anchor stays on its letters', () => {
     const out = land(['Intro.', 'Notes from the call', TAIL], ['Intro.', 'Next steps are with Sam', TAIL], [['Notes', 'Notes'], ['Notes', 'the call']], ['Notes from']);
     expect(out.at[1], 'the paragraph keeps its item').toBe(1);
-    expect(out.peers[0], 'the late insert is in the paragraph').toContain('Next steps are with Sam');
     expect(out.kept, 'no anchor stays on its letters').toEqual(['', '']);
+    expect(out.peers[0], 'the late insert is in the paragraph').toContain('Next steps are with Sam');
   });
 
   it('one sentence replaced inside a paragraph that stays: the sentence that stays keeps its anchor, the replaced one keeps none', () => {
@@ -700,8 +700,8 @@ describe('T9.64 a paired text is edited word by word @p:mean-3', () => {
   it('a paragraph that keeps under a quarter of its words is another paragraph: a shared first word keeps no anchor', () => {
     const out = land(['Intro.', 'The plan slipped by a month', TAIL], ['Intro.', 'The budget holds for now', TAIL], [['The plan', 'The plan'], ['The plan', 'slipped by a month']], ['slipped by']);
     expect(out.at[1]).toBe(1);
-    expect(out.peers[0]).toContain('The budget holds for now');
     expect(out.kept, 'no anchor stays on its letters').toEqual(['', '']);
+    expect(out.peers[0]).toContain('The budget holds for now');
   });
 
   it('a reworded paragraph that keeps a quarter of its words or more is the same text: a comment on words it keeps stays', () => {
