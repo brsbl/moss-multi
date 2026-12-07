@@ -48,6 +48,10 @@ export const GROUPS = {
   pastetail: ['j01-paste-tail'],
   // A peer's edits while a large paste is checked, its redo after a peer's new block, and a check list's order.
   pasterace: ['j01-paste-race', 'j01-paste-check'],
+  // Typing, pastes, compositions and code, HTML and formula fields at a note's text limit, refused in the window (T9.63).
+  limittyping: ['j01-limit-typing'],
+  // Keys at a note's structure limit, refused in the window; a Backspace there still lands (T9.63).
+  limitstructure: ['j01-limit-structure'],
   // Titles and properties.
   title: ['j02'],
   // A doc's connection: drops, stalls, limits, hibernation.

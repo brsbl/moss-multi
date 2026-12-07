@@ -1,7 +1,7 @@
 // The DocDO core in the Node harness (BUILDPLAN T0.7; A§5.1): replay, chunking, compaction identity, the seed,
 // admission, the write classifier with loud refusal, acks, limits and the RPC guard.
 import * as decoding from 'lib0/decoding';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $isElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
 import { base64ToBytes, CLOSE } from '@moss-multi/protocol/sync';
@@ -9,9 +9,11 @@ import { exportMarkdown, importMarkdown } from '../../src/converter/index.ts';
 import { DocDO, type DocLimits } from '../../src/doc-do.ts';
 import { readFrontmatter, updateFrontmatter, writeFrontmatterKey } from '@moss-multi/core/frontmatter';
 import { keepLeanKeys, repairWork } from '../../src/lean-defaults.ts';
+import { structFloor, TextCount } from '../../src/note-size.ts';
 import { serverLeanDefaults, serverWrite } from '../../src/server-doc.ts';
 import { interleavedChains } from './answer-shapes.ts';
 import { Backing, bindLexical, blockTypes, connect, counts, openDoc, start, step1, syncFrame, wake, type Opened, type TestClient } from './do-harness.ts';
+import { LiveClient, syncAll } from './live-client.ts';
 
 const CHUNK = 1.5 * 1024 * 1024;
 /** Wall time, taken before the fake timers replace the clock. */
@@ -1379,5 +1381,89 @@ describe('wrong-typed body properties (A§10.11)', () => {
     const small = await steps(0);
     expect(small).toBeGreaterThan(0);
     expect(await steps(20_000)).toBe(small);
+  });
+});
+
+describe("the window's struct floor (T9.63)", () => {
+  it('a client with the body undo stack never counts a struct floor above the DocDO\'s count, and counts its text exactly', async () => {
+    let opened = await start(openDoc());
+    const ada = await LiveClient.open(opened, { id: 'ada' });
+    const text = new TextCount(ada.doc);
+    const steps: string[] = [];
+    const check = async (step: string): Promise<void> => {
+      await syncAll(ada);
+      const size = await opened.dobj.noteSize();
+      steps.push(step);
+      expect(structFloor(ada.doc), `${step}: the floor is at or under the DocDO's structs`).toBeLessThanOrEqual(size.structs);
+      expect(size.chars, `${step}: the DocDO counts the client's text`).toBe(text.chars);
+    };
+    let typed = '';
+    /** Removes `count` characters at `at` of the typed line and inserts `insert` there, as one undo step. */
+    const splice = (at: number, count: number, insert = ''): void => {
+      ada.editor.update(() => {
+        // Found by its key, as the line's text changes under the edits.
+        const line = $getNodeByKey(typed);
+        if (!$isElementNode(line)) throw new Error('no typed line');
+        // The run holding offset `at` (typing and undo can leave the line in several runs).
+        let offset = at;
+        for (const run of line.getAllTextNodes()) {
+          const size = run.getTextContentSize();
+          if (offset <= size && (offset + count <= size || run === line.getAllTextNodes().at(-1))) {
+            run.spliceText(offset, Math.min(count, size - offset), insert);
+            return;
+          }
+          offset -= size;
+        }
+        throw new Error(`no run at ${at}`);
+      }, { discrete: true });
+      ada.undo.stopCapturing();
+    };
+    try {
+      ada.insertParagraph('Typing line.');
+      ada.insertParagraph('A second line to delete.');
+      ada.undo.stopCapturing();
+      typed = ada.editor.getEditorState().read(() => $getRoot().getChildren().find((node) => node.getTextContent() === 'Typing line.')?.getKey() ?? '');
+      await check('opened');
+      for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
+        ada.appendToParagraph('Typing', letter);
+        ada.undo.stopCapturing();
+      }
+      await check('typed at the end');
+      for (const at of [13, 19, 25, 30]) splice(at, 0, 'xy');
+      await check('typed in the middle');
+      for (const at of [30, 24, 18, 13]) splice(at, 1);
+      splice(20, 6);
+      await check('deleted');
+      for (let undo = 0; undo < 7; undo += 1) ada.undo.undo();
+      await check('undone');
+      for (let redo = 0; redo < 4; redo += 1) ada.undo.redo();
+      await check('redone');
+      splice(15, 3, 'replaced');
+      ada.undo.undo();
+      ada.undo.redo();
+      ada.undo.undo();
+      await check('replaced, undone, redone and undone');
+      ada.editor.update(() => {
+        $getRoot().getChildren().find((node) => node.getTextContent() === 'A second line to delete.')?.remove();
+      }, { discrete: true });
+      ada.undo.stopCapturing();
+      await check('a line deleted');
+      ada.undo.undo();
+      await check('the deleted line undone');
+      opened = await start(wake(opened));
+      await ada.reconnect(opened);
+      await check('after a wake');
+      for (const letter of 'more') {
+        ada.appendToParagraph('Typing', letter);
+        ada.undo.stopCapturing();
+      }
+      ada.undo.undo();
+      ada.undo.undo();
+      await check('typed, then undone, after the wake');
+      expect(steps).toHaveLength(11);
+    } finally {
+      text.dispose();
+      ada.dispose();
+    }
   });
 });
