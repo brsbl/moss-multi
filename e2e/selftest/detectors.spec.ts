@@ -116,7 +116,40 @@ test("a stamp read that runs in a document still loading is no finding; that doc
   expect(await actors.findings()).toEqual([]);
 });
 
-test('a document still loading at the end is reported unchecked, not passed (invariant 2)', async ({ actors, server }) => {
+test('a navigation that commits just after the final read\'s load wait is read once its document loads (invariant 2)', async ({ actors, server }) => {
+  const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'held' });
+  await actor.telemetry.settle();
+  // The final read's load wait passes on the loaded page, then a navigation the leg started commits (an invite page
+  // leaving for what it shares), so the read lands in the next document while it parses; that document then loads.
+  const page = actor.page;
+  const { waitForLoadState, evaluate } = page;
+  const read = evaluate.bind(page) as (fn: unknown, arg?: unknown) => Promise<unknown>;
+  page.waitForLoadState = async (state, options) => {
+    page.waitForLoadState = waitForLoadState;
+    await waitForLoadState.call(page, state, options);
+    await page.goto(`${server.url}/held.html`, { waitUntil: 'commit' });
+    page.evaluate = (async (fn: unknown, arg?: unknown) => {
+      page.evaluate = evaluate;
+      try {
+        return await read(fn, arg);
+      } finally {
+        server.release();
+      }
+    }) as unknown as Page['evaluate'];
+  };
+  try {
+    const findings = await actors.findings();
+    test.info().annotations.push({ type: 'findings', description: JSON.stringify(findings) });
+    expect(findings, 'the next document is read once it loads, and its stamps pass').toEqual([]);
+    expect(actor.telemetry.stamps.filter((s) => s.url.endsWith('/held.html')).at(-1)?.client, 'with its client stamp').toBe('selftest:client0');
+  } finally {
+    page.waitForLoadState = waitForLoadState;
+    page.evaluate = evaluate;
+    server.release();
+  }
+});
+
+test('a document still loading at the end, held past the final read\'s budget, is reported unchecked, not passed (invariant 2)', async ({ actors, server }) => {
   const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'held' });
   await actor.telemetry.settle();
   await actor.page.goto(`${server.url}/held.html`, { waitUntil: 'commit' });
