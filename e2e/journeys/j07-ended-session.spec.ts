@@ -90,17 +90,32 @@ async function staysOnNote(ada: Actor, id: string, watch: Watch, when: string): 
   expect(watch.navigations, `${when}: no navigation`).toEqual([]);
 }
 
+/** Checks of the note after the refusal. A window that leaves can be caught after its leave has started and before
+ * the next page arrives, so a check of the note fails under it. When the page then is no longer the note, the failure
+ * is the leave and is reported as `leave`; any other failure is reported as it is. */
+async function onNote(ada: Actor, id: string, leave: string, checks: () => Promise<void>): Promise<void> {
+  try {
+    await checks();
+  } catch (error) {
+    const left = await expect.poll(() => new URL(ada.page.url()).pathname).not.toBe(`/d/${id}`).then(() => true, () => false);
+    if (left) expect(new URL(ada.page.url()).pathname, leave).toBe(`/d/${id}`);
+    throw error;
+  }
+}
+
 test('j07 ended session: a window with unsent edits whose reconnect is refused for having no session stays on the note with its banner and its words @p:ppl-1', async ({ actors, stack }) => {
   const { ada, id, watch } = await setup(actors, stack.baseUrl, true);
   await refuse(ada);
   await expect.poll(() => reached(ada, id), { message: 'the refusal reaches the window' }).toBe(true);
-  await staysOnNote(ada, id, watch, 'after the refusal');
-  // The person can copy what she typed: a triple click selects the paragraph in the read-only note.
-  await ui.body(ada, id).locator('p').filter({ hasText: 'STALLED-WORDS' }).click({ clickCount: 3 });
-  await expect.poll(() => ada.page.evaluate(() => document.getSelection()?.toString() ?? ''), { message: 'the words can be selected by hand' })
-    .toContain('STALLED-WORDS');
-  expect(new URL(ada.page.url()).pathname, 'the window is still on the note').toBe(`/d/${id}`);
-  expect(watch.navigations, 'no navigation since the refusal').toEqual([]);
+  await onNote(ada, id, 'after the refusal: the window stays on the note', async () => {
+    await staysOnNote(ada, id, watch, 'after the refusal');
+    // The person can copy what she typed: a triple click selects the paragraph in the read-only note.
+    await ui.body(ada, id).locator('p').filter({ hasText: 'STALLED-WORDS' }).click({ clickCount: 3 });
+    await expect.poll(() => ada.page.evaluate(() => document.getSelection()?.toString() ?? ''), { message: 'the words can be selected by hand' })
+      .toContain('STALLED-WORDS');
+    expect(new URL(ada.page.url()).pathname, 'the window is still on the note').toBe(`/d/${id}`);
+    expect(watch.navigations, 'no navigation since the refusal').toEqual([]);
+  });
   expect(watch.dialogs, 'no dialog').toEqual([]);
 });
 
@@ -111,8 +126,10 @@ for (const form of ['refused', 'ended on the server'] as const) {
     else await endOnServer(ada, stack.baseUrl);
     await expect.poll(() => reached(ada, id), { message: 'the refusal reaches the window' }).toBe(true);
     const signIn = signInButton(ada);
-    await expect(signIn, 'the banner offers Sign in on the note').toBeVisible();
-    await staysOnNote(ada, id, watch, 'after the refusal');
+    await onNote(ada, id, 'the banner offers Sign in on the note', async () => {
+      await expect(signIn, 'the banner offers Sign in on the note').toBeVisible();
+      await staysOnNote(ada, id, watch, 'after the refusal');
+    });
     for (const press of [1, 2]) {
       await signIn.click({ noWaitAfter: true });
       await expect.poll(() => watch.dialogs.length, { message: `press ${press}: Sign in asks first` }).toBe(press);
