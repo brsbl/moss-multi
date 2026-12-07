@@ -31,6 +31,20 @@ export function structCount(doc: Y.Doc): number {
   return count;
 }
 
+/**
+ * A floor of the structs a server holding the same items counts (T9.63): the doc's structs less every deleted item it
+ * keeps for its undo (`keep`) or links to a redo (`redone`), which a doc that keeps nothing for undo can hold merged or
+ * collected. Walks every struct.
+ */
+export function structFloor(doc: Y.Doc): number {
+  let count = 0;
+  for (const structs of doc.store.clients.values()) {
+    count += structs.length;
+    for (const struct of structs) if (struct instanceof Y.Item && struct.deleted && (struct.keep || struct.redone !== null)) count -= 1;
+  }
+  return count;
+}
+
 /** Whether `type` is the body or nested in it (memoized per type). */
 function scopeTest(doc: Y.Doc, scope: Scope): (type: Type | null) => boolean {
   if (scope === 'all') return () => true;
