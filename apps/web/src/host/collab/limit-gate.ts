@@ -15,8 +15,8 @@ import { payloadSize, structCount, structFloor, TextCount } from '@moss-multi/sy
 import { applyDeletes, type Ranges } from '@moss-multi/sync/paste-rollback';
 import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 import {
-  $getSelection, $isRangeSelection, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG, TextNode, type EditorState, type LexicalEditor,
-  type LexicalNode,
+  $createRangeSelectionFromDom, $getSelection, $isRangeSelection, $setSelection, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG,
+  SKIP_SCROLL_INTO_VIEW_TAG, TextNode, type EditorState, type LexicalEditor, type LexicalNode,
 } from 'lexical';
 import * as Y from 'yjs';
 import { coveredField } from '../opening-guard.ts';
@@ -69,11 +69,10 @@ function recount(doc: Y.Doc, tally: Tally): void {
 
 /** The note's running count: its body's characters kept exact per transaction, the rest counted when asked. */
 function tallyOf(doc: Y.Doc): Tally {
-  let tally = tallies.get(doc);
-  if (tally) return tally;
+  const known = tallies.get(doc);
+  if (known) return known;
   const text = new TextCount(doc);
   const made: Tally = { text, payloads: { chars: 0, structs: 0 }, apart: 0, at: 0, stale: true, timer: null };
-  tally = made;
   tallies.set(doc, made);
   recount(doc, made);
   doc.on('afterTransaction', () => {
@@ -206,6 +205,9 @@ export interface LimitGate {
 interface Gate {
   editor: LexicalEditor;
   doc: Y.Doc;
+  root: HTMLElement | null;
+  /** Where the note was scrolled when the edit being handled reached the window (near a limit only). */
+  view: { scroller: Element; top: number } | null;
   /** This window's own clock in the note when an input method's composition started, and whether it was refused. */
   composing: { from: number; refused: boolean } | null;
 }
@@ -267,15 +269,58 @@ const PENDING = new Set(['Process', 'Dead', 'Unidentified']);
 const isCharacter = (event: KeyboardEvent): boolean => [...event.key].length === 1 && !event.ctrlKey && !event.metaKey;
 
 /** The cheap path: a key, a space or a line break at a collapsed caret, refused before Lexical applies it. */
+/** The element that scrolls the note, if any. */
+function scrollerOf(root: HTMLElement): Element | null {
+  for (let element: Element | null = root; element; element = element.parentElement) {
+    if (element.scrollHeight > element.clientHeight && /(auto|scroll)/.test(getComputedStyle(element).overflowY)) return element;
+  }
+  return null;
+}
+
+/**
+ * Near a limit, before an edit that Lexical applies itself (a paste, a drop, an input the cheap path leaves to it):
+ * the editor's selection is made the one the window shows, as its next selectionchange would make it, and the scroll
+ * is noted. Lexical reads a paste's place from its last selection, which can trail the caret by a key; a refused edit
+ * is set back to the state before it, so the caret and the scroll stay where she sees them.
+ */
+function prepare(gate: Gate): void {
+  if (gate.composing || !nearLimit(heldCount(gate.doc), 0)) return;
+  const { editor, root } = gate;
+  editor.update(() => {
+    const shown = $createRangeSelectionFromDom(getSelection(), editor);
+    const current = $getSelection();
+    if (!shown || ($isRangeSelection(current) && current.anchor.is(shown.anchor) && current.focus.is(shown.focus))) return;
+    $setSelection(shown);
+  }, { discrete: true, tag: SKIP_SCROLL_INTO_VIEW_TAG });
+  const scroller = root ? scrollerOf(root) : null;
+  gate.view = scroller ? { scroller, top: scroller.scrollTop } : null;
+  // The edit is applied in this task: a later one notes its own.
+  setTimeout(() => {
+    gate.view = null;
+  }, 0);
+}
+
+function onEdit(event: Event): void {
+  const gate = gateAt(event.target);
+  if (gate) prepare(gate);
+}
+
 function onBeforeInput(event: InputEvent): void {
   if (formulaInput(event.target)) {
     onFormulaInput(event, event.target as HTMLInputElement);
     return;
   }
-  if (!INSERTS.has(event.inputType)) return;
+  if (!INSERTS.has(event.inputType)) {
+    if (!event.isComposing) onEdit(event);
+    return;
+  }
   const gate = gateAt(event.target);
   // An input method's text is checked as Lexical applies it, so a refusal can take out what it already wrote.
-  if (!gate || event.isComposing || gate.composing || !collapsed(gate.editor)) return;
+  if (!gate || event.isComposing || gate.composing) return;
+  if (!collapsed(gate.editor)) {
+    prepare(gate);
+    return;
+  }
   const started = performance.now();
   const text = event.inputType === 'insertText' || event.inputType === 'insertReplacementText'
     ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? '') : '';
@@ -392,6 +437,8 @@ function listen(): void {
   window.addEventListener('beforeinput', onBeforeInput, true);
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('pointerdown', onPointerDown, true);
+  window.addEventListener('paste', onEdit, true);
+  window.addEventListener('drop', onEdit, true);
 }
 
 const COLLAB_UNDO_MANAGER = Symbol.for('@lexical/yjs/UndoManager');
@@ -422,7 +469,7 @@ export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: numb
 /** The gate for `editor` bound to `binding` (the vendored plugin's `limits` seam). */
 export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGate {
   const doc = binding.doc;
-  const gate: Gate = { editor, doc, composing: null };
+  const gate: Gate = { editor, doc, root: null, view: null, composing: null };
   // Counted now, so no key pays for the first count.
   tallyOf(doc);
   listen();
@@ -446,6 +493,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     previous?.removeEventListener('compositionend', onCompositionEnd, true);
     if (root && gates.get(root) === gate) gates.delete(root);
     root = next;
+    gate.root = next;
     if (!root) return;
     gates.set(root, gate);
     root.addEventListener('compositionstart', onCompositionStart, true);
@@ -474,11 +522,14 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
       const composition = gate.composing;
       // Out of the update listeners, before any socket message (a task): the editor goes back to the state before
       // the refused update, its selection included.
+      const view = gate.view;
       queueMicrotask(() => {
         const back = reverting;
         reverting = null;
         if (back) editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
         if (composition) takeOutComposition(editor, doc, composition.from);
+        // The refused edit scrolled its caret into view; the note goes back to where it was scrolled.
+        if (view) view.scroller.scrollTop = view.top;
       });
       measure(started, { refused: limit, chars: held.chars, structs: held.structs });
       // A composition is one refused key, however many of its updates are refused.
