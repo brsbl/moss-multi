@@ -229,8 +229,9 @@ describe('the formula popover', () => {
     name.setAttribute('aria-label', 'Formula name');
     const value = document.createElement('input');
     value.setAttribute('aria-label', variable ? 'Variable value' : 'Formula expression');
-    box.append(name, value);
-    document.body.append(box);
+    box.appendChild(name);
+    box.appendChild(value);
+    document.body.appendChild(box);
     return { name, value };
   }
 
