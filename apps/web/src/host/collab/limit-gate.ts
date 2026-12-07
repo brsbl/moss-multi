@@ -15,7 +15,7 @@ import { payloadSize, structCount, structFloor, TextCount } from '@moss-multi/sy
 import { applyDeletes, type Ranges } from '@moss-multi/sync/paste-rollback';
 import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 import {
-  $createRangeSelectionFromDom, $getSelection, $isRangeSelection, $setSelection, COLLABORATION_TAG, COMMAND_PRIORITY_CRITICAL,
+  $createRangeSelectionFromDom, $getSelection, $isRangeSelection, $setSelection, COLLABORATION_TAG, COMMAND_PRIORITY_NORMAL,
   ElementNode, SELECTION_CHANGE_COMMAND, SKIP_COLLAB_TAG, SKIP_SCROLL_INTO_VIEW_TAG, TextNode, type BaseSelection, type EditorState,
   type LexicalEditor, type LexicalNode,
 } from 'lexical';
@@ -214,8 +214,8 @@ interface Gate {
   composing: { from: number; refused: boolean } | null;
   /**
    * The selection a refused edit was set back to. The refused edit moved the window's selection and the revert moved it
-   * back, so the selection change the window hears next is no move: no one hears it (moss would scroll the caret it
-   * thinks moved into view).
+   * back, so the selection change the window hears next is no move: Moss's own listeners do not hear it (they would
+   * scroll the caret they think moved into view). The editor's (a table's selection) still do.
    */
   settled: BaseSelection | null;
 }
@@ -533,7 +533,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     gate.settled = null;
     const selection = $getSelection();
     return selection !== null && selection.is(settled);
-  }, COMMAND_PRIORITY_CRITICAL);
+  }, COMMAND_PRIORITY_NORMAL);
   /** Set back to this state; every local update until then is refused too (it was made on top of the refused one). */
   let reverting: EditorState | null = null;
   return {
