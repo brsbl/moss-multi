@@ -298,7 +298,8 @@ const FIELDS: Record<'code' | 'HTML' | 'formula', Field> = {
     markdown: '```js\nseed\n```', seed: 'seed',
     open: (actor, docId) => ui.body(actor, docId).locator('.moss-codeblock-pre').filter({ hasText: /^seed$/ }).click(),
     input: (actor, docId) => ui.body(actor, docId).getByPlaceholder('Enter code...'),
-    served: fence('js'),
+    // A js code block is exported under its language's full name.
+    served: fence('javascript'),
   },
   HTML: {
     markdown: '```moss-html\n<p>seed</p>\n```', seed: '<p>seed</p>',
@@ -357,7 +358,7 @@ test('j01-limit-typing: typing in a code block at the text limit, the keys that 
   await ada.page.keyboard.press('Backspace', { delay: 60 });
   await expect(second, 'only f, the key the second Backspace was aimed at, is gone').toHaveValue('moe');
   await ui.waitAcked(ada, docId, 30_000);
-  const codes = [...(await exported(ada, docId)).matchAll(/```js\n([\s\S]*?)\n```/g)].map((match) => match[1]);
+  const codes = [...(await exported(ada, docId)).matchAll(/```javascript\n([\s\S]*?)\n```/g)].map((match) => match[1]);
   expect(codes, 'and the server holds the same').toEqual(['seedabcdefghij', 'moe']);
   expect(wire.refused, 'still no write reached the server refused').toBe(0);
   expect(await states(), 'the note never closed').toEqual(['live']);
