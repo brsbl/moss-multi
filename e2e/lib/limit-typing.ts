@@ -148,7 +148,12 @@ export async function caretAtEnd(actor: Actor, docId: string, start = LINE): Pro
   await block.scrollIntoViewIfNeeded();
   await block.click();
   await actor.page.keyboard.press('End');
-  // End goes to the end of the line on screen; a long block wraps, so the caret is put at the end of the block.
+}
+
+/** The caret at the end of a block that wraps: End goes only to the end of the line on screen. */
+export async function caretAtBlockEnd(actor: Actor, docId: string, start = LINE): Promise<void> {
+  await caretAtEnd(actor, docId, start);
+  const block = ui.body(actor, docId).locator('p, li').filter({ hasText: new RegExp(`^${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) });
   await block.evaluate((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);

@@ -6,7 +6,7 @@
 import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import {
-  caretAtEnd, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
+  caretAtBlockEnd, caretAtEnd, lineText, noteAtTextLimit, notice, noticeGone, OPEN_TIMEOUT, scrolledFraction, servedLine, viewOf,
   watchPage, watchWire,
 } from '../lib/limit-typing.ts';
 import { exported, pastePlain, TEXT_NOTICE } from '../lib/paste.ts';
@@ -450,7 +450,7 @@ test.describe('compositions', () => {
     await ben.goto(`/d/${docId}`);
     await ui.waitBodyLive(ben, docId, OPEN_TIMEOUT);
     await ben.observeEditor(docId);
-    await caretAtEnd(ben, docId);
+    await caretAtBlockEnd(ben, docId);
     const ime = await inputMethod(ada);
     await ime.compose('に');
     await ime.compose('にほ');
