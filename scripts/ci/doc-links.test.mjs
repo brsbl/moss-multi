@@ -127,7 +127,8 @@ describe('MIGRATION.md', () => {
   // B380: MIGRATION.md states notes.getContent as the bridge implements it: the server's export over REST.
   it('describes notes.getContent as the bridge implements it', () => {
     const bridge = readFileSync(join(REPO, 'apps/web/src/host/bridge/index.ts'), 'utf8');
-    expect(/getContent: \(id: string\) => limited\(\(\) => heldRequest\(`\/api\/docs\/\$\{encodeURIComponent\(id\)\}\/content`/.test(bridge), 'getContent reads the export').toBe(true);
+    expect(/getContent: \(id: string\) => limited\(\(\) => readContent\(id\)\)/.test(bridge), 'getContent reads through readContent').toBe(true);
+    expect(/const readContent = [^]*?const path = `\/api\/docs\/\$\{encodeURIComponent\(id\)\}\/content`;/.test(bridge), 'getContent reads the export').toBe(true);
     const claim = text.split('\n').find((line) => line.includes('`notes.getContent`')) ?? '';
     expect(claim).toMatch(/is the server's export/);
     expect(claim).not.toMatch(/stub/);
