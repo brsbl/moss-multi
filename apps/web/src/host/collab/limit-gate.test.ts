@@ -21,10 +21,10 @@ import { LIMIT_ORIGIN } from './origins.ts';
 import { registerUndoClear } from './undo.ts';
 
 const sessionDocs = vi.hoisted(() => new WeakSet<object>());
-// The text cap is read when used, so a case can raise it above the band counted afresh on every key.
-const caps = vi.hoisted(() => ({ text: 200 }));
+// The caps are read when used, so a case can raise them above the band counted afresh on every key.
+const caps = vi.hoisted(() => ({ text: 200, structs: 1_000 }));
 vi.mock('@moss-multi/protocol/limits', async (original) => ({
-  ...(await original<object>()), get TEXT_CHAR_CAP() { return caps.text; }, STRUCT_CAP: 1_000,
+  ...(await original<object>()), get TEXT_CHAR_CAP() { return caps.text; }, get STRUCT_CAP() { return caps.structs; },
 }));
 // Only a session's note doc is gated; the session itself (sockets, IndexedDB) is not this test's.
 vi.mock('./doc-session.ts', () => ({ isSessionDoc: (doc: object) => sessionDocs.has(doc) }));
@@ -405,10 +405,11 @@ describe('fields inside the body', () => {
   });
 
   it('counts a field\'s write before the next check: after a paste into a field that fills the note, one key is refused in the window', () => {
-    // A cap far above the band within which every check counts the note afresh, as the real one is.
+    // Caps far above the bands within which every check counts the note afresh, as the real ones are.
     caps.text = 100_000;
-    cleanups.push(() => { caps.text = 200; });
-    expect(TEXT_CHAR_CAP, 'declared setup: the cap is read when used').toBe(100_000);
+    caps.structs = 100_000;
+    cleanups.push(() => { caps.text = 200; caps.structs = 1_000; });
+    expect([TEXT_CHAR_CAP, STRUCT_CAP], 'declared setup: the caps are read when used').toEqual([100_000, 100_000]);
     const page = note('x'.repeat(10), ['code-1']);
     page.caret();
     // The block's payload arrives after the gate is bound, as a session holds it once the tree names it.
