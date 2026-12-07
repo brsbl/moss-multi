@@ -1660,7 +1660,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
 
   const previousNoteIdRef = useRef<string | null>(null);
 
-  // moss-multi seam: reselect (T9.91, deviation 45): a press on the note's row while the pane shows its load error reads it again.
+  // moss-multi seam: reselect (T9.91, deviation 46): a press on the note's row while the pane shows its load error reads it again.
   const [readAgain, setReadAgain] = useState(0);
 
   // =========================================================================
@@ -1970,7 +1970,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
     store
   ]);
 
-  // moss-multi seam: reselect (T9.91, deviation 45): an unbound pane that shows a load error reads its note again on a
+  // moss-multi seam: reselect (T9.91, deviation 46): an unbound pane that shows a load error reads its note again on a
   // press on its row; Moss's own effect then runs its own read, behind its load state as on a first open.
   useEffect(() => {
     if (!note?.id || mossMultiPane.bound || !contentLoadError) return;
