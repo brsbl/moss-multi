@@ -155,3 +155,12 @@ export function shownText(text: string): string {
 export function heldControl(target: EventTarget | null): boolean {
   return typeof Element !== 'undefined' && target instanceof Element && target.closest(`[${COMMENT_HELD_ATTR}]`) !== null;
 }
+
+/**
+ * For a control of a notice that leads over offered text: a press on it is not a click away from an open thread, and
+ * it leaves the keyboard where it is, as the offered text's own controls do.
+ */
+export const KEEPS_THREAD = {
+  [COMMENT_HELD_ATTR]: '',
+  onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(),
+};

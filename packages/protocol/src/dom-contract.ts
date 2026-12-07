@@ -102,7 +102,8 @@ export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
 
 /**
  * Text a person typed in a comment thread that the thread could not keep, offered back to them until they dismiss it:
- * `reply` or `edit`. A press inside it is not a click away from the open thread.
+ * `reply` or `edit`. A press inside it is not a click away from the open thread. A control of a notice that leads over
+ * offered text carries it empty, for the same reason.
  */
 export const COMMENT_HELD_ATTR = 'data-comment-held';
 

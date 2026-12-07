@@ -11,6 +11,7 @@ import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { AlertTriangle, Cloud, CloudOff, CloudUpload } from 'lucide-react';
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
+import { KEEPS_THREAD } from '../comments/held.ts';
 import { SESSION_ENDED_COPY, useSessionEnded } from '../session-fetch.ts';
 import { leaveTo } from '../navigation.ts';
 import { NOTICE_ACTION as ACTION } from '../notice-stack.ts';
@@ -95,7 +96,8 @@ export function NoticeCard({ docId, notice, extra }: { docId: string | null; not
     ? <AlertTriangle aria-hidden className="h-4 w-4 shrink-0 text-accent-terracotta/80" /* Moss's Trash notice icon */ />
     : <CloudOff aria-hidden className={`${ICON} text-ink-faint`} />;
   const own = notice.kind === 'suggest-busy'
-    ? <button type="button" className={ACTION} onClick={() => { if (docId) retrySuggest(docId); }}>Retry</button>
+    // A refused Suggest window can hold offered text and an open thread: its Retry leaves the thread open.
+    ? <button type="button" className={ACTION} {...KEEPS_THREAD} onClick={() => { if (docId) retrySuggest(docId); }}>Retry</button>
     : terminalAction(notice.terminal, docId);
   return (
     <Banner {...{ [CONNECTION_BANNER_ATTR]: notice.kind }} icon={icon} action={own || extra ? <>{extra}{own}</> : undefined}>

@@ -6,7 +6,7 @@ import { BOTTOM_REGION_ATTR, NOTICE_BAND_ATTR } from '@moss-multi/protocol/dom-c
 import { useState, type ReactNode } from 'react';
 import { RestoreNoticeBand } from '../history/HistoryView.tsx';
 import { arrangeNotices, classifyConnectionNotice, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
-import { useHeld } from '../comments/held.ts';
+import { KEEPS_THREAD, useHeld } from '../comments/held.ts';
 import { RefusalAnnouncer, useRefusalMessage } from '../surfaces/RefusalAnnouncer.tsx';
 import { BOTTOM_REGION } from './bottom-row.ts';
 import { NoticeCard, PendingCue, useNotice } from './ConnectionNotice.tsx';
@@ -15,9 +15,9 @@ import { useRestoreNotice } from './restore-notice.ts';
 import { useNoSuggestionRoom, useUnsaved } from './suggest/mode.ts';
 import { UnsavedCard } from './suggest/UnsavedCard.tsx';
 
-/** A lead's disclosure of a card it hides: pressed, the card shows just above it. */
+/** A lead's disclosure of a card it hides: pressed, the card shows just above it, and an open thread stays open. */
 function Disclose({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }): ReactNode {
-  return <button type="button" aria-expanded={open} className={NOTICE_ACTION} onClick={onToggle}>{children}</button>;
+  return <button type="button" aria-expanded={open} className={NOTICE_ACTION} {...KEEPS_THREAD} onClick={onToggle}>{children}</button>;
 }
 
 /**
