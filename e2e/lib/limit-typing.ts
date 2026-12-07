@@ -113,6 +113,16 @@ export const viewOf = (actor: Actor, docId: string) =>
     return { scrollTop: Math.round(scroller?.scrollTop ?? -1), block: (block?.textContent ?? '').slice(0, 24), caret, collapsed: selection?.isCollapsed ?? null };
   }, { pane: paneSelector(docId), body: BODY_BINDING_ATTR });
 
+/** Where on the screen the block starting with `start` is: its top, in CSS pixels from the window's top. */
+export const lineTop = (actor: Actor, docId: string, start = LINE) =>
+  actor.page.evaluate(({ pane, body, start }) => {
+    const root = document.querySelector(`${pane} [${body}]`);
+    for (const block of root?.querySelectorAll('p, li') ?? []) {
+      if ((block.textContent ?? '').startsWith(start)) return Math.round(block.getBoundingClientRect().top);
+    }
+    return null;
+  }, { pane: paneSelector(docId), body: BODY_BINDING_ATTR, start });
+
 /** How far down the body is scrolled, as a fraction of how far it can scroll. */
 export const scrolledFraction = (actor: Actor, docId: string) =>
   actor.page.evaluate(({ pane, body }) => {

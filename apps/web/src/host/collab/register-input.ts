@@ -171,8 +171,7 @@ export function useRegisterDraft(
       if (editor.isEditable()) {
         // The composition merges with what arrived meanwhile, then lands as an edit under the bound doc's own client:
         // the draft's client is unleased in Suggest mode, where the payload doc is the fork's.
-        Y.applyUpdate(draft.doc, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft.doc)));
-        const merged = payloadText(draft.doc).toString();
+        const merged = composedText(doc, draft.doc);
         // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
         if (merged !== text.toString() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
           doc.transact(() => text.applyDelta(diffText(text.toString(), merged)), REGISTER_LOCAL_ORIGIN);
@@ -290,6 +289,12 @@ export function mergeIntoField(input: Input | null, base: string, next: string, 
   const merged = applyOps(input.value, delta);
   repaint(input, merged, delta);
   return merged;
+}
+
+/** The text a field's composition leaves in its payload `doc`: the composition's draft, with what reached `doc` meanwhile. */
+export function composedText(doc: Y.Doc, draft: Y.Doc): string {
+  Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft)));
+  return payloadText(draft).toString();
 }
 
 /** The characters an edit from `before` to `after` adds and removes. */
