@@ -4,13 +4,17 @@
 /** @typedef {import('./contract.ts').Names} Names */
 
 /**
- * Invariant 2 input: the SSR meta and the client stamp of the current document.
+ * Invariant 2 input: the SSR meta and the client stamp of the current document, and whether it has finished loading.
  * @param {{ names: Names }} arg
- * @returns {{ meta: string | null, client: string | null }}
+ * @returns {{ meta: string | null, client: string | null, loaded: boolean }}
  */
 export function readStamps({ names }) {
   const meta = document.querySelector(`meta[name="${names.buildMeta}"]`);
-  return { meta: meta ? meta.getAttribute('content') : null, client: document.documentElement.getAttribute(names.clientBuild) };
+  return {
+    meta: meta ? meta.getAttribute('content') : null,
+    client: document.documentElement.getAttribute(names.clientBuild),
+    loaded: document.readyState === 'complete',
+  };
 }
 
 /**
