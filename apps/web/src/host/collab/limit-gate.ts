@@ -132,12 +132,42 @@ export function limitOf(held: Held, change: Change): Limit | null {
 
 const textOf = (node: LexicalNode | undefined): string | null => (node instanceof TextNode ? node.__text : null);
 
-/** The change a Lexical update makes, from the nodes it marked dirty; a removed subtree is walked in the state before. */
-export function changeOf(prev: EditorState, next: EditorState, dirtyLeaves: Set<string>, dirtyElements: Map<string, boolean>): Change {
+const payloadIdOf = (node: LexicalNode | undefined): string | null => {
+  const id = (node as { __regId?: unknown } | undefined)?.__regId;
+  return typeof id === 'string' && id ? id : null;
+};
+
+/**
+ * The change a Lexical update makes, from the nodes it marked dirty; a removed subtree is walked in the state before. A
+ * removed block whose payload no node names after the update takes that payload's characters with it, as the DocDO
+ * stops counting a payload no element names: `payloadChars` gives them.
+ */
+export function changeOf(
+  prev: EditorState, next: EditorState, dirtyLeaves: Set<string>, dirtyElements: Map<string, boolean>,
+  payloadChars: (id: string) => number = () => 0,
+): Change {
   const before = prev._nodeMap;
   const after = next._nodeMap;
   const change: Change = { chars: 0, inserts: false, removes: false };
   const seen = new Set<string>();
+  // The payload ids the nodes after the update name, read once a removed block asks.
+  let named: Set<string> | undefined;
+  const namedAfter = (): Set<string> => {
+    if (named) return named;
+    const ids = new Set<string>();
+    for (const kept of after.values()) {
+      const id = payloadIdOf(kept);
+      if (id) ids.add(id);
+    }
+    return (named = ids);
+  };
+  const lost = new Set<string>();
+  const dropPayload = (node: LexicalNode): void => {
+    const id = payloadIdOf(node);
+    if (!id || lost.has(id) || namedAfter().has(id)) return;
+    lost.add(id);
+    change.chars -= payloadChars(id);
+  };
   const leaf = (key: string): void => {
     if (seen.has(key)) return;
     seen.add(key);
@@ -172,7 +202,10 @@ export function changeOf(prev: EditorState, next: EditorState, dirtyLeaves: Set<
       change.removes = true;
       for (let child = node.__first; child; child = before.get(child)?.__next ?? null) gone(child);
     } else {
-      if (!(node instanceof TextNode)) change.removes = true;
+      if (!(node instanceof TextNode)) {
+        change.removes = true;
+        dropPayload(node);
+      }
       leaf(key);
     }
   };
@@ -425,9 +458,18 @@ export function fieldKeyDown(event: KeyboardEvent, field: HTMLInputElement | HTM
   return false;
 }
 
-/** The formula popover's inputs (moss's FormulaPlugin writes the formula's payload itself, as each input changes). */
-const formulaInput = (target: EventTarget | null): HTMLInputElement | null =>
-  target instanceof HTMLInputElement && target.closest('[data-formula-edit-popover]') ? target : null;
+/**
+ * The formula popover's input that edits the formula's payload text (moss's FormulaPlugin writes it as the input
+ * changes): a formula's expression, or a variable's name. A formula's name and a variable's value are properties of
+ * its node, which the note's size does not count.
+ */
+export function formulaInput(target: EventTarget | null): HTMLInputElement | null {
+  if (!(target instanceof HTMLInputElement)) return null;
+  const popover = target.closest('[data-formula-edit-popover]');
+  if (!popover) return null;
+  const variable = popover.querySelector('input[aria-label="Variable value"]') !== null;
+  return target.getAttribute('aria-label') === (variable ? 'Formula name' : 'Formula expression') ? target : null;
+}
 
 /** A formula input's edit, checked before the input takes it: its text less the selection it replaces. */
 function onFormulaInput(event: InputEvent, input: HTMLInputElement): void {
@@ -545,7 +587,10 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
       if (dirtyLeaves.size === 0 && dirtyElements.size === 0) return false;
       if (!isSessionDoc(doc) || !editor.isEditable() || isLanding(editor)) return false;
       const started = performance.now();
-      const change = changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements);
+      const change = changeOf(prevEditorState, editorState, dirtyLeaves, dirtyElements, (id) => {
+        const payload = payloadDocsFor(doc).get(id);
+        return payload ? payloadSize(payload).chars : 0;
+      });
       if (change.chars <= 0 && !change.inserts) return false;
       const held = heldCount(doc, change.chars);
       const limit = limitOf(held, change);
