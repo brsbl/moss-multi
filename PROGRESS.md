@@ -1,13 +1,13 @@
 # moss-multi progress
 
-**Overall: 44% done** (138 of 310 planned tasks verified)
+**Overall: 44% done** (139 of 311 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 86 / 83 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 87 / 84 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 0 / 5 | |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 0 / 5 | |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
@@ -158,6 +158,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T9.58i-m3 verified (section d, two parts): after a refused write no caret is left in the closed note or in a title nobody is in, so keys typed without a click no longer land at the top of the note or its title in WebKit; a note moved to Trash while someone types says "Your last change was not saved." exactly when the copy in Trash lacks their last change.
 - 2026-11-30 — T9.58j-m3 verified (section e, the guard): while Note stats, Settings, a confirmation, the image preview or a menu such as More actions is open over a note, keys, a cut, a paste or an undo pressed without a click no longer change the note behind it; Escape still closes the dialog, and with nothing open every key and cut acts on the note as before.
 - 2026-12-07 — T9.94-m3 verified: the title leg's row-menu Rename now right-clicks the older note only once the sidebar lists the newer note above it and checks the menu opened on that row, and a session cookie in a failed request's call log now reads `<removed>` in every CI log and report.
+- 2026-12-07 — T9.97-m3 verified: notes and folders shared with you directly now appear in the notes panel under a Shared section drawn like Pinned, above the vault's tree, and the j08 live-demotion leg counts write frames only once the reconnect has bound read-only.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
