@@ -249,7 +249,7 @@ export class Telemetry {
    */
   async finalStamp(page: Page): Promise<void> {
     const deadline = Date.now() + FINAL_LOAD_MS;
-    let read: { meta: string | null; client: string | null; loaded: boolean } | null = null;
+    let read: { meta: string | null; client: string | null; loaded: boolean } | null;
     for (;;) {
       await page.waitForLoadState('load', { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined);
       read = await page.evaluate(readStamps, { names: NAMES }).catch(() => null);
