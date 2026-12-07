@@ -281,7 +281,7 @@ export function mergeIntoField(input: Input | null, base: string, next: string, 
 
 /** The text a field's composition leaves in its payload `doc`: the composition's draft, with what reached `doc` meanwhile. */
 export function composedText(doc: Y.Doc, draft: Y.Doc): string {
-  void doc;
+  Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft)));
   return payloadText(draft).toString();
 }
 
