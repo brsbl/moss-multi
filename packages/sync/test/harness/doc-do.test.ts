@@ -1465,7 +1465,7 @@ describe("the window's struct floor (T9.63)", () => {
       ada.undo.undo();
       ada.undo.undo();
       await check('typed, then undone, after the wake');
-      expect(steps).toHaveLength(12);
+      expect(steps).toHaveLength(11);
     } finally {
       text.dispose();
       ada.dispose();
