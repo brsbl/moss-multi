@@ -15,8 +15,9 @@ import { payloadSize, structCount, structFloor, TextCount } from '@moss-multi/sy
 import { applyDeletes, type Ranges } from '@moss-multi/sync/paste-rollback';
 import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 import {
-  $createRangeSelectionFromDom, $getSelection, $isRangeSelection, $setSelection, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG,
-  SKIP_SCROLL_INTO_VIEW_TAG, TextNode, type EditorState, type LexicalEditor, type LexicalNode,
+  $createRangeSelectionFromDom, $getSelection, $isRangeSelection, $setSelection, COLLABORATION_TAG, COMMAND_PRIORITY_CRITICAL,
+  ElementNode, SELECTION_CHANGE_COMMAND, SKIP_COLLAB_TAG, SKIP_SCROLL_INTO_VIEW_TAG, TextNode, type BaseSelection, type EditorState,
+  type LexicalEditor, type LexicalNode,
 } from 'lexical';
 import * as Y from 'yjs';
 import { coveredField } from '../opening-guard.ts';
@@ -210,6 +211,12 @@ interface Gate {
   view: { scroller: Element; top: number } | null;
   /** This window's own clock in the note when an input method's composition started, and whether it was refused. */
   composing: { from: number; refused: boolean } | null;
+  /**
+   * The selection a refused edit was set back to. The refused edit moved the window's selection and the revert moved it
+   * back, so the selection change the window hears next is no move: no one hears it (moss would scroll the caret it
+   * thinks moved into view).
+   */
+  settled: BaseSelection | null;
 }
 
 const gates = new Map<HTMLElement, Gate>();
@@ -340,6 +347,7 @@ function onBeforeInput(event: InputEvent): void {
 
 /** The Backspace rule, on the keydown Lexical deletes on; and every other key that clears the count. */
 function onKeyDown(event: KeyboardEvent): void {
+  for (const gate of gates.values()) gate.settled = null;
   const formula = formulaInput(event.target);
   if (formula) {
     fieldKeyDown(event, formula);
@@ -364,6 +372,7 @@ function onKeyDown(event: KeyboardEvent): void {
 function onPointerDown(event: PointerEvent): void {
   refused = 0;
   fieldRefused.clear();
+  for (const gate of gates.values()) gate.settled = null;
   if (!(event.target instanceof Node)) return;
   for (const [root, gate] of gates) if (root.contains(event.target)) lastGate = gate;
 }
@@ -469,7 +478,7 @@ export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: numb
 /** The gate for `editor` bound to `binding` (the vendored plugin's `limits` seam). */
 export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGate {
   const doc = binding.doc;
-  const gate: Gate = { editor, doc, root: null, view: null, composing: null };
+  const gate: Gate = { editor, doc, root: null, view: null, composing: null, settled: null };
   // Counted now, so no key pays for the first count.
   tallyOf(doc);
   listen();
@@ -499,6 +508,13 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     root.addEventListener('compositionstart', onCompositionStart, true);
     root.addEventListener('compositionend', onCompositionEnd, true);
   });
+  const stopSettled = editor.registerCommand(SELECTION_CHANGE_COMMAND, () => {
+    const settled = gate.settled;
+    if (!settled) return false;
+    gate.settled = null;
+    const selection = $getSelection();
+    return selection !== null && selection.is(settled);
+  }, COMMAND_PRIORITY_CRITICAL);
   /** Set back to this state; every local update until then is refused too (it was made on top of the refused one). */
   let reverting: EditorState | null = null;
   return {
@@ -526,7 +542,10 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
       queueMicrotask(() => {
         const back = reverting;
         reverting = null;
-        if (back) editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
+        if (back) {
+          editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
+          gate.settled = back.read(() => $getSelection());
+        }
         if (composition) takeOutComposition(editor, doc, composition.from);
         // The refused edit scrolled its caret into view; the note goes back to where it was scrolled.
         if (view) view.scroller.scrollTop = view.top;
@@ -540,6 +559,7 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
     },
     dispose() {
       stopRoot();
+      stopSettled();
       if (ending) clearTimeout(ending);
       if (lastGate === gate) lastGate = null;
       if (root) {
