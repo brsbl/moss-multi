@@ -1406,7 +1406,7 @@ describe("the window's struct floor (T9.63)", () => {
     /** Removes `count` characters at `at` of the typed line and inserts `insert` there, as one undo step. */
     const splice = (at: number, count: number, insert = ''): void => {
       ada.editor.update(() => {
-        // Found by key: an edit near its start leaves the line no longer starting with 'Typing'.
+        // Found by its key, as the line's text changes under the edits.
         const line = $getNodeByKey(typed);
         if (!$isElementNode(line)) throw new Error('no typed line');
         // The run holding offset `at` (typing and undo can leave the line in several runs).
@@ -1434,16 +1434,16 @@ describe("the window's struct floor (T9.63)", () => {
         ada.undo.stopCapturing();
       }
       await check('typed at the end');
-      for (const at of [3, 9, 15, 20]) splice(at, 0, 'xy');
+      for (const at of [13, 19, 25, 30]) splice(at, 0, 'xy');
       await check('typed in the middle');
-      for (const at of [20, 14, 8, 2]) splice(at, 1);
-      splice(10, 6);
+      for (const at of [30, 24, 18, 13]) splice(at, 1);
+      splice(20, 6);
       await check('deleted');
       for (let undo = 0; undo < 7; undo += 1) ada.undo.undo();
       await check('undone');
       for (let redo = 0; redo < 4; redo += 1) ada.undo.redo();
       await check('redone');
-      splice(5, 3, 'replaced');
+      splice(15, 3, 'replaced');
       ada.undo.undo();
       ada.undo.redo();
       ada.undo.undo();
