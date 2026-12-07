@@ -12,16 +12,18 @@ import { DIRTY_TRACKER_DERIVED_TAGS } from '@moss-desktop/renderer/editor/utils/
 import { STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { DOC_LIMIT_NOTICE, type DocLimit } from '@moss-multi/protocol/sync';
 import { payloadSize, structCount, structFloor, TextCount } from '@moss-multi/sync/note-size';
+import { applyDeletes, type Ranges } from '@moss-multi/sync/paste-rollback';
 import { namedPayloadIds, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 import {
   $getSelection, $isRangeSelection, COLLABORATION_TAG, ElementNode, SKIP_COLLAB_TAG, TextNode, type EditorState, type LexicalEditor,
   type LexicalNode,
 } from 'lexical';
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 import { coveredField } from '../opening-guard.ts';
 import { refuseInput } from '../refusal.ts';
 import { isSessionDoc } from './doc-session.ts';
 import { isLanding } from './landing.ts';
+import { LIMIT_ORIGIN } from './origins.ts';
 
 export type Limit = Exclude<DocLimit, 'state'>;
 
@@ -204,6 +206,8 @@ export interface LimitGate {
 interface Gate {
   editor: LexicalEditor;
   doc: Y.Doc;
+  /** This window's own clock in the note when an input method's composition started, and whether it was refused. */
+  composing: { from: number; refused: boolean } | null;
 }
 
 const gates = new Map<HTMLElement, Gate>();
@@ -270,8 +274,8 @@ function onBeforeInput(event: InputEvent): void {
   }
   if (!INSERTS.has(event.inputType)) return;
   const gate = gateAt(event.target);
-  // An input method's text is checked as Lexical applies it.
-  if (!gate || event.isComposing || !collapsed(gate.editor)) return;
+  // An input method's text is checked as Lexical applies it, so a refusal can take out what it already wrote.
+  if (!gate || event.isComposing || gate.composing || !collapsed(gate.editor)) return;
   const started = performance.now();
   const text = event.inputType === 'insertText' || event.inputType === 'insertReplacementText'
     ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? '') : '';
@@ -390,19 +394,62 @@ function listen(): void {
   window.addEventListener('pointerdown', onPointerDown, true);
 }
 
+const COLLAB_UNDO_MANAGER = Symbol.for('@lexical/yjs/UndoManager');
+
+/**
+ * Takes out a refused composition: every character this window wrote in the note since it started (an input method
+ * writes its provisional text as it goes), as deletions only, under an origin the undo stack does not track. Never
+ * another client's characters, a property or an element. The body's undo stacks are cleared, as a rebind clears them,
+ * so an undo never pops past the emptied steps.
+ */
+export function takeOutComposition(editor: LexicalEditor, doc: Y.Doc, from: number): void {
+  const client = doc.clientID;
+  const structs = doc.store.clients.get(client) ?? [];
+  const ranges: Ranges = [];
+  if (Y.getState(doc.store, client) > from) {
+    for (let i = Math.max(0, Y.findIndexSS(structs, from)); i < structs.length; i += 1) {
+      const struct = structs[i];
+      if (!(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentString)) continue;
+      const start = Math.max(struct.id.clock, from);
+      const end = struct.id.clock + struct.length;
+      if (end > start) ranges.push([client, start, end - start]);
+    }
+  }
+  if (ranges.length) applyDeletes(doc, ranges, LIMIT_ORIGIN);
+  (editor as LexicalEditor & Record<symbol, { clear(): void } | undefined>)[COLLAB_UNDO_MANAGER]?.clear();
+}
+
 /** The gate for `editor` bound to `binding` (the vendored plugin's `limits` seam). */
 export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGate {
   const doc = binding.doc;
-  const gate: Gate = { editor, doc };
+  const gate: Gate = { editor, doc, composing: null };
   // Counted now, so no key pays for the first count.
   tallyOf(doc);
   listen();
   let root: HTMLElement | null = null;
-  const stopRoot = editor.registerRootListener((next) => {
+  let ending: ReturnType<typeof setTimeout> | null = null;
+  const onCompositionStart = (): void => {
+    if (ending) clearTimeout(ending);
+    ending = null;
+    gate.composing = { from: Y.getState(doc.store, doc.clientID), refused: false };
+  };
+  // Lexical applies the composed text on compositionend and the input after it: the record outlives both.
+  const onCompositionEnd = (): void => {
+    if (ending) clearTimeout(ending);
+    ending = setTimeout(() => {
+      ending = null;
+      gate.composing = null;
+    }, 0);
+  };
+  const stopRoot = editor.registerRootListener((next, previous) => {
+    previous?.removeEventListener('compositionstart', onCompositionStart, true);
+    previous?.removeEventListener('compositionend', onCompositionEnd, true);
     if (root && gates.get(root) === gate) gates.delete(root);
     root = next;
     if (!root) return;
     gates.set(root, gate);
+    root.addEventListener('compositionstart', onCompositionStart, true);
+    root.addEventListener('compositionend', onCompositionEnd, true);
   });
   /** Set back to this state; every local update until then is refused too (it was made on top of the refused one). */
   let reverting: EditorState | null = null;
@@ -424,21 +471,31 @@ export function bindLimitGate(editor: LexicalEditor, binding: Binding): LimitGat
         return false;
       }
       reverting = prevEditorState;
+      const composition = gate.composing;
       // Out of the update listeners, before any socket message (a task): the editor goes back to the state before
       // the refused update, its selection included.
       queueMicrotask(() => {
         const back = reverting;
         reverting = null;
         if (back) editor.setEditorState(back, { tag: SKIP_COLLAB_TAG });
+        if (composition) takeOutComposition(editor, doc, composition.from);
       });
       measure(started, { refused: limit, chars: held.chars, structs: held.structs });
-      refuseKey(limit);
+      // A composition is one refused key, however many of its updates are refused.
+      if (composition?.refused) refuseInput(DOC_LIMIT_NOTICE[limit]);
+      else refuseKey(limit);
+      if (composition) composition.refused = true;
       return true;
     },
     dispose() {
       stopRoot();
+      if (ending) clearTimeout(ending);
       if (lastGate === gate) lastGate = null;
-      if (root && gates.get(root) === gate) gates.delete(root);
+      if (root) {
+        root.removeEventListener('compositionstart', onCompositionStart, true);
+        root.removeEventListener('compositionend', onCompositionEnd, true);
+        if (gates.get(root) === gate) gates.delete(root);
+      }
       root = null;
     },
   };
