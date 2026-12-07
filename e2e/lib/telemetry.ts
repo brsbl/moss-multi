@@ -162,10 +162,15 @@ export class Telemetry {
     await Promise.all(this.pending);
   }
 
-  /** Records the current document's build stamps; a page that navigates away mid-read is skipped. */
+  /**
+   * Records the current document's build stamps; a page that navigates away mid-read is skipped, and so is a read
+   * that runs in a document still loading: a load's read can run in the next document while it parses (an invite
+   * page leaves for what it shares as it loads). That document's own load records its stamps.
+   */
   async stamp(page: Page): Promise<void> {
     try {
-      const { meta, client } = await page.evaluate(readStamps, { names: NAMES });
+      const { meta, client, loaded } = await page.evaluate(readStamps, { names: NAMES });
+      if (!loaded) return;
       this.stamps.push({ url: page.url(), status: this.documentStatus, meta, client, at: Date.now() });
     } catch {
       // navigated or closed; the next load records its own stamps
