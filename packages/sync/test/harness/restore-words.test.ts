@@ -430,7 +430,8 @@ describe('T9.64 a push and a push as a suggestion @p:agt-1 @p:mean-3', () => {
   });
 
   it.each([
-    ['one word in each of two paragraphs', alone(START, START.replace('beta', 'BETA').replace('Second', 'SECOND')), [['delete', 'beta'], ['insert', 'BETA'], ['delete', 'Second'], ['insert', 'SECOND']]],
+    // A word changed only in case is a corrected word, edited by its letters: "Second" keeps its "S".
+    ['one word in each of two paragraphs', alone(START, START.replace('beta', 'BETA').replace('Second', 'SECOND')), [['delete', 'beta'], ['insert', 'BETA'], ['delete', 'econd'], ['insert', 'ECOND']]],
     ['X1', alone(CASES.X1!.before, CASES.X1!.after), [['delete', 'Next steps'], ['delete', 'Friday'], ['insert', 'Monday']]],
   ] as Array<[string, Case, Array<[string, string]>]>)('a suggestion card lists whole words: %s', async (_name, test, rows) => {
     const out = await write(test, 'suggest');
