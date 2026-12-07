@@ -21,6 +21,7 @@ import { ArrowLeft, ChevronRight, Info, Loader2, Plus, RotateCcw } from 'lucide-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useDocRole } from '../access.ts';
 import { useAuthState } from '../auth.ts';
+import { KEEPS_THREAD } from '../comments/held.ts';
 import { sessionFetch, useSessionEnded } from '../session-fetch.ts';
 import { heldDocOf, waitDocsAcked } from '../collab/doc-session.ts';
 import { showActionFeedback } from '../collab/feedback.ts';
@@ -268,7 +269,7 @@ export function RestoreNoticeBand({ docId }: { docId: string }): ReactNode {
             See the note before the restore
           </button>
         ) : null}
-        <button type="button" className={NOTICE_DISMISS} onClick={() => dismissRestoreNotice(docId)}>
+        <button type="button" className={NOTICE_DISMISS} {...KEEPS_THREAD} onClick={() => dismissRestoreNotice(docId)}>
           Dismiss
         </button>
       </>}

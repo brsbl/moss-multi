@@ -43,7 +43,7 @@ const SUGGEST_BUSY = 'This note is open for suggesting in other windows. Close o
 function terminalAction(terminal: TerminalReason | null, docId: string | null) {
   switch (terminal) {
     case 'conn-limit':
-      return <button type="button" className={ACTION} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
+      return <button type="button" className={ACTION} {...KEEPS_THREAD} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
     case 'session-ended':
       return <button type="button" className={ACTION} onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button>;
     // This bundle can no longer write; the reload loads the deployed one, asking first while edits are unacked.

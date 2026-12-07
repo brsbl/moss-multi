@@ -4,7 +4,7 @@
 // until the person dismisses it. Nothing here puts held text anywhere: it reaches a thread only by the person's own
 // paste, into the thread they choose. It lives in this window's memory alone; nothing is stored or sent.
 import { splitCommentMentionSegments } from '@moss-desktop/renderer/editor/utils/comment-mentions';
-import { COMMENT_HELD_ATTR } from '@moss-multi/protocol/dom-contract';
+import { COMMENT_HELD_ATTR, KEEPS_THREAD_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useSyncExternalStore } from 'react';
 import { markKept } from '../collab/unacked.ts';
 
@@ -149,18 +149,18 @@ export function shownText(text: string): string {
 }
 
 /**
- * Whether a press landed on an offered text or its controls. It is the person's way back into the thread they have
- * open, so the thread does not take it for a click away.
+ * Whether a press landed on an offered text or its controls, or on a control of the notice stack. Neither is a click
+ * away from the thread the person has open, so the thread stays open with what is typed in it.
  */
 export function heldControl(target: EventTarget | null): boolean {
-  return typeof Element !== 'undefined' && target instanceof Element && target.closest(`[${COMMENT_HELD_ATTR}]`) !== null;
+  return typeof Element !== 'undefined' && target instanceof Element && target.closest(`[${COMMENT_HELD_ATTR}], [${KEEPS_THREAD_ATTR}]`) !== null;
 }
 
 /**
- * For a control of a notice that leads over offered text: a press on it is not a click away from an open thread, and
- * it leaves the keyboard where it is, as the offered text's own controls do.
+ * For every control of the pane's notice stack: a press on it is not a click away from an open thread, and it leaves
+ * the keyboard where it is, so words typed in the thread are never thrown away by it.
  */
 export const KEEPS_THREAD = {
-  [COMMENT_HELD_ATTR]: '',
+  [KEEPS_THREAD_ATTR]: '',
   onMouseDown: (event: { preventDefault(): void }) => event.preventDefault(),
 };

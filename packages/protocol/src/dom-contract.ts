@@ -102,10 +102,12 @@ export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
 
 /**
  * Text a person typed in a comment thread that the thread could not keep, offered back to them until they dismiss it:
- * `reply` or `edit`. A press inside it is not a click away from the open thread. A control of a notice that leads over
- * offered text carries it empty, for the same reason.
+ * `reply` or `edit`. A press inside it is not a click away from the open thread.
  */
 export const COMMENT_HELD_ATTR = 'data-comment-held';
+
+/** A control of the pane's notice stack: a press on it is not a click away from an open comment thread either. */
+export const KEEPS_THREAD_ATTR = 'data-keeps-thread';
 
 /** moss's own floating selection toolbar. */
 export const FLOATING_TOOLBAR_ATTR = 'data-floating-selection-toolbar';
