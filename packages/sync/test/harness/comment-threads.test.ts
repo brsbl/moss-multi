@@ -6,8 +6,7 @@ import * as Y from 'yjs';
 import { DocDO } from '../../src/doc-do.ts';
 import { COMMENT_ORIGIN } from '../../src/doc/comments-guard.ts';
 import { COMMENT_STATE_SHARE, entryBytes } from '../../src/doc/comments.ts';
-import { captureContent } from '../../src/doc/version-content.ts';
-import { counts, openDoc, start, wake, type Opened } from './do-harness.ts';
+import { connect, counts, openDoc, start, wake, type Opened } from './do-harness.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -293,17 +292,39 @@ describe('the server gives each thread an id', () => {
     }
   });
 
-  it('the stamp counts toward no auto version, and a version captured after it holds the thread id', async () => {
+  it('the stamp adds no auto version when the last socket leaves, and the version of a later real change holds the thread id', async () => {
     const opened = await note();
     await root(opened, 'a', 'quick brown');
     strip(opened);
     // As after an auto version: nothing counted since.
     setMeta(opened, 'version-updates', '0');
     const woken = await start(wake(opened));
-    expect(isThreadId(threadOf(woken, 'a')), 'stamped').toBe(true);
-    expect(metaOf(woken, 'version-updates'), 'the stamp is not a change a version waits for').toBe('0');
-    const captured = JSON.parse(captureContent(woken.dobj.document, 'note').comments) as Record<string, Rec>;
-    expect(captured['c:a']?.thread, 'a version keeps the thread id').toBe(threadOf(woken, 'a'));
+    const thread = threadOf(woken, 'a');
+    expect(isThreadId(thread), 'stamped').toBe(true);
+    const listed = async () => {
+      const result = await woken.dobj.listVersions({ reviewer: { id: 'owner', role: 'owner' } });
+      if (!result.ok) throw new Error(`list refused: ${result.reason}`);
+      return result.versions;
+    };
+    // Someone opens the note and leaves: the last socket leaving after the stamp writes no version.
+    const visit = await connect(woken, { id: 'ben', role: 'editor' });
+    await visit.hello();
+    await visit.drop();
+    expect(await listed(), 'the stamp is not a change a version waits for').toEqual([]);
+    // A later real change: the auto version its last socket writes holds the thread id.
+    const ada = await connect(woken, { id: 'ada', role: 'editor' });
+    await ada.hello();
+    const title = ada.doc.getText('title');
+    title.insert(title.length, 'Plan');
+    await ada.flush();
+    expect(ada.closed, 'the edit is taken').toBeNull();
+    await ada.drop();
+    const [auto, ...rest] = await listed();
+    expect(rest).toEqual([]);
+    expect(auto).toMatchObject({ kind: 'auto', authorIds: ['ada'] });
+    const [row] = woken.backing.query<{ comments: string | null }>('SELECT comments FROM versions WHERE id = ?', auto!.id);
+    const stored = JSON.parse(row?.comments ?? '{}') as Record<string, Rec>;
+    expect(stored['c:a']?.thread, 'the version keeps the thread id').toBe(thread);
   });
 
   it('the stamp leaves the search-fed meta as it was', async () => {
