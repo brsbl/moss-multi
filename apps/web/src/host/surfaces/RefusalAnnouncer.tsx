@@ -15,7 +15,7 @@ export function RefusalAnnouncer(): ReactNode {
       className="pointer-events-none absolute inset-x-0 top-full text-xs text-ink-default"
     >
       {message ? (
-        <span className="block border-b border-border-subtle bg-surface-raised-card px-4 py-2">
+        <span className="block border-b border-border-subtle bg-surface-raised-card px-4 py-2 backdrop-blur-sm">
           {message}
         </span>
       ) : null}
