@@ -176,15 +176,24 @@ it('a Trash read answered while this window’s restore of the note is on its wa
       if (response.ok) server.state.docs = server.state.docs.map((doc) => doc.id === 'old' ? { ...doc, trashedAt: null } : doc);
       return response;
     }]);
-    // Refused, the note is still in Trash and the read gives its content; restored, the read 404s.
-    if (!refused) server.state.answers.set('GET /api/trash/old', [() => Response.json({ error: 'not-found' }, { status: 404 })]);
+    // The read answers the note's content, as the server gave it before the restore was committed.
+    const readAnswer = later();
+    server.state.answers.set('GET /api/trash/old', [readAnswer.answer]);
+    const order: string[] = [];
     const restoring = bridge.notes.restore('old').then(() => 'restored', () => 'refused');
     await sent(server, 'POST', '/api/docs/old/restore');
-    let settled = false;
-    const reading = bridge.notes.getById('old').finally(() => { settled = true; });
+    const reading = bridge.notes.getById('old').finally(() => { order.push('read answered'); });
     await sent(server, 'GET', '/api/trash/old');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(settled, 'the read waits for the restore’s answer').toBe(false);
+    let consumed = false;
+    const answer = Response.json({ doc: { id: 'old' }, markdown: 'The body of Old plan\n' });
+    const json = answer.json.bind(answer);
+    answer.json = async () => { const body: unknown = await json(); consumed = true; return body; };
+    readAnswer.give(answer);
+    // The first check runs at once and fails; the next runs on a timer, after every continuation of the read's
+    // answer has run: by then the read has either answered or is waiting.
+    await vi.waitFor(() => expect(consumed).toBe(true));
+    expect(order, 'the read waits for the restore’s answer').toEqual([]);
+    order.push('restore answered');
     restoreAnswer.give(refused
       ? Response.json({ error: 'note-cap', message: 'You have 10,000 notes, the limit. Move some to Trash to restore this one.' }, { status: 409 })
       : Response.json({ doc: { id: 'old', folderId: 'home' } }));
@@ -192,6 +201,7 @@ it('a Trash read answered while this window’s restore of the note is on its wa
     expect(await reading).toMatchObject(refused
       ? { id: 'old', content: 'The body of Old plan\n', trashedAt: expect.any(Number) }
       : { id: 'old', content: '', trashedAt: null });
+    expect(order).toEqual(['restore answered', 'read answered']);
   }
 });
 
