@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 98% done** (352 of 358 planned tasks verified)
+**Overall: 98% done** (353 of 359 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -13,7 +13,7 @@
 | M6 History | Versions, view, diff, identity-preserving restore | 27 / 27 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 32 / 32 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 25 / 26 | |
-| M9 Polish | Understand every control without help: fixes found by using the whole product | 57 / 50 | |
+| M9 Polish | Understand every control without help: fixes found by using the whole product | 58 / 51 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
@@ -406,6 +406,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T8.ZC: ship now runs on m7 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
 - 2026-12-08 — T8.ZC verified: on ship, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 - 2026-12-08 — T9.ZC: polish now runs on m8 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
+- 2026-12-08 — T9.ZC verified: on polish, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
