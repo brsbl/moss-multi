@@ -273,6 +273,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T6.ZB: history now runs on m5 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 in its m5 form (a key, a paste or a field write refused in the window at a note's size limit, with the sentence floating at the bottom of the pane), T9.91 (a note restored from Trash that reads again and opens live) and T9.96 part A, beside this layer's T9.64.
 - 2026-12-08 — T6.ZB verified: on history, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
 - 2026-12-08 — T9.99-m5 verified: a full test run without slow legs no longer plans an empty shard for the heavy-steps journey, which now runs with the fresh-page legs (its legs are all @slow).
+- 2026-12-08 — T6.ZC: history now runs on m5 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
