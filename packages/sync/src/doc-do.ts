@@ -424,6 +424,10 @@ const COMMENT_STRUCTS = 2;
 const WRITE_PAUSE_MS = 2_000;
 /** A suggester's new records notify the bell at most once per this long. */
 const NOTICE_COALESCE_MS = 10 * 60_000;
+/** The heavy steps the reset test hook can arm (A§19): a reset there comes after everything written so far is stored. */
+const RESET_STEPS = ['idle-preview'] as const;
+type ResetStep = (typeof RESET_STEPS)[number];
+
 export class DocDO extends YServer<SyncEnv> {
   static options = { hibernate: true };
   /** Static so the Node harness can shrink them. */
@@ -1701,7 +1705,7 @@ export class DocDO extends YServer<SyncEnv> {
     if (this.#idleAt !== null && this.#idleAt <= now) {
       this.#idleAt = null;
       try {
-        await this.#serial(async () => this.#checkIdle(now));
+        await this.#serial(() => this.#checkIdle(now));
       } catch (error) {
         console.error('DocDO idle check failed', error);
       }
@@ -1907,9 +1911,11 @@ export class DocDO extends YServer<SyncEnv> {
 
   /**
    * Each open record idle since its last check gets its preview, which rejects an empty one, at most IDLE_BATCH per
-   * alarm: past that the check re-arms at once, so frames run between batches. The rest come due later.
+   * alarm: past that the check re-arms at once, so frames run between batches. The rest come due later. A record is
+   * previewed only once storage has confirmed it checked at its `updatedAt`, so a reset in the preview never runs it
+   * again until the record changes. Each record's meta is read after the awaits before it.
    */
-  #checkIdle(now: number): void {
+  async #checkIdle(now: number): Promise<void> {
     let next: number | null = null;
     let previews = 0;
     const open = new Set<string>();
@@ -1929,6 +1935,11 @@ export class DocDO extends YServer<SyncEnv> {
       }
       previews += 1;
       this.#idleChecked.set(id, meta.updatedAt);
+      this.#store?.setMeta('idle-checked', JSON.stringify(Object.fromEntries(this.#idleChecked)));
+      await this.ctx.storage.sync();
+      const current = readMeta(this.document, id);
+      if (current?.status !== 'open' || current.updatedAt !== meta.updatedAt) continue;
+      await this.#resetPoint('idle-preview');
       reviewPreview(this.document, id, { now });
     }
     // Only open records keep an entry; a preview may have just closed one.
@@ -2413,6 +2424,27 @@ export class DocDO extends YServer<SyncEnv> {
   /** The reset test hook (A§19): drops this instance; the call that ends it rejects. */
   abortInstance(): void {
     this.ctx.abort('qa-reset');
+  }
+
+  /**
+   * The armed reset test hook (A§19): arms a reset at a named heavy step (`none` disarms) until disarmed, and answers
+   * how many it made; null for an unknown step.
+   */
+  async armReset(step: string): Promise<number | null> {
+    const store = await this.#ready();
+    if (step === 'none') this.ctx.storage.sql.exec("DELETE FROM meta WHERE key = 'test-reset-at'");
+    else if ((RESET_STEPS as readonly string[]).includes(step)) store.setMeta('test-reset-at', step);
+    else return null;
+    return Number(store.meta('test-resets') ?? 0);
+  }
+
+  /** Resets the instance here when the reset test hook armed this step, once everything written so far is stored. */
+  async #resetPoint(step: ResetStep): Promise<void> {
+    const store = this.#store;
+    if (!store || store.meta('test-reset-at') !== step) return;
+    store.setMeta('test-resets', String(Number(store.meta('test-resets') ?? 0) + 1));
+    await this.ctx.storage.sync();
+    this.ctx.abort(`test reset at ${step}`);
   }
 
   /**

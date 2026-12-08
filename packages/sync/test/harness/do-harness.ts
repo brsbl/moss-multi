@@ -34,6 +34,7 @@ export function openDoc(backing = new Backing(), Doc: DocClass = DocDO as unknow
 /** Runs onStart as the first fetch, frame or RPC after a wake would. */
 export async function start(opened: Opened): Promise<Opened> {
   await opened.dobj.__unsafe_ensureInitialized();
+  opened.backing.commit();
   return opened;
 }
 
@@ -42,6 +43,15 @@ export function wake(opened: Opened): Opened {
   opened.state.alive = false;
   vi.clearAllTimers();
   return openDoc(opened.backing, opened.Doc);
+}
+
+/**
+ * A reset: the meta rows written since the last commit are lost (a model of the meta table only; every other table
+ * keeps what was written), and the next instance wakes over what is left. Returns it unstarted.
+ */
+export function resetInstance(opened: Opened): Opened {
+  opened.backing.restoreMeta();
+  return wake(opened);
 }
 
 /** Row counts of the persistence tables (0 when a table does not exist). */
