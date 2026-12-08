@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 78% done** (268 of 343 planned tasks verified)
+**Overall: 78% done** (269 of 344 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -11,7 +11,7 @@
 | M4 Comments | Moss's full comment experience as CRDT data | 29 / 29 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 40 / 38 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 27 / 27 | in progress |
-| M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 31 / 31 | in progress |
+| M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 32 / 32 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 0 / 5 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
@@ -310,6 +310,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T6.ZC: history now runs on m5 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
 - 2026-12-08 — T6.ZC verified: on history, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 - 2026-12-08 — T7.ZC: agents and local sync now runs on m6 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
+- 2026-12-08 — T7.ZC verified: on agents and local sync, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
