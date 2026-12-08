@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 52% done** (170 of 322 planned tasks verified)
+**Overall: 52% done** (171 of 323 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 89 / 86 | in progress |
-| M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
+| M4 Comments | Moss's full comment experience as CRDT data | 28 / 28 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 2 / 5 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
@@ -193,7 +193,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T9.97-m3 verified: notes and folders shared with you directly now appear in the notes panel under a Shared section drawn like Pinned, above the vault's tree, and the j08 live-demotion leg counts write frames only once the reconnect has bound read-only.
 - 2026-12-07 — T9.63-m3 verified: a key, a paste, an input method's text or a code, HTML or formula field's edit that would take a note past its size limit is refused in the window with the size-limit sentence at the bottom of the pane, and the note stays open with what was typed before it.
 - 2026-12-07 — T9.91-m3 verified: a note restored from Trash while its pane is open, even while the Trash view's read of it is still on its way, now reloads live in that pane and takes typing, and a press on the row of a note whose read failed reads it again.
-- 2026-12-07 — T4.ZB: comments now run on m3 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 (a key, a paste or a field write refused in the window at a note's size limit, with the sentence at the bottom of the pane) and T9.91 (a note restored from Trash that reads again and opens live), beside this layer's offered-back reply in the same notice band.
+- 2026-12-07 — T4.ZB verified: comments now run on m3 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 (a key, a paste or a field write refused in the window at a note's size limit, with the sentence at the bottom of the pane) and T9.91 (a note restored from Trash that reads again and opens live), beside this layer's offered-back reply in the same notice band.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
