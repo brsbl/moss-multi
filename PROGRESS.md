@@ -1,14 +1,14 @@
 # moss-multi progress
 
-**Overall: 62% done** (201 of 322 planned tasks verified)
+**Overall: 62% done** (206 of 327 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 85 / 82 | in progress |
-| M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 89 / 86 | in progress |
+| M4 Comments | Moss's full comment experience as CRDT data | 28 / 28 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 37 / 35 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
