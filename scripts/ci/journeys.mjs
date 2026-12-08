@@ -13,6 +13,8 @@ export const ALL = 'all';
 
 /** @type {Record<string, string[]>} */
 // Every group's estimate must fit the shard budget below (`plan.mjs budget`); split a group when it does not.
+// Every group also needs a leg that every lane runs: a lane without @slow legs still plans a shard for each group,
+// and a group of @slow legs alone plans no test there, which fails its shard (e2e/lib/reporter.ts).
 export const GROUPS = {
   // Chrome, auth and invites.
   shell: ['j00-shell', 'j07', 'j10', 'j19'],
@@ -105,7 +107,9 @@ export const GROUPS = {
   // A press on a refused Suggest window's notice that leaves an open comment thread alone (suggestDropTabs is full).
   suggestDropReply: ['j16-suggest-drop-reply'],
   suggestDropReturn: ['j16-suggest-drop-return'],
-  suggestDropFresh: ['j16-suggest-drop-fresh', 'j16-suggest-drop-cooldown'],
+  // Fresh pages, the cooldown's net, and a reset in the middle of a heavy step: the server's check of a suggestion, an
+  // automatic version, a push (T9.96). The cooldown and the reset are all @slow, so they share the fresh-page shard.
+  suggestDropFresh: ['j16-suggest-drop-fresh', 'j16-suggest-drop-cooldown', 'j22-heavy-steps'],
   // Large pastes in Suggest mode: admitted whole or refused whole, one frame, one undo step.
   suggestPaste: ['j16-paste'],
   // Suggest-mode pastes over table cells, refused whole or struck; an undone split that reads as the body; a Review
@@ -125,8 +129,6 @@ export const GROUPS = {
   censusBlocks: ['j16-census-blocks'],
   censusNested: ['j16-census-nested'],
   censusEdges: ['j16-census-edges'],
-  // A reset in the middle of a heavy step: the server's check of a suggestion, an automatic version, a push (T9.96).
-  heavySteps: ['j22-heavy-steps'],
 };
 
 /**
