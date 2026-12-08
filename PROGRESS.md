@@ -1,13 +1,13 @@
 # moss-multi progress
 
-**Overall: 77% done** (253 of 328 planned tasks verified)
+**Overall: 77% done** (254 of 329 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 85 / 82 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 86 / 83 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 36 / 34 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 24 / 24 | in progress |
@@ -288,6 +288,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T6.ZA verified: on history, keys typed under Version history leave the note behind it unchanged, and a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, with a reload or a closed tab asking first while either is shown.
 - 2026-11-30 — T7.ZA: agent sync, Bot presence and the watch daemon now run on m6 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved), T9.58j (keys under a dialog or a menu leave the note behind it unchanged, also under Version history) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band and makes a reload or a closed tab ask first.
 - 2026-11-30 — T7.ZA verified: with agent sync, Bot presence and the watch daemon, a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, keys typed under a dialog, a menu or Version history leave the note behind it unchanged, and a note moved to Trash says whether its last change was saved.
+- 2026-12-08 — T9.64 verified on m7: a version restore or a CLI push edits a kept paragraph word by word, so a comment on a replaced word is listed Detached or stays on its own words instead of sitting on letters of other words.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
