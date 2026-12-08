@@ -258,6 +258,17 @@ export function reopenDocs(docIds: string[]): void {
   for (const session of [...sessions]) if (docIds.includes(session.docId)) void session.reopen();
 }
 
+/**
+ * The window learned these notes are live again (a restore, T9.91): a `deleted` reason that no session of this window
+ * holds clears, so a pane binding the note afresh never shows it. A session's own reason is left to the session.
+ */
+export function liveAgain(docIds: string[]): void {
+  for (const id of docIds) {
+    if (terminalOf(id) !== 'deleted' || [...sessions].some((session) => session.docId === id)) continue;
+    clearTerminal(id);
+  }
+}
+
 /** Resolves true once no session of these docs holds an unacked edit, or false after `timeoutMs`. */
 export function waitDocsAcked(docIds: string[], timeoutMs: number): Promise<boolean> {
   const pending = () => [...sessions].some((session) => docIds.includes(session.docId) && session.state.unacked);
@@ -290,6 +301,9 @@ export function retryDoc(docId: string): void {
 }
 
 const byDoc = new WeakMap<Y.Doc, DocSession>();
+
+/** Whether `doc` is a session's note doc, the one the DocDO counts: never a Suggest fork or a scratch doc (T9.63). */
+export const isSessionDoc = (doc: Y.Doc): boolean => byDoc.has(doc);
 
 /** A heartbeat tick this late means the main thread was busy (T3.S6). */
 const BUSY_TICK_MS = 2 * HEARTBEAT_CHECK_MS;

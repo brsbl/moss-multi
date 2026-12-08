@@ -106,6 +106,9 @@ export const INPUT_REFUSAL_ATTR = 'data-input-refusal';
 export const SIDEBAR_ROW_ATTR = 'data-sidebar-row';
 export const ACTIVE_ATTR = 'data-active';
 
+/** A section of the notes list; `shared` holds what was shared with the caller directly (A§11, T9.97). */
+export const SIDEBAR_SECTION_ATTR = 'data-sidebar-section';
+
 /** Trash-view rows, with `data-doc-id` (T2.3). */
 export const TRASH_ROW_ATTR = 'data-trash-row';
 
