@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 68% done** (224 of 325 planned tasks verified)
+**Overall: 69% done** (225 of 326 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -10,7 +10,7 @@
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 85 / 82 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 27 / 27 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 36 / 34 | in progress |
-| M6 History | Versions, view, diff, identity-preserving restore | 24 / 24 | in progress |
+| M6 History | Versions, view, diff, identity-preserving restore | 25 / 25 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
 | M8 Ship | Everything on a permanent staging URL with demo content | 0 / 5 | |
 
@@ -257,6 +257,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-11-30 — T5.ZA verified: on suggestions, a reply typed while its thread's first comment is deleted is offered back in a band beside a closed suggestion's unsaved-text band, each Copy copies only its own text, and a reload or a closed tab asks first while either is shown.
 - 2026-11-30 — T6.ZA: history now runs on m5 with T9.60 sections b and c, T9.58i (no caret in a closed note or an unfocused title, and a note moved to Trash that says when its last change was not saved), T9.58j (keys under a dialog or a menu leave the note behind it unchanged, and from this layer also under Version history) and T9.61's offered-back reply, whose band sits beside a closed suggestion's band and makes a reload or a closed tab ask first.
 - 2026-11-30 — T6.ZA verified: on history, keys typed under Version history leave the note behind it unchanged, and a reply typed while its thread's first comment is deleted is offered back beside a closed suggestion's unsaved-text band, with a reload or a closed tab asking first while either is shown.
+- 2026-12-07 — T9.64 verified on m6: a version restore edits a kept paragraph word by word, so a comment on a replaced word is listed Detached or stays on its own words instead of sitting on letters of other words.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
