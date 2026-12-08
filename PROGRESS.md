@@ -1,13 +1,13 @@
 # moss-multi progress
 
-**Overall: 44% done** (140 of 312 planned tasks verified)
+**Overall: 45% done** (141 of 313 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
 | M0 Foundation | Open the real moss shell from the built Worker; sign up and in; a note survives a restart | 19 / 19 | in progress |
 | M1 Two people, one note | Share a note and co-edit live with presence, cursors, shared titles | 20 / 20 | in progress |
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
-| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 88 / 85 | in progress |
+| M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 89 / 86 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 0 / 5 | |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 0 / 5 | |
 | M6 History | Versions, view, diff, identity-preserving restore | 0 / 4 | |
@@ -160,6 +160,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T9.94-m3 verified: the title leg's row-menu Rename now right-clicks the older note only once the sidebar lists the newer note above it and checks the menu opened on that row, and a session cookie in a failed request's call log now reads `<removed>` in every CI log and report.
 - 2026-12-07 — T9.97-m3 verified: notes and folders shared with you directly now appear in the notes panel under a Shared section drawn like Pinned, above the vault's tree, and the j08 live-demotion leg counts write frames only once the reconnect has bound read-only.
 - 2026-12-07 — T9.63-m3 verified: a key, a paste, an input method's text or a code, HTML or formula field's edit that would take a note past its size limit is refused in the window with the size-limit sentence at the bottom of the pane, and the note stays open with what was typed before it.
+- 2026-12-07 — T9.91-m3 verified: a note restored from Trash while its pane is open, even while the Trash view's read of it is still on its way, now reloads live in that pane and takes typing, and a press on the row of a note whose read failed reads it again.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
