@@ -241,6 +241,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T5.ZB verified: on suggestions, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
 - 2026-12-07 — T9.98-m3 verified: the structure-limit leg now presses its Backspace only once the editor has taken the caret its arrow keys moved, so the key never deletes the character after the one it aimed at.
 - 2026-12-07 — T4.ZC verified: comments now run on m3 with T9.98 (the structure-limit leg's Backspace that waits until the editor has taken the caret its arrow keys moved).
+- 2026-12-07 — T5.ZC: suggestions now run on m4 with T9.98 (the structure-limit leg's Backspace that waits until the editor has taken the caret its arrow keys moved).
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
