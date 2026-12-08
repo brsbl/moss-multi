@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 83% done** (290 of 348 planned tasks verified)
+**Overall: 83% done** (293 of 351 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -9,9 +9,9 @@
 | M2 Workspace and access | Folders, trash, full sharing, live revocation, stranger on a phone | 13 / 13 | in progress |
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 90 / 87 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 29 / 29 | in progress |
-| M5 Suggestions | Suggest mode, vetting, accept/reject | 39 / 37 | in progress |
-| M6 History | Versions, view, diff, identity-preserving restore | 26 / 26 | in progress |
-| M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 31 / 31 | in progress |
+| M5 Suggestions | Suggest mode, vetting, accept/reject | 40 / 38 | in progress |
+| M6 History | Versions, view, diff, identity-preserving restore | 27 / 27 | in progress |
+| M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 32 / 32 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 24 / 25 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
@@ -327,6 +327,11 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T7.ZB verified: with agent sync, Bot presence and the watch daemon, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
 - 2026-12-08 — T8.ZB: the staging build now runs on m7 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error, the redactor first in the loopback reporter list only), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 in its m5 form (a key, a paste or a field write refused in the window at a note's size limit, with the sentence floating at the bottom of the pane), T9.91 (a note restored from Trash that reads again and opens live), T9.98 (the structure-limit leg's Backspace that waits for the editor's caret), T9.96 part A and T9.64, beside this layer's own Reload action in the connection notice.
 - 2026-12-08 — T8.ZB verified: on the staging build, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
+- 2026-12-08 — T9.99-m5 verified: a full test run without slow legs no longer plans an empty shard for the heavy-steps journey, which now runs with the fresh-page legs (its legs are all @slow).
+- 2026-12-08 — T6.ZC: history now runs on m5 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
+- 2026-12-08 — T6.ZC verified: on history, a full test run without slow legs plans no empty shard for the heavy-steps journey.
+- 2026-12-08 — T7.ZC: agents and local sync now runs on m6 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
+- 2026-12-08 — T7.ZC verified: on agents and local sync, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
