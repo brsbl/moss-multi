@@ -712,6 +712,7 @@ CRLF becomes LF at the boundary. [P:Tech; S-prior §8.2–8.3]
 **Test hooks.** Two hooks exist, and only when all four conditions hold: `MOSS_TEST_HOOKS=1`, a loopback request origin, a loopback `BETTER_AUTH_URL`, and an `x-moss-test-hook` header equal to the per-run secret. Otherwise they return the unknown-route 404.
 - `GET /__test/docs/:id/instance` calls `probeInstance`.
 - `POST /__test/docs/:id/reset` calls `ctx.abort()`.
+- `POST /__test/docs/:id/reset?at=<step>` arms a reset at a named heavy step of the note's server (`none` disarms) and answers how many it made.
 
 Content is never seeded through hooks. [S-test §3.7; R7] Hooks never exist on staging, so the owner-only `GET /api/docs/:id/instance` returns the same probe in every environment; wake can then be proven on real Cloudflare (SP14). It reads nothing from the doc.
 

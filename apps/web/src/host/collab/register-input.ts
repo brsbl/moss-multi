@@ -85,7 +85,7 @@ export function useRegisterDraft(
   const live = bound && ready && !!id;
   // The text the field shows: the payload's as of its last change, or the cache while it is not live.
   const painted = useRef(initial);
-  const composing = useRef<{ doc: Y.Doc; base: Uint8Array } | null>(null);
+  const composing = useRef<{ doc: Y.Doc } | null>(null);
   const write = useCallback((next: string) => {
     if (!registerDoc(editor)) { display(next); return; }
     if (!editor.isEditable()) return;
@@ -162,16 +162,20 @@ export function useRegisterDraft(
     const start = () => {
       if (!editor.isEditable()) return;
       const draft = new Y.Doc(); Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc));
-      composing.current = { doc: draft, base: Y.encodeStateVector(draft) };
+      composing.current = { doc: draft };
     };
     const end = () => {
       const draft = composing.current;
       if (!draft) return;
       write(input.value);
-      // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
-      const merged = composedText(doc, draft.doc);
-      if (editor.isEditable() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
-        Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      if (editor.isEditable()) {
+        // The composition merges with what arrived meanwhile, then lands as an edit under the bound doc's own client:
+        // the draft's client is unleased in Suggest mode, where the payload doc is the fork's.
+        const merged = composedText(doc, draft.doc);
+        // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
+        if (merged !== text.toString() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
+          doc.transact(() => text.applyDelta(diffText(text.toString(), merged)), REGISTER_LOCAL_ORIGIN);
+        }
       }
       composing.current = null;
       draft.doc.destroy();
@@ -190,7 +194,15 @@ export function useRegisterDraft(
       composing.current = null;
       if (!draft) return;
       const target = (payloadId && registerPayloads(editor)?.get(payloadId)) || doc;
-      if (editor.isEditable()) Y.applyUpdate(target, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      if (editor.isEditable()) {
+        // As at compositionend: merged with what arrived, then written under the target doc's own client.
+        Y.applyUpdate(draft.doc, Y.encodeStateAsUpdate(target, Y.encodeStateVector(draft.doc)));
+        const merged = payloadText(draft.doc).toString();
+        const targetText = payloadText(target);
+        if (merged !== targetText.toString()) {
+          target.transact(() => targetText.applyDelta(diffText(targetText.toString(), merged)), REGISTER_LOCAL_ORIGIN);
+        }
+      }
       draft.doc.destroy();
     };
   }, [editor, key, element, editing, write, live]);

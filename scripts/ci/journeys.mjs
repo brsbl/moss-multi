@@ -13,6 +13,8 @@ export const ALL = 'all';
 
 /** @type {Record<string, string[]>} */
 // Every group's estimate must fit the shard budget below (`plan.mjs budget`); split a group when it does not.
+// Every group also needs a leg that every lane runs: a lane without @slow legs still plans a shard for each group,
+// and a group of @slow legs alone plans no test there, which fails its shard (e2e/lib/reporter.ts).
 export const GROUPS = {
   // Chrome, auth and invites.
   shell: ['j00-shell', 'j07', 'j10', 'j19'],
@@ -67,11 +69,35 @@ export const GROUPS = {
   trashRestore: ['j05-restore'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
-  // Comments, suggestions, history, agents.
-  meaning: ['j15', 'j16', 'j17', 'j18'],
+  // Comments, history, agents.
+  meaning: ['j15', 'j17', 'j18'],
   // Reactions, mentions, edit and delete, and the comment bell; sharing with an agent; the comments guard's raw
   // frames and offline comments (meaning's WebKit shard is full).
   social: ['j15-social', 'j08-agents', 'j15-comments-guard', 'j15-comments-offline'],
+  // Suggest mode and the suggestions server.
+  suggest: ['j16'],
+  // A suggester's connection dropping and returning: what is refused, the cooldown, and where the text is afterwards;
+  // one window's cuts, more windows, windows returning, fresh pages, and the cooldown's net (all @slow, so it shares
+  // a shard with legs every lane runs).
+  suggestDropCuts: ['j16-suggest-drop-cuts'],
+  suggestDropTabs: ['j16-suggest-drop-tabs'],
+  suggestDropReturn: ['j16-suggest-drop-return'],
+  // Fresh pages, the cooldown's net, and a reset in the middle of a heavy step: the server's check of a suggestion, an
+  // automatic version, a push (T9.96). The cooldown and the reset are all @slow, so they share the fresh-page shard.
+  suggestDropFresh: ['j16-suggest-drop-fresh', 'j16-suggest-drop-cooldown', 'j22-heavy-steps'],
+  // Large pastes in Suggest mode: admitted whole or refused whole, one frame, one undo step.
+  suggestPaste: ['j16-paste'],
+  // Suggest-mode pastes over table cells, refused whole or struck; an undone split that reads as the body; a Review
+  // window left open across an accept that keeps the originals (review's WebKit shard is full).
+  suggestPasteCells: ['j16-paste-cells', 'j16-paste-undo', 'j16-review-kept'],
+  // Reviewing suggestions: the panel, accept, reject and withdraw.
+  review: ['j16-review'],
+  // Edit-mode wedges over the gap cursor and their previews; formulas committed while suggesting.
+  suggestMarks: ['j16-marks'],
+  // The strike census: every block kind on each side of a boundary, every edge key and strike position.
+  censusBlocks: ['j16-census-blocks'],
+  censusNested: ['j16-census-nested'],
+  censusEdges: ['j16-census-edges'],
   // Text typed in a comment thread that the thread could not keep, offered back to its typist.
   heldText: ['j15-held-text'],
 };

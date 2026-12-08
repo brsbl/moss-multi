@@ -1,7 +1,10 @@
 // Text typed in a comment thread is handed back, never moved (comments.md §12). The rule compares one record with
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, type Stamped } from './held.ts';
+
+const kept = vi.hoisted(() => vi.fn());
+vi.mock('../collab/unacked.ts', () => ({ markKept: kept }));
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
 const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
@@ -123,4 +126,19 @@ it('a delete confirmation follows the record it was opened on, not its id', () =
   // Deleted in her other window, and another comment written under the same id by the same author.
   const written = rec('b', { parentId: 'a', seq: 5, createdAt: 140 });
   expect(stillConfirming(reply, written), 'the confirmation is closed: Confirm cannot send for another record').toBe(false);
+});
+
+it('a reload or a closed tab asks first while a note has a text offered back, and not once its last text is dismissed', () => {
+  kept.mockClear();
+  expect(handBack('doc-kept', 'deleted', '  ', ''), 'nothing to take').toBe(false);
+  expect(kept, 'a blank text keeps nothing').not.toHaveBeenCalled();
+  handBack('doc-kept', 'deleted', 'a reply', 'an edit');
+  expect(kept).toHaveBeenLastCalledWith('comment-held:doc-kept', true);
+  const [first, second] = heldOf('doc-kept');
+  kept.mockClear();
+  dismissHeld('doc-kept', first!.id);
+  expect(kept, 'one text is still offered').not.toHaveBeenCalledWith('comment-held:doc-kept', false);
+  dismissHeld('doc-kept', second!.id);
+  expect(kept).toHaveBeenLastCalledWith('comment-held:doc-kept', false);
+  expect(heldOf('doc-kept')).toEqual([]);
 });

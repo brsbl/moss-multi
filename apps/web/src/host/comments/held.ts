@@ -6,6 +6,7 @@
 import { splitCommentMentionSegments } from '@moss-desktop/renderer/editor/utils/comment-mentions';
 import { COMMENT_HELD_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useSyncExternalStore } from 'react';
+import { markKept } from '../collab/unacked.ts';
 
 /** Why a thread could not keep a text: its first comment is gone, or the person can no longer comment. */
 export type HeldCause = 'deleted' | 'read-only';
@@ -90,6 +91,8 @@ export function handBack(docId: string, cause: HeldCause, reply: string, edit: s
   if (reply.trim()) taken.push({ id: nextId++, kind: 'reply', cause, text: reply, at });
   if (!taken.length) return false;
   held.set(docId, [...(held.get(docId) ?? []), ...taken]);
+  // The text lives only in this window: a reload or close asks first until it is dismissed.
+  markKept(`comment-held:${docId}`, true);
   notify();
   return true;
 }
@@ -100,7 +103,10 @@ export function dismissHeld(docId: string, id: number): void {
   const left = all.filter((entry) => entry.id !== id);
   if (left.length === all.length) return;
   if (left.length) held.set(docId, left);
-  else held.delete(docId);
+  else {
+    held.delete(docId);
+    markKept(`comment-held:${docId}`, false);
+  }
   notify();
 }
 
