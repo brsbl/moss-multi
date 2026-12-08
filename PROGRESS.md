@@ -405,6 +405,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T7.ZC verified: on agents and local sync, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 - 2026-12-08 — T8.ZC: ship now runs on m7 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
 - 2026-12-08 — T8.ZC verified: on ship, a full test run without slow legs plans no empty shard for the heavy-steps journey.
+- 2026-12-08 — T9.ZC: polish now runs on m8 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
