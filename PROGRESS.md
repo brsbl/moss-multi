@@ -195,6 +195,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T9.91-m3 verified: a note restored from Trash while its pane is open, even while the Trash view's read of it is still on its way, now reloads live in that pane and takes typing, and a press on the row of a note whose read failed reads it again.
 - 2026-12-07 — T4.ZB verified: comments now run on m3 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 (a key, a paste or a field write refused in the window at a note's size limit, with the sentence at the bottom of the pane) and T9.91 (a note restored from Trash that reads again and opens live), beside this layer's offered-back reply in the same notice band.
 - 2026-12-07 — T9.98-m3 verified: the structure-limit leg now presses its Backspace only once the editor has taken the caret its arrow keys moved, so the key never deletes the character after the one it aimed at.
+- 2026-12-07 — T4.ZC: comments now run on m3 with T9.98 (the structure-limit leg's Backspace that waits until the editor has taken the caret its arrow keys moved).
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
