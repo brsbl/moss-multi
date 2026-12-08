@@ -99,8 +99,8 @@ function isCovered(field: Element): boolean {
   return field.closest(`[${EDITOR_PANE_ATTR}]`)?.querySelector(`[${HISTORY_VIEW_ATTR}]`) != null;
 }
 
-/** The live note field `node` is in, when a dialog or a menu is open over it. */
-function coveredField(node: EventTarget | Node | null): Element | null {
+/** The live note field `node` is in, when a dialog or a menu is open over it (the covered-note guard's own test). */
+export function coveredField(node: EventTarget | Node | null): Element | null {
   const element = node instanceof Element ? node : node instanceof Node ? node.parentElement : null;
   const field = element?.closest(LIVE_FIELD) ?? null;
   return field && isCovered(field) ? field : null;
