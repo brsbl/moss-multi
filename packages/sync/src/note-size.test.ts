@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { withDeletes } from '../test/harness/crafted.ts';
-import { countChars, deletedWithin, growthOf, payloadSize, structCount, TextCount } from './note-size.ts';
+import { countChars, deletedWithin, growthOf, payloadSize, structCount, structFloor, TextCount } from './note-size.ts';
 
 /** A seeded random source, so a failure replays. */
 function random(seed: number): () => number {
@@ -335,5 +335,37 @@ describe('deletedWithin', () => {
     });
     expect(deletedWithin(counted, 50_000, 50_010)).toBe(4);
     expect(reads).toBeLessThan(40);
+  });
+});
+
+describe('structFloor (T9.63)', () => {
+  it('equals structCount with no undo and no redo', () => {
+    const doc = new Y.Doc();
+    const root = doc.get('root', Y.XmlText);
+    root.insert(0, 'hello world');
+    root.delete(2, 3);
+    root.insert(4, 'xyz');
+    root.format(0, 2, { bold: true });
+    expect(structFloor(doc)).toBe(structCount(doc));
+  });
+
+  it('is lower than structCount by exactly the deleted items kept for an undo and the items redone', () => {
+    const doc = new Y.Doc();
+    const root = doc.get('root', Y.XmlText);
+    const undo = new Y.UndoManager(root, { captureTimeout: 0 });
+    root.insert(0, 'abcdefghij');
+    undo.stopCapturing();
+    // A deletion the undo stack holds: its item is kept, between two live runs.
+    root.delete(4, 1);
+    undo.stopCapturing();
+    root.insert(9, 'XY');
+    undo.stopCapturing();
+    // Undone then redone: the first XY is deleted, kept for the redo stack, and linked to the XY the redo inserts.
+    undo.undo();
+    undo.redo();
+    const held = [...doc.store.clients.values()].flat().filter((struct) => struct instanceof Y.Item && struct.deleted && (struct.keep || struct.redone !== null));
+    expect(held.length, 'the kept deletion and the redone XY').toBe(2);
+    expect(structFloor(doc)).toBe(structCount(doc) - 2);
+    undo.destroy();
   });
 });
