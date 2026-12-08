@@ -161,6 +161,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-07 — T9.97-m3 verified: notes and folders shared with you directly now appear in the notes panel under a Shared section drawn like Pinned, above the vault's tree, and the j08 live-demotion leg counts write frames only once the reconnect has bound read-only.
 - 2026-12-07 — T9.63-m3 verified: a key, a paste, an input method's text or a code, HTML or formula field's edit that would take a note past its size limit is refused in the window with the size-limit sentence at the bottom of the pane, and the note stays open with what was typed before it.
 - 2026-12-07 — T9.91-m3 verified: a note restored from Trash while its pane is open, even while the Trash view's read of it is still on its way, now reloads live in that pane and takes typing, and a press on the row of a note whose read failed reads it again.
+- 2026-12-07 — T9.98-m3 verified: the structure-limit leg now presses its Backspace only once the editor has taken the caret its arrow keys moved, so the key never deletes the character after the one it aimed at.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
