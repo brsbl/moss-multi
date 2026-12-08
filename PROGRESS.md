@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 83% done** (289 of 348 planned tasks verified)
+**Overall: 83% done** (289 of 347 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -12,7 +12,7 @@
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 39 / 37 | in progress |
 | M6 History | Versions, view, diff, identity-preserving restore | 26 / 26 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 31 / 31 | in progress |
-| M8 Ship | Everything on a permanent staging URL with demo content | 23 / 25 | |
+| M8 Ship | Everything on a permanent staging URL with demo content | 23 / 24 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
