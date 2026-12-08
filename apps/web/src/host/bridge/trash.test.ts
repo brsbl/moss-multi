@@ -20,7 +20,7 @@ function fakeServer() {
       { id: 'old', title: 'Old plan', createdAt: now - 9 * DAY, updatedAt: now - 3 * DAY, role: 'owner', folderPath: 'Notes', trashedAt: now - 2 * DAY },
     ],
     folders: [{ id: 'f-plans', name: 'Plans', path: 'Notes/Plans', surfaced: false, createdAt: now, noteCount: 1, role: 'owner' }],
-    answers: new Map<string, (() => Response)[]>(),
+    answers: new Map<string, (() => Response | Promise<Response>)[]>(),
   };
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init = {}) => {
     const url = new URL(String(input), 'http://localhost');
@@ -130,6 +130,146 @@ it('reads a trashed note’s content on the one trashed-doc read path, and binds
   expect(record).toMatchObject({ id: 'old', content: 'The body of Old plan\n', trashedAt: expect.any(Number) });
   expect(server.calls).toContainEqual({ method: 'GET', path: '/api/trash/old' });
   expect((await bridge.notes.getById('d1'))?.content, 'a live note’s content comes from its binding').toBe('');
+});
+
+it('a Trash read answered 404 for a note this window still counts as trashed gives nothing, as before', async () => {
+  const server = fakeServer();
+  const bridge = createBridge({ pathname: () => '/', fetch: server.fetch });
+  await bridge.notes.getAll();
+  server.state.answers.set('GET /api/trash/old', [() => Response.json({ error: 'not-found' }, { status: 404 })]);
+  expect(await bridge.notes.getById('old')).toBeUndefined();
+});
+
+/** An answer the test gives later. */
+function later() {
+  let give!: (response: Response) => void;
+  let fail!: (error: unknown) => void;
+  const answer = new Promise<Response>((resolve, reject) => { give = resolve; fail = reject; });
+  return { answer: () => answer, give, fail };
+}
+
+const sent = (server: ReturnType<typeof fakeServer>, method: string, path: string) =>
+  vi.waitFor(() => expect(server.calls).toContainEqual({ method, path }));
+
+// T9.91: what a Trash read answers counts only while the window still counts the note as trashed.
+it('a Trash read answered 404 after this window restored the note gives the live note, never nothing', async () => {
+  const server = fakeServer();
+  const bridge = createBridge({ pathname: () => '/', fetch: server.fetch });
+  await bridge.notes.getAll();
+  const read = later();
+  server.state.answers.set('GET /api/trash/old', [read.answer]);
+  const reading = bridge.notes.getById('old');
+  await sent(server, 'GET', '/api/trash/old');
+  await bridge.notes.restore('old');
+  read.give(Response.json({ error: 'not-found' }, { status: 404 }));
+  expect(await reading, 'the live note, which binds').toMatchObject({ id: 'old', content: '', trashedAt: null });
+});
+
+it('a Trash read answered while this window’s restore of the note is on its way waits for it: the live note, or its own answer when the restore is refused', async () => {
+  for (const refused of [false, true]) {
+    const server = fakeServer();
+    const bridge = createBridge({ pathname: () => '/', fetch: server.fetch });
+    await bridge.notes.getAll();
+    const restoreAnswer = later();
+    server.state.answers.set('POST /api/docs/old/restore', [async () => {
+      const response = await restoreAnswer.answer();
+      if (response.ok) server.state.docs = server.state.docs.map((doc) => doc.id === 'old' ? { ...doc, trashedAt: null } : doc);
+      return response;
+    }]);
+    // The read answers the note's content, as the server gave it before the restore was committed.
+    const readAnswer = later();
+    server.state.answers.set('GET /api/trash/old', [readAnswer.answer]);
+    const order: string[] = [];
+    const restoring = bridge.notes.restore('old').then(() => 'restored', () => 'refused');
+    await sent(server, 'POST', '/api/docs/old/restore');
+    const reading = bridge.notes.getById('old').finally(() => { order.push('read answered'); });
+    await sent(server, 'GET', '/api/trash/old');
+    let consumed = false;
+    const answer = Response.json({ doc: { id: 'old' }, markdown: 'The body of Old plan\n' });
+    const json = answer.json.bind(answer);
+    answer.json = async () => { const body: unknown = await json(); consumed = true; return body; };
+    readAnswer.give(answer);
+    // The first check runs at once and fails; the next runs on a timer, after every continuation of the read's
+    // answer has run: by then the read has either answered or is waiting.
+    await vi.waitFor(() => expect(consumed).toBe(true));
+    expect(order, 'the read waits for the restore’s answer').toEqual([]);
+    order.push('restore answered');
+    restoreAnswer.give(refused
+      ? Response.json({ error: 'note-cap', message: 'You have 10,000 notes, the limit. Move some to Trash to restore this one.' }, { status: 409 })
+      : Response.json({ doc: { id: 'old', folderId: 'home' } }));
+    expect(await restoring).toBe(refused ? 'refused' : 'restored');
+    expect(await reading).toMatchObject(refused
+      ? { id: 'old', content: 'The body of Old plan\n', trashedAt: expect.any(Number) }
+      : { id: 'old', content: '', trashedAt: null });
+    expect(order).toEqual(['restore answered', 'read answered']);
+  }
+});
+
+it('a Trash read that fails for a note this window restored meanwhile gives the live note', async () => {
+  const server = fakeServer();
+  const bridge = createBridge({ pathname: () => '/', fetch: server.fetch });
+  await bridge.notes.getAll();
+  const read = later();
+  server.state.answers.set('GET /api/trash/old', [read.answer]);
+  const reading = bridge.notes.getById('old');
+  await sent(server, 'GET', '/api/trash/old');
+  await bridge.notes.restore('old');
+  read.fail(new TypeError('Failed to fetch'));
+  expect(await reading).toMatchObject({ id: 'old', content: '', trashedAt: null });
+});
+
+/** The bridge with a `liveAgain` spy that logs beside moss's disk listener. */
+function liveAgainBridge(server: ReturnType<typeof fakeServer>) {
+  const log: string[] = [];
+  let receive!: Parameters<NonNullable<Parameters<typeof createBridge>[0]['subscribeWorkspace']>>[0];
+  const liveAgain = vi.fn((ids: string[]) => { log.push(`liveAgain ${ids.join(',')}`); });
+  // Passed through a cast while the option is new.
+  const bridge = createBridge({
+    pathname: () => '/', fetch: server.fetch, subscribeWorkspace: (cb) => { receive = cb; return () => undefined; }, liveAgain,
+  } as Parameters<typeof createBridge>[0]);
+  const stop = bridge.notes.onDiskChange(() => { log.push('disk'); });
+  onTestFinished(stop);
+  const event = async (docIds: string[]) => {
+    const before = log.filter((entry) => entry === 'disk').length;
+    receive({ type: 'meta', docIds, folderIds: [] });
+    await vi.waitFor(() => expect(log.filter((entry) => entry === 'disk').length).toBe(before + 1));
+  };
+  return { bridge, log, liveAgain, event };
+}
+
+it('tells the doc sessions a note is live again once this window’s restore is answered', async () => {
+  const server = fakeServer();
+  const { bridge, liveAgain } = liveAgainBridge(server);
+  await bridge.notes.getAll();
+  await bridge.notes.getById('d1');
+  expect(liveAgain, 'never for a note that was live').not.toHaveBeenCalled();
+  await bridge.notes.restore('old');
+  expect(liveAgain.mock.calls).toEqual([[['old']]]);
+});
+
+it('tells the doc sessions a note is live again when a listing shows it live, before moss hears of it', async () => {
+  const server = fakeServer();
+  const { bridge, log, liveAgain, event } = liveAgainBridge(server);
+  await bridge.notes.getAll();
+  await event(['old', 'd1']);
+  expect(liveAgain, 'never for a note that stays trashed or was live').not.toHaveBeenCalled();
+  // Another window restores it.
+  server.state.docs = server.state.docs.map((doc) => doc.id === 'old' ? { ...doc, trashedAt: null } : doc);
+  log.length = 0;
+  await event(['old', 'd1']);
+  expect(log).toEqual(['liveAgain old', 'disk']);
+});
+
+it('tells the doc sessions a note is live again when a whole listing read shows it live, before moss hears of it', async () => {
+  const server = fakeServer();
+  const { bridge, log, liveAgain } = liveAgainBridge(server);
+  await bridge.notes.getAll();
+  await bridge[WORKSPACE].switchVault('home');
+  expect(liveAgain).not.toHaveBeenCalled();
+  server.state.docs = server.state.docs.map((doc) => doc.id === 'old' ? { ...doc, trashedAt: null } : doc);
+  log.length = 0;
+  await bridge[WORKSPACE].switchVault('home');
+  expect(log).toEqual(['liveAgain old', 'disk']);
 });
 
 it('restores through REST and gives moss the record back where it now lives', async () => {

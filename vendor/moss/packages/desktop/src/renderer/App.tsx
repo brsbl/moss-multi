@@ -183,6 +183,8 @@ import { COMPACT_ACTIONS_PANEL_CLASS, useNarrow, useBelowMd } from '@moss-multi/
 // moss-multi seam: pin-active-note (T9.48a): a note shown because nothing is chosen becomes the choice
 import { activeNoteSelectionAtom } from '@moss/shared/state/atoms';
 import { pinActiveNote, type PinMemory } from '@moss-multi/host/pin-active-note';
+// moss-multi seam: reselect (T9.91): a press on the open note's row
+import { reselectNote } from '@moss-multi/host/reselect';
 
 const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
 const NOTE_LIST_SYNC_DEBOUNCE_MS = 150;
@@ -1947,6 +1949,7 @@ export function App() {
 
         // Left-pane path (default): existing behavior
         if (currentNoteId === noteId && targetView === currentView && !heading) {
+          reselectNote(noteId); // moss-multi seam: reselect (T9.91): a pane showing a load error reads the note again
           return;
         }
 

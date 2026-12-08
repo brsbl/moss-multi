@@ -18,8 +18,8 @@ afterAll(() => d1?.dispose());
 interface Listing {
   vault: { id: string };
   vaults: { id: string; role: string; owned: boolean }[];
-  docs: { id: string; folderPath: string; surfaced: boolean; role: string }[];
-  folders: { id: string; path: string; surfaced: boolean; role: string }[];
+  docs: { id: string; folderPath: string; surfaced: boolean; role: string; sharedWithYou?: true }[];
+  folders: { id: string; path: string; surfaced: boolean; role: string; sharedWithYou?: true }[];
 }
 async function list(query = ''): Promise<Listing> {
   const response = await workspace(new Request(`${BASE}/api/workspace${query}`, { headers: { cookie: ben.cookie } }), env);
@@ -34,6 +34,7 @@ it('surfaces a directly shared doc at Home without disclosing its parent or unre
   const result = await list(`?doc=${doc}`);
   expect(result.vault.id).toBe(ben.homeId);
   expect(result.docs).toContainEqual(expect.objectContaining({ id: doc, folderPath: 'Notes', surfaced: true, role: 'editor' }));
+  expect(result.docs.find((row) => row.id === doc)?.sharedWithYou, 'the shared doc is marked shared with you').toBe(true);
   expect(result.docs.map((row) => row.id)).not.toContain(secret);
   expect(result.vaults.map((row) => row.id)).not.toContain(ada.homeId);
 });
@@ -55,6 +56,11 @@ it('surfaces shared folders with collision-free paths, includes descendants, and
   expect(new Set(result.folders.map((row) => row.path)).size).toBe(result.folders.length);
   expect(result.docs).toContainEqual(expect.objectContaining({ id: doc, folderPath: result.folders.find((row) => row.id === child)?.path, role: 'viewer' }));
   expect(result.folders.map((row) => row.id)).not.toContain(ada.homeId);
+  expect(shared.map((row) => row.sharedWithYou), 'each shared folder is marked shared with you').toEqual([true, true]);
+  const unmarked = (rows: { id: string; sharedWithYou?: true }[], id: string) => rows.find((row) => row.id === id) && !('sharedWithYou' in rows.find((row) => row.id === id)!);
+  expect(unmarked(result.folders, child), 'a folder inside a shared folder is not marked').toBe(true);
+  expect(unmarked(result.docs, doc), 'a doc inside a shared folder is not marked').toBe(true);
+  expect(unmarked(result.folders, own), "Ben's own folder is not marked").toBe(true);
 });
 
 it('orders owned vaults first, follows a visible doc vault, and honors an explicit switch', async () => {
@@ -227,3 +233,68 @@ it('lists a folder link over 150 subfolders and 600 notes completely, at fixed q
   expect(anonymous.binds).toEqual(smallAnonymous.binds);
   expect(Math.max(...signedIn.binds, ...anonymous.binds)).toBeLessThanOrEqual(D1_MAX_PARAMS);
 }, 120_000);
+
+it('marks only what was shared directly with the caller, in Home and in a vault shared with them', async () => {
+  const own = await insertDoc(d1.db, ben);
+  const trashed = await insertDoc(d1.db, ben, { deleted: true });
+  const shared = await insertDoc(d1.db, ada);
+  await insertGrant(d1.db, { docId: shared }, ben, 'commenter');
+  const vault = await insertFolder(d1.db, ada, null);
+  const inVault = await insertDoc(d1.db, ada, { folderId: vault });
+  const folderInVault = await insertFolder(d1.db, ada, vault);
+  await insertGrant(d1.db, { folderId: vault }, ben, 'viewer');
+  const marked = (listing: Listing) => [...listing.docs, ...listing.folders].filter((row) => 'sharedWithYou' in row);
+
+  const home = await list(`?vault=${ben.homeId}`);
+  expect(home.vault.id).toBe(ben.homeId);
+  const byId = new Map(home.docs.map((row) => [row.id, row]));
+  expect(byId.get(shared)?.sharedWithYou, 'the shared doc is marked shared with you').toBe(true);
+  expect(byId.has(own) && !('sharedWithYou' in byId.get(own)!), 'his own doc is not marked').toBe(true);
+  expect(byId.has(trashed) && !('sharedWithYou' in byId.get(trashed)!), 'his trashed doc is not marked').toBe(true);
+  expect(marked(home).every((row) => row.surfaced && row.sharedWithYou === true), 'the key is only where surfaced is, and only true').toBe(true);
+  expect([...home.docs, ...home.folders].filter((row) => row.surfaced).every((row) => row.sharedWithYou === true), 'every surfaced row is marked').toBe(true);
+
+  const inShared = await list(`?vault=${vault}`);
+  expect(inShared.vault.id).toBe(vault);
+  expect(inShared.docs.find((row) => row.id === shared)?.sharedWithYou, 'the same doc is marked in the shared vault').toBe(true);
+  expect(inShared.docs.find((row) => row.id === inVault), "the vault's doc is listed").toBeDefined();
+  expect(marked(inShared).map((row) => row.id), "none of the vault's rows is marked").not.toContain(inVault);
+  expect(marked(inShared).map((row) => row.id)).not.toContain(folderInVault);
+  expect(inShared.folders.find((row) => row.id === folderInVault), "the vault's folder is listed").toBeDefined();
+  expect(marked(inShared).every((row) => row.surfaced), 'the key is only where surfaced is').toBe(true);
+});
+
+it("marks nothing in a share link's own listing, which keeps every row surfaced", async () => {
+  const eve = await signedUpUser(env, 'link-mark-eve');
+  const linkedDoc = await insertDoc(d1.db, ada);
+  const docToken = await insertLink(d1.db, { docId: linkedDoc }, 'viewer');
+  const linkedFolder = await insertFolder(d1.db, ada, ada.homeId);
+  const sub = await insertFolder(d1.db, ada, linkedFolder);
+  await insertDoc(d1.db, ada, { folderId: linkedFolder });
+  await insertDoc(d1.db, ada, { folderId: sub });
+  const folderToken = await insertLink(d1.db, { folderId: linkedFolder }, 'viewer');
+  // Eve also holds a doc shared with her directly, which her own listing marks.
+  const direct = await insertDoc(d1.db, ada);
+  await insertGrant(d1.db, { docId: direct }, eve, 'viewer');
+  const read = async (query: string, cookie: string | null) => {
+    const response = await workspace(new Request(`${BASE}/api/workspace${query}`, { headers: cookie ? { cookie } : {} }), env);
+    expect(response.status).toBe(200);
+    return (await response.json()) as Listing;
+  };
+  const listings = {
+    'anonymous doc link': await read(`?share=${docToken}`, null),
+    'anonymous folder link': await read(`?vault=${linkedFolder}&share=${folderToken}`, null),
+    'signed-in folder link': await read(`?vault=${linkedFolder}&share=${folderToken}`, eve.cookie),
+  };
+  expect(listings['anonymous doc link'].docs.map((row) => row.id)).toEqual([linkedDoc]);
+  expect(listings['signed-in folder link'].vault.id, "the link's own vault").toBe(linkedFolder);
+  expect(listings['anonymous folder link'].folders.map((row) => row.id)).toContain(sub);
+  for (const [name, listing] of Object.entries(listings)) {
+    const rows = [...listing.docs, ...listing.folders];
+    expect(rows.length, `${name}: rows`).toBeGreaterThan(0);
+    expect(rows.filter((row) => 'sharedWithYou' in row).map((row) => row.id), `${name}: no row is marked`).toEqual([]);
+    expect(rows.every((row) => row.surfaced), `${name}: every row stays surfaced`).toBe(true);
+  }
+  expect(listings['signed-in folder link'].docs.map((row) => row.id), 'the directly shared doc is not in the link listing').not.toContain(direct);
+  expect((await read('', eve.cookie)).docs.find((row) => row.id === direct)?.sharedWithYou, "her own listing marks it").toBe(true);
+});

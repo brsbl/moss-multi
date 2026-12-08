@@ -922,6 +922,10 @@ test('j08 read-only: tabs and callouts offer a reader no focusable control and n
     { headers: { origin: stack.baseUrl }, data: { principalId: dee.principal!.id, role: 'viewer' } });
   expect(lowered.status(), 'the demotion is saved').toBe(200);
   await ui.waitOpen(dee, docId, 'readonly');
+  // The pushed listing can turn the body read-only on the closed session before the declared reconnect opens; that
+  // socket's sync handshake is not a write of hers, so the probe starts on the new session.
+  await expect.poll(() => ui.socketsFor(dee, docId).length, { message: 'dee: the declared reconnect opens' }).toBe(2);
+  await ui.waitOpen(dee, docId, 'readonly');
   await expect(ui.pane(dee, docId)).toHaveAttribute(ROLE_ATTR, 'viewer');
   await probeReadOnlyBlocks(actors, dee, docId, frames, ada);
   await actors.requireDistinct(4);

@@ -143,6 +143,13 @@ export class Stack {
     if (!response.ok) throw new Error(`reset of ${docId}: ${response.status} ${await response.text()}`);
   }
 
+  /** Arms a reset at a named heavy step of the note's server (`none` disarms); answers how many it made. */
+  async armReset(docId: string, step: string): Promise<number> {
+    const response = await this.hook('POST', `/__test/docs/${encodeURIComponent(docId)}/reset?at=${encodeURIComponent(step)}`);
+    if (!response.ok) throw new Error(`arming a reset of ${docId} at ${step}: ${response.status} ${await response.text()}`);
+    return ((await response.json()) as { resets: number }).resets;
+  }
+
   logTail(lines = 40): string {
     return existsSync(this.state.logPath) ? readFileSync(this.state.logPath, 'utf8').split('\n').slice(-lines).join('\n') : '';
   }

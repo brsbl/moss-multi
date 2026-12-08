@@ -25,7 +25,9 @@ const sessionModule = await import('./doc-session.ts');
 const { DocSession, severDocSessions } = sessionModule;
 /** T2.5's recovery hook, looked up so the rest of the file runs while it is missing. */
 const reopenDocs = (docIds: string[]) => (sessionModule as { reopenDocs?: (ids: string[]) => void }).reopenDocs?.(docIds);
-const { terminalOf, clearTerminal } = await import('./terminal.ts');
+/** T9.91's hook, looked up the same way. */
+const liveAgain = (docIds: string[]) => (sessionModule as { liveAgain?: (ids: string[]) => void }).liveAgain?.(docIds);
+const { terminalOf, clearTerminal, setTerminal } = await import('./terminal.ts');
 const { hasUnacked } = await import('./unacked.ts');
 const { CLIENT_PROTOCOL, PROTOCOL_PARAM } = await import('@moss-multi/protocol/client-protocol');
 const { reportOutdated } = await import('../client-protocol.ts');
@@ -476,6 +478,29 @@ it('a doc left terminal deleted by a trash that never committed reopens editable
   latest().open();
   session.doc.getText('title').insert(0, 'typed after');
   expect(session.state).toMatchObject({ canWrite: true, unacked: true });
+});
+
+it('a note live again clears the deleted reason a session of this window left behind once none is open', () => {
+  setTerminal('gone', 'deleted');
+  try {
+    liveAgain(['gone']);
+    expect(terminalOf('gone')).toBeNull();
+  } finally {
+    clearTerminal('gone');
+  }
+});
+
+it('a note live again keeps the reason while a session of it is in this window, and keeps any other reason', () => {
+  latest().open(); session.provider.synced = true;
+  session.end('deleted');
+  setTerminal('other', 'revoked');
+  try {
+    liveAgain(['doc', 'other']);
+    expect(terminalOf('doc'), 'its own session clears it when it opens afresh').toBe('deleted');
+    expect(terminalOf('other')).toBe('revoked');
+  } finally {
+    clearTerminal('other');
+  }
 });
 
 it('a doc REST still has in Trash stays terminal, and a live session is left alone', async () => {

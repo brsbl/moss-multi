@@ -5,7 +5,7 @@
 import { $createTextNode, $getRoot, $isElementNode, $isTextNode, type LexicalNode } from 'lexical';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { liveUnits } from '@moss-multi/core/anchor-frame';
+import { anchorText, liveUnits, mintAnchor } from '@moss-multi/core/anchor-frame';
 import { readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, mergeBudget } from '@moss-multi/core/merge';
 import { payloadDocsFor } from './payload-docs.ts';
@@ -527,4 +527,57 @@ describe('a push into a note a person is typing in keeps her paragraph hers (B34
       for (const doc of [live, peer, observer]) expect(blockWith(doc, 'Ada types here'), 'her paragraph keeps its identity').toBe(paragraph);
     });
   }
+});
+
+// T9.64: a push lands through the reconcile as a restore does, so a paired text is edited word by word: a word that
+// stays keeps its items, and a replaced word keeps none of its letters for a comment to sit on.
+describe('T9.64 a push edits a paired text word by word @p:agt-1 @p:tech-5', () => {
+  /** Pushes `after` onto `before`, with a comment on each quote (the first after its token); a peer typed ` PEER` after `needle` first, and its frame arrives after the push. */
+  function pushed(before: string[], after: string[], quotes: Array<[token: string, quote: string]>, needle?: string) {
+    const live = docOf(before.join('\n\n'));
+    const marked = quotes.map(([token, quote]) => {
+      const { text, units } = liveUnits(live);
+      const at = text.indexOf(quote, text.indexOf(token));
+      expect(at, `"${quote}" follows "${token}"`).toBeGreaterThanOrEqual(0);
+      const ids = units.slice(at, at + quote.length).map(({ item, off }) => Y.createID(item.id.client, item.id.clock + off));
+      return { quote, ids, anchor: mintAnchor(units[at]!, units[at + quote.length - 1]!) };
+    });
+    const blocks0 = blockIds(live);
+    const peer = fork(live);
+    if (needle) typeAfter(peer, needle, ' PEER');
+    const result = landPush(live, NOTE, { base: exported(live), newText: `${after.join('\n\n')}\n`, force: true }, PUSH);
+    expect(result).toMatchObject({ ok: true });
+    expect(exported(live), 'the note is the pushed file').toBe(exported(docOf(after.join('\n\n'))));
+    const reads = marked.map(({ anchor }) => anchorText(live, anchor));
+    const kept = marked.map(({ quote, ids }) => [...quote].filter((_, k) => !(Y.getItem(live.store, ids[k]!) as Y.Item).deleted).join(''));
+    const now = blockIds(live);
+    share(peer, live);
+    share(live, peer);
+    return { at: blocks0.map((id) => now.indexOf(id)), reads, kept, blocks: exported(live).split('\n\n') };
+  }
+
+  it('a heading word replaced by another word: its comment is detached, not left on the new word', () => {
+    const out = pushed(['Opening words.', '## Tent', 'Tail line.'], ['Opening words.', '## Toast', 'Tail line.'], [['Tent', 'Tent']]);
+    expect(out.at[1]).toBe(1);
+    expect(out.reads).toEqual([null]);
+    expect(out.kept, 'none of its letters stays').toEqual(['']);
+  });
+
+  it('a paragraph replaced by an unrelated one: no comment stays on its letters', () => {
+    const out = pushed(['Intro.', 'Notes from the call', 'Tail line.'], ['Intro.', 'Next steps are with Sam', 'Tail line.'], [['Notes', 'Notes'], ['Notes', 'the call']], 'Notes from');
+    expect(out.at[1]).toBe(1);
+    expect(out.kept, 'none of their letters stays').toEqual(['', '']);
+    expect(out.blocks.find((block) => block.includes('PEER')), 'the late word is in the paragraph').toContain('Next steps are with Sam');
+  });
+
+  it('a line removed above a paragraph in which one word changes: the paragraph keeps its item and comment, as today', () => {
+    const out = pushed(
+      ['Next steps', 'The next steps are with Sam: call the vendor on Friday and confirm the date.', 'Tail line.'],
+      ['The next steps are with Sam: call the vendor on Monday and confirm the date.', 'Tail line.'],
+      [['The next', 'call the vendor']], 'call the',
+    );
+    expect(out.at[1]).toBe(0);
+    expect(out.reads).toEqual(['call the vendor']);
+    expect(out.blocks.find((block) => block.includes('PEER'))).toContain('Monday');
+  });
 });

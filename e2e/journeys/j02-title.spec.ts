@@ -55,6 +55,12 @@ const principalOf = (actor: Actor) => {
 };
 
 const row = (actor: Actor, docId: string): Locator => actor.page.locator(`[${SIDEBAR_ROW_ATTR}][${DOC_ID_ATTR}="${docId}"]`);
+/** The given ids in the order their sidebar rows appear in the document; an id with no row is left out. */
+const rowOrder = (actor: Actor, ids: string[]): Promise<string[]> =>
+  actor.page.locator(`[${SIDEBAR_ROW_ATTR}]`).evaluateAll(
+    (rows, [attr, wanted]) => rows.map((el) => el.getAttribute(attr)).filter((id): id is string => id !== null && wanted.includes(id)),
+    [DOC_ID_ATTR, ids] as const,
+  );
 /** The title moss shows in the row (its `title` attribute holds the whole name, untruncated). */
 const rowTitle = async (actor: Actor, docId: string): Promise<string | null> =>
   row(actor, docId).locator('span[title]').first().getAttribute('title', { timeout: 1_000 }).catch(() => null);
@@ -576,13 +582,16 @@ test('j02-title: @tierA Rename in a row menu focuses the bound title, and the na
   await actors.requireDistinct(2);
   const first = await ui.createNote(ada);
   const second = await ui.createNote(ada);
-  // The listing that adds the new note's row moves the rows below it. Right-clicked before it lands, the menu can open
-  // on the row that took the pointer's place, the open note's, whose Rename keeps that pane: the likely cause of the
-  // pane that stayed in run 38041880099.
-  await expect(row(ada, second)).toBeVisible();
+  // The sidebar lists the newest note first. Its row can appear below the open note's and move above it up to
+  // ~120 ms later (measured: x/T9.94-1, x/T9.94-4); a press during that move opens the menu on the row that took the pointer's
+  // place (run 46439818252). Aim only once the newer note is listed above the older one.
+  await expect.poll(() => rowOrder(ada, [first, second]), { message: 'the newer note is listed above the older one' })
+    .toEqual([second, first]);
 
   // From the other note: Rename opens the note and focuses its title once it binds.
   await row(ada, first).click({ button: 'right' });
+  // moss's NoteCard marks the row whose menu is open (NoteCard.tsx:165).
+  await expect(row(ada, first).locator('[data-note-context-menu-open]'), 'the row menu opened on the row aimed at').toHaveCount(1);
   await ada.page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
   await expect(ui.pane(ada, second)).toHaveCount(0, { timeout: BIND_TIMEOUT });
   await ui.waitLive(ada, first);

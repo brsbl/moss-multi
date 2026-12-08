@@ -9,7 +9,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
  import {
    NotesListPanel,
    NoteCard,
-@@ -48,6 +48,22 @@ import { formatRelativeTime } from './notesPanelUtils';
+@@ -48,6 +48,24 @@ import { formatRelativeTime } from './notesPanelUtils';
  import { FolderGroup } from './FolderGroup';
  import { SystemFolderSection } from './SystemFolderSection';
  import { foldersApi } from '../api/electron';
@@ -29,10 +29,12 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
 +import { refuseInput } from '@moss-multi/host/refusal';
 +// moss-multi seam: search-elsewhere (T9.18); search-state and result vault (T9.31)
 +import { openInResultVault, resultVaultName, SEARCH_CAPTION, type SearchState } from '@moss-multi/host/search-elsewhere';
++// moss-multi seam: shared-section (A§11, T9.97): what was shared with the caller directly has a section of its own
++import { SharedSection, useSharedSplit } from '@moss-multi/host/shared-section';
  
  const NOTES_FOLDER_NAME = 'Notes';
  const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
-@@ -134,8 +150,15 @@ function NoteContextMenuItems({
+@@ -134,8 +152,15 @@ function NoteContextMenuItems({
    onDuplicateNote,
    onDeleteNote
  }: NoteContextMenuItemsProps) {
@@ -49,7 +51,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        <ContextMenuItem onSelect={() => handleOpenInNewWindow(noteId)}>
          <ExternalLink className="h-3.5 w-3.5 text-ink-muted" />
          <span>Open in New Window</span>
-@@ -148,17 +171,21 @@ function NoteContextMenuItems({
+@@ -148,17 +173,21 @@ function NoteContextMenuItems({
          <span>Open in Split Tab</span>
        </ContextMenuItem>
        <ContextMenuSeparator />
@@ -74,7 +76,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          <ContextMenuItem onSelect={() => onDuplicateNote(noteId)}>
            <Copy className="h-3.5 w-3.5 text-ink-muted" />
            <span>Duplicate</span>
-@@ -169,10 +196,13 @@ function NoteContextMenuItems({
+@@ -169,10 +198,13 @@ function NoteContextMenuItems({
          <Link className="h-3.5 w-3.5 text-ink-muted" />
          <span>Copy Link</span>
        </ContextMenuItem>
@@ -88,7 +90,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        {externalFilePath ? (
          <>
            <ContextMenuSeparator />
-@@ -181,7 +211,7 @@ function NoteContextMenuItems({
+@@ -181,7 +213,7 @@ function NoteContextMenuItems({
              <span>Close</span>
            </ContextMenuItem>
          </>
@@ -97,7 +99,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          <>
            <ContextMenuSeparator />
            <ContextMenuItem onSelect={() => onDeleteNote(noteId)}>
-@@ -239,7 +269,8 @@ const NoteListItemWithMenu = memo(function NoteListItemWithMenu({
+@@ -239,7 +271,8 @@ const NoteListItemWithMenu = memo(function NoteListItemWithMenu({
  }: NoteListItemWithMenuProps) {
    const isActive = useIsActiveNote(note.id);
    const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
@@ -107,7 +109,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
    const showActiveState = options?.showActiveState ?? true;
    const isVisuallyActive = showActiveState && isActive;
    const cardRef = options?.isSelected
-@@ -251,7 +282,13 @@ const NoteListItemWithMenu = memo(function NoteListItemWithMenu({
+@@ -251,7 +284,13 @@ const NoteListItemWithMenu = memo(function NoteListItemWithMenu({
    return (
      <ContextMenu onOpenChange={setIsContextMenuOpen}>
        <ContextMenuTrigger asChild>
@@ -122,7 +124,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            <NoteCard
              id={note.id}
              title={note.title}
-@@ -336,7 +373,12 @@ const SearchResultNoteCard = memo(function SearchResultNoteCard({
+@@ -336,7 +375,12 @@ const SearchResultNoteCard = memo(function SearchResultNoteCard({
    return (
      <ContextMenu onOpenChange={setIsContextMenuOpen}>
        <ContextMenuTrigger asChild>
@@ -136,7 +138,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            <NoteCard
              id={result.id}
              title={result.title}
-@@ -349,6 +391,7 @@ const SearchResultNoteCard = memo(function SearchResultNoteCard({
+@@ -349,6 +393,7 @@ const SearchResultNoteCard = memo(function SearchResultNoteCard({
              isContextMenuOpen={isContextMenuOpen}
              variant="compact"
              snippet={result.snippet}
@@ -144,7 +146,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
              highlightQuery={highlightQuery}
              pinned={isPinned}
              onTogglePin={menuHandlers.handleTogglePin}
-@@ -404,6 +447,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -404,6 +449,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
      const [expandedFolders, setExpandedFolders] = useAtom(expandedFoldersAtom);
      const store = useStore();
      const setActiveFolderPath = useSetAtom(activeFolderPathAtom);
@@ -154,7 +156,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
      const [sortMode, setSortMode] = useAtom(notesSortModeAtom);
      const [sortDirection, setSortDirection] = useAtom(notesSortDirectionAtom);
      const pinnedNotes = useAtomValue(pinnedNotesAtom);
-@@ -434,6 +480,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -434,6 +482,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
      const [ipcSearchResults, setIpcSearchResults] = useState<NoteSearchResult[]>([]);
      const ipcSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
      const ipcSearchRequestIdRef = useRef(0);
@@ -163,7 +165,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
      const hasPanelSearchQuery = searchQuery.trim().length > 0;
  
      // Membership signature of the note list (ids only — not timestamps). Changes
-@@ -486,6 +534,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -486,6 +536,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
        if (ipcSearchTimerRef.current) clearTimeout(ipcSearchTimerRef.current);
        const requestId = ++ipcSearchRequestIdRef.current;
        setIpcSearchResults([]);
@@ -171,7 +173,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        if (!query.trim()) {
          return;
        }
-@@ -498,10 +547,12 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -498,10 +549,12 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
            });
            if (requestId !== ipcSearchRequestIdRef.current) return;
            setIpcSearchResults(results);
@@ -184,7 +186,16 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          }
        }, 150);
      }, []);
-@@ -581,9 +632,11 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -536,6 +589,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+       }
+       return { topLevelFolders: top, childFoldersByParent: children };
+     }, [folderList]);
++    // moss-multi seam: shared-section (A§11, T9.97): what was shared with the caller, split from the vault's own rows
++    const split = useSharedSplit(rootNotes, topLevelFolders);
+ 
+     useImperativeHandle(ref, () => ({
+       focusSearch: () => panelRef.current?.focusSearch(),
+@@ -581,9 +636,11 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
      const handleSelectNote = useCallback(
        (id: string) => {
          setLastViewedNoteId(id);
@@ -197,7 +208,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
      );
  
      const handleSearchChange = useCallback((value: string) => {
-@@ -596,6 +649,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -596,6 +653,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
        setSelectedIndex(0);
        ipcSearchRequestIdRef.current += 1;
        setIpcSearchResults([]);
@@ -205,7 +216,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        if (ipcSearchTimerRef.current) clearTimeout(ipcSearchTimerRef.current);
      }, []);
  
-@@ -756,7 +810,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -756,7 +814,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
          isSubmittingRef.current = false;
        } catch (err) {
          console.warn('[FolderCreate] Failed to create folder:', err);
@@ -214,7 +225,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          isSubmittingRef.current = false;
        }
      }, [newFolderName, folderList, creatingFolderParentPath, fetchBackendFolders, setExpandedFolders]);
-@@ -954,8 +1008,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -954,8 +1012,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                updates: { folderPath: snap.folderPath }
              });
            }
@@ -225,7 +236,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          }
        },
        [fetchBackendFolders, noteList, store, setExpandedFolders, setActiveFolderPath]
-@@ -971,11 +1026,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -971,11 +1030,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
            setDragOverTarget(null);
            setDraggingFolderPath(null);
            if (!isFolderDropValid(folderPath, targetPath)) return;
@@ -240,7 +251,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            return;
          }
  
-@@ -994,17 +1047,20 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -994,17 +1051,20 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
  
          setDragOverTarget(null);
          setDraggingNoteId(null);
@@ -262,7 +273,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        e.preventDefault();
        e.dataTransfer.dropEffect = 'move';
        // Show drop feedback for notes inside a folder or folders not already at root
-@@ -1044,11 +1100,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1044,11 +1104,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
            const segments = folderPath.split('/');
            if (segments.length <= 2) return; // already at root
            if (!isFolderDropValid(folderPath, NOTES_FOLDER_NAME)) return;
@@ -277,7 +288,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            return;
          }
  
-@@ -1065,11 +1119,13 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1065,11 +1123,13 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
  
          setDragOverTarget(null);
          setDraggingNoteId(null);
@@ -292,7 +303,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          }
        },
        [moveNoteToFolder, moveFolderToParent, isFolderDropValid, noteList]
-@@ -1188,6 +1244,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1188,6 +1248,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
          await fetchBackendFolders();
        } catch (err) {
          console.warn('[NotesListPanel] Failed to trash folder:', err);
@@ -300,7 +311,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        }
        setTrashFolderTarget(null);
      }, [trashFolderTarget, fetchBackendFolders]);
-@@ -1205,7 +1262,10 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1205,7 +1266,10 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
          const isExpanded = expandedFolders.has(folder.path);
          // Show inline subfolder creation input if creating inside this folder
          const showSubfolderInput = isCreatingFolder && creatingFolderParentPath === folder.path;
@@ -312,7 +323,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
  
          return (
            <ContextMenu key={folder.path}>
-@@ -1217,9 +1277,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1217,9 +1281,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
              noteCount={folder.noteCount}
              depth={depth}
              isDragOver={dragOverTarget === folder.path && (draggingNoteId != null || (draggingFolderPath != null && isFolderDropTargetValid))}
@@ -324,7 +335,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
              draggable={isFolderDraggable}
              onDragStart={(e) => {
                e.dataTransfer.setData('application/x-moss-folder', folder.path);
-@@ -1232,8 +1292,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1232,8 +1296,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
              }}
              isDragging={draggingFolderPath === folder.path}
              onFolderClick={() => setActiveFolderPath(folder.path)}
@@ -335,7 +346,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
                await foldersApi.rename.invoke({
                  currentPath: folder.path,
                  newName
-@@ -1241,6 +1301,11 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1241,6 +1305,11 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                await fetchBackendFolders();
                const parentSegments = folder.path.split('/').slice(0, -1);
                const newPath = [...parentSegments, newName].join('/');
@@ -347,7 +358,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
                const notesInFolder = noteList.filter((n) =>
                  n.folderPath === folder.path || n.folderPath.startsWith(folder.path + '/')
                );
-@@ -1253,7 +1318,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1253,7 +1322,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                    updates: { folderPath: updatedFolderPath }
                  });
                }
@@ -356,7 +367,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            >
              {/* Subfolder creation input */}
              {isExpanded && showSubfolderInput && (
-@@ -1306,15 +1371,23 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1306,15 +1375,23 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
            </div>
            </ContextMenuTrigger>
            <ContextMenuContent>
@@ -381,7 +392,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            </ContextMenuContent>
            </ContextMenu>
          );
-@@ -1323,7 +1396,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1323,7 +1400,9 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
      );
  
      const renderedNotes = useMemo(() => {
@@ -392,7 +403,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
          return (
            <div className="rounded-xl border border-dashed border-border-subtle bg-surface-raised-card p-4 text-sm text-ink-muted">
              Notes you create will appear here.
-@@ -1378,14 +1453,19 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1378,14 +1457,19 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                    showActiveState: false
                  }))}
                </div>
@@ -414,7 +425,34 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
            </div>
          );
        }
-@@ -1550,6 +1630,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1450,6 +1534,8 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+           {/* Folders + notes — single scroll area */}
+           <div className="sidebar-scroll min-h-0 flex-1 overflow-y-auto pb-6">
+             <div className="flex flex-col gap-sidebar-list-gap">
++              {/* moss-multi seam: shared-section (A§11, T9.97) */}
++              <SharedSection notes={split.shared.notes} folders={split.shared.folders} renderNoteItem={renderNoteItem} renderFolderTree={renderFolderTree} onCollapse={onCollapse} afterPinned={pinnedNotes.length > 0} />
+               <SystemFolderSection renderNoteItem={renderNoteItem} />
+ 
+               {isCreatingFolder && !creatingFolderParentPath && (
+@@ -1485,7 +1571,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+               )}
+ 
+               <div>
+-                {topLevelFolders.map((folder) => renderFolderTree(folder))}
++                {split.own.folders.map((folder) => renderFolderTree(folder))}{/* moss-multi seam: shared-section (A§11, T9.97) */}
+               </div>
+ 
+               {/* Root notes with drop zone */}
+@@ -1500,7 +1586,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+                 onDrop={handleRootDrop}
+               >
+                 <div className="flex flex-col gap-sidebar-list-gap">
+-                  {rootNotes.map((note) =>
++                  {split.own.notes.map((note) => // moss-multi seam: shared-section (A§11, T9.97)
+                     renderNoteItem({
+                       id: note.id,
+                       title: note.title,
+@@ -1550,6 +1636,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
        // Stable deps used in nested event handlers
        fetchBackendFolders,
        ipcSearchResults,
@@ -422,7 +460,15 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
        searchQuery,
        selectedSearchNoteId,
        selectedSearchCardRef,
-@@ -1643,11 +1724,13 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1561,6 +1648,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+       pinnedSectionExpanded,
+       setPinnedSectionExpanded,
+       rootNotes,
++      split, onCollapse, // moss-multi seam: shared-section (A§11, T9.97)
+       handleTogglePin,
+       handleShowInFinder,
+       handleCloseExternalNote,
+@@ -1643,11 +1731,13 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
          <NotesListPanel
            ref={panelRef}
            className="flex h-full min-w-0 w-full"
@@ -438,7 +484,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
              <DropdownMenu open={folderActionsOpen} onOpenChange={setFolderActionsOpen}>
                <TooltipProvider>
                  <Tooltip>
-@@ -1666,14 +1749,18 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1666,14 +1756,18 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
                  </Tooltip>
                </TooltipProvider>
                <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="min-w-0 w-max">
@@ -457,7 +503,7 @@ diff --git a/packages/desktop/src/renderer/panels/NotesListPanelContent.tsx b/pa
                </DropdownMenuContent>
              </DropdownMenu>
            ) : undefined}
-@@ -1693,7 +1780,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
+@@ -1693,7 +1787,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
            open={trashFolderTarget !== null}
            onOpenChange={(open) => { if (!open) setTrashFolderTarget(null); }}
            title="Trash folder?"

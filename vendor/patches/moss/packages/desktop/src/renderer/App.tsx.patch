@@ -18,7 +18,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  import { hydrateComments } from './editor/utils/comment-import';
  import { noteIntelligenceEnabledAtom, pendingAgentCommentContextAtom, promptDraftAtom } from '@moss/shared/state/atoms';
  import { connectedFolderEntriesAtom, contextPillsAtom, setMentionPillsAtom } from './state/granted-dirs-atoms';
-@@ -167,6 +169,19 @@ import {
+@@ -167,6 +169,21 @@ import {
    isRendererDevelopment,
    isRendererProduction
  } from './utils/renderer-env';
@@ -35,10 +35,12 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
 +// moss-multi seam: pin-active-note (T9.48a): a note shown because nothing is chosen becomes the choice
 +import { activeNoteSelectionAtom } from '@moss/shared/state/atoms';
 +import { pinActiveNote, type PinMemory } from '@moss-multi/host/pin-active-note';
++// moss-multi seam: reselect (T9.91): a press on the open note's row
++import { reselectNote } from '@moss-multi/host/reselect';
  
  const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
  const NOTE_LIST_SYNC_DEBOUNCE_MS = 150;
-@@ -312,27 +327,28 @@ const mapRecordToMockNote = (record: NoteMetadataRecord): MockNote => {
+@@ -312,27 +329,28 @@ const mapRecordToMockNote = (record: NoteMetadataRecord): MockNote => {
    };
  };
  
@@ -72,7 +74,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const module = await import('./panels/TrashedNotesPanelContent');
    return { default: module.TrashedNotesPanelContent };
  }) as typeof import('./panels/TrashedNotesPanelContent').TrashedNotesPanelContent;
-@@ -973,13 +989,17 @@ export function App() {
+@@ -973,13 +991,17 @@ export function App() {
      void notesApi.setOpenFileWatchTargets.invoke(noteIds).catch(() => undefined);
    }, [activeNoteId, hasElectronBridge, ipcReady, splitTabNoteId]);
  
@@ -92,7 +94,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
    // =========================================================================
    // Quit-flush: main process requests the window to flush before quitting.
-@@ -1138,10 +1158,11 @@ export function App() {
+@@ -1138,10 +1160,11 @@ export function App() {
    const didInitializeStartupSelectionRef = useRef(false);
    const commandPaletteRef = useRef<CommandPaletteOverlayHandle>(null);
  
@@ -106,7 +108,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    }, []);
    const handleBodyFocusComplete = useCallback(() => {
      setShouldFocusBody(false);
-@@ -1155,6 +1176,12 @@ export function App() {
+@@ -1155,6 +1178,12 @@ export function App() {
    const toggleZenMode = useSetAtom(toggleZenModeAtom);
    const notesPanelWrapperRef = useRef<HTMLDivElement | null>(null);
    const [showZenNotesPanel, setShowZenNotesPanel] = useState(false);
@@ -119,7 +121,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const [showZenTopBar, setShowZenTopBar] = useState(false);
    const [updateInfo, setUpdateInfo] = useState<UpdateReadyInfo | null>(null);
    const [selectedContext, setSelectedContext] = useState<string | null>(null);
-@@ -1727,12 +1754,14 @@ export function App() {
+@@ -1727,12 +1756,14 @@ export function App() {
        navigateToNote(noteId);
        viewSelectionRef.current.notes = noteId;
        didInitializeStartupSelectionRef.current = true;
@@ -134,7 +136,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          return;
        }
  
-@@ -1750,6 +1779,7 @@ export function App() {
+@@ -1750,6 +1781,7 @@ export function App() {
              }
              if (store.get(activeNoteIdAtom)) {
                didInitializeStartupSelectionRef.current = true;
@@ -142,7 +144,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
                return;
              }
              if (record && record.trashedAt == null) {
-@@ -1771,6 +1801,7 @@ export function App() {
+@@ -1771,6 +1803,7 @@ export function App() {
        availableNotes = store.get(activeNotesAtom);
        if (availableNotes.length === 0) {
          didInitializeStartupSelectionRef.current = true;
@@ -150,7 +152,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          return;
        }
  
-@@ -1798,6 +1829,14 @@ export function App() {
+@@ -1798,6 +1831,14 @@ export function App() {
      windowContextReady
    ]);
  
@@ -165,7 +167,15 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const runSerializedNoteSwitch = useCallback((task: () => Promise<void>) => {
      noteSwitchQueueRef.current = noteSwitchQueueRef.current.then(task, task);
      return noteSwitchQueueRef.current;
-@@ -1941,6 +1980,9 @@ export function App() {
+@@ -1907,6 +1948,7 @@ export function App() {
+ 
+         // Left-pane path (default): existing behavior
+         if (currentNoteId === noteId && targetView === currentView && !heading) {
++          reselectNote(noteId); // moss-multi seam: reselect (T9.91): a pane showing a load error reads the note again
+           return;
+         }
+ 
+@@ -1941,6 +1983,9 @@ export function App() {
              return;
            }
          }
@@ -175,7 +185,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
          setAppMode(targetView);
          viewSelectionRef.current[targetView] = noteId;
-@@ -1948,7 +1990,7 @@ export function App() {
+@@ -1948,7 +1993,7 @@ export function App() {
          // No swap needed - activeActionTabsAtom auto-derives from activeNoteId
        });
      },
@@ -184,7 +194,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    );
  
    const handleCloseSplitPane = useCallback(
-@@ -2588,7 +2630,10 @@ export function App() {
+@@ -2588,7 +2633,10 @@ export function App() {
      const subscribe = window.electronAPI.notes.onInternalFileOpen;
      if (typeof subscribe !== 'function') return;
      const cleanup = subscribe((noteId) => {
@@ -196,7 +206,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          try {
            const record = await window.electronAPI.notes.getById(noteId);
            if (record) {
-@@ -2608,10 +2653,11 @@ export function App() {
+@@ -2608,10 +2656,11 @@ export function App() {
              if (!canSwitch) return;
            }
            navigateToNote(noteId);
@@ -209,7 +219,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      });
      return cleanup;
    }, [applyNoteRecordToStore, flushBeforeNoteSwitch, hasElectronBridge, navigateToNote, runSerializedNoteSwitch, store]);
-@@ -2846,11 +2892,11 @@ export function App() {
+@@ -2846,11 +2895,11 @@ export function App() {
  
      // Always create regular notes in a non-system folder.
      // If the active folder is a system folder, fall back to root.
@@ -226,7 +236,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
      const finishCreation = (note: MockNote, preloadedRecord?: NoteWithContent): MockNote => {
        insertNote(note);
-@@ -2859,7 +2905,7 @@ export function App() {
+@@ -2859,7 +2908,7 @@ export function App() {
        }
        navigateToNote(note.id);
        if (focusTarget === 'title') {
@@ -235,7 +245,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        } else {
          setShouldFocusBody(true);
        }
-@@ -2917,12 +2963,19 @@ export function App() {
+@@ -2917,12 +2966,19 @@ export function App() {
    ]);
  
    const handleCreateNote = useCallback(async () => {
@@ -257,7 +267,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
    const handleDuplicateNote = useCallback(async (noteId: string) => {
      const canSwitch = await flushBeforeNoteSwitch();
-@@ -2932,35 +2985,7 @@ export function App() {
+@@ -2932,35 +2988,7 @@ export function App() {
      if (!entity) return;
  
      try {
@@ -294,7 +304,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        const note = mapRecordToMockNote(persistedRecord);
        insertNote(note);
        applyNoteRecordToStore(persistedRecord);
-@@ -3127,14 +3152,8 @@ export function App() {
+@@ -3127,14 +3155,8 @@ export function App() {
    const handleRenameNote = useCallback(
      (noteId: string) => {
        handleSelectNote(noteId);
@@ -311,7 +321,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      },
      [handleSelectNote]
    );
-@@ -3159,7 +3178,8 @@ export function App() {
+@@ -3159,7 +3181,8 @@ export function App() {
              noteId,
              error
            });
@@ -321,7 +331,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
            await reconcileNotesFromDisk('restore-error', noteId);
            return;
          }
-@@ -3788,7 +3808,8 @@ export function App() {
+@@ -3788,7 +3811,8 @@ export function App() {
  
        const key = e.key.toLowerCase();
  
@@ -331,7 +341,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          e.preventDefault();
          if (showCommandPalette) {
            // Already open - just focus the input
-@@ -3914,8 +3935,33 @@ export function App() {
+@@ -3914,8 +3938,33 @@ export function App() {
    }, [store, activeNoteId]);
  
    const handleCollapseNotesPanel = useCallback(() => {
@@ -366,7 +376,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
    const handleOpenActionImages = useCallback((sources: string[], startIndex: number) => {
      if (!sources.length) return;
-@@ -3941,13 +3987,14 @@ export function App() {
+@@ -3941,13 +3990,14 @@ export function App() {
      onDeleteNote: handleNoteDeleted,
      onRestoreNote: handleNoteRestored,
      onNavigateToNote: handleSelectNote,
@@ -386,7 +396,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    };
  
    const actionsPanelContent = (
-@@ -3955,9 +4002,9 @@ export function App() {
+@@ -3955,9 +4005,9 @@ export function App() {
        // In browser-split the panel renders inside <main> next to the note pane,
        // so it needs its own divider. In the normal placement the canvas area's
        // border-r already draws the seam — no border here to avoid doubling.
@@ -399,7 +409,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        width="var(--actions-panel-width, 280px)"
        scrollContainerRef={actionsPanelScrollRef}
        isAgentStreaming={actionTabs.some(tab => tab.isStreaming)}
-@@ -4047,7 +4094,7 @@ export function App() {
+@@ -4047,7 +4097,7 @@ export function App() {
        searchBarAutoFocus={searchBarAutoFocus}
        onCloseSearch={handleCloseSearch}
        onOpenSearch={() => { setSearchQuery(''); setSearchBarAutoFocus(true); }}
@@ -408,7 +418,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        onLeftTitleFocusComplete={handleTitleFocusComplete}
        leftAutoFocusBody={shouldFocusBody}
        onLeftBodyFocusComplete={handleBodyFocusComplete}
-@@ -4063,6 +4110,7 @@ export function App() {
+@@ -4063,6 +4113,7 @@ export function App() {
        feedbackTooltipOpen={feedbackTooltipFixtureOpen}
        mode={appMode}
        onModeChange={handlePanelViewChange}
@@ -416,7 +426,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        onOpenFeedback={() => setFeedbackDialogOpen(true)}
        onOpenSettings={async () => {
          handleCloseSearch();
-@@ -4072,8 +4120,8 @@ export function App() {
+@@ -4072,8 +4123,8 @@ export function App() {
      />
    );
  
@@ -427,7 +437,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const notesPanelWidthPx = notesListWidth + NOTES_PANEL_RESIZER_WIDTH_PX;
  
    const notePanelContent =
-@@ -4108,11 +4156,13 @@ export function App() {
+@@ -4108,11 +4159,13 @@ export function App() {
          notesPanelOverlay ? 'absolute inset-y-0 left-0 z-40 border-r border-border-subtle/50 shadow-[0_8px_24px_var(--ink-shadow-soft)]' : '',
          notesPanelOverlay && notesPanelVisible ? 'translate-x-0 opacity-100' : '',
          notesPanelOverlay && !notesPanelVisible ? '-translate-x-full opacity-0 pointer-events-none' : '',
@@ -441,7 +451,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      >
        <div
          className="flex h-full min-w-0 shrink-0 overflow-hidden"
-@@ -4199,6 +4249,8 @@ export function App() {
+@@ -4199,6 +4252,8 @@ export function App() {
        <SnapshotUiFixtureLayer fixture={automationUiFixture} />
        {operationFailure ? (
          <div

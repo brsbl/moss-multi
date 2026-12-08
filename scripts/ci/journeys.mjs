@@ -55,6 +55,10 @@ export const GROUPS = {
   pastetail: ['j01-paste-tail'],
   // A peer's edits while a large paste is checked, its redo after a peer's new block, and a check list's order.
   pasterace: ['j01-paste-race', 'j01-paste-check'],
+  // Typing, pastes, compositions and code, HTML and formula fields at a note's text limit, refused in the window (T9.63).
+  limittyping: ['j01-limit-typing'],
+  // Keys at a note's structure limit, refused in the window; a Backspace there still lands (T9.63).
+  limitstructure: ['j01-limit-structure'],
   // Titles and properties.
   title: ['j02'],
   // A doc's connection: drops, stalls, limits.
@@ -63,6 +67,10 @@ export const GROUPS = {
   hibernation: ['j04'],
   // Trash, folders, vaults, export.
   workspace: ['j05', 'j06', 'j13', 'export'],
+  // The notes panel's Shared section (T9.97).
+  sharedSection: ['j13-shared-section'],
+  // A note restored from Trash while the Trash view's read of it is on its way, and a row pressed again after a failed read.
+  trashRestore: ['j05-restore'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
   // Comments and agents.
@@ -117,6 +125,8 @@ export const GROUPS = {
   censusBlocks: ['j16-census-blocks'],
   censusNested: ['j16-census-nested'],
   censusEdges: ['j16-census-edges'],
+  // A reset in the middle of a heavy step: the server's check of a suggestion, an automatic version, a push (T9.96).
+  heavySteps: ['j22-heavy-steps'],
 };
 
 /**
