@@ -63,6 +63,8 @@ export interface ApiDoc {
   role?: string;
   folderPath?: string;
   surfaced?: boolean;
+  /** Shared with the caller directly and listed in the notes panel's Shared section, not the vault's tree (A§11). */
+  sharedWithYou?: boolean;
   /** The projected `<slug>.md` (A§5.1); wiki links resolve against its stem (A§15). */
   filename?: string;
   /** The owner's trashed notes only (A§11), in epoch ms. */
@@ -75,7 +77,7 @@ export interface ApiDoc {
 export const WORKSPACE = Symbol('workspace');
 
 export interface Vault { id: string; name: string; role?: string; owned?: boolean }
-export interface WorkspaceFolder { id: string; name: string; path: string; surfaced: boolean; createdAt: number; noteCount: number; role?: string }
+export interface WorkspaceFolder { id: string; name: string; path: string; surfaced: boolean; createdAt: number; noteCount: number; role?: string; sharedWithYou?: boolean }
 /** `GET /api/workspace`: the active vault and its docs. */
 export interface WorkspaceListing {
   vault: Vault;
@@ -122,6 +124,8 @@ export interface BridgeOptions {
   trashGuard?: TrashGuard;
   /** Docs a workspace push named, so a session left terminal on a note that is live after all re-asks (A§8). */
   reopenDocs?: (docIds: string[]) => void;
+  /** Notes this tab learned are live again (a restore), before moss hears of it: their sessions' `deleted` reason clears. */
+  liveAgain?: (docIds: string[]) => void;
   /** The page's current leave (leave.ts); the page's own by default. */
   leaving?: () => Leave | undefined;
   /** Settles once the session ends under this tab, whose session-aware fetch then holds the call it cut off. */
@@ -267,7 +271,7 @@ export const inertBrowser: BrowserHooks = {
   chooseFiles: async () => [],
 };
 
-export function createBridge({ pathname, share = () => null, fetch: fetcher = fetch.bind(globalThis), storage = null, browser = inertBrowser, subscribeWorkspace: subscribe, leaving, trashGuard = openGuard, reopenDocs, sessionEnded = () => new Promise<void>(() => undefined) }: BridgeOptions) {
+export function createBridge({ pathname, share = () => null, fetch: fetcher = fetch.bind(globalThis), storage = null, browser = inertBrowser, subscribeWorkspace: subscribe, leaving, trashGuard = openGuard, reopenDocs, liveAgain, sessionEnded = () => new Promise<void>(() => undefined) }: BridgeOptions) {
   /** Every API call carries the tab's share token, so a link holder reads and edits through the link (T2.4). */
   const request = (path: string, init: RequestInit = {}) => {
     const token = share();
@@ -332,6 +336,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
   // Every doc this tab has seen, from the listing or from a create; the listing promise is the boot read.
   let vaultNames: { of: ApiDoc[] | null; names: Map<string, string> } = { of: null, names: new Map() };
   const known = new Map<string, NoteMetadata>();
+  /** Writes notes into `known`; the ones it turns from trashed to live are told to the doc sessions first (T9.91). */
+  const rememberNotes = (notes: NoteMetadata[]) => {
+    const revived = notes.filter((note) => note.trashedAt == null && known.get(note.id)?.trashedAt != null).map((note) => note.id);
+    for (const note of notes) known.set(note.id, note);
+    if (revived.length) liveAgain?.(revived);
+  };
   let listing: Promise<NoteMetadata[]> | null = null;
   let workspaceSnapshot: WorkspaceListing | null = null;
   const workspaceListeners = new Set<() => void>();
@@ -368,7 +378,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       try { storage?.setItem(VAULT_KEY, data.vault.id); } catch { /* An in-memory choice still works. */ }
       for (const row of data.docs) remember(row.id, row.role);
       const docs = data.docs.map(toNoteMetadata);
-      for (const doc of docs) known.set(doc.id, doc);
+      rememberNotes(docs);
       if (vaultsChanged) workspaceListeners.forEach((listener) => listener());
       return docs;
     });
@@ -418,8 +428,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
           .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
         workspaceSnapshot = { ...data, docs };
         const wasTrashed = new Set(pushed.filter((id) => known.get(id)?.trashedAt != null));
-        for (const id of removed) known.delete(id);
-        for (const doc of data.docs) { known.set(doc.id, toNoteMetadata(doc)); remember(doc.id, doc.role); }
+        const readIds = new Set(data.docs.map((doc) => doc.id));
+        for (const id of removed) if (!readIds.has(id)) known.delete(id);
+        for (const doc of data.docs) remember(doc.id, doc.role);
+        rememberNotes(data.docs.map(toNoteMetadata));
         listing = Promise.resolve(docs.map(toNoteMetadata));
         if (changedVaults) workspaceListeners.forEach((listener) => listener());
         diskListeners.forEach((listener) => listener(full ? [] : ids, []));
@@ -687,6 +699,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     stickyTabs: [],
     collapsedHeadings: readJson<string[]>(storage, collapsedKey(note.id)),
   });
+  /** A doc that will bind gets no content from REST: the binding fills it (A§9). */
+  const bindable = (id: string, note: NoteMetadata) => ({ ...record(note), content: '', layoutMetadata: readJson(storage, layoutKey(id)) });
+  /** This window's restores on their way, by note: the POST and marking the note live (T9.91). */
+  const restoring = new Map<string, Promise<unknown>>();
   const theme = (): ThemeChoice => {
     const stored = storage?.getItem(THEME_KEY);
     return stored === 'light' || stored === 'dark' ? stored : 'system';
@@ -834,6 +850,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       surfacedShared: (id: string) => workspaceSnapshot?.docs.some((doc) => doc.id === id && doc.surfaced) ?? false,
       surfacedFolder: (path: string) => workspaceSnapshot?.folders?.some((folder) => folder.surfaced &&
         (path === folder.path || path.startsWith(`${folder.path}/`))) ?? false,
+      /** A listed doc shared with the caller directly: a row of the Shared section (A§11). */
+      sharedWithYou: (id: string) => workspaceSnapshot?.docs.some((doc) => doc.id === id && doc.sharedWithYou === true) ?? false,
+      /** A listed folder at exactly this path shared with the caller directly; a folder inside it is not. */
+      sharedFolderWithYou: (path: string) => workspaceSnapshot?.folders?.some((folder) => folder.path === path && folder.sharedWithYou === true) ?? false,
       /** The listed folder at a moss path, with the caller's role on it. */
       folderAt: (path: string) => workspaceSnapshot?.folders?.find((folder) => folder.path === path) ?? null,
       /** The listed folder with this id; the active vault itself is `Notes`. */
@@ -855,12 +875,21 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         if (note && note.trashedAt == null) watchBacklinks(id);
         if (note?.trashedAt != null) {
           // The owner's Trash view reads a trashed note on its one read path, read-only (A§8).
-          const trashed = await heldRequest(`/api/trash/${encodeURIComponent(id)}`, async (response) =>
-            (response.ok ? (await response.json()) as { markdown: string } : null));
-          return trashed ? { ...record(note), content: trashed.markdown } : undefined;
+          const answer = await heldRequest(`/api/trash/${encodeURIComponent(id)}`, async (response) =>
+            (response.ok ? (await response.json()) as { markdown: string } : null))
+            .then((trashed) => ({ trashed }), (error: unknown) => ({ error }));
+          // The answer counts only while the note is still trashed here: this window's restore on its way decides
+          // first, and a note live again binds whatever the read gave (T9.91).
+          await restoring.get(id)?.catch(() => undefined);
+          const now = known.get(id);
+          if (now && now.trashedAt == null) {
+            watchBacklinks(id);
+            return bindable(id, withLocal(now));
+          }
+          if ('error' in answer) throw answer.error;
+          return answer.trashed ? { ...record(note), content: answer.trashed.markdown } : undefined;
         }
-        // A doc that will bind gets no content from REST: the binding fills it (A§9).
-        return note ? { ...record(note), content: '', layoutMetadata: readJson(storage, layoutKey(id)) } : undefined;
+        return note ? bindable(id, note) : undefined;
       },
       // The DocDO export (A§12) for moss's reads of other notes; undefined for a note the caller cannot read, and a
       // failed read (a 5xx, the network) rejects, as moss's own read does. A bound pane never asks for it (the
@@ -939,15 +968,22 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         return true;
       },
       restore: async (id: string) => {
-        const response = await send(`/api/docs/${encodeURIComponent(id)}/restore`, { method: 'POST' });
-        if (!response.ok) throw await refusalOf(response, NOTE_REFUSALS, NOTE_UNAVAILABLE);
         // Live at once: a listing that lands later, or a refresh that supersedes this one, must not reopen the Trash view.
         const restored = () => {
           const note = known.get(id);
-          if (note?.trashedAt != null) known.set(id, { ...note, trashedAt: null });
+          if (note?.trashedAt != null) rememberNotes([{ ...note, trashedAt: null }]);
           return known.get(id);
         };
-        restored();
+        const step = (async () => {
+          const response = await send(`/api/docs/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+          if (!response.ok) throw await refusalOf(response, NOTE_REFUSALS, NOTE_UNAVAILABLE);
+          restored();
+          return response;
+        })();
+        restoring.set(id, step);
+        const response = await step.finally(() => {
+          if (restoring.get(id) === step) restoring.delete(id);
+        });
         // A note whose vault came back with it opens in that vault, as a switch to it would (T9.6).
         const answer = await response.json().catch(() => ({})) as { vaultId?: unknown; vaultRestored?: unknown };
         const current = workspaceSnapshot?.vault.id ?? storedVault();
@@ -1298,8 +1334,9 @@ export function installBridge(
   trashGuard?: TrashGuard,
   onWorkspaceEvent?: (event: WorkspaceEvent) => void,
   reopenDocs?: (docIds: string[]) => void,
+  liveAgain?: (docIds: string[]) => void,
 ): Bridge {
-  const bridge = createBridge({ pathname: () => window.location.pathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs,
+  const bridge = createBridge({ pathname: () => window.location.pathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs, liveAgain,
     // A 401 that means the session ended ends the tab in place, and the call never settles (auth-state.ts).
     fetch: authStore.sessionAware(fetch.bind(globalThis)),
     sessionEnded: whenSessionEnded,

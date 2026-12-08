@@ -15,8 +15,9 @@ import { NO_STORE, notFound, unauthenticated } from './respond.ts';
 import { ensureDefaultVault } from './vaults.ts';
 
 interface VaultRow { id: string; name: string; role: Role; owned: boolean }
-interface FolderRow { id: string; name: string; path: string; role: Role; surfaced: boolean; createdAt: number; noteCount: number }
-interface DocRow { id: string; title: string; filename: string; createdAt: number; updatedAt: number; role: Role; folderPath: string; surfaced: boolean; trashedAt?: number; vaultName?: string }
+// `sharedWithYou`: shared with the caller directly and listed outside the vault's tree (A§11); a link's listing never sets it.
+interface FolderRow { id: string; name: string; path: string; role: Role; surfaced: boolean; createdAt: number; noteCount: number; sharedWithYou?: true }
+interface DocRow { id: string; title: string; filename: string; createdAt: number; updatedAt: number; role: Role; folderPath: string; surfaced: boolean; trashedAt?: number; vaultName?: string; sharedWithYou?: true }
 interface TrashedRow { id: string; title: string; filename: string; folderId: string; createdAt: number; updatedAt: number; trashedAt: number }
 
 /** A lookup of the roles granted on each id among `rows`, empty for an id with none. */
@@ -295,15 +296,16 @@ export async function workspace(request: Request, env: AuthEnv): Promise<Respons
     Number(b.ownerUserId === principal.id) - Number(a.ownerUserId === principal.id) || a.id.localeCompare(b.id),
   ).flatMap((folder) => {
     const path = pathFor(folder.id);
+    const surfaced = !folder.parentId || !byId.has(folder.parentId);
     return path ? [{ id: folder.id, name: path.split('/').pop()!, path, role: lift(folder.role, null, folder.id),
-      surfaced: !folder.parentId || !byId.has(folder.parentId), createdAt: folder.createdAt,
-      noteCount: counts.get(folder.id) ?? 0 }] : [];
+      surfaced, createdAt: folder.createdAt,
+      noteCount: counts.get(folder.id) ?? 0, ...(surfaced ? { sharedWithYou: true as const } : {}) }] : [];
   });
-  const rows = docs.flatMap((doc) => {
+  const rows = docs.flatMap((doc): DocRow[] => {
     const surfaced = !byId.has(doc.folderId);
     const folderPath = surfaced ? 'Notes' : pathFor(doc.folderId);
     return folderPath ? [{ id: doc.id, title: doc.title, filename: doc.filename, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
-      role: lift(doc.role, doc.id, doc.folderId), folderPath, surfaced }] : [];
+      role: lift(doc.role, doc.id, doc.folderId), folderPath, surfaced, ...(surfaced ? { sharedWithYou: true as const } : {}) }] : [];
   });
   // A trashed note shows under its folder while that folder is live, else at the root it would be restored to.
   // A note in a vault the caller cannot see surfaces in every vault, as a live one does.
