@@ -1,7 +1,7 @@
 // The identity-preserving two-tier reconcile (A§14, A§17 step 4; SP12), re-derived on Lexical 0.48 from moss-collab's
 // tree-markdown reconcile. Run inside an update of an editor bound to the live doc's mirror, it edits the existing
 // tree into the target tree in place: a child whose whole subtree matches is untouched, a child whose identity
-// matches is updated in place (text by a character diff in the same Yjs items), and only children the target
+// matches is updated in place (text word by word in the same Yjs items), and only children the target
 // lacks or adds are removed or created (an unchanged child moved across another is refused). The V1 binding then emits ops for what changed alone, so untouched items,
 // the comment anchors on them and a peer's concurrent insert into them survive. The caller verifies the result.
 import { $getNodeByKey, $getRoot, $isElementNode, $isTextNode, $parseSerializedNode, type ElementNode, type LexicalNode, type NodeKey } from 'lexical';
@@ -44,6 +44,11 @@ interface Splice {
   insert: string;
 }
 
+/** A replaced run of a text edit. An `exact` run is replaced whole: none of its characters may stay or move. */
+interface Step extends Splice {
+  exact?: boolean;
+}
+
 /** Text edits still to apply, each node's remaining runs right to left. */
 type PendingText = Array<{ key: NodeKey; splices: Splice[] }>;
 
@@ -69,6 +74,14 @@ const TYPE_UPDATABLE: Readonly<Record<string, readonly string[]>> = {
 const CHILD_CELL_BUDGET = 1_000_000;
 /** Cells weighed by text likeness (each a prefix/suffix scan); a larger gap aligns by identity alone. */
 const WEIGHED_CELL_BUDGET = 10_000;
+/** A text that keeps this share of the smaller text's word characters is the same text, edited; under it, another text. */
+const SAME_TEXT = 0.25;
+
+const UNSPACED = '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}';
+/** A word: a run of letters, digits and marks; a character of a script written without spaces is a word of its own. */
+const WORD_SOURCE = `[${UNSPACED}]|(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`;
+const wordPattern = () => new RegExp(WORD_SOURCE, 'gu');
+const HAS_WORD = /[\p{L}\p{N}\p{M}]/u;
 
 /** JSON with sorted keys, so signatures do not depend on key order. */
 export function stableStringify(value: unknown): string {
@@ -244,6 +257,234 @@ function splicesOf(current: string, target: string): Splice[] {
 
 const applySplice = (text: string, { at, remove, insert }: Splice) => text.slice(0, at) + insert + text.slice(at + remove);
 
+interface Token {
+  at: number;
+  end: number;
+  text: string;
+}
+
+function tokensOf(text: string): Token[] {
+  const tokens: Token[] = [];
+  for (const match of text.matchAll(wordPattern())) tokens.push({ at: match.index, end: match.index + match[0].length, text: match[0] });
+  return tokens;
+}
+
+/** The runs of code units that can stand for words in an alignment: none a space, a line end or a surrogate, which the text diff reads specially. */
+const SYMBOL_RUNS: ReadonlyArray<readonly [from: number, to: number]> = [[0x100, 0x1fff], [0x200b, 0x2027], [0x202a, 0x2fff], [0x3001, 0xd7ff], [0xe000, 0xffff]];
+const SYMBOL_COUNT = SYMBOL_RUNS.reduce((sum, [from, to]) => sum + to - from + 1, 0);
+
+/** The code unit that stands for the word numbered `id` (under SYMBOL_COUNT). Computed, not tabled: a table is 1 MB of heap at rest. */
+function symbolOf(id: number): number {
+  let left = id;
+  for (const [from, to] of SYMBOL_RUNS) {
+    const size = to - from + 1;
+    if (left < size) return from + left;
+    left -= size;
+  }
+  return 0;
+}
+
+/**
+ * The words two texts hold in the same order, as index pairs: the text diff's own alignment (and its budgets), run
+ * over one symbol per distinct word. Null when the texts hold more distinct words than there are symbols.
+ */
+function alignWords(a: readonly Token[], b: readonly Token[]): Array<[number, number]> | null {
+  const ids = new Map<string, number>();
+  const encode = (tokens: readonly Token[]): string | null => {
+    const codes: number[] = [];
+    for (const token of tokens) {
+      let id = ids.get(token.text);
+      if (id === undefined) {
+        id = ids.size;
+        if (id >= SYMBOL_COUNT) return null;
+        ids.set(token.text, id);
+      }
+      codes.push(symbolOf(id));
+    }
+    let out = '';
+    for (let k = 0; k < codes.length; k += 4096) out += String.fromCharCode(...codes.slice(k, k + 4096));
+    return out;
+  };
+  const left = encode(a);
+  const right = left === null ? null : encode(b);
+  if (left === null || right === null) return null;
+  const pairs: Array<[number, number]> = [];
+  let i = 0;
+  let j = 0;
+  for (const op of diffText(left, right, SERVER_CELL_BUDGET, true)) {
+    if ('retain' in op) {
+      for (let k = 0; k < op.retain; k++) pairs.push([i + k, j + k]);
+      i += op.retain;
+      j += op.retain;
+    } else if ('delete' in op) i += op.delete;
+    else j += op.insert.length;
+  }
+  // The diff leaves a trailing retain out.
+  while (i < a.length && j < b.length) pairs.push([i++, j++]);
+  return pairs;
+}
+
+const fold = (word: string) => word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const sorted = (word: string) => [...word.toLowerCase()].sort().join('');
+
+/**
+ * The letter edits of a word corrected into a like word, or null when it is another word: it gained or lost an
+ * ending (the shorter has three letters or more), holds the same letters in another order, differs only by accents
+ * or case, or keeps four fifths of the longer one's letters. A word spelled alike ("Kim", "Tim") is another word.
+ */
+function correctedWord(a: string, b: string): Splice[] | null {
+  const splices = splicesOf(a, b);
+  const kept = a.length - splices.reduce((sum, splice) => sum + splice.remove, 0);
+  const begins = Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a));
+  const reordered = a.length >= 3 && a.length === b.length && sorted(a) === sorted(b);
+  return begins || reordered || fold(a) === fold(b) || kept * 5 >= Math.max(a.length, b.length) * 4 ? splices : null;
+}
+
+const isBlank = (code: number) => code === 32 || code === 9 || code === 10 || code === 13 || code === 0xa0;
+
+/**
+ * The changed runs of `current` to `target`, word by word. A word both texts hold in order stays, and so does the text
+ * between two such words when it is the same on both sides. Between them, where both sides hold as many words, a
+ * word corrected into a like word is edited by its letters; everything else that changed is a run replaced whole, so
+ * no stray letter of a replaced word survives for a comment to sit on. Null when the words cannot be aligned.
+ */
+function wordSteps(current: string, target: string): Step[] | null {
+  const a = tokensOf(current);
+  const b = tokensOf(target);
+  const aligned = alignWords(a, b);
+  if (!aligned) return null;
+  const steps: Step[] = [];
+  /** A run replaced whole, joined to the run before it when they touch. */
+  const replace = (at: number, remove: number, insert: string) => {
+    if (remove === 0 && insert === '') return;
+    const last = steps[steps.length - 1];
+    if (last?.exact && last.at + last.remove === at) {
+      last.remove += remove;
+      last.insert += insert;
+    } else {
+      steps.push({ at, remove, insert, exact: true });
+    }
+  };
+  let ia = 0;
+  let ib = 0;
+  let pa = 0;
+  let pb = 0;
+  for (const [i, j] of [...aligned, [a.length, b.length] as [number, number]]) {
+    const endA = i < a.length ? a[i]!.at : current.length;
+    const endB = j < b.length ? b[j]!.at : target.length;
+    const before = current.slice(pa, endA);
+    const after = target.slice(pb, endB);
+    if (before !== after) {
+      if (i - ia === j - ib && i > ia) {
+        // As many words on each side: each in its own place, with the text around it.
+        let ca = pa;
+        let cb = pb;
+        for (let k = 0; k <= i - ia; k++) {
+          const wordA = ia + k < i ? a[ia + k]! : null;
+          const wordB = ib + k < j ? b[ib + k]! : null;
+          const gapA = current.slice(ca, wordA ? wordA.at : endA);
+          const gapB = target.slice(cb, wordB ? wordB.at : endB);
+          if (gapA !== gapB) replace(ca, gapA.length, gapB);
+          if (!wordA || !wordB) break;
+          if (wordA.text !== wordB.text) {
+            const letters = correctedWord(wordA.text, wordB.text);
+            if (letters) for (const splice of letters) steps.push({ at: wordA.at + splice.at, remove: splice.remove, insert: splice.insert });
+            else replace(wordA.at, wordA.text.length, wordB.text);
+          }
+          ca = wordA.end;
+          cb = wordB.end;
+        }
+      } else {
+        replace(pa, before.length, after);
+      }
+    }
+    if (i < a.length) {
+      pa = a[i]!.end;
+      pb = b[j]!.end;
+      ia = i + 1;
+      ib = j + 1;
+    }
+  }
+  // White space both sides share at an end of an exact run stays: it is no word, and a comment does not live on it.
+  for (const step of steps) {
+    if (!step.exact) continue;
+    let lead = 0;
+    while (lead < step.remove && lead < step.insert.length && current.charCodeAt(step.at + lead) === step.insert.charCodeAt(lead) && isBlank(step.insert.charCodeAt(lead))) lead++;
+    let trail = 0;
+    while (
+      trail < step.remove - lead && trail < step.insert.length - lead
+      && current.charCodeAt(step.at + step.remove - 1 - trail) === step.insert.charCodeAt(step.insert.length - 1 - trail)
+      && isBlank(step.insert.charCodeAt(step.insert.length - 1 - trail))
+    ) trail++;
+    step.insert = step.insert.slice(lead, step.insert.length - trail);
+    step.at += lead;
+    step.remove -= lead + trail;
+  }
+  return steps.filter((step) => step.remove > 0 || step.insert !== '');
+}
+
+/** Whether `steps` keep SAME_TEXT or more of the word characters of the smaller of the two texts: the same text, edited. */
+function sameText(current: string, target: string, steps: readonly Step[]): boolean {
+  let all = 0;
+  let removed = 0;
+  let k = 0;
+  for (const word of tokensOf(current)) {
+    all += word.end - word.at;
+    while (k < steps.length && steps[k]!.at + steps[k]!.remove <= word.at) k++;
+    for (let s = k; s < steps.length && steps[s]!.at < word.end; s++) {
+      removed += Math.max(0, Math.min(word.end, steps[s]!.at + steps[s]!.remove) - Math.max(word.at, steps[s]!.at));
+    }
+  }
+  const other = tokensOf(target).reduce((sum, word) => sum + word.end - word.at, 0);
+  return all - removed >= SAME_TEXT * Math.min(all, other);
+}
+
+/** What the V1 binding writes for one update that turns `before` into `after`: one splice between their shared ends. */
+function bindingSplice(before: string, after: string): Splice {
+  let left = 0;
+  while (left < before.length && left < after.length && before[left] === after[left]) left++;
+  let right = 0;
+  while (right + left < before.length && right + left < after.length && before[before.length - right - 1] === after[after.length - right - 1]) right++;
+  return { at: left, remove: before.length - left - right, insert: after.slice(left, after.length - right) };
+}
+
+const FILLERS = ['0', '1', '2', '3', '4', '5', '6'];
+
+/**
+ * The edit of a text node from `current` to `target`, as the splices to apply one an update, the last of the list
+ * first. Text that is the same text, edited, is edited word by word (wordSteps); a text replaced by another has every
+ * character replaced, so nothing of it survives. An exact run the binding would write differently (it keeps a shared
+ * first or last character, or moves a run among equal characters) goes through a one-character filler that shares
+ * nothing with what is around it: the run becomes the filler in one update and the filler becomes the new text in
+ * the next, both inside the one server write.
+ */
+function textUpdates(current: string, target: string): Splice[] {
+  let steps = wordSteps(current, target);
+  // More distinct words than the alignment has symbols: letter by letter, as the text diff reads them.
+  if (!steps || steps.length === 0) return splicesOf(current, target);
+  if (!sameText(current, target, steps)) steps = [{ at: 0, remove: current.length, insert: target, exact: true }];
+  // Steps to the right are applied first, so each step sees the text before it unchanged.
+  const applied: Splice[][] = [];
+  let text = current;
+  for (let k = steps.length - 1; k >= 0; k--) {
+    const step = steps[k]!;
+    const removed = text.slice(step.at, step.at + step.remove);
+    const next = applySplice(text, step);
+    const written = bindingSplice(text, next);
+    if (step.exact && (HAS_WORD.test(removed) || HAS_WORD.test(step.insert)) && (written.at !== step.at || written.remove !== step.remove)) {
+      const around = [text[step.at - 1], text[step.at + step.remove], removed[0], removed[removed.length - 1], step.insert[0], step.insert[step.insert.length - 1]];
+      const filler = FILLERS.find((c) => !around.includes(c))!;
+      applied.push([{ at: step.at, remove: step.remove, insert: filler }, { at: step.at, remove: filler.length, insert: step.insert }]);
+    } else {
+      applied.push([{ at: step.at, remove: step.remove, insert: step.insert }]);
+    }
+    text = next;
+  }
+  const out: Splice[] = [];
+  for (let k = applied.length - 1; k >= 0; k--) for (let s = applied[k]!.length - 1; s >= 0; s--) out.push(applied[k]![s]!);
+  return out;
+}
+
 /** What a payload node's content reads as, for likeness; other nodes read as their text. */
 function payloadTextOf(own: SerializedNode, options: ReconcileOptions): string | null {
   const payload = options.payloads?.[String(own.type)];
@@ -362,8 +603,8 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
     if (rest(own) !== rest(target)) payload.$writeProps(node, json);
   } else if (stableStringify(own) !== stableStringify(target)) {
     if ($isTextNode(node) && typeof own.text === 'string' && typeof json.text === 'string' && own.text !== json.text) {
-      // The last changed run lands now with the other props; the runs before it land in later updates.
-      const splices = splicesOf(own.text, json.text);
+      // The first update lands now with the other props; the others land in later updates.
+      const splices = textUpdates(own.text, json.text);
       const last = splices.pop()!;
       node.updateFromJSON({ ...json, text: applySplice(own.text, last) } as never);
       if (splices.length) pending.push({ key: node.getKey(), splices });
