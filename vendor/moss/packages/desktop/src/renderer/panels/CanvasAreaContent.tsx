@@ -166,7 +166,9 @@ import { isQuitProfilingEnabled } from '../utils/renderer-env';
 // moss-multi seam: hide-registry (A§9)
 import { hidden } from '@moss-multi/host/affordances';
 // moss-multi seam: bound-pane (A§2.2, A§10.3): the one hook for the doc binding, its gate and the pane's attributes
-import { useMossMultiPane } from '@moss-multi/host/collab/pane';
+import { startsBinding, useMossMultiPane, type PaneShown } from '@moss-multi/host/collab/pane';
+// moss-multi seam: reselect (T9.91): a press on the open note's row
+import { onReselect } from '@moss-multi/host/reselect';
 // moss-multi seam: trash (T2.3): only the owner trashes or restores; trash copy comes from the one module
 import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
@@ -1658,6 +1660,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
 
   const previousNoteIdRef = useRef<string | null>(null);
 
+  // moss-multi seam: reselect (T9.91, deviation 46): a press on the note's row while the pane shows its load error reads it again.
+  const [readAgain, setReadAgain] = useState(0);
+
   // =========================================================================
   // Note Initialization Effect
   // =========================================================================
@@ -1960,9 +1965,32 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
     hydrateFetchedNoteRecord,
     note?.id,
     note?.updatedAt,
+    readAgain, // moss-multi seam: reselect (T9.91)
     resetPendingAutosaveWindow,
     store
   ]);
+
+  // moss-multi seam: reselect (T9.91, deviation 46): an unbound pane that shows a load error reads its note again on a
+  // press on its row; Moss's own effect then runs its own read, behind its load state as on a first open.
+  useEffect(() => {
+    if (!note?.id || mossMultiPane.bound || !contentLoadError) return;
+    return onReselect(note.id, () => {
+      setContentHydratedForNoteId(null);
+      setReadAgain((count) => count + 1);
+    });
+  }, [note?.id, mossMultiPane.bound, contentLoadError]);
+
+  // moss-multi seam: bound-pane (A§2.2): a pane that starts binding the note it showed unbound (a restore from Trash)
+  // drops that unbound read: one still on its way never lands, and a load state it left clears (T9.91).
+  const shownRef = useRef<PaneShown>({ noteId: null, bound: false });
+  useLayoutEffect(() => {
+    const was = shownRef.current;
+    shownRef.current = { noteId: note?.id ?? null, bound: mossMultiPane.bound };
+    if (!note?.id || !startsBinding(was, shownRef.current)) return;
+    latestNoteContentFetchTokenRef.current = null;
+    setContentLoadError(null);
+    setContentHydratedForNoteId(note.id);
+  }, [note?.id, mossMultiPane.bound]);
 
   const getEditorBodyMarkdown = useCallback((forceFresh = false): EditorBodyMarkdownCache | null => {
     if (!editorInstanceRef.current || !note?.id) {
@@ -4729,8 +4757,6 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {/* Export group */}
-            {/* moss-multi seam: hide-registry (A§9) */}
-            {hidden('save-as-pdf') ? null : (
             <DropdownMenuItem
               className="gap-2 text-xs"
               onSelect={handleSaveAsPdf}
@@ -4739,8 +4765,6 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               <FileDown aria-hidden className="h-3.5 w-3.5" />
               Save as PDF
             </DropdownMenuItem>
-            )}
-            {hidden('save-as-markdown') ? null : (
             <DropdownMenuItem
               className="gap-2 text-xs"
               onSelect={handleSaveAsMarkdown}
@@ -4749,8 +4773,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               <FileCode aria-hidden className="h-3.5 w-3.5" />
               {isSavingMarkdown ? 'Saving...' : 'Save as Markdown'}
             </DropdownMenuItem>
-            )}
-            {hidden('save-as-pdf') && hidden('save-as-markdown') ? null : <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             {/* Stats */}
             <DropdownMenuItem className="gap-2 text-xs" onSelect={() => { requestAnimationFrame(() => setShowNoteStats(true)); }}>
               <FileDigit aria-hidden className="h-3.5 w-3.5" />
@@ -4961,6 +4984,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                   void commitTitleChange();
                 }}
                 onKeyDown={(event) => {
+                  // moss-multi seam: bound-pane (A§2.2): an IME composition owns Enter and arrows until compositionend
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (handleTitleEmojiKeyDown(event)) {
                     return;
                   }

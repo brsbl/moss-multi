@@ -117,7 +117,11 @@ export class DocStore {
     this.rows = 0;
     this.bytes = 0;
     this.stateBytes = state.byteLength;
+    this.compacted?.();
   }
+
+  /** Called after each compaction (the DocDO re-counts the note's text there, A§5.1). */
+  compacted: (() => void) | null = null;
 
   meta(key: string): string | null {
     return this.sql.exec<{ value: string }>('SELECT value FROM meta WHERE key = ?', key).toArray()[0]?.value ?? null;
@@ -172,5 +176,15 @@ export class AckCoalescer<Socket extends object> {
     const entry = this.pending.get(socket);
     if (entry) clearTimeout(entry.timer);
     this.pending.delete(socket);
+  }
+
+  /** Sends the socket's pending ack now, before its window closes: the socket is about to be closed (T9.58d). */
+  flush(socket: Socket): void {
+    const due = this.pending.get(socket);
+    if (!due) return;
+    clearTimeout(due.timer);
+    this.pending.delete(socket);
+    const payloads = new Map([...due.payloads].map(([id, { sv, deletes: sets }]) => [id, { sv, deletes: Y.mergeDeleteSets(sets) }] as const));
+    this.send(socket, Y.mergeDeleteSets(due.deletes), payloads);
   }
 }

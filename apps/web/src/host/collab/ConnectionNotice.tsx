@@ -27,17 +27,21 @@ export function ConnectionIndicator({ docId }: { docId: string }) {
   </span>;
 }
 
-export function ConnectionNotice({ docId }: { docId: string | null }) {
+/** `trashed`: the pane shows a note in Trash, under Moss's own Trash notice. */
+export function ConnectionNotice({ docId, trashed = false }: { docId: string | null; trashed?: boolean }) {
   const view = useDocConnection(docId);
   const terminal = useTerminal(docId);
   const kind = terminal ?? (view?.retrying ? 'retrying' : view?.synced && view.connection === 'offline' ? 'offline' : null);
-  const message = terminal ? terminalCopy[terminal] : (kind === 'retrying'
+  const message = terminal === 'deleted' && view?.unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? terminalCopy[terminal] : (kind === 'retrying'
     ? 'Still connecting… Your note will open when sync finishes.'
     : 'Connection lost. Your edits are kept in this window and will sync when the connection returns.');
-  return <div {...{ [NOTICE_BAND_ATTR]: '' }} className="relative z-10 shrink-0">
-    {kind ? <Banner {...{ [CONNECTION_BANNER_ATTR]: kind }} action={terminal === 'conn-limit'
-      ? <button type="button" className="underline" onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>
-      : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
-    <RefusalAnnouncer />
-  </div>;
+  // The refusal notice is the band's sibling, so it floats at the bottom of the pane rather than under the top bar.
+  return <>
+    <div {...{ [NOTICE_BAND_ATTR]: '' }} className="relative z-10 shrink-0">
+      {kind ? <Banner {...{ [CONNECTION_BANNER_ATTR]: kind }} action={terminal === 'conn-limit'
+        ? <button type="button" className="underline" onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>
+        : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
+    </div>
+    <RefusalAnnouncer aboveTrash={trashed || terminal === 'deleted'} />
+  </>;
 }

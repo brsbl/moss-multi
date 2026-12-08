@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { COLLABORATION_TAG, REDO_COMMAND, UNDO_COMMAND, type Klass, type LexicalEditor, type LexicalNode } from 'lexical';
 import * as Y from 'yjs';
-import { onRegisterChange, payloadTextOf, registerDoc, registerState, REGISTER_LOCAL_ORIGIN, writeRegisterEdit } from '@moss-multi/sync/registers';
+import {
+  mapRegisterWritable, onRegisterChange, payloadTextOf, registerDoc, registerPayloads, registerState, REGISTER_LOCAL_ORIGIN, writeRegisterEdit,
+} from '@moss-multi/sync/registers';
 import { payloadText } from '@moss-multi/sync/payload-docs';
-import { applyOps, diffText, mapOffset, rebaseOps } from '@moss-multi/core/text-diff';
+import { applyOps, diffText, mapOffset, rebaseOps, type Delta } from '@moss-multi/core/text-diff';
 import { refuseInput } from '../refusal.ts';
+import { deltaOps } from './formula-merge.ts';
+import { fieldKeyDown, refuseFieldEdit } from './limit-gate.ts';
 
 type Input = HTMLInputElement | HTMLTextAreaElement;
 /** The payload text behind a node: its own payload doc's (A§10.10), held now. */
@@ -54,6 +58,17 @@ export function useRegisterWritable(editor: LexicalEditor, key: string): boolean
   return !registerDoc(editor) || ready;
 }
 
+/** Whether a chart's or canvas's controls may write: off a bound note, a new block, or once its payload arrived. */
+export function useMapRegisterWritable(editor: LexicalEditor, key: string): boolean {
+  const subscribe = useCallback((notify: () => void) => {
+    const stopUpdates = editor.registerUpdateListener(notify);
+    const stopChanges = onRegisterChange(editor, notify);
+    return () => { stopUpdates(); stopChanges(); };
+  }, [editor]);
+  const read = () => mapRegisterWritable(editor, key);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /**
  * Moss keeps its field and keyboard behavior; on a bound note the field edits its node's payload, resolved by id on
  * every write and every change of id. Each input is written as the edit it made against the payload as it is now
@@ -82,6 +97,11 @@ export function useRegisterDraft(
       return;
     }
     const input = element.current;
+    // An edit the note has no room for is refused in the field (T9.63): it shows what it showed, its caret kept.
+    if (refuseFieldEdit(registerDoc(editor), ...sizeOf(painted.current, next), input)) {
+      if (input && input.value !== painted.current) repaint(input, painted.current, diffText(input.value, painted.current));
+      return;
+    }
     const focused = !!input && input.value === next && input.ownerDocument.activeElement === input;
     const caret = focused ? input.selectionEnd ?? undefined : undefined;
     const result = writeRegisterEdit(editor, key, painted.current, next, caret);
@@ -131,7 +151,9 @@ export function useRegisterDraft(
     const text = live ? payloadTextOf(editor, key) : undefined;
     const doc = text?.doc;
     if (!editing || !input || !doc || !text) return;
+    const payloadId = registerState(editor, key)?.id;
     const keyboard = (event: KeyboardEvent) => {
+      if (fieldKeyDown(event, input)) return;
       const key = event.key.toLowerCase();
       if (!(event.metaKey || event.ctrlKey) || event.altKey || (key !== 'z' && key !== 'y')) return;
       event.preventDefault(); event.stopImmediatePropagation();
@@ -146,7 +168,11 @@ export function useRegisterDraft(
       const draft = composing.current;
       if (!draft) return;
       write(input.value);
-      if (editor.isEditable()) Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
+      const merged = composedText(doc, draft.doc);
+      if (editor.isEditable() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      }
       composing.current = null;
       draft.doc.destroy();
       const next = text.toString(); painted.current = next; repaint(input, next, diffText(input.value, next)); display(next);
@@ -158,7 +184,14 @@ export function useRegisterDraft(
       input.removeEventListener('keydown', keyboard, true);
       input.removeEventListener('compositionstart', start);
       input.removeEventListener('compositionend', end);
-      composing.current?.doc.destroy(); composing.current = null;
+      // Unmounted mid-composition (a peer's move recreates the node): the preedit goes to the payload, which the field
+      // that follows it shows. compositionend has already applied and cleared a finished one.
+      const draft = composing.current;
+      composing.current = null;
+      if (!draft) return;
+      const target = (payloadId && registerPayloads(editor)?.get(payloadId)) || doc;
+      if (editor.isEditable()) Y.applyUpdate(target, Y.encodeStateAsUpdate(draft.doc, draft.base), REGISTER_LOCAL_ORIGIN);
+      draft.doc.destroy();
     };
   }, [editor, key, element, editing, write, live]);
   useOpenField(editor, key, id, element, editing && bound);
@@ -234,15 +267,33 @@ export function useFollowRegister(editor: LexicalEditor, key: string | null, mov
 }
 
 /**
- * A peer's change to a field's payload, `base` to `next`, merged into what the field shows, which may hold text it has
- * not written (an unfinished formula): the field keeps its own characters and its caret. Returns the merged text.
+ * A peer's change to a field's payload, `base` to `next` (`change`, the change itself, when known), merged into what
+ * the field shows, which may hold text it has not written (an unfinished formula): the field keeps its own characters
+ * and its caret. Returns the merged text.
  */
-export function mergeIntoField(input: Input | null, base: string, next: string): string {
+export function mergeIntoField(input: Input | null, base: string, next: string, change?: Delta): string {
   if (!input) return next;
-  const delta = rebaseOps(base, diffText(base, next), input.value);
+  const delta = rebaseOps(base, deltaOps(change, base, next) ?? diffText(base, next), input.value);
   const merged = applyOps(input.value, delta);
   repaint(input, merged, delta);
   return merged;
+}
+
+/** The text a field's composition leaves in its payload `doc`: the composition's draft, with what reached `doc` meanwhile. */
+export function composedText(doc: Y.Doc, draft: Y.Doc): string {
+  Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft)));
+  return payloadText(draft).toString();
+}
+
+/** The characters an edit from `before` to `after` adds and removes. */
+function sizeOf(before: string, after: string): [added: number, removed: number] {
+  let added = 0;
+  let removed = 0;
+  for (const op of diffText(before, after)) {
+    if ('insert' in op) added += op.insert.length;
+    else if ('delete' in op) removed += op.delete;
+  }
+  return [added, removed];
 }
 
 export function repaint(input: Input, next: string, delta: Y.YTextEvent['delta'] | null): void {

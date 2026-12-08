@@ -39,7 +39,7 @@ export const pathMatches = (url: string, path: string | RegExp): boolean => {
 
 const LOAD_FAILURE = /Failed to load resource: the server responded with a status of (\d{3})/;
 
-const declares = (declared: DeclaredHttp[], status: number, url: string) =>
+export const declares = (declared: DeclaredHttp[], status: number, url: string) =>
   declared.some((d) => d.status === status && pathMatches(url, d.path));
 
 /** Invariant 1: page errors, console errors (unless allowlisted), 5xx, and 4xx unless declared. */
@@ -65,18 +65,21 @@ export function errorProblems(
   return problems;
 }
 
-/** Invariant 2: every 200 document carries meta and client stamps equal to `/api/version`. */
+/** Invariant 2: every 200 document carries meta and client stamps equal to `/api/version`; an unchecked one fails. */
 export function stampProblems(stamps: StampEntry[], version: Provenance | null): string[] {
   const documents = stamps.filter((s) => /^https?:/.test(s.url) && (s.status === null || s.status === 200));
   if (documents.length === 0) return [];
   if (!version) return ['no /api/version to compare the build stamps with'];
   const meta = `${version.commit}:${version.bundleHash}`;
   const client = `${version.commit}:${version.clientHash}`;
-  return documents.flatMap((s) => [
+  return documents.flatMap((s) => s.unchecked ? [`${s.url}: still loading at the end, its build stamps are unchecked`] : [
     ...(s.meta === meta ? [] : [`${s.url}: meta moss-build is ${s.meta ?? 'missing'}, /api/version says ${meta}`]),
     ...(s.client === client ? [] : [`${s.url}: html data-client-build is ${s.client ?? 'missing'}, /api/version says ${client}`]),
   ]);
 }
+
+/** The longest a socket the page never saw close may have lived and still be a browser artifact (invariant 3). */
+const ARTIFACT_MS = 50;
 
 /** Invariant 3: per doc and document, at most one open doc socket at a time and at most 1 + declared opens. */
 export function socketProblems(sockets: SocketEntry[], reconnects: Map<string, number>): string[] {
@@ -86,10 +89,18 @@ export function socketProblems(sockets: SocketEntry[], reconnects: Map<string, n
     groups.set(key, [...(groups.get(key) ?? []), socket]);
   }
   const problems: string[] = [];
-  for (const group of groups.values()) {
-    const { docId } = group[0];
+  for (const all of groups.values()) {
+    const { docId } = all[0];
+    // A socket the browser reported closed within ARTIFACT_MS of opening, that the page never closed nor heard close, is
+    // not one the page opened: a WebKit census once listed such a socket, closed 1 ms after it opened, beside the page's
+    // only one (run 38332852937). A longer-lived socket counts even unheard: a navigation closes sockets unreported.
+    const group = all.filter((s) => s.closedAt === null || s.close !== null || s.closedAt - s.openedAt > ARTIFACT_MS);
+    if (group.length === 0) continue;
     const allowed = 1 + (reconnects.get(docId) ?? 0) + (reconnects.get('*') ?? 0);
-    if (group.length > allowed) problems.push(`${docId}: ${group.length} socket opens in one document, ${allowed} allowed`);
+    if (group.length > allowed) {
+      const closes = group.map((s, i) => `#${i + 1} ${s.closedAt === null ? 'open' : `closed after ${s.closedAt - s.openedAt} ms: ${s.close ?? 'no close event'}`}`);
+      problems.push(`${docId}: ${group.length} socket opens in one document, ${allowed} allowed (${closes.join('; ')})`);
+    }
     const events = group.flatMap((s) => [[s.openedAt, 1], [s.closedAt ?? Number.POSITIVE_INFINITY, -1]] as const);
     events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     let open = 0;
@@ -114,7 +125,7 @@ export async function domFindings(actor: ActorView): Promise<Finding[]> {
 /** Invariants 1-6 and 9 for one actor. */
 export async function actorFindings(actor: ActorView, journey: string, version: Provenance | null): Promise<Finding[]> {
   await actor.telemetry.settle();
-  if (!actor.page.isClosed()) await actor.telemetry.stamp(actor.page);
+  if (!actor.page.isClosed()) await actor.telemetry.finalStamp(actor.page);
   const findings = [
     ...errorProblems(actor.telemetry, actor.declaredHttp, journey).map(finding(1, actor.label)),
     ...stampProblems(actor.telemetry.stamps, version).map(finding(2, actor.label)),

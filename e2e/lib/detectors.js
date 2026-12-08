@@ -4,13 +4,17 @@
 /** @typedef {import('./contract.ts').Names} Names */
 
 /**
- * Invariant 2 input: the SSR meta and the client stamp of the current document.
+ * Invariant 2 input: the SSR meta and the client stamp of the current document, and whether it has finished loading.
  * @param {{ names: Names }} arg
- * @returns {{ meta: string | null, client: string | null }}
+ * @returns {{ meta: string | null, client: string | null, loaded: boolean }}
  */
 export function readStamps({ names }) {
   const meta = document.querySelector(`meta[name="${names.buildMeta}"]`);
-  return { meta: meta ? meta.getAttribute('content') : null, client: document.documentElement.getAttribute(names.clientBuild) };
+  return {
+    meta: meta ? meta.getAttribute('content') : null,
+    client: document.documentElement.getAttribute(names.clientBuild),
+    loaded: document.readyState === 'complete',
+  };
 }
 
 /**
@@ -75,6 +79,10 @@ export function markerLeak({ names }) {
  */
 export function editableUnbound({ names }) {
   const focusable = 'a[href], button, input, select, textarea, iframe, summary, [tabindex]';
+  // The one exemption (T3.B17): a tab of a read-only tab group, a direct child of its tablist, stays reachable and
+  // may hold focus, because switching tabs is navigation and writes nothing. Its resize handles and everything else
+  // in the bar still count.
+  const navigation = '[role="tablist"] > div[role="tab"]';
   const found = [];
   for (const attr of [names.titleBinding, names.bodyBinding]) {
     for (const field of document.querySelectorAll(`[${attr}]`)) {
@@ -84,11 +92,12 @@ export function editableUnbound({ names }) {
       for (const el of [field, ...field.querySelectorAll('*')]) {
         const html = /** @type {HTMLElement} */ (el);
         if (html.isContentEditable) found.push(`${where}: <${el.tagName.toLowerCase()}> is editable`);
-        else if (el.matches(focusable) && !el.matches(':disabled')) {
+        else if (el.matches(focusable) && !el.matches(':disabled') && !el.matches(navigation)) {
           found.push(`${where}: <${el.tagName.toLowerCase()}> is focusable`);
         }
       }
-      if (document.activeElement && field.contains(document.activeElement)) found.push(`${where}: holds focus`);
+      const active = document.activeElement;
+      if (active && field.contains(active) && !active.matches(navigation)) found.push(`${where}: holds focus`);
     }
   }
   return found;

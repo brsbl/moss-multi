@@ -13,6 +13,8 @@ export const TRASH_COPY = {
   trashedNote: `This note is in Trash. You can restore it ${restorable}.`,
   /** A collaborator's open copy of a note its owner moved to Trash. */
   peerTrashed: 'This note was moved to Trash.',
+  /** The same, when that copy holds writes the server never acknowledged. */
+  peerTrashedUnsaved: 'This note was moved to Trash. Your last change was not saved.',
   /** Confirming a folder's trash. */
   trashFolder: (name: string) => `Move "${name}" and all its notes to Trash? You can restore them ${restorable}.`,
   /** The bounded wait for acks ran out before a trash (A§10.6). */

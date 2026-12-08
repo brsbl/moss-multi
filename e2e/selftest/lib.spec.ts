@@ -1,15 +1,26 @@
 // The rest of e2e/lib proven able to fail: exact-bytes helpers, the allowlist expiry, the principal guard
 // (invariant 8), the hibernation proof, infra classification, phase-clock budgets and percentiles, the shard guard,
 // the sever, the reach sweep and the UI verbs.
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
+import { stripVTControlCharacters } from 'node:util';
+import { request, type Page, type TestInfo } from '@playwright/test';
+import { Actors } from '../lib/actors.ts';
 import { ALLOWLIST, expiredEntries, isAllowed, type AllowEntry } from '../lib/allowlist.ts';
 import { inductionProblems } from '../lib/hibernate.ts';
-import { classifyInfra, InfraBlocked, isInfraBlocked } from '../lib/infra.ts';
+import { classifyInfra, closeEachConnection, InfraBlocked, isInfraBlocked } from '../lib/infra.ts';
+import { socketProblems } from '../lib/invariants.ts';
 import { budgetProblem, latencyRows, Measure, percentile } from '../lib/measure.ts';
 import { assertTestEmail, parseSetCookie, principalProblems } from '../lib/principals.ts';
 import MossReporter, { emptyShardProblem } from '../lib/reporter.ts';
 import { unreachableControls } from '../lib/reach.js';
+import { withoutCookieValues } from '../lib/redact-reporter.ts';
 import { makeSeverable } from '../lib/sever.ts';
+import type { Stack } from '../lib/stack.ts';
+import type { SocketEntry } from '../lib/telemetry.ts';
 import { typedProblems, type Typed } from '../lib/text.ts';
+import config from '../playwright.config.ts';
 import * as ui from '../lib/ui.ts';
 import { expect, test } from './fixtures.ts';
 
@@ -28,6 +39,41 @@ test.describe('exact bytes (invariant 7)', () => {
     expect(typedProblems('two one', [typed('one'), typed('two')])).not.toEqual([]);
     expect(typedProblems('two one', [typed('one'), typed('two', 'ben')])).toEqual([]);
     expect(typedProblems('two one', [typed('one', 'ada', false), typed('two', 'ada', false)])).toEqual([]);
+  });
+});
+
+test.describe('API request connections', () => {
+  test("each request through an actor's API context goes out on a connection of its own", async () => {
+    const sockets = new Set<number>();
+    const server = createServer((req, res) => {
+      sockets.add(req.socket.remotePort ?? 0);
+      res.end('ok');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const api = closeEachConnection(await request.newContext());
+    try {
+      await api.get(url);
+      await api.post(url, { data: { a: 1 } });
+      await api.fetch(url, { method: 'GET' });
+      expect(sockets.size, 'no request reuses a pooled connection').toBe(3);
+    } finally {
+      await api.dispose();
+      server.close();
+    }
+  });
+});
+
+test.describe('doc sockets (invariant 3)', () => {
+  const socket = (openedAt: number, closedAt: number | null, close: string | null = null): SocketEntry => (
+    { url: `ws://h/parties/doc-d-o/d?_pk=${openedAt}`, docId: 'd', epoch: 0, openedAt, closedAt, error: null, close }
+  );
+  test('two sockets the page lost to a navigation, with no close heard, are still two opens and an overlap', () => {
+    expect(socketProblems([socket(0, 5_000), socket(100, 5_000)], new Map())).toHaveLength(2);
+  });
+  test("a browser-only socket closed at once, beside the page's one, is not the page's", () => {
+    expect(socketProblems([socket(0, null), socket(10, 11)], new Map())).toEqual([]);
+    expect(socketProblems([socket(0, null), socket(10, 11, '1000')], new Map())).not.toEqual([]);
   });
 });
 
@@ -178,6 +224,83 @@ test.describe('shard guard', () => {
   });
 });
 
+test.describe('job log', () => {
+  type Text = { message?: string; stack?: string; cause?: Text };
+  type Redactor = { onTestEnd(test: unknown, result: unknown): void; onError(error: unknown): void };
+  /** Every line of `redacted` equals the same line of `original`, except call-log cookie lines, which keep only the name. */
+  const onlyCookieLinesChanged = (original: string, redacted: string): number => {
+    const before = original.split('\n');
+    const after = redacted.split('\n');
+    expect(after.length, 'the redactor keeps every line').toBe(before.length);
+    let changed = 0;
+    for (const [i, line] of before.entries()) {
+      if (after[i] === line) continue;
+      changed++;
+      expect(stripVTControlCharacters(line).trimStart().startsWith('- cookie: '), `only a cookie header line changes: ${i}`).toBe(true);
+      expect(stripVTControlCharacters(after[i] ?? '').endsWith('- cookie: <removed>'), 'the cookie line keeps its name and loses its value')
+        .toBe(true);
+    }
+    return changed;
+  };
+
+  test('the first reporter takes a cookie\'s value out of a failed request\'s error before any reporter prints it', async () => {
+    const server = createTcpServer((socket) => socket.once('data', () => socket.destroy()));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const value = randomBytes(12).toString('hex');
+    const api = await request.newContext({
+      storageState: {
+        cookies: [{ name: 'better-auth.session_token', value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+        origins: [],
+      },
+    });
+    const caught = await api.post(`${origin}/api/docs`, { data: { a: 1 } })
+      .then(() => new Error('the request did not fail'), (error: Error) => error);
+    await api.dispose();
+    server.close();
+    expect(caught.message).toContain('socket hang up');
+    expect(caught.message, "Playwright's call log lists the cookie").toContain(value);
+
+    const reporters = config.reporter;
+    const first = Array.isArray(reporters) ? reporters[0]?.[0] : reporters;
+    expect(first, 'a reporter that drops cookie values runs before every reporter that prints').toBe('./lib/redact-reporter.ts');
+    const moduleUrl = new URL(first as string, new URL('../playwright.config.ts', import.meta.url)).href;
+    const { default: RedactReporter } = (await import(moduleUrl)) as { default: new () => Redactor };
+
+    const original = { message: caught.message, stack: caught.stack ?? '' };
+    const copy = (): Text => ({ ...original });
+    const error: Text = { ...copy(), cause: copy() };
+    const result = { errors: [error], error, steps: [{ error: copy(), steps: [{ error: copy(), steps: [] }] }] };
+    const reporter = new RedactReporter();
+    reporter.onTestEnd({}, result);
+    const top = copy();
+    reporter.onError(top);
+
+    expect(JSON.stringify(result), 'no cookie value is left in the test result').not.toContain(value);
+    expect(JSON.stringify(top), 'no cookie value is left in the error passed to onError').not.toContain(value);
+    const texts = [error, error.cause, result.steps[0]?.error, result.steps[0]?.steps[0]?.error, top];
+    for (const text of texts) {
+      expect(onlyCookieLinesChanged(original.message, text?.message ?? ''), 'the message had its cookie line').toBe(1);
+      onlyCookieLinesChanged(original.stack, text?.stack ?? '');
+    }
+  });
+
+  test('withoutCookieValues blanks only a call log\'s cookie and set-cookie lines, whatever their case or colour codes', () => {
+    const dim = (line: string) => `\x1b[2m${line}\x1b[22m`;
+    expect(withoutCookieValues('  - cookie: a=b; c=d')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues(dim('  - cookie: a=b'))).toBe(dim('  - cookie: <removed>'));
+    expect(withoutCookieValues('\x1b[2m\x1b[1m\t- Cookie: a=b\x1b[22m\x1b[0m')).toBe('\x1b[2m\x1b[1m\t- Cookie: <removed>\x1b[22m\x1b[0m');
+    expect(withoutCookieValues(dim('  - SET-COOKIE: a=b; Path=/; HttpOnly'))).toBe(dim('  - SET-COOKIE: <removed>'));
+    expect(withoutCookieValues('  - cookie:')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues('expected cookie: a=b')).toBe('expected cookie: a=b');
+    expect(withoutCookieValues('  - x-cookie: a=b')).toBe('  - x-cookie: a=b');
+    const crlf = 'Call log:\r\n  - POST /api/docs\r\n  - cookie: a=b\r\n  - accept: */*\r\n';
+    expect(withoutCookieValues(crlf)).toBe('Call log:\r\n  - POST /api/docs\r\n  - cookie: <removed>\r\n  - accept: */*\r\n');
+    const plain = 'Error: socket hang up\nCall log:\n  - POST http://127.0.0.1/api/docs\n  - accept: */*\n';
+    expect(withoutCookieValues(plain)).toBe(plain);
+  });
+});
+
 test.describe('UI verbs', () => {
   test('"+ Note" binds before focus, then title, Enter, body lands exactly', async ({ actors, server }) => {
     const actor = await actors.anonymous(`${server.url}/clean.html`, { label: 'verbs' });
@@ -274,5 +397,36 @@ test.describe('reach', () => {
     expect(found[0]).toContain('"Untappable"');
     expect(found[1]).toContain('"Off to the side"');
     await page.close();
+  });
+});
+
+test.describe('evidence captures', () => {
+  // A screenshot is evidence, never a result (T9.55): Chromium sometimes refuses one ("Unable to capture screenshot").
+  test('a capture the browser refuses does not replace the checkpoint findings', async ({ browser, server }, testInfo) => {
+    const attached: string[] = [];
+    const annotations: { type: string; description?: string }[] = [];
+    const info = {
+      file: testInfo.file,
+      tags: ['@evidence'],
+      annotations,
+      attach: async (name: string) => { attached.push(name); },
+    } as unknown as TestInfo;
+    const actors = new Actors(browser, info, { stack: { baseUrl: server.url } as unknown as Stack, runToken: 'selftest' });
+    actors.solo('fixture pages have no principals');
+    try {
+      // floating.html breaks invariant 5, so the checkpoint fails.
+      const actor = await actors.anonymous(`${server.url}/floating.html`, { label: 'shot' });
+      actor.page.screenshot = (async () => {
+        throw new Error('page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot');
+      }) as Page['screenshot'];
+      await expect(actors.checkpoint('mid-test')).rejects.toThrow(/invariant 5/);
+      expect(attached, 'only the census').toEqual(['checkpoint mid-test-census.json']);
+      const skipped = annotations.filter((a) => a.type === 'capture-skipped').map((a) => a.description ?? '');
+      expect(skipped).toHaveLength(2);
+      expect(skipped[0]).toMatch(/^mid-test-shot\.png: /);
+      expect(skipped[1]).toMatch(/^checkpoint mid-test-shot\.png: /);
+    } finally {
+      await actors.dispose();
+    }
   });
 });
