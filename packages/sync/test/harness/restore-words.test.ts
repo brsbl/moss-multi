@@ -6,6 +6,8 @@ import { $getRoot, $isElementNode, $isTextNode, $parseSerializedNode, type Lexic
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
 import { anchorText, encodePosition, liveUnits, positionItem, type Anchor } from '@moss-multi/core/anchor-frame';
+import { describePreview } from '@moss-multi/core/suggest/describe';
+import { sha256Hex } from '../../src/doc/bases.ts';
 import { bodyState } from '../../src/reconcile.ts';
 import { captureRestoreBase } from '../../src/restore-base.ts';
 import { exportDocMarkdown, importBody } from '../../src/server-doc.ts';
@@ -62,35 +64,43 @@ function update(client: LiveClient, fn: () => void): void {
 
 const idKey = (client: number, clock: number) => `${client}:${clock}`;
 
+/** How the note reaches `after`: a restore of the saved version, a push of the file, or a push as a suggestion accepted. */
+type Form = 'restore' | 'restore-held' | 'push' | 'push-held' | 'suggest';
+
 /**
- * A note whose saved version reads `after` and whose body now reads `before`, with a comment on each mark; a second
- * client types after each peer needle; then the version is restored from the base Ada saw before that typing. With
- * `held` the second client's words reach the server before the restore, otherwise after it. Returns the restore's
- * answer, the note as it landed and after delivery, and for each comment the characters it covers that are its own
- * or a corrected form of them (`reads`, null when detached), and those that are neither its own nor the co-editor's
- * (`foreign`).
+ * A note whose body reads `before`, with a comment on each mark; a second client types after each peer needle; then
+ * the note is written to `after` from what Ada saw before that typing: a restore of a saved version of `after`, a push
+ * of `after`, or a push of `after` as a suggestion that Ada previews and accepts. With a `-held` form the second
+ * client's words reach the server before the write, otherwise after it. Returns the write's answer, the note as it
+ * landed and after delivery, and for each comment the characters it covers that are its own or a corrected form of
+ * them (`reads`, null when detached), and those that are neither its own nor the co-editor's (`foreign`).
  */
-async function restore(test: Case, held = false, watch?: (text: string) => void) {
+async function write(test: Case, form: Form, watch?: (text: string) => void) {
+  const pushes = !form.startsWith('restore');
   const opened: Opened = await start(openDoc());
-  await opened.dobj.create({ folderId: 'folder-1', ownerId: 'ada', markdown: `${test.after}\n` });
+  await opened.dobj.create({ folderId: 'folder-1', ownerId: 'ada', markdown: `${pushes ? test.before : test.after}\n` });
   const ada = await LiveClient.open(opened, ADA);
   const ben = await LiveClient.open(opened, { id: 'ben', role: 'editor' });
   onTestFinished(() => {
     ada.dispose();
     ben.dispose();
   });
-  const saved = await opened.dobj.saveVersion({ name: 'V', reviewer: ADA });
-  if (!saved.ok) throw new Error(saved.reason);
-  // The whole body replaced by `before`'s blocks, as a paste over everything would.
-  const fresh = new Y.Doc();
-  importBody(fresh, test.before);
-  const blocks = bodyState(fresh).root.children;
-  update(ada, () => {
-    const root = $getRoot();
-    const old = root.getChildren();
-    for (const json of blocks) root.append($parseSerializedNode(json));
-    for (const node of old) node.remove();
-  });
+  let versionId = '';
+  if (!pushes) {
+    const saved = await opened.dobj.saveVersion({ name: 'V', reviewer: ADA });
+    if (!saved.ok) throw new Error(saved.reason);
+    versionId = saved.version.id;
+    // The whole body replaced by `before`'s blocks, as a paste over everything would.
+    const fresh = new Y.Doc();
+    importBody(fresh, test.before);
+    const blocks = bodyState(fresh).root.children;
+    update(ada, () => {
+      const root = $getRoot();
+      const old = root.getChildren();
+      for (const json of blocks) root.append($parseSerializedNode(json));
+      for (const node of old) node.remove();
+    });
+  }
   await settle(ada, ben);
   const doc = opened.dobj.document;
   expect(exportDocMarkdown(doc)).toBe(test.before);
@@ -105,15 +115,38 @@ async function restore(test: Case, held = false, watch?: (text: string) => void)
   }
   await settle(ada, ben);
   const base = captureRestoreBase(ada.doc, ada.payloads);
+  const pulledEarly = await opened.dobj.exportMarkdown();
   (test.peers ?? []).forEach((needle, k) => {
     update(ben, () => {
       const node = $textWith(needle);
       node.spliceText(node.getTextContent().indexOf(needle) + needle.length, 0, ` PEER${k}`);
     });
   });
-  if (held) await settle(ben);
+  if (form.endsWith('-held')) await settle(ben);
   if (watch) ben.doc.on('update', () => watch(liveUnits(ben.doc).text));
-  const result = await opened.dobj.restoreVersion({ base: { ...base, age: 0 }, id: saved.version.id, reviewer: ADA });
+  let card: Array<[kind: string, text: string]> = [];
+  let result: unknown;
+  if (form === 'suggest') {
+    // An agent pushes the file as a suggestion; Ada reads its card and accepts it.
+    const pulled = await opened.dobj.exportMarkdown();
+    const pushed = await opened.dobj.push({
+      newText: `${test.after}\n`, baseHash: await sha256Hex(pulled), baseText: pulled, force: true, suggest: true, authorName: 'Scribe',
+      reviewer: { id: 'agent-1', role: 'suggester' }, actor: { kind: 'agent', principalId: 'agent-1', sessionId: null, shareToken: null },
+    });
+    expect(pushed).toMatchObject({ ok: true, suggestionId: expect.any(String) });
+    const id = (pushed as { suggestionId: string }).suggestionId;
+    const preview = await opened.dobj.previewSuggestion({ id, reviewer: ADA });
+    result = { preview };
+    if (preview.ok && 'hunks' in preview) {
+      card = describePreview({ hash: preview.hash, hunks: preview.hunks }).map((row) => [row.kind, row.text]);
+      result = { preview: { ok: true }, accepted: await opened.dobj.acceptSuggestion({ id, reviewer: ADA, previewHash: preview.hash, digest: preview.digest }) };
+    }
+  } else if (pushes) {
+    const pulled = form === 'push-held' ? pulledEarly : await opened.dobj.exportMarkdown();
+    result = await opened.dobj.push({ newText: `${test.after}\n`, baseHash: await sha256Hex(pulled), baseText: pulled, force: true, reviewer: ADA });
+  } else {
+    result = await opened.dobj.restoreVersion({ base: { ...base, age: 0 }, id: versionId, reviewer: ADA });
+  }
   const landed = exportDocMarkdown(doc);
   await settle(ben, ada);
   await settle(ada, ben);
@@ -148,8 +181,10 @@ async function restore(test: Case, held = false, watch?: (text: string) => void)
     const end = at + `PEER${k}`.length;
     return { inNote: at >= 0, insideWord: at >= 0 && (/[\p{L}\p{N}]/u.test(delivered[at - 1] ?? '') || /[\p{L}\p{N}]/u.test(delivered[end] ?? '')) };
   });
-  return { result, landed, delivered, reads, foreign, peers };
+  return { result, card, landed, delivered, reads, foreign, peers };
 }
+
+const restore = (test: Case, held = false, watch?: (text: string) => void) => write(test, held ? 'restore-held' : 'restore', watch);
 
 const body = (...blocks: string[]) => blocks.join('\n\n');
 
@@ -334,5 +369,111 @@ describe('T9.64 a restore leaves no comment on stray letters or on other words @
     expect(out.result).toMatchObject({ ok: true });
     expect(seen.length, 'the second client received the restore').toBeGreaterThan(0);
     for (const text of seen) for (const filler of FILLERS) expect(text, 'no filler reaches a client').not.toContain(filler);
+  });
+});
+
+const START = body('Intro.', 'Alpha beta gamma delta epsilon.', 'Second paragraph stays.', 'Third paragraph stays.', TAIL);
+const SAM = 'Sam will draft the launch note and send it to the whole team before the review on Friday.';
+const START2 = body('Intro.', SAM, 'Second paragraph stays.', TAIL);
+/** A file pushed onto a note nobody else touches. */
+const alone = (before: string, after: string): Case => ({ before, after, marks: [] });
+
+describe('T9.64 a push and a push as a suggestion @p:agt-1 @p:mean-3', () => {
+  it.each([
+    ['H1: one sentence replaced in a paragraph that stays', {
+      before: body('Intro.', 'Summary: the launch moves to May. Notes from the call.', TAIL),
+      after: body('Intro.', 'Summary: the launch moves to May. Next steps are with Sam.', TAIL),
+      marks: [['summary', 'Summary', 'the launch moves to May'], ['call', 'Notes', 'the call']],
+    }, { summary: 'the launch moves to May', call: null }],
+    ['H2: a paragraph replaced by an unrelated one', {
+      before: body('Intro.', 'Notes from the call', TAIL),
+      after: body('Intro.', 'Next steps are with Sam', TAIL),
+      marks: [['notes', 'Notes', 'Notes'], ['call', 'Notes', 'the call']],
+      peers: ['Notes from'],
+    }, { notes: null, call: null }],
+    ['H4: "Tent" to "Toast"', heading('Tent', 'Toast', [['word', 'Tent', 'Tent']]), { word: null }],
+    ['H4: "Done" to "Doing"', heading('Done', 'Doing', [['word', 'Done', 'Done']]), { word: null }],
+    ['H4: "12" to "13"', heading('12', '13', [['word', '12', '12']]), { word: null }],
+    ['H7: P3', CASES.P3!, null],
+    ['H7: C2', CASES.C2!, null],
+    ['H7: S', CASES.S!, null],
+  ] as Array<[string, Case, Record<string, string | null> | null]>)('a push leaves no comment on stray letters or on other words, and no late word inside a word: %s', async (_name, test, reads) => {
+    const out = await write(test, 'push');
+    expect(out.result).toMatchObject({ ok: true });
+    expect(out.landed, 'the note is the pushed file').toBe(test.after);
+    if (reads) expect(out.reads).toEqual(reads);
+    else expect(out.foreign, 'no comment covers other words').toEqual(Object.fromEntries(test.marks.map(([id]) => [id, ''])));
+    for (const peer of out.peers) expect(peer).toEqual({ inNote: true, insideWord: false });
+  });
+
+  it.each([
+    ['"Ask Kim" to "Ask Tim" (a comment on "Ask Kim" stays on "Ask ")', body('Opening words.', 'Ask Kim about the budget.', TAIL), body('Opening words.', 'Ask Tim about the budget.', TAIL), ['ask', 'Ask', 'Ask Kim'], 'Ask '],
+    ['"Monday" to "Sunday"', body('Opening words.', 'We meet on Monday.', TAIL), body('Opening words.', 'We meet on Sunday.', TAIL), ['day', 'We meet', 'Monday'], null],
+    ['"100 hours" to "900 hours"', body('Opening words.', '100 hours of work.', TAIL), body('Opening words.', '900 hours of work.', TAIL), ['hours', '100', '100'], null],
+    ['a heading "Plan 2025" to "Plan 2026"', body('Opening words.', '## Plan 2025', TAIL), body('Opening words.', '## Plan 2026', TAIL), ['year', '2025', '2025'], null],
+  ] as Array<[string, string, string, Mark, string | null]>)('a push of a word replaced by one spelled alike detaches its comment: %s', async (_name, before, after, mark, reads) => {
+    const out = await write({ before, after, marks: [mark] }, 'push');
+    expect(out.result).toMatchObject({ ok: true });
+    expect(out.reads).toEqual({ [mark[0]]: reads });
+  });
+
+  it.each([
+    ['D7', false], ['P3', true], ['C2', true], ['S', true], ['X1', true], ['X4', true],
+  ] as Array<[string, boolean]>)('a held push lands or is refused exactly as today: %s lands: %s', async (name, lands) => {
+    const out = await write(CASES[name]!, 'push-held');
+    if (lands) {
+      expect(out.result).toMatchObject({ ok: true });
+      expect((out.result as { failedHunks: string[] }).failedHunks.length, 'it lands with failed hunks').toBeGreaterThan(0);
+    } else {
+      expect(out.result).toMatchObject({ ok: false, status: 409, reason: 'push-unverified' });
+    }
+  });
+
+  it.each([
+    // A word changed only in case is a corrected word, edited by its letters: "Second" keeps its "S".
+    ['one word in each of two paragraphs', alone(START, START.replace('beta', 'BETA').replace('Second', 'SECOND')), [['delete', 'beta'], ['insert', 'BETA'], ['delete', 'econd'], ['insert', 'ECOND']]],
+    ['X1', alone(CASES.X1!.before, CASES.X1!.after), [['delete', 'Next steps'], ['delete', 'Friday'], ['insert', 'Monday']]],
+  ] as Array<[string, Case, Array<[string, string]>]>)('a suggestion card lists whole words: %s', async (_name, test, rows) => {
+    const out = await write(test, 'suggest');
+    expect(out.card).toEqual(rows);
+    expect(out.result).toMatchObject({ accepted: { ok: true } });
+  });
+
+  it.each([
+    ['one paragraph rewritten whole', alone(START, START.replace('Alpha beta gamma delta epsilon.', 'Nothing here is as it was before'))],
+    ['P3', CASES.P3!], ['C2', CASES.C2!], ['S', CASES.S!],
+  ] as Array<[string, Case]>)('a suggestion that today cannot be shown can be shown and accepted: %s', async (_name, test) => {
+    const out = await write(test, 'suggest');
+    expect(out.result, 'its card is shown and accepted').toMatchObject({ preview: { ok: true }, accepted: { ok: true } });
+    expect(out.landed, 'the note is the pushed file').toBe(test.after);
+  });
+
+  it.each([
+    ['one word replaced', alone(START, START.replace('beta', 'BETA'))],
+    ['words added at two places of one paragraph', alone(START, START.replace('Alpha', 'Alpha one').replace('delta', 'delta two'))],
+    ['one paragraph removed', alone(START, START.replace('Second paragraph stays.\n\n', ''))],
+    ['a sentence appended', alone(START2, START2.replace(SAM, `${SAM} Kim reviews the pricing page first.`))],
+  ] as Array<[string, Case]>)('a suggestion that can be shown today still can, with the same accept: %s', async (name, test) => {
+    const out = await write(test, 'suggest');
+    expect(out.result, 'its card is shown and accepted').toMatchObject({ preview: { ok: true }, accepted: { ok: true } });
+    expect(out.landed, 'the note is the pushed file').toBe(test.after);
+    if (name === 'a sentence appended') {
+      // The card's rows, applied to the paragraph, give the pushed paragraph.
+      const removed = out.card.filter(([kind]) => kind === 'delete').map(([, text]) => text).join('');
+      const added = out.card.filter(([kind]) => kind === 'insert').map(([, text]) => text).join('');
+      expect(SAM.endsWith(removed)).toBe(true);
+      expect(SAM.slice(0, SAM.length - removed.length) + added).toBe(`${SAM} Kim reviews the pricing page first.`);
+    }
+  });
+
+  // A known fault of its own, not this task's: these cards still read "Outdated".
+  it.each([
+    ['a paragraph lightly reworded', alone(START2, START2.replace(SAM, 'Sam drafts the launch note and sends it to the team before Friday\'s review.'))],
+    ['a paragraph heavily reworded', alone(START2, START2.replace(SAM, 'The launch note is drafted by Sam; the team gets it ahead of Friday.'))],
+    ['two words replaced in one paragraph', alone(START, START.replace('beta', 'BETA').replace('delta', 'DELTA'))],
+    ['two paragraphs that are not neighbours removed', alone(START, START.replace('Alpha beta gamma delta epsilon.\n\n', '').replace('Third paragraph stays.\n\n', ''))],
+  ] as Array<[string, Case]>)('a suggestion still answered outdated, as today: %s', async (_name, test) => {
+    const out = await write(test, 'suggest');
+    expect(out.result).toMatchObject({ preview: { ok: false, reason: 'outdated' } });
   });
 });
