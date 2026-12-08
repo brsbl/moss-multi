@@ -1,6 +1,7 @@
 import { CONNECTION_ATTR, CONNECTION_BANNER_ATTR, NOTICE_BAND_ATTR, type TerminalReason } from '@moss-multi/protocol/dom-contract';
 import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
+import { HeldTextBand } from '../comments/HeldTextBand.tsx';
 import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
 import { leaveTo } from '../navigation.ts';
 import { useDocConnection } from './connection.ts';
@@ -41,6 +42,7 @@ export function ConnectionNotice({ docId, trashed = false }: { docId: string | n
       {kind ? <Banner {...{ [CONNECTION_BANNER_ATTR]: kind }} action={terminal === 'conn-limit'
         ? <button type="button" className="underline" onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>
         : terminal === 'session-ended' ? <button type="button" className="underline" onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button> : undefined}>{message}</Banner> : null}
+      <HeldTextBand docId={docId} />
     </div>
     <RefusalAnnouncer aboveTrash={trashed || terminal === 'deleted'} />
   </>;

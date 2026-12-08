@@ -1,13 +1,14 @@
 diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
 --- a/shared/useYjsCollaboration.tsx
 +++ b/shared/useYjsCollaboration.tsx
-@@ -60,6 +60,13 @@ import {
+@@ -60,6 +60,14 @@ import {
    useState,
  } from 'react';
  import {createPortal} from 'react-dom';
 +// moss-multi seam: plugin-a, plugin-b (A§10.2 a, b)
 +import {isOwnOrigin, syncUnderOrigin} from '@moss-multi/host/collab/origins';
 +import {bindLocalLayout} from '@moss-multi/host/collab/layout-local';
++import {bindCommentPaint} from '@moss-multi/host/comments/paint';
 +import {bindRegisters} from '@moss-multi/host/collab/registers';
 +import {createBindingUndoManager} from '@moss-multi/host/collab/undo';
 +// moss-multi seam: limits (T9.63)
@@ -15,7 +16,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  import {
    type Doc,
    type Snapshot,
-@@ -114,10 +121,12 @@ export function useYjsCollaboration(
+@@ -114,10 +122,12 @@ export function useYjsCollaboration(
  
    useEffect(() => {
      const {root} = binding;
@@ -29,7 +30,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
          const isFromUndoManger = origin instanceof UndoManager;
          syncYjsChangesToLexical(
            binding,
-@@ -131,6 +140,8 @@ export function useYjsCollaboration(
+@@ -131,6 +141,8 @@ export function useYjsCollaboration(
  
      // This updates the local editor state when we receive updates from other clients
      root.getSharedType().observeDeep(onYjsTreeChanges);
@@ -38,7 +39,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
      const removeListener = editor.registerUpdateListener(
        ({
          prevEditorState,
-@@ -140,22 +151,41 @@ export function useYjsCollaboration(
+@@ -140,22 +152,44 @@ export function useYjsCollaboration(
          normalizedNodes,
          tags,
        }) => {
@@ -79,15 +80,18 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  
 +    // moss-multi seam: local layout is restored only after hydrated Yjs identities exist.
 +    const stopLayout = bindLocalLayout(editor, binding);
++    // moss-multi seam: comments (comments.md §11): comment paint is derived from this binding's doc
++    const stopComments = bindCommentPaint(editor, binding);
      return () => {
 +      // moss-multi seam: limits (T9.63)
 +      limitGate.dispose();
 +      stopRegisters();
 +      stopLayout();
++      stopComments();
        root.getSharedType().unobserveDeep(onYjsTreeChanges);
        removeListener();
      };
-@@ -193,7 +223,8 @@ export function useYjsCollaboration(
+@@ -193,7 +227,8 @@ export function useYjsCollaboration(
      onBootstrap,
    );
  
@@ -97,7 +101,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  
    return useYjsCursors(binding, cursorsContainerRef);
  }
-@@ -478,18 +509,19 @@ function useAwareness(
+@@ -478,18 +513,19 @@ function useAwareness(
    binding: Binding | BindingV2,
    provider: Provider,
    selectionHighlight: boolean,
@@ -119,7 +123,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  }
  
  export function useYjsCursors(
-@@ -543,10 +575,8 @@ export function useYjsHistory(
+@@ -543,10 +579,8 @@ export function useYjsHistory(
    editor: LexicalEditor,
    binding: Binding,
  ): () => void {

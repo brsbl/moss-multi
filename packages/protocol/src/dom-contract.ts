@@ -82,6 +82,18 @@ export const EDITOR_CANVAS_ATTR = 'data-editor-canvas';
 /** DS menus, dialogs, popovers, sheets and the phone notes overlay: the floating detector's allowlist. */
 export const OVERLAY_SURFACE_ATTR = 'data-overlay-surface';
 
+/**
+ * A block header's Add comment control (code, chart, canvas, media). The one control a `readonly` body may hold, so a
+ * commenter can comment on blocks.
+ */
+export const COMMENT_ENTRY_ATTR = 'data-comment-entry';
+
+/**
+ * Text a person typed in a comment thread that the thread could not keep, offered back to them until they dismiss it:
+ * `reply` or `edit`. A press inside it is not a click away from the open thread.
+ */
+export const COMMENT_HELD_ATTR = 'data-comment-held';
+
 /** moss's own floating selection toolbar. */
 export const FLOATING_TOOLBAR_ATTR = 'data-floating-selection-toolbar';
 
