@@ -2,12 +2,13 @@
 // (invariant 8), the hibernation proof, infra classification, phase-clock budgets and percentiles, the shard guard,
 // the sever, the reach sweep and the UI verbs.
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { request, type Page, type TestInfo } from '@playwright/test';
 import { Actors, recordsScreens } from '../lib/actors.ts';
 import { ALLOWLIST, expiredEntries, isAllowed, type AllowEntry } from '../lib/allowlist.ts';
@@ -21,10 +22,12 @@ import { budgetProblem, latencyRows, Measure, percentile } from '../lib/measure.
 import { assertTestEmail, parseSetCookie, principalProblems, signIn } from '../lib/principals.ts';
 import MossReporter, { emptyShardProblem } from '../lib/reporter.ts';
 import { unreachableControls } from '../lib/reach.js';
+import { withoutCookieValues } from '../lib/redact-reporter.ts';
 import { makeSeverable } from '../lib/sever.ts';
 import type { Stack } from '../lib/stack.ts';
 import { Telemetry, type SocketEntry } from '../lib/telemetry.ts';
 import { typedProblems, type Typed } from '../lib/text.ts';
+import config from '../playwright.config.ts';
 import * as ui from '../lib/ui.ts';
 import { expect, test } from './fixtures.ts';
 
@@ -552,6 +555,83 @@ test.describe('shard guard', () => {
         else process.env[key] = value;
       }
     }
+  });
+});
+
+test.describe('job log', () => {
+  type Text = { message?: string; stack?: string; cause?: Text };
+  type Redactor = { onTestEnd(test: unknown, result: unknown): void; onError(error: unknown): void };
+  /** Every line of `redacted` equals the same line of `original`, except call-log cookie lines, which keep only the name. */
+  const onlyCookieLinesChanged = (original: string, redacted: string): number => {
+    const before = original.split('\n');
+    const after = redacted.split('\n');
+    expect(after.length, 'the redactor keeps every line').toBe(before.length);
+    let changed = 0;
+    for (const [i, line] of before.entries()) {
+      if (after[i] === line) continue;
+      changed++;
+      expect(stripVTControlCharacters(line).trimStart().startsWith('- cookie: '), `only a cookie header line changes: ${i}`).toBe(true);
+      expect(stripVTControlCharacters(after[i] ?? '').endsWith('- cookie: <removed>'), 'the cookie line keeps its name and loses its value')
+        .toBe(true);
+    }
+    return changed;
+  };
+
+  test('the first reporter takes a cookie\'s value out of a failed request\'s error before any reporter prints it', async () => {
+    const server = createTcpServer((socket) => socket.once('data', () => socket.destroy()));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const value = randomBytes(12).toString('hex');
+    const api = await request.newContext({
+      storageState: {
+        cookies: [{ name: 'better-auth.session_token', value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+        origins: [],
+      },
+    });
+    const caught = await api.post(`${origin}/api/docs`, { data: { a: 1 } })
+      .then(() => new Error('the request did not fail'), (error: Error) => error);
+    await api.dispose();
+    server.close();
+    expect(caught.message).toContain('socket hang up');
+    expect(caught.message, "Playwright's call log lists the cookie").toContain(value);
+
+    const reporters = config.reporter;
+    const first = Array.isArray(reporters) ? reporters[0]?.[0] : reporters;
+    expect(first, 'a reporter that drops cookie values runs before every reporter that prints').toBe('./lib/redact-reporter.ts');
+    const moduleUrl = new URL(first as string, new URL('../playwright.config.ts', import.meta.url)).href;
+    const { default: RedactReporter } = (await import(moduleUrl)) as { default: new () => Redactor };
+
+    const original = { message: caught.message, stack: caught.stack ?? '' };
+    const copy = (): Text => ({ ...original });
+    const error: Text = { ...copy(), cause: copy() };
+    const result = { errors: [error], error, steps: [{ error: copy(), steps: [{ error: copy(), steps: [] }] }] };
+    const reporter = new RedactReporter();
+    reporter.onTestEnd({}, result);
+    const top = copy();
+    reporter.onError(top);
+
+    expect(JSON.stringify(result), 'no cookie value is left in the test result').not.toContain(value);
+    expect(JSON.stringify(top), 'no cookie value is left in the error passed to onError').not.toContain(value);
+    const texts = [error, error.cause, result.steps[0]?.error, result.steps[0]?.steps[0]?.error, top];
+    for (const text of texts) {
+      expect(onlyCookieLinesChanged(original.message, text?.message ?? ''), 'the message had its cookie line').toBe(1);
+      onlyCookieLinesChanged(original.stack, text?.stack ?? '');
+    }
+  });
+
+  test('withoutCookieValues blanks only a call log\'s cookie and set-cookie lines, whatever their case or colour codes', () => {
+    const dim = (line: string) => `\x1b[2m${line}\x1b[22m`;
+    expect(withoutCookieValues('  - cookie: a=b; c=d')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues(dim('  - cookie: a=b'))).toBe(dim('  - cookie: <removed>'));
+    expect(withoutCookieValues('\x1b[2m\x1b[1m\t- Cookie: a=b\x1b[22m\x1b[0m')).toBe('\x1b[2m\x1b[1m\t- Cookie: <removed>\x1b[22m\x1b[0m');
+    expect(withoutCookieValues(dim('  - SET-COOKIE: a=b; Path=/; HttpOnly'))).toBe(dim('  - SET-COOKIE: <removed>'));
+    expect(withoutCookieValues('  - cookie:')).toBe('  - cookie: <removed>');
+    expect(withoutCookieValues('expected cookie: a=b')).toBe('expected cookie: a=b');
+    expect(withoutCookieValues('  - x-cookie: a=b')).toBe('  - x-cookie: a=b');
+    const crlf = 'Call log:\r\n  - POST /api/docs\r\n  - cookie: a=b\r\n  - accept: */*\r\n';
+    expect(withoutCookieValues(crlf)).toBe('Call log:\r\n  - POST /api/docs\r\n  - cookie: <removed>\r\n  - accept: */*\r\n');
+    const plain = 'Error: socket hang up\nCall log:\n  - POST http://127.0.0.1/api/docs\n  - accept: */*\n';
+    expect(withoutCookieValues(plain)).toBe(plain);
   });
 });
 

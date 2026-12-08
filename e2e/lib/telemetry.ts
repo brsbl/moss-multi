@@ -21,7 +21,14 @@ export interface SocketEntry {
   /** When it first received sync step 2. */
   syncedAt?: number;
 }
-export interface StampEntry { url: string; status: number | null; meta: string | null; client: string | null; at: number }
+export interface StampEntry {
+  url: string; status: number | null; meta: string | null; client: string | null; at: number;
+  /** The final read found the document still loading, or lost it mid-read: its stamps were never checked. */
+  unchecked?: true;
+}
+
+/** How long the final stamp read waits for the current document to finish loading (the expect timeout). */
+const FINAL_LOAD_MS = 10_000;
 
 /** The page reports each doc socket it closes through this binding (Telemetry.install). */
 const PAGE_CLOSE_BINDING = '__e2eDocSocketClosed';
@@ -216,13 +223,39 @@ export class Telemetry {
     await Promise.all(this.pending);
   }
 
-  /** Records the current document's build stamps; a page that navigates away mid-read is skipped. */
+  /**
+   * Records the current document's build stamps; a page that navigates away mid-read is skipped, and so is a read
+   * that runs in a document still loading: a load's read can run in the next document while it parses (an invite
+   * page leaves for what it shares as it loads). That document's own load records its stamps.
+   */
   async stamp(page: Page): Promise<void> {
     try {
-      const { meta, client } = await page.evaluate(readStamps, { names: NAMES });
+      const { meta, client, loaded } = await page.evaluate(readStamps, { names: NAMES });
+      if (!loaded) return;
       this.stamps.push({ url: page.url(), status: this.documentStatus, meta, client, at: Date.now() });
     } catch {
       // navigated or closed; the next load records its own stamps
     }
+  }
+
+  /**
+   * The last read, at the end of a journey: waits for the current document to finish loading, then records its stamps.
+   * A navigation still in flight is waited through: a read that the next document's commit throws away, or that finds
+   * the next document still loading, waits for that document's load and reads again, until a loaded document reads or
+   * FINAL_LOAD_MS ends. A document still loading at the deadline is recorded as unchecked and never passed over.
+   */
+  async finalStamp(page: Page): Promise<void> {
+    const deadline = Date.now() + FINAL_LOAD_MS;
+    let read: { meta: string | null; client: string | null; loaded: boolean } | null;
+    for (;;) {
+      await page.waitForLoadState('load', { timeout: Math.max(1, deadline - Date.now()) }).catch(() => undefined);
+      read = await page.evaluate(readStamps, { names: NAMES }).catch(() => null);
+      if (page.isClosed()) return;
+      if (read?.loaded || Date.now() >= deadline) break;
+    }
+    this.stamps.push({
+      url: page.url(), status: this.documentStatus, meta: read?.meta ?? null, client: read?.client ?? null, at: Date.now(),
+      ...(read?.loaded ? {} : { unchecked: true as const }),
+    });
   }
 }

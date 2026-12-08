@@ -8,6 +8,7 @@ import { payloadText } from '@moss-multi/sync/payload-docs';
 import { applyOps, diffText, mapOffset, rebaseOps, type Delta } from '@moss-multi/core/text-diff';
 import { refuseInput } from '../refusal.ts';
 import { deltaOps } from './formula-merge.ts';
+import { fieldKeyDown, refuseFieldEdit } from './limit-gate.ts';
 
 type Input = HTMLInputElement | HTMLTextAreaElement;
 /** The payload text behind a node: its own payload doc's (A§10.10), held now. */
@@ -96,6 +97,11 @@ export function useRegisterDraft(
       return;
     }
     const input = element.current;
+    // An edit the note has no room for is refused in the field (T9.63): it shows what it showed, its caret kept.
+    if (refuseFieldEdit(registerDoc(editor), ...sizeOf(painted.current, next), input)) {
+      if (input && input.value !== painted.current) repaint(input, painted.current, diffText(input.value, painted.current));
+      return;
+    }
     const focused = !!input && input.value === next && input.ownerDocument.activeElement === input;
     const caret = focused ? input.selectionEnd ?? undefined : undefined;
     const result = writeRegisterEdit(editor, key, painted.current, next, caret);
@@ -147,6 +153,7 @@ export function useRegisterDraft(
     if (!editing || !input || !doc || !text) return;
     const payloadId = registerState(editor, key)?.id;
     const keyboard = (event: KeyboardEvent) => {
+      if (fieldKeyDown(event, input)) return;
       const key = event.key.toLowerCase();
       if (!(event.metaKey || event.ctrlKey) || event.altKey || (key !== 'z' && key !== 'y')) return;
       event.preventDefault(); event.stopImmediatePropagation();
@@ -164,9 +171,9 @@ export function useRegisterDraft(
       if (editor.isEditable()) {
         // The composition merges with what arrived meanwhile, then lands as an edit under the bound doc's own client:
         // the draft's client is unleased in Suggest mode, where the payload doc is the fork's.
-        Y.applyUpdate(draft.doc, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft.doc)));
-        const merged = payloadText(draft.doc).toString();
-        if (merged !== text.toString()) {
+        const merged = composedText(doc, draft.doc);
+        // The composition is in the draft until now, so a refused one was never sent: the field shows the payload again.
+        if (merged !== text.toString() && !refuseFieldEdit(registerDoc(editor), ...sizeOf(text.toString(), merged), input)) {
           doc.transact(() => text.applyDelta(diffText(text.toString(), merged)), REGISTER_LOCAL_ORIGIN);
         }
       }
@@ -282,6 +289,23 @@ export function mergeIntoField(input: Input | null, base: string, next: string, 
   const merged = applyOps(input.value, delta);
   repaint(input, merged, delta);
   return merged;
+}
+
+/** The text a field's composition leaves in its payload `doc`: the composition's draft, with what reached `doc` meanwhile. */
+export function composedText(doc: Y.Doc, draft: Y.Doc): string {
+  Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(draft)));
+  return payloadText(draft).toString();
+}
+
+/** The characters an edit from `before` to `after` adds and removes. */
+function sizeOf(before: string, after: string): [added: number, removed: number] {
+  let added = 0;
+  let removed = 0;
+  for (const op of diffText(before, after)) {
+    if ('insert' in op) added += op.insert.length;
+    else if ('delete' in op) removed += op.delete;
+  }
+  return [added, removed];
 }
 
 export function repaint(input: Input, next: string, delta: Y.YTextEvent['delta'] | null): void {

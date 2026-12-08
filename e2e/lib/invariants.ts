@@ -165,14 +165,14 @@ export function errorProblems(
   return problems;
 }
 
-/** Invariant 2: every 200 document carries meta and client stamps equal to `/api/version`. */
+/** Invariant 2: every 200 document carries meta and client stamps equal to `/api/version`; an unchecked one fails. */
 export function stampProblems(stamps: StampEntry[], version: Provenance | null): string[] {
   const documents = stamps.filter((s) => /^https?:/.test(s.url) && (s.status === null || s.status === 200));
   if (documents.length === 0) return [];
   if (!version) return ['no /api/version to compare the build stamps with'];
   const meta = `${version.commit}:${version.bundleHash}`;
   const client = `${version.commit}:${version.clientHash}`;
-  return documents.flatMap((s) => [
+  return documents.flatMap((s) => s.unchecked ? [`${s.url}: still loading at the end, its build stamps are unchecked`] : [
     ...(s.meta === meta ? [] : [`${s.url}: meta moss-build is ${s.meta ?? 'missing'}, /api/version says ${meta}`]),
     ...(s.client === client ? [] : [`${s.url}: html data-client-build is ${s.client ?? 'missing'}, /api/version says ${client}`]),
   ]);
@@ -252,7 +252,7 @@ export async function domFindings(actor: ActorView): Promise<Finding[]> {
 /** Invariants 1-6 and 9 for one actor. */
 export async function actorFindings(actor: ActorView, journey: string, version: Provenance | null, network: Network = {}): Promise<Finding[]> {
   await actor.telemetry.settle();
-  if (!actor.page.isClosed()) await actor.telemetry.stamp(actor.page);
+  if (!actor.page.isClosed()) await actor.telemetry.finalStamp(actor.page);
   const findings = [
     ...errorProblems(actor.telemetry, actor.declaredHttp, journey, network).map(finding(1, actor.label)),
     ...stampProblems(actor.telemetry.stamps, version).map(finding(2, actor.label)),
