@@ -348,11 +348,15 @@ export async function noteAtStructureLimit(actors: Actors, stack: Stack) {
   return { ada, docId, wire, opens: wire.opens, states, notices };
 }
 
-/** Puts the caret in her line at the structure limit just before MIDDLE, after whatever she has typed there. */
+/**
+ * Puts the caret in her line at the structure limit just before MIDDLE, after whatever she has typed there, once the
+ * editor has taken it there.
+ */
 export async function caretInMiddle(actor: Actor, docId: string): Promise<void> {
   await ui.body(actor, docId).locator('p').filter({ hasText: new RegExp(`^${LINE.replace('.', '\\.')}`) }).click();
   await actor.page.keyboard.press('End');
   for (let i = 0; i < MIDDLE.length; i += 1) await actor.page.keyboard.press('ArrowLeft');
+  await expect.poll(() => caretTaken(actor, docId), { message: 'declared setup: the editor has taken her caret' }).toBe(true);
 }
 
 /** Puts `text` on the clipboard by a real copy, from a field of its own that is then removed. */
