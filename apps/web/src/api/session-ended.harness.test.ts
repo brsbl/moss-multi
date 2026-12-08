@@ -85,17 +85,22 @@ const principalNs = {
 let env: Parameters<typeof handleApi>[1] & { BETTER_AUTH_SECRET: string; BETTER_AUTH_URL: string };
 let ada: TestUser;
 let docId: string;
+let versionId: string;
 let ips = 0;
 
 interface Row { method: string; path: string; body?: unknown }
 const HASH = '0'.repeat(64);
-/** Every route the DocDO re-checks on this layer: the five comment writes and a suggestion's preview, accept, reject and withdraw. */
+/** Every route the DocDO re-checks on this layer: the five comment writes, history, and a suggestion's preview, accept, reject and withdraw. */
 const ROWS: Row[] = [
   { method: 'POST', path: '/api/docs/:doc/comments', body: { id: 'w1', text: 'hi', anchor: { quote: 'lazy dog' } } },
   { method: 'PATCH', path: '/api/docs/:doc/comments/c1', body: { text: 'edit' } },
   { method: 'POST', path: '/api/docs/:doc/comments/c1/resolve', body: { resolved: true } },
   { method: 'POST', path: '/api/docs/:doc/comments/c1/reactions', body: { emoji: '👍', on: true } },
   { method: 'DELETE', path: '/api/docs/:doc/comments/c1' },
+  { method: 'GET', path: '/api/docs/:doc/versions' },
+  { method: 'POST', path: '/api/docs/:doc/versions', body: { name: 'w' } },
+  { method: 'GET', path: '/api/docs/:doc/versions/:vid' },
+  { method: 'POST', path: '/api/docs/:doc/versions/:vid/restore', body: {} },
   { method: 'GET', path: '/api/docs/:doc/suggestions/s1/preview' },
   { method: 'POST', path: '/api/docs/:doc/suggestions/s1/accept', body: { previewHash: HASH, digest: HASH } },
   { method: 'POST', path: '/api/docs/:doc/suggestions/s1/reject', body: {} },
@@ -106,7 +111,7 @@ const ROWS: Row[] = [
 async function ask(row: Row, cookie: string): Promise<string> {
   const init: RequestInit = { method: row.method, headers: { 'content-type': 'application/json', origin: BASE, cookie } };
   if (row.body !== undefined) init.body = JSON.stringify(row.body);
-  const response = await handleApi(new Request(`${BASE}${row.path.replace(':doc', docId)}`, init), env);
+  const response = await handleApi(new Request(`${BASE}${row.path.replace(':doc', docId).replace(':vid', versionId)}`, init), env);
   const text = await response.text();
   let named = '';
   try {
@@ -155,6 +160,11 @@ beforeAll(async () => {
   await docs.get(docId).dobj.create({ folderId: ada.homeId, ownerId: ada.id, markdown: 'The quick brown fox jumps over the lazy dog' });
   const made = await ask({ method: 'POST', path: '/api/docs/:doc/comments', body: { id: 'c1', text: 'mine', anchor: { quote: 'brown fox' } } }, ada.cookie);
   if (!made.startsWith('201')) throw new Error(`setup comment ${made}`);
+  const saved = await handleApi(new Request(`${BASE}/api/docs/${docId}/versions`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: BASE, cookie: ada.cookie }, body: JSON.stringify({ name: 'v1' }),
+  }), env);
+  if (saved.status !== 201) throw new Error(`setup version ${saved.status}`);
+  versionId = ((await saved.json()) as { version: { id: string } }).version.id;
 }, 120_000);
 afterAll(() => d1?.dispose());
 

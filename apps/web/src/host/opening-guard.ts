@@ -3,7 +3,7 @@
 // nowhere. The App seam arms this as "+ Note" runs: the trigger is blurred, and until a live field takes focus every
 // printable key, Space, Enter and Backspace aimed at no editable is consumed and announced as "Opening note…".
 
-import { BODY_BINDING_ATTR, OVERLAY_SURFACE_ATTR, TITLE_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
+import { BODY_BINDING_ATTR, EDITOR_PANE_ATTR, HISTORY_VIEW_ATTR, OVERLAY_SURFACE_ATTR, TITLE_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { refuseInput, settleRefusal } from './refusal.ts';
 
 export const OPENING_NOTE = 'Opening note…';
@@ -87,7 +87,7 @@ const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '
 const isSelectAll = (event: KeyboardEvent): boolean =>
   (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a';
 
-/** Whether a dialog or a menu is open over `field` without holding it. */
+/** Whether a dialog or a menu is open over `field` without holding it, or History stands in its pane in its place. */
 function isCovered(field: Element): boolean {
   for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_DIALOG)) {
     if (dialog.dataset.state !== 'closed' && dialog.getAttribute('aria-hidden') !== 'true' && !dialog.contains(field)) return true;
@@ -95,7 +95,8 @@ function isCovered(field: Element): boolean {
   for (const menu of document.querySelectorAll(OPEN_MENU)) {
     if (!menu.contains(field)) return true;
   }
-  return false;
+  // The History view takes the pane and the note stays mounted under it, hidden (HistoryView).
+  return field.closest(`[${EDITOR_PANE_ATTR}]`)?.querySelector(`[${HISTORY_VIEW_ATTR}]`) != null;
 }
 
 /** The live note field `node` is in, when a dialog or a menu is open over it (the covered-note guard's own test). */
@@ -106,9 +107,9 @@ export function coveredField(node: EventTarget | Node | null): Element | null {
 }
 
 /**
- * While a dialog or a menu is open over a note, no key changes the note behind it (T9.58e; DEVIATIONS 43). The surface
- * takes the focus and the note keeps its caret. WebKit goes on editing where the caret is, and a caret key there puts
- * the focus in the note under the surface. A cut is aimed at the caret and an undo at the page's last undo entry, in
+ * While a dialog, a menu or History is open over a note, no key changes the note behind it (T9.58e; DEVIATIONS 43).
+ * The surface takes the focus and the note keeps its caret. WebKit goes on editing where the caret is, and a caret key
+ * there puts the focus in the note under the surface. A cut is aimed at the caret and an undo at the page's last undo entry, in
  * every engine; both arrive at the note and are caught by their target. So, for a live field that is covered and only
  * then:
  *  - an edit aimed at it, by its target or (from a control that is no text field) by the caret, is dropped;
