@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 98% done** (347 of 353 planned tasks verified)
+**Overall: 98% done** (348 of 354 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -13,7 +13,7 @@
 | M6 History | Versions, view, diff, identity-preserving restore | 26 / 26 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 31 / 31 | in progress |
 | M8 Ship | Everything on a permanent staging URL with demo content | 24 / 25 | |
-| M9 Polish | Understand every control without help: fixes found by using the whole product | 56 / 49 | |
+| M9 Polish | Understand every control without help: fixes found by using the whole product | 57 / 50 | |
 
 A task counts only after an independent checker passes it on green CI. Each milestone also ends with the cumulative journey suite green in Chromium and WebKit and a naive-user critic pass.
 
@@ -397,6 +397,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T8.ZB: the staging build now runs on m7 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error, the redactor first in the loopback reporter list only), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 in its m5 form (a key, a paste or a field write refused in the window at a note's size limit, with the sentence floating at the bottom of the pane), T9.91 (a note restored from Trash that reads again and opens live), T9.98 (the structure-limit leg's Backspace that waits for the editor's caret), T9.96 part A and T9.64, beside this layer's own Reload action in the connection notice.
 - 2026-12-08 — T8.ZB verified: on the staging build, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
 - 2026-12-08 — T9.ZB: the polish build now runs on m8 with T9.94 (the title leg's Rename that waits for the sidebar, and no cookie value in a test error), T9.97 (the notes panel's Shared section, and the demotion leg that waits for the read-only reconnect), T9.63 in this layer's form (a key, a paste or a field write refused in the window at a note's size limit, with the sentence in the pane beside the notice stack), T9.91 (a note restored from Trash that reads again and opens live), T9.98 (the structure-limit leg's Backspace that waits for the editor's caret), T9.96 part A and T9.64.
+- 2026-12-08 — T9.ZB verified: on the polish build, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence in the pane beside the notice stack, a note restored from Trash while its pane is open reloads live and takes typing, and a version restore keeps a comment on its own words.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
@@ -2400,3 +2401,5 @@ Local browser verification remains assigned to the independent checker under the
 - T9.58j-m3 (Keys under a dialog or a menu leave the note behind it unchanged) checker P2: the sentence that an Escape pressed under the dialog reaches the dialog every time held for `m9` only (on `m3`, with the guard, 15 of 20 Escapes still reached the note); corrected in the T9.58e section to begin "On `m9`, with the guard".
 - T9.ZA (Restack m9 on the fixes of 2026-11-30) checker P2: attempt 2 of the full lane re-ran every job instead of only the failed one (the one red job was a licensed known failure, re-run once); later re-runs should re-run only failed jobs.
 - T9.ZA (Restack m9 on the fixes of 2026-11-30) checker P2: under Note stats the focus sits on Close, so a Space closes the dialog and returns the focus to the note with its selection kept, and the next letters replace the selected word (Escape gives the focus to More actions instead; not from this merge).
+- T9.ZB (Restack m9 on the fixes of 2026-12-06 and 07) checker P2: at 1440 wide a margin comment card covers the right end of a full-width code block and of the first prose line below it, in light and dark; present before this restack.
+- T9.ZB (Restack m9 on the fixes of 2026-12-06 and 07) checker P2: the size-limit sentence is neutral grey, with no warning icon and a subtler border than Moss's red save-failed toast; present before this restack and already among the refused-write fix's follow-ups.
