@@ -1,6 +1,6 @@
 # moss-multi progress
 
-**Overall: 70% done** (237 of 338 planned tasks verified)
+**Overall: 70% done** (238 of 339 planned tasks verified)
 
 | Milestone | What a person can newly do | Tasks verified | Status |
 |---|---|---|---|
@@ -10,7 +10,7 @@
 | M3 Rich workspace | Media, HTML/embeds, every node family, search, vaults, agent keys, read-only viewer | 90 / 87 | in progress |
 | M4 Comments | Moss's full comment experience as CRDT data | 29 / 29 | in progress |
 | M5 Suggestions | Suggest mode, vetting, accept/reject | 40 / 38 | in progress |
-| M6 History | Versions, view, diff, identity-preserving restore | 26 / 26 | in progress |
+| M6 History | Versions, view, diff, identity-preserving restore | 27 / 27 | in progress |
 | M7 Agents and local sync | CLI pull/push/sync, Bot presence, folder-watch daemon | 0 / 5 | |
 | M8 Ship | Everything on a permanent staging URL with demo content | 0 / 5 | |
 
@@ -274,6 +274,7 @@ A task counts only after an independent checker passes it on green CI. Each mile
 - 2026-12-08 — T6.ZB verified: on history, notes and folders shared with you appear under a Shared section in the notes panel, a key, a paste or a field write at a note's size limit is refused in the window with the sentence floating at the bottom of the pane, and a note restored from Trash while its pane is open reloads live and takes typing.
 - 2026-12-08 — T9.99-m5 verified: a full test run without slow legs no longer plans an empty shard for the heavy-steps journey, which now runs with the fresh-page legs (its legs are all @slow).
 - 2026-12-08 — T6.ZC: history now runs on m5 with T9.99 (the heavy-steps journey runs with the fresh-page legs, so a full test run without slow legs plans no empty shard).
+- 2026-12-08 — T6.ZC verified: on history, a full test run without slow legs plans no empty shard for the heavy-steps journey.
 
 ### T9.55e — a replayed GET waits until the closing connections have closed
 
