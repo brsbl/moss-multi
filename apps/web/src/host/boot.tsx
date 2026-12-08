@@ -5,7 +5,7 @@
 import { useEffect, type ComponentType } from 'react';
 import { readyWhenShellRenders } from './app-state.ts';
 import { auth } from './auth.ts';
-import { closeDocsToWrites, endTrashedDocs, pauseDocWrites, reopenDocs, severDocSessions, waitDocsAcked } from './collab/doc-session.ts';
+import { closeDocsToWrites, endTrashedDocs, liveAgain, pauseDocWrites, reopenDocs, severDocSessions, waitDocsAcked } from './collab/doc-session.ts';
 import { ImageContextMenu } from './media/ImageContextMenu.tsx';
 import { SignOutConfirmation } from './surfaces/SignOutConfirmation.tsx';
 import { TrashConfirmation } from './surfaces/TrashConfirmation.tsx';
@@ -62,6 +62,7 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
     createTrashGuard({ close: closeDocsToWrites, waitAcked: waitDocsAcked, confirm: askTrashConfirmation, end: endTrashedDocs }),
     (event) => inbox.receive(event),
     reopenDocs,
+    liveAgain,
   );
   // HTML blocks run live in the Worker's sandboxed frame document (A§16).
   enableFrameDocument();
