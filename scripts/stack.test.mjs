@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FRAMING_ORIGIN } from './framing.mjs';
 import { judgeGroup, parseArgs, parseEtime, parsePs, persistDirFor, removeSecretEnv, secretEnvPath, wranglerArgs } from './stack.mjs';
 
 const RUN = '/repo/.local-stack/runs/r1';
@@ -142,6 +143,8 @@ describe('wrangler secrets', () => {
     expect(readFileSync(file, 'utf8')).toBe(`BETTER_AUTH_SECRET=${AUTH}\nMOSS_TEST_HOOKS_SECRET=${HOOKS}\n`);
     expect(argv).toContain('BETTER_AUTH_URL:http://127.0.0.1:8850');
     expect(argv).toContain('MOSS_TEST_HOOKS:1');
+    // j07-frame's other site may frame a hooks stack.
+    expect(argv).toContain(`MOSS_FRAME_ANCESTORS:${FRAMING_ORIGIN}`);
   });
 
   it('rewrites the file on each launch, leaves out the hook secret without hooks, and deletes it with the run', () => {
@@ -150,6 +153,7 @@ describe('wrangler secrets', () => {
     const argv = wranglerArgs({ ...state, hooks: false }, { betterAuthSecret: 'second', testHooksSecret: HOOKS });
     expect(readFileSync(secretEnvPath(state), 'utf8')).toBe('BETTER_AUTH_SECRET=second\n');
     expect(argv).not.toContain('MOSS_TEST_HOOKS:1');
+    expect(argv.some((arg) => arg.startsWith('MOSS_FRAME_ANCESTORS:')), 'a stack without hooks is framed by no other site').toBe(false);
     removeSecretEnv(state);
     expect(existsSync(secretEnvPath(state))).toBe(false);
   });

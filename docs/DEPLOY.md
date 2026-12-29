@@ -80,6 +80,7 @@ The pilot holds the owner's real notes for the Moss pilot (T8.P1), apart from st
 - **Names.** Worker `moss-multi-pilot`, D1 `moss-multi-pilot`, R2 `moss-multi-pilot-assets` (`env.pilot` in `apps/web/wrangler.jsonc`). They are permanent: Durable Object storage is bound to the Worker name, so renaming the Worker loses every note.
 - **Sign-up.** Only the emails in the `PILOT_ALLOWED_EMAILS` secret can create an account. `env.pilot` sets `MOSS_SIGN_UP=allowlist`, and the deploy sends the list as the Worker secret `MOSS_ALLOWED_EMAILS`. Anyone else is refused 403 `SIGN_UP_NOT_ALLOWED`, and the login card tells them sign-up is invite-only. An empty or missing list admits no one. Signing in, the CLI's device login and agent keys work as usual for accounts that exist.
 - **No test hooks.** `MOSS_TEST_HOOKS` is `"0"`, and the smoke proves every hook path is the unknown-route 404.
+- **Framing.** The deploy sends `PILOT_FRAME_ANCESTORS` as the Worker secret `MOSS_FRAME_ANCESTORS`, empty when it is unset, so deleting the secret and deploying again stops the framing. The preflight refuses a value the Worker would refuse to serve. Rules: ARCHITECTURE §18, framing by other sites.
 
 ### One-time setup
 
@@ -91,6 +92,7 @@ The pilot holds the owner's real notes for the Moss pilot (T8.P1), apart from st
    | `PILOT_URL` | `https://moss-multi-pilot.<subdomain>.workers.dev` |
    | `PILOT_BETTER_AUTH_SECRET` | a fresh `openssl rand -hex 32`, never the staging one. Changing it signs everyone out. |
    | `PILOT_ALLOWED_EMAILS` | the emails that may sign up, separated by commas or spaces |
+   | `PILOT_FRAME_ANCESTORS` | optional: the exact https origins that may show the pilot in a frame, such as `https://notes.example.com`, separated by commas or spaces (at most 10). Unset, only the pilot frames itself. |
 
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are shared with staging. To add someone later, update `PILOT_ALLOWED_EMAILS` and deploy again.
 3. **No workflow to register.** GitHub dispatches a workflow only when its file is on the default branch, and then runs the dispatched ref's copy. `deploy-staging.yml` is on `main`, so its `target=pilot` input reaches the pilot from `m8` without a merge to `main`.
@@ -100,14 +102,14 @@ The pilot holds the owner's real notes for the Moss pilot (T8.P1), apart from st
 1. Run the full lane on the branch to deploy and wait for it to pass: `gh workflow run ci.yml --ref m8 -f lane=full`.
 2. Dispatch the deploy with that run's id. The gate is the same as staging's: a green full lane in both engines, a push or dispatch run of this repository, its head still on its branch, under 3 days old.
    `gh workflow run deploy-staging.yml --ref m8 -f ci_run_id=<run id> -f target=pilot`
-   With `target=pilot`, `deploy-staging.yml` runs only its gate, then calls `deploy-pilot.yml`, passing it only the three `PILOT_*` secrets and the two Cloudflare ones. Its staging deploy and canary are skipped, no staging or canary secret is in reach, and it never queues behind a staging run. Once `deploy-pilot.yml` is on `main`, `gh workflow run deploy-pilot.yml --ref m8 -f ci_run_id=<run id>` does the same.
+   With `target=pilot`, `deploy-staging.yml` runs only its gate, then calls `deploy-pilot.yml`, passing it only the `PILOT_*` secrets and the two Cloudflare ones. Its staging deploy and canary are skipped, no staging or canary secret is in reach, and it never queues behind a staging run. Once `deploy-pilot.yml` is on `main`, `gh workflow run deploy-pilot.yml --ref m8 -f ci_run_id=<run id>` does the same.
 3. Watch it with `gh run watch <id> --interval 60 --exit-status`. The run is named "Deploy staging" either way; its `pilot` job does the work. It:
    - gates the run;
    - checks the secrets, including that `PILOT_URL` is not the staging Worker and the allowlist holds only email addresses;
    - downloads and guards the tested bytes;
    - lays `env.pilot` over them (`staging-config.mjs write --target pilot`);
    - applies the D1 migrations;
-   - deploys with `BETTER_AUTH_SECRET` and `MOSS_ALLOWED_EMAILS` from a temporary secrets file.
+   - deploys with `BETTER_AUTH_SECRET`, `MOSS_ALLOWED_EMAILS` and `MOSS_FRAME_ANCESTORS` from a temporary secrets file.
 4. It ends with the read-only smoke (`assert-deployed.mjs --pilot`):
    - `/` and `/api/version` serve the tested commit, `bundleHash` and `clientHash`;
    - every test hook is a 404;

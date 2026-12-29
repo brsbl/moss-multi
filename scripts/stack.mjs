@@ -20,6 +20,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FRAMING_ORIGIN } from './framing.mjs';
 import { readProvenance } from './provenance.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -316,7 +317,7 @@ export function wranglerArgs(state, secrets) {
   chmodSync(envFile, 0o600);
   const vars = {
     BETTER_AUTH_URL: state.baseUrl,
-    ...(state.hooks ? { MOSS_TEST_HOOKS: '1' } : {}),
+    ...(state.hooks ? { MOSS_TEST_HOOKS: '1', MOSS_FRAME_ANCESTORS: FRAMING_ORIGIN } : {}),
     ...Object.fromEntries(BLANK_VARS.map((name) => [name, ''])),
   };
   return [

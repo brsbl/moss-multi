@@ -5,15 +5,19 @@ import type { ParsedLocation } from '@tanstack/react-router';
 import { useSyncExternalStore } from 'react';
 import { lookupSession } from '../auth/session-fn.ts';
 import { setAppState } from './app-state.ts';
-import { createAuthStore, LOGIN_PATH, type AuthState, type SessionUser } from './auth-state.ts';
+import { createAuthStore, FRAME_HEADER, LOGIN_PATH, type AuthState, type SessionUser } from './auth-state.ts';
 import { releaseKept } from './collab/unacked.ts';
 import { armSessionFetch, sessionCallHeld, setSessionEnded } from './session-fetch.ts';
 import { prepareSignOut } from './sign-out-guard.ts';
 import { leaveTo } from './navigation.ts';
 
+/** True in a page another site frames: its session is the frame's own cookie (auth/frame.ts). */
+export const inFrame = (): boolean => typeof window !== 'undefined' && window.self !== window.top;
+
 export const auth = createAuthStore({
   lookup: () => lookupSession(),
-  fetch: (input, init) => fetch(input, init),
+  // Sign-in, sign-up and sign-out say when they come from a frame, so the Worker answers with the frame's cookie.
+  fetch: (input, init) => fetch(input, inFrame() ? { ...init, headers: { ...(init?.headers as Record<string, string>), [FRAME_HEADER]: '1' } } : init),
   leave: leaveTo,
   setAppState,
   beforeSignOut: prepareSignOut,

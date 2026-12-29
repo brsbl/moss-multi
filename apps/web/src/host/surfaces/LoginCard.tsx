@@ -7,18 +7,24 @@
 // disabled, so the field being typed in keeps focus, and a refusal leaves the caret in the password field for the fix.
 // The error's line is reserved, so a message never moves the form. Switching between sign-in and sign-up puts the
 // caret in the first field of the new form. An invite's column says so without naming its email and still opens on
-// Sign in; a share link's offers the way back.
+// Sign in; a share link's offers the way back. Framed by another site (A§18), the card first checks that this browser
+// keeps the frame's session cookie; where it does not, it offers Moss in its own tab instead of a sign-in that won't stick.
 import { Button } from '@moss/shared/components/ui/button';
 import { useHydrated } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { setAppState } from '../app-state.ts';
-import { auth } from '../auth.ts';
-import { backToLabel, INVITED_TAGLINE, looksLikeEmail, NOT_AN_EMAIL, refusalMessage, UNREACHABLE, type SocialProviderId } from '../auth-state.ts';
+import { auth, inFrame } from '../auth.ts';
+import {
+  backToLabel, frameKeepsCookies, INVITED_TAGLINE, looksLikeEmail, NOT_AN_EMAIL, refusalMessage, UNREACHABLE, type SocialProviderId,
+} from '../auth-state.ts';
 import { leaveTo } from '../navigation.ts';
 
 const PROVIDER_LABELS: Record<SocialProviderId, string> = { github: 'Continue with GitHub', google: 'Continue with Google' };
 
 type Mode = 'sign-in' | 'sign-up';
+
+/** In a frame on another site: whether this browser keeps the frame's session cookie, once checked. */
+type FrameCookies = 'not-framed' | 'checking' | 'kept' | 'blocked';
 
 /** Moss's Rename Folder field, terracotta-edged while it is what the error names. */
 const FIELD =
@@ -67,8 +73,15 @@ export function LoginCard({ next, providers, minPasswordLength = null }: LoginCa
   const emailRef = useRef<HTMLInputElement>(null);
   // Set only by a mode switch, so a first render or a refusal never moves the caret.
   const switched = useRef(false);
+  const [frameCookies, setFrameCookies] = useState<FrameCookies>('not-framed');
 
   useEffect(() => setAppState('ready'), []);
+
+  useEffect(() => {
+    if (!inFrame()) return;
+    setFrameCookies('checking');
+    void frameKeepsCookies((input, init) => fetch(input, init)).then((kept) => setFrameCookies(kept ? 'kept' : 'blocked'));
+  }, []);
 
   useEffect(() => {
     if (!switched.current) return;
@@ -80,9 +93,10 @@ export function LoginCard({ next, providers, minPasswordLength = null }: LoginCa
   const invited = next.startsWith('/invite/');
   const backTo = backToLabel(next);
   const action = signingUp ? 'Create account' : 'Sign in';
-  const disabled = !hydrated || pending;
+  const ready = hydrated && frameCookies !== 'checking';
+  const disabled = !ready || pending;
   // A disabled input drops focus to <body>, so keys typed to fix a refused password would go nowhere.
-  const fieldProps = { disabled: !hydrated, readOnly: pending };
+  const fieldProps = { disabled: !ready, readOnly: pending };
 
   function fail(message: string | null, field: 'email' | 'password' | null = null): void {
     setError(message);
@@ -143,6 +157,19 @@ export function LoginCard({ next, providers, minPasswordLength = null }: LoginCa
   }
 
   const describedBy = error !== null ? errorId : undefined;
+  if (frameCookies === 'blocked') {
+    return (
+      <main data-login-screen="" className="flex min-h-full w-full items-center justify-center bg-surface-canvas-bg px-4 py-12">
+        <div data-login-card="" data-login-frame-blocked="" className="w-full max-w-[400px]">
+          <h1 className="m-0 text-h3 text-ink-default">Open Moss in its own tab</h1>
+          <p className="m-0 mt-1.5 text-sm text-ink-muted">This browser doesn’t keep you signed in to Moss inside another site. Sign in from a tab of its own.</p>
+          <a href={next} target="_blank" rel="noopener" className={`mt-6 inline-flex items-center justify-center no-underline ${SUBMIT}`}>
+            Open Moss in a new tab
+          </a>
+        </div>
+      </main>
+    );
+  }
   return (
     <main data-login-screen="" className="flex min-h-full w-full items-center justify-center bg-surface-canvas-bg px-4 py-12">
       <div data-login-card="" className="w-full max-w-[400px]">

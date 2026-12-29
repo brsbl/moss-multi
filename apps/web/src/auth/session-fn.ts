@@ -6,13 +6,16 @@ import type { LoginOptions, SessionAnswer, SocialProviderId } from '../host/auth
 
 export const lookupSession = createServerFn({ method: 'GET' }).handler(async (): Promise<SessionAnswer> => {
   try {
-    const [{ getRequest }, { env }, { createAuth }, { asAppEnv }] = await Promise.all([
+    const [{ getRequest }, { env }, { createAuth }, { asAppEnv }, { framedSession }] = await Promise.all([
       import('@tanstack/react-start/server'),
       import('cloudflare:workers'),
       import('./auth.ts'),
       import('../env.ts'),
+      import('./frame.ts'),
     ]);
-    const found = await createAuth(asAppEnv(env)).api.getSession({ headers: getRequest().headers });
+    const appEnv = asAppEnv(env);
+    const { headers } = getRequest();
+    const found = await createAuth(appEnv, framedSession(headers, appEnv)).api.getSession({ headers });
     if (!found) return { kind: 'signed-out' };
     const { id, name, email } = found.user;
     return { kind: 'signed-in', user: { id, name, email } };

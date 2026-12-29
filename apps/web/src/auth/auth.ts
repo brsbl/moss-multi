@@ -9,6 +9,7 @@ import { authSchema } from '../db/schema.ts';
 import type { AppEnv } from '../env.ts';
 import { signUpAllowed } from './allowlist.ts';
 import { configProblem, configuredSocialProviders, isLoopbackUrl, minPasswordLength } from './config.ts';
+import { FRAME_COOKIES } from './frame.ts';
 
 export const CLI_CLIENT_ID = 'moss-multi-cli';
 
@@ -27,10 +28,11 @@ const HOOK_STACK_LIMIT = { window: 60, max: 10_000 };
 export type AuthEnv = Pick<
   AppEnv,
   | 'DB' | 'BETTER_AUTH_SECRET' | 'BETTER_AUTH_URL' | 'MOSS_TEST_HOOKS' | 'MOSS_SIGN_UP' | 'MOSS_ALLOWED_EMAILS'
-  | 'GITHUB_CLIENT_ID' | 'GITHUB_CLIENT_SECRET' | 'GOOGLE_CLIENT_ID' | 'GOOGLE_CLIENT_SECRET'
+  | 'MOSS_FRAME_ANCESTORS' | 'GITHUB_CLIENT_ID' | 'GITHUB_CLIENT_SECRET' | 'GOOGLE_CLIENT_ID' | 'GOOGLE_CLIENT_SECRET'
 >;
 
-export function createAuth(env: AuthEnv) {
+/** `framed`: the request's session lives in the frame's own partitioned cookie (frame.ts, framedSession). */
+export function createAuth(env: AuthEnv, framed = false) {
   const problem = configProblem(env);
   if (problem) throw new Error(`refusing to build auth: ${problem}`);
   const loopback = isLoopbackUrl(env.BETTER_AUTH_URL);
@@ -62,6 +64,7 @@ export function createAuth(env: AuthEnv) {
       // Explicit, because better-auth turns both checks off when NODE_ENV=test.
       disableOriginCheck: false,
       disableCSRFCheck: false,
+      ...(framed ? FRAME_COOKIES : {}),
     },
     telemetry: { enabled: false },
     databaseHooks: {

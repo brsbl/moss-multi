@@ -1,7 +1,9 @@
 // /api/* (A§4.1 step 5). Unknown paths get a JSON 404; /api never answers with HTML.
 import type { AppEnv } from '../env.ts';
 import type { AuthEnv } from '../auth/auth.ts';
+import { frameCheckResponse } from '../auth/frame.ts';
 import { resolvePrincipal } from '../auth/principal.ts';
+import { FRAME_CHECK_PATH } from '../host/auth-state.ts';
 import { crossOriginCookie, needsAppOrigin } from '../worker/origin-gate.ts';
 import { json } from '../worker/route.ts';
 import { handleAgents } from './agents.ts';
@@ -49,6 +51,7 @@ export async function handleApi(request: Request, env: ApiEnv): Promise<Response
 async function route(request: Request, env: ApiEnv): Promise<Response> {
   const { pathname } = new URL(request.url);
   if (pathname === '/api/me') return me(request, env);
+  if (pathname === FRAME_CHECK_PATH) return frameCheckResponse(request, env);
   if (pathname === '/api/workspace') return workspace(request, env);
   if (pathname === '/api/feedback') return feedback(request, env);
   if (pathname === '/api/unfurl') return handleUnfurl(request, env);

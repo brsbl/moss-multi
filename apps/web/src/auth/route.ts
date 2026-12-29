@@ -8,7 +8,8 @@ import { json } from '../worker/route.ts';
 import { createAuth, SIGN_UP_ADDRESS_DAILY, SIGN_UP_PRUNE_BATCH, type AuthEnv } from './auth.ts';
 import { allowedEmails, SIGN_UP_NOT_ALLOWED, signUpAllowed } from './allowlist.ts';
 import { addressBucket } from './client-address.ts';
-import { isLoopbackUrl } from './config.ts';
+import { frameAncestors, isLoopbackUrl } from './config.ts';
+import { frameCookieDeletions, framedSession } from './frame.ts';
 import { resolvePrincipal } from './principal.ts';
 
 const SIGN_OUT = '/api/auth/sign-out';
@@ -124,5 +125,11 @@ export async function handleAuthRoute(request: Request, env: AuthEnv & Partial<P
   if (tooMany) return tooMany;
   const refused = await endSignedOutSession(request, env);
   if (refused) return refused;
-  return createAuth(env).handler(request);
+  const framed = framedSession(request.headers, env);
+  const response = await createAuth(env, framed).handler(request);
+  if (framed || !response.ok || new URL(request.url).pathname !== SIGN_OUT || frameAncestors(env).length === 0) return response;
+  // A sign-out by the app's own cookie also drops any frame session cookie this context holds (frame.ts).
+  const headers = new Headers(response.headers);
+  for (const deletion of frameCookieDeletions(env)) headers.append('set-cookie', deletion);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
