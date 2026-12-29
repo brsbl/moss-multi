@@ -95,6 +95,15 @@ describe('deletion events @p:mean-3', () => {
     const { opened, ada, ben } = await shared();
     const trail: string[] = [];
     const errors = vi.spyOn(console, 'error');
+    // Ben has written in the note before, as anyone deleting in a browser has bound it first: a harness client's
+    // first frame after binding can carry its binding's own sync with the edit.
+    update(ben, () => {
+      const line = $createParagraphNode();
+      line.append($createTextNode('Ben was here.'));
+      $getRoot().getFirstChild()!.insertBefore(line);
+    });
+    await syncAll(ben, ada);
+    await vi.advanceTimersByTimeAsync(REMOVAL_SETTLE_MS + 1_000);
     for (let i = 0; i < 5; i += 1) {
       update(ben, () => {
         const text = $text($last());
