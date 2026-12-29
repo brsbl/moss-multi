@@ -24,7 +24,24 @@ export class WayBackDocDO extends DocDO {
 
   /** What a person can read of the note: its export, its comments with the text each paints, its versions, its open suggestions. */
   async wbRead() {
-    const markdown = await this.exportMarkdown();
+    const before = Y.encodeStateVector(this.document);
+    let markdown;
+    try {
+      markdown = await this.exportMarkdown();
+    } catch (error) {
+      // Names what an export that wrote to the doc wrote, so the cause can be read from the job log.
+      if (!String(error).includes('wrote to the doc')) throw error;
+      const wrote = Y.decodeUpdate(Y.encodeStateAsUpdate(this.document, before));
+      const parentOf = (struct) => {
+        const parent = struct.parent;
+        if (typeof parent === 'string') return 'root ' + parent;
+        if (parent && parent.client !== undefined) return 'in ' + parent.client + ':' + parent.clock;
+        return 'beside ' + JSON.stringify(struct.origin ?? struct.rightOrigin);
+      };
+      const structs = wrote.structs.map((struct) => (struct.content ? struct.content.constructor.name : struct.constructor.name) + ' ' + parentOf(struct) + (struct.parentSub ? ' key ' + struct.parentSub : '') + (struct.content?.str !== undefined ? ' ' + JSON.stringify(struct.content.str) : struct.content?.arr ? ' ' + JSON.stringify(struct.content.arr) : ''));
+      const deletes = [...wrote.ds.clients].map(([client, ranges]) => client + ':' + ranges.map((r) => r.clock + '+' + r.len).join(','));
+      throw new Error(String(error) + '; it wrote ' + JSON.stringify(structs.slice(0, 40)) + ' and deleted ' + JSON.stringify(deletes.slice(0, 20)));
+    }
     const listed = await this.listComments({ reviewer: OWNER });
     const map = this.document.getMap('comments');
     const comments = listed.ok
