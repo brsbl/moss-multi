@@ -182,11 +182,14 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   await ui.typeTitle(ada, second, 'Second note', { enter: true });
   await page.keyboard.type('Another reference.');
   await ui.waitAcked(ada, second);
+  // Each switch closes the note's socket and opens the other's: one reopen per switch (invariant 3).
   await openPanel(ada);
+  ada.expectReconnects(1, docId);
   await row(ada, docId).tap();
   await ui.waitLive(ada, docId);
   await ada.declareRemount(docId);
   await expect(page.locator(PANEL), 'a row opens its note and the panel steps aside').toHaveCount(0);
+  ada.expectReconnects(1, second);
   await page.getByRole('button', { name: 'Go back', exact: true }).first().tap();
   await ui.waitLive(ada, second);
   await ada.declareRemount(second);
@@ -204,6 +207,8 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   const confirm = page.getByRole('alertdialog');
   if (await confirm.isVisible().catch(() => false)) await confirm.getByRole('button', { name: /Trash/ }).first().tap();
   await expect(row(ada, second), 'the note left the list').toHaveCount(0, { timeout: BIND_TIMEOUT });
+  // Back on the first note, by itself or by its row: its third socket.
+  ada.expectReconnects(1, docId);
   if (!(await ui.pane(ada, docId).isVisible())) {
     if (!(await page.locator(PANEL).isVisible())) await openPanel(ada);
     await row(ada, docId).tap();
