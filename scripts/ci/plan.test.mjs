@@ -343,6 +343,7 @@ describe('ciOk', () => {
       memory: { result: results.memory ?? results.checks ?? 'skipped' },
       canary: { result: results.canary ?? 'skipped' },
       demo: { result: results.demo ?? 'skipped' },
+      'way-back': { result: results['way-back'] ?? 'skipped' },
     };
   }
 
@@ -440,6 +441,7 @@ describe('the canary rehearsal (T8.D)', () => {
       checks: { result: 'success' }, build: { result: 'success' }, e2e: { result: 'success' }, macos: { result: 'skipped' },
       oracle: { result: 'success' }, parity: { result: 'success' }, viewer: { result: 'success' }, editor: { result: 'success' },
       'editor-host': { result: 'success' }, memory: { result: 'success' }, canary: { result: canary }, demo: { result: 'success' },
+      'way-back': { result: 'success' },
     });
     expect(ciOk(needs('success')).ok).toBe(true);
     expect(ciOk(needs('skipped')).problems).toEqual(['canary: skipped (planned to run)']);
@@ -465,8 +467,37 @@ describe('the demo smoke (T8.B2)', () => {
       checks: { result: 'success' }, build: { result: 'success' }, e2e: { result: 'success' }, macos: { result: 'skipped' },
       oracle: { result: 'success' }, parity: { result: 'success' }, viewer: { result: 'success' }, editor: { result: 'success' },
       'editor-host': { result: 'success' }, memory: { result: 'success' }, canary: { result: 'success' }, demo: { result: demo },
+      'way-back': { result: 'success' },
     });
     expect(ciOk(needs('success')).ok).toBe(true);
     expect(ciOk(needs('failure')).problems).toEqual(['demo: failure (planned to run)']);
+  });
+});
+
+describe('the way-back proof', () => {
+  it('runs in the full lane and alone in the way-back lane, never on a push, a pull request or the nightly', () => {
+    expect(dispatch({}).wayBack).toBe(true);
+    expect(dispatch({ lane: 'way-back' })).toMatchObject({ checks: false, build: false, browsers: [], parity: false, viewer: false, wayBack: true, shards: [] });
+    expect(dispatch({ lane: 'checks' }).wayBack).toBe(false);
+    expect(dispatch({ grep: 'j01' }).wayBack).toBe(false);
+    expect(push('t/T0.1').wayBack).toBe(false);
+    expect(pr().wayBack).toBe(false);
+    expect(nightly().wayBack).toBe(false);
+    expect(toOutputs(dispatch({ lane: 'way-back' }))).toMatch(/^way_back=true$/m);
+  });
+
+  it('is required by ci-ok when planned, and must be skipped otherwise', () => {
+    const skipped = { result: 'skipped' };
+    const needs = (plan, wayBack, ran = {}) => ({
+      plan: { result: 'success', outputs: { plan: JSON.stringify(plan) } },
+      checks: skipped, build: skipped, e2e: skipped, macos: skipped, oracle: skipped, parity: skipped, viewer: skipped, editor: skipped,
+      'editor-host': skipped, memory: skipped, canary: skipped, demo: skipped, ...ran, 'way-back': { result: wayBack },
+    });
+    const alone = dispatch({ lane: 'way-back' });
+    expect(ciOk(needs(alone, 'success')).ok).toBe(true);
+    expect(ciOk(needs(alone, 'failure')).problems).toEqual(['way-back: failure (planned to run)']);
+    const checksLane = { checks: { result: 'success' }, 'editor-host': { result: 'success' }, memory: { result: 'success' } };
+    expect(ciOk(needs(dispatch({ lane: 'checks' }), 'success', checksLane)).problems).toEqual(['way-back: success (planned to skip)']);
+    expect(ciOk(needs(dispatch({ lane: 'checks' }), 'skipped', checksLane)).ok).toBe(true);
   });
 });
