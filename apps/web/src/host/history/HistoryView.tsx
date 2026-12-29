@@ -284,8 +284,7 @@ const whoOf = (id: string, name: string, me: string | null): string => (me !== n
 function removalLabel(r: RemovalMeta, me: string | null): string {
   const n = r.passages.length;
   const first = r.passages[0];
-  const what = n > 1 ? 'deleted ' + n + ' passages' : first?.whole ? (first.markdown.includes('
-') ? 'deleted lines' : 'deleted a line') : 'deleted text';
+  const what = n > 1 ? 'deleted ' + n + ' passages' : first?.whole ? (first.markdown.includes('\n') ? 'deleted lines' : 'deleted a line') : 'deleted text';
   return whoOf(r.by, r.byName, me) + ' ' + what;
 }
 

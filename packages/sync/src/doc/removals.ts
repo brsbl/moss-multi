@@ -314,7 +314,7 @@ export interface Scan {
   unknown: boolean;
   /** Every removed character was typed by the remover within OWN_TYPING_MS: a typing fix. */
   ownFresh: boolean;
-  /** Some removed content was written by someone else, or by no one known. */
+  /** Some removed content was written by someone else the note knows (unknown writers are never guessed at). */
   others: boolean;
   /** Others whose words here were typed within TYPING_NOW_MS. */
   typingNow: Set<string>;
@@ -407,7 +407,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         const writer = log.writerOf(struct.id.client);
         if (writer) scan.authors.add(writer);
         else scan.unknown = true;
-        if (writer !== remover) scan.others = true;
+        if (writer && writer !== remover) scan.others = true;
         const typed = log.typedAt(struct.id.client, struct.id.clock + from);
         if ((text || embed) && (writer !== remover || typed === null || now - typed > OWN_TYPING_MS)) scan.ownFresh = false;
         if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && text) scan.typingNow.add(writer);
@@ -452,7 +452,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
 }
 
 /** What a server write's own transaction removed, read in its afterTransaction while deleted items hold their content. */
-export function scanTransaction(transaction: Y.Transaction, remover: string, log: RemovalLog): Scan | null {
+export function scanTransaction(transaction: Y.Transaction, remover: string, log: RemovalLog, now: number): Scan | null {
   const root = transaction.doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>;
   const scan = emptyScan(false);
   let any = false;
@@ -460,7 +460,8 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
     if (!(struct instanceof Y.Item) || struct.parentSub !== null) return;
     // Inserted and removed by the same write: never in the note.
     if (struct.id.clock >= (transaction.beforeState.get(struct.id.client) ?? 0)) return;
-    if (!topOf(struct, root)) return;
+    const top = topOf(struct, root);
+    if (!top) return;
     const content = struct.content;
     if (content instanceof Y.ContentString) scan.text += content.str;
     else if (isEmbed(content)) scan.embeds += 1;
@@ -469,7 +470,10 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
     const writer = log.writerOf(struct.id.client);
     if (writer) scan.authors.add(writer);
     else scan.unknown = true;
-    if (writer !== remover) scan.others = true;
+    if (writer && writer !== remover) scan.others = true;
+    const typed = log.typedAt(struct.id.client, struct.id.clock);
+    if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && content instanceof Y.ContentString) scan.typingNow.add(writer);
+    if (top && content instanceof Y.ContentType && top === struct) scan.groups.push({ topIndex: -1, whole: true, text: '', place: { inline: null, root: null } });
   });
   return any ? scan : null;
 }
@@ -685,13 +689,17 @@ export class Removals {
   serverWrite<T>(who: Remover, doc: Y.Doc, origin: unknown, run: () => T): T {
     this.settleAll();
     const before = this.hooks.capture();
-    const found: BurstScan & { others: boolean; any: boolean } = { text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false };
+    const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string>; whole: boolean } = {
+      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(), whole: false,
+    };
     const listen = (transaction: Y.Transaction) => {
       if (transaction.origin !== origin) return;
-      const scan = scanTransaction(transaction, who.id, this.log);
+      const scan = scanTransaction(transaction, who.id, this.log, this.now());
       if (!scan) return;
-      mergeScan(found, scan);
+      found.whole ||= scan.groups.length > 0;
+      mergeScan(found, { ...scan, groups: [] });
       found.others ||= scan.others;
+      for (const id of scan.typingNow) found.typingNow.add(id);
       found.any = true;
     };
     doc.on('afterTransaction', listen);
@@ -704,7 +712,13 @@ export class Removals {
     if (found.any) {
       const at = this.now();
       if (found.others) this.hooks.saveBefore(before, at);
-      this.#store(crypto.randomUUID(), who, at, before, this.hooks.capture(), found);
+      const id = crypto.randomUUID();
+      const event = this.#store(id, who, at, before, this.hooks.capture(), found);
+      // Whoever was typing in what the write removed is told, as for a person's removal; the act is already whole.
+      if (event && found.typingNow.size) {
+        this.hooks.broadcast({ t: 'removal', id, by: who.id, name: who.name, kind: who.kind, typing: [...found.typingNow], whole: found.whole });
+        this.hooks.broadcast({ t: 'removal-settled', id, kept: true });
+      }
     }
     return result;
   }
