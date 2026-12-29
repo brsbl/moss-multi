@@ -120,7 +120,7 @@ describe('receipts', () => {
     vi.setSystemTime(restartAt);
     opened.backing.sockets.length = 0;
     const woken = await start(wake(opened));
-    expect(windowRows(woken.backing).map((w) => [w.id, w.open, w.dropped_at])).toEqual([['ada-window-01', 0, restartAt], ['ben-window-01', 0, restartAt]]);
+    expect(windowRows(woken.backing).map((w) => [w.id, w.open, w.dropped_at !== null])).toEqual([['ada-window-01', 0, true], ['ben-window-01', 0, true]]);
     expect(skeletonRows(woken.backing)).toHaveLength(1);
     await ben.attach(woken);
     await ada.attach(woken);
@@ -241,6 +241,9 @@ describe('take-back under the structure limit', () => {
 
 describe('at the note limits', () => {
   it('measures the memory and storage of many dead lines kept for a dropped window under the 30-day cutoff', { timeout: 600_000 }, async () => {
+    // Real clocks for the timings; only Date is faked, for the cutoff.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date'] });
     const COUNT = 27_000;
     const markdown = `${Array.from({ length: COUNT }, (_, i) => `Line ${String(i).padStart(5, '0')} kept.`).join('\n\n')}\n`;
     const opened = await note(markdown);

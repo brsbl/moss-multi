@@ -245,8 +245,8 @@ describe('the kept-words event', () => {
     const { events } = told(at.opened, [at.ada, at.ben]);
     for (const list of events) {
       expect(list.length, 'the event is sent').toBeGreaterThan(0);
-      expect(list.at(-1)!.writers).toEqual([ben]);
-      expect(list.at(-1)!.deletedBy, 'the restorer is named').toMatchObject({ principalId: 'ada', isAgent: false });
+      expect.soft(list.at(-1)!.writers, 'Ben is named as the writer').toEqual([ben]);
+      expect.soft(list.at(-1)!.deletedBy, 'the restorer is named').toMatchObject({ principalId: 'ada', isAgent: false });
     }
   });
 
@@ -260,8 +260,8 @@ describe('the kept-words event', () => {
     const { events } = told(at.opened, [at.ada, at.ben]);
     for (const list of events) {
       expect(list.length, 'the event is sent').toBeGreaterThan(0);
-      expect(list.at(-1)!.writers).toEqual([ben]);
-      expect(list.at(-1)!.deletedBy, 'the accepting reviewer is named').toMatchObject({ principalId: 'ada', isAgent: false });
+      expect.soft(list.at(-1)!.writers, 'Ben is named as the writer').toEqual([ben]);
+      expect.soft(list.at(-1)!.deletedBy, 'the accepting reviewer is named').toMatchObject({ principalId: 'ada', isAgent: false });
     }
   });
 });

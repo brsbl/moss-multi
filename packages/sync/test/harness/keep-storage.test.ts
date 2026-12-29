@@ -332,6 +332,9 @@ describe('near the note limits', () => {
   const structureNote = (): string => `${Array.from({ length: 27_000 }, (_, i) => `Line ${String(i).padStart(5, '0')} kept.`).join('\n\n')}\n`;
 
   it('measures the old-form copy\'s size, memory and write cost', { timeout: 600_000 }, async () => {
+    // Real clocks for the timings; only Date is faked, for the cutoff.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date'] });
     const mb = (bytes: number) => (bytes / 1_048_576).toFixed(2);
     const since = (from: bigint) => Number(process.hrtime.bigint() - from) / 1e6;
     const table = [

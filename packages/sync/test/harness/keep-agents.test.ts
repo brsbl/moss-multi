@@ -53,10 +53,11 @@ describe('a push that rewrote words a person was typing at the same time (sugges
     await settle(ada, ben);
     await settle(ben, ada);
     const md = await same(opened, ada, ben);
-    expect(md, 'Ben\'s words stay where he typed them').toContain('Alpha beta BEN gamma.');
-    expect(md, 'the push\'s change in that block is taken back').not.toContain('kilo');
+    expect(md, 'Ben\'s words stay').toContain('BEN');
+    expect.soft(md, 'Ben\'s words stay where he typed them').toContain('Alpha beta BEN gamma.');
+    expect.soft(md, 'the push\'s change in that block is taken back').not.toContain('kilo');
     expect(md, 'the rest of the note is untouched').toContain('Second line.');
-    expect(editorText(ben.editor)).toContain('beta BEN');
+    expect.soft(editorText(ben.editor)).toContain('beta BEN');
     const next = await agentPush(opened, (pulled) => pulled);
     expect(next).toMatchObject({ ok: true });
     const hunks = failedHunks(next);
