@@ -49,6 +49,7 @@ import { positionItem } from '@moss-multi/core/anchor-frame';
 import { migrateFrontmatter } from '@moss-multi/core/frontmatter';
 import { seedPayload } from './payload-docs.ts';
 import { growthOf, structCount, TextCount } from './note-size.ts';
+import { adoptBareText, SERVER_BARE } from './bare-text.ts';
 import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork } from './payloads.ts';
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
@@ -583,6 +584,8 @@ export class DocDO extends YServer<SyncEnv> {
   #markTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whom a server write acts for, for the kept-words event: a push's agent, a restorer, an accepting reviewer. */
   #actor: KeptWordsPerson | null = null;
+  /** Blocks a transaction of this turn changed, to look for bare text in (bare-text.ts). */
+  readonly #bareCheck = new Set<Y.XmlText>();
   /** The base text the running push was made from, for its clash check (doc/agent-writes.ts). */
   #pushBase: string | null = null;
   /** The last version saved because words were kept, and the one waiting for its turn (A§14 bounds). */
@@ -739,6 +742,18 @@ export class DocDO extends YServer<SyncEnv> {
     this.document.on('afterAllTransactions', () => this.#settleKeep());
     this.document.on('afterTransaction', (txn: Y.Transaction) => {
       if (txn.deleteSet.clients.size > 0) this.#deleted = null;
+      // Blocks whose text may have lost its text node's map (T9.57 bare text): looked at once the turn is over.
+      if (txn.origin !== SERVER_BARE) {
+        const root = this.document.share.get('root');
+        for (const type of txn.changed.keys()) if (type instanceof Y.XmlText && type !== root) this.#bareCheck.add(type);
+      }
+    });
+    // Bare text gets its map before anything reads the note (bare-text.ts): published @lexical/yjs would delete it.
+    this.document.on('afterAllTransactions', () => {
+      if (this.#bareCheck.size === 0) return;
+      const blocks = [...this.#bareCheck];
+      this.#bareCheck.clear();
+      adoptBareText(this.document, blocks);
     });
     // R from meta and the anchor indexes from the `a:` records (comments.md §3, I8).
     this.#comments = new DocComments(this.document, store);

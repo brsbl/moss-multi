@@ -30,7 +30,7 @@ index fec9618396d42209710d5badff31862a29d492ef..574105d3493a5e2a26b28c3555756a41
  export declare function createBindingV2__EXPERIMENTAL(editor: LexicalEditor, id: string, doc: Doc | null | undefined, docMap: Map<string, Doc>, options?: {
      excludedProperties?: ExcludedProperties;
 diff --git a/dist/LexicalYjs.dev.js b/dist/LexicalYjs.dev.js
-index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..61401cc05063426a663d56afb38e788681e211f2 100644
+index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..625b777d2b71d14ec67bec409518b3244da615e8 100644
 --- a/dist/LexicalYjs.dev.js
 +++ b/dist/LexicalYjs.dev.js
 @@ -148,9 +148,10 @@ class CollabDecoratorNode {
@@ -103,10 +103,10 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..61401cc05063426a663d56afb38e7886
      const nextText = nextLexicalNode.__text;
 -    syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
 +    if (this._bare) {
-+      // moss-multi patch (T9.57): a bare text node gets its map, with every property, only from the writer of its first
-+      // character, or from anyone who changes its properties. Two writers adopting the same text at once would leave an
-+      // empty text node's map before the real one (repair 3); anyone else types into bare text as it is.
-+      if (this.ownsBare(binding) || $bareChanged(binding, prevLexicalNode, nextLexicalNode)) {
++      // moss-multi patch (T9.57): bare text gets its map from the server (packages/sync/src/bare-text.ts), so that no
++      // two writers adopt the same text at once, which would leave an empty text node's map before the real one
++      // (repair 3), and so the earlier build never reads bare text. A change to its properties still writes one here.
++      if ($bareChanged(binding, prevLexicalNode, nextLexicalNode)) {
 +        this.adopt(binding, nextLexicalNode);
 +      }
 +    } else {
@@ -1006,7 +1006,7 @@ index b8902c4b270dd49ef9f0c330a9a20e64a233cd48..61401cc05063426a663d56afb38e7886
        }
      }
 diff --git a/dist/LexicalYjs.dev.mjs b/dist/LexicalYjs.dev.mjs
-index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..68e9c1480f1972ae134e7b7e7880e192f1335899 100644
+index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..76dfadabf689f52b5e798f02c7d0d5f6b0039c4d 100644
 --- a/dist/LexicalYjs.dev.mjs
 +++ b/dist/LexicalYjs.dev.mjs
 @@ -7,7 +7,7 @@
@@ -1088,10 +1088,10 @@ index 86bf4bbdf79c91883adf94de64ba3dd5146eea1d..68e9c1480f1972ae134e7b7e7880e192
      const nextText = nextLexicalNode.__text;
 -    syncPropertiesFromLexical(binding, this._map, prevLexicalNode, nextLexicalNode);
 +    if (this._bare) {
-+      // moss-multi patch (T9.57): a bare text node gets its map, with every property, only from the writer of its first
-+      // character, or from anyone who changes its properties. Two writers adopting the same text at once would leave an
-+      // empty text node's map before the real one (repair 3); anyone else types into bare text as it is.
-+      if (this.ownsBare(binding) || $bareChanged(binding, prevLexicalNode, nextLexicalNode)) {
++      // moss-multi patch (T9.57): bare text gets its map from the server (packages/sync/src/bare-text.ts), so that no
++      // two writers adopt the same text at once, which would leave an empty text node's map before the real one
++      // (repair 3), and so the earlier build never reads bare text. A change to its properties still writes one here.
++      if ($bareChanged(binding, prevLexicalNode, nextLexicalNode)) {
 +        this.adopt(binding, nextLexicalNode);
 +      }
 +    } else {

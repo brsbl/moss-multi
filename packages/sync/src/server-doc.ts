@@ -88,7 +88,7 @@ export const provider = {
  * (the patched @lexical/yjs) it keeps its map from Yjs types to collab nodes to itself and writes nothing to `doc`;
  * otherwise it tags `doc`'s types, which costs less, for a mirror whose doc it owns.
  */
-function bindingOf(editor: LexicalEditor, doc: Y.Doc, ownTypeMap = false): Binding {
+export function bindingOf(editor: LexicalEditor, doc: Y.Doc, ownTypeMap = false): Binding {
   let binding!: Binding;
   editor.update(() => {
     binding = createYjsBinding({ editor, id: 'root', doc, docMap: new Map([['root', doc]]), excludedProperties: excludedPropertiesFor(editor), ownTypeMap });

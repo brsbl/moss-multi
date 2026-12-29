@@ -345,7 +345,8 @@ function findBlock(client, type, contains) {
       if (!(node instanceof Y.XmlText)) continue;
       const inner = search(node);
       if (inner) return inner;
-      if (node.getAttribute('__type') === type && textOf(Y, node).includes(contains)) return node;
+      const kind = node.getAttribute('__type');
+      if ((typeof type === 'string' ? kind === type : type.test(String(kind))) && textOf(Y, node).includes(contains)) return node;
     }
     return null;
   };
@@ -477,6 +478,15 @@ const KEPT_MARKDOWN = [
   '| --- | --- |',
   '| keeprow | one |',
   '| zeta row Ada removes | two |', '',
+  '## Heading Ada removes', '',
+  '> Quote line Ada removes', '',
+  '```', 'code line Ada removes', '```', '',
+  '- [ ] Check item Ada removes',
+  '- [ ] Check item stays', '',
+  '- Outer item stays',
+  '  - Nested item Ada removes', '',
+  '```moss-callout', 'info', 'Callout words Ada removes', '```', '',
+  ':::tabs', '=== First', 'Tab panel Ada removes', '=== Second', 'Second panel stays', ':::', '',
   'Late line that Ada removes before the stop.', '',
   'Closing paragraph about harbors.', '',
 ].join('\n');
@@ -486,6 +496,13 @@ const KEPT = [
   { what: 'a line', type: 'paragraph', block: 'Alpha line', word: 'benkeptline' },
   { what: 'a list item', type: 'listitem', block: 'Delta item', word: 'benkeptitem' },
   { what: 'a table row', type: 'tablerow', block: 'zeta row', word: 'benkeptcell' },
+  { what: 'a heading', type: 'heading', block: 'Heading Ada', word: 'benkeptheading' },
+  { what: 'a quote', type: 'quote', block: 'Quote line', word: 'benkeptquote' },
+  { what: 'a code block', type: 'code', block: 'code line', word: 'benkeptcode' },
+  { what: 'a checklist item', type: 'listitem', block: 'Check item Ada', word: 'benkeptcheck' },
+  { what: 'a nested list item', type: 'listitem', block: 'Nested item', word: 'benkeptnested' },
+  { what: 'a callout', type: /callout/, block: 'Callout words', word: 'benkeptcallout' },
+  { what: 'a tab panel', type: /^tab(?!le)/, block: 'Tab panel', word: 'benkepttab' },
 ];
 const LATE = { what: 'a line, left in update rows', type: 'paragraph', block: 'Late line', word: 'benkeptlate' };
 
