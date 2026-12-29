@@ -3955,6 +3955,11 @@ export function App() {
     return () => window.removeEventListener('pointerdown', close, true);
   }, [compactActions, compactActionsOpen]);
 
+  // moss-multi seam: phone-shell (T2.7): a note opening from the overlaid notes panel (+ Note, a row) closes it
+  useEffect(() => {
+    if (narrow) setNarrowNotesOpen(false);
+  }, [narrow, activeNoteId]);
+
   // moss-multi seam: phone-shell (T2.7): a tap outside the overlaid notes panel closes it
   useEffect(() => {
     if (!narrowNotesVisible || !activeNoteId) return;

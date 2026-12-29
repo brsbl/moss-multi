@@ -12,7 +12,7 @@ const THEME_SCRIPT =
 
 export const Route = createRootRoute({
   head: () => ({
-    meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1' }, { title: 'moss' }],
+    meta: [{ charSet: 'utf-8' }, { name: 'viewport', content: 'width=device-width, initial-scale=1, interactive-widget=resizes-content' }, { title: 'moss' }],
     // Global CSS belongs to the root; a lazily imported stylesheet ships an unstyled production build (L§4.1).
     // The icon link keeps browsers from requesting a missing /favicon.ico.
     links: [

@@ -14,6 +14,52 @@
     padding-left: 1.5rem;
     padding-right: 1.5rem;
   }
+  /* The owner's loop on a touch phone (deviation 47).
+     The note's text stops above the pane's bottom row and the docked toolbar, and above the keyboard, instead of
+     showing through them (pane.tsx usePhoneReserve, viewport.ts). */
+  [data-editor-pane] [data-editor-canvas] {
+    margin-bottom: calc(var(--phone-bottom-reserve, 0px) + var(--keyboard-inset, 0px));
+  }
+  /* Moss's docked toolbar stands above the keyboard. */
+  .fixed.bottom-6[data-floating-selection-toolbar] {
+    bottom: calc(1.5rem + var(--keyboard-inset, 0px));
+  }
+  /* The selection toolbar is wider than a phone: centred on the screen and kept inside it, it scrolls sideways so
+     every control stays in reach. Its height and side above or below the selection stay Moss's. */
+  [data-floating-selection-toolbar]:not(.fixed) {
+    left: 50vw !important;
+    max-width: calc(100vw - 1.5rem);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  [data-floating-selection-toolbar]:not(.fixed) > * {
+    flex: none;
+  }
+  /* The comment gutter's icons stand in the note's right margin, not past the screen's edge. */
+  [data-editor-canvas] .translate-x-comment-gutter {
+    --tw-translate-x: 1.5rem;
+  }
+}
+
+/* Touch (no hover; deviation 47): Moss's hover-only row controls, a note's pin and a folder's new-subfolder button, show as they do
+   under the pointer, so a finger can find and press them. A long press on a row opens its menu (Base UI's context
+   menu trigger), so the press does not start a text selection or the iOS callout. */
+@media (hover: none) and (pointer: coarse) {
+  [data-sidebar-row] .group-hover\/card\:opacity-100,
+  .group\/row .group-hover\/row\:opacity-100 {
+    opacity: 1;
+  }
+  [data-sidebar-row],
+  .group\/row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :is([data-sidebar-row], .group\/row) :is(input, textarea) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 /* A menu opened inside a dialog (Share's role menus, T9.36) floats above it: moss's menu positioner is z-50 and its
