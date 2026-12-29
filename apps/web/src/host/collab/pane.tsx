@@ -475,7 +475,8 @@ class PaneBinding implements SuggestPane {
       const binding = this.#editor && bindingOf(this.#editor);
       if (!binding) return null;
       for (const [key, collab] of binding.collabNodeMap) {
-        const item = (collab as unknown as { getSharedType(): { _item: { id: { client: number; clock: number } } | null } }).getSharedType()._item;
+        // A node whose shared type is gone (or not made yet) has none to match.
+        const item = (collab as unknown as { getSharedType?(): { _item: { id: { client: number; clock: number } } | null } | null }).getSharedType?.()?._item;
         if (item && item.id.client === block.client && item.id.clock === block.clock) return key;
       }
       return null;

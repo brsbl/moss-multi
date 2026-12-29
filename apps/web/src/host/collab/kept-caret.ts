@@ -7,14 +7,14 @@ import type { Binding } from '@lexical/yjs';
 import { $copyNode, $getNodeByKey, $getSelection, $isElementNode, $isRangeSelection, type LexicalEditor } from 'lexical';
 import { Item, type AbstractType, type Transaction } from 'yjs';
 
-interface CollabLike { getSharedType?(): AbstractType<unknown> }
+interface CollabLike { getSharedType?(): AbstractType<unknown> | null }
 
 /** The keys of Lexical blocks on screen whose Yjs type died in the transaction. */
 export function strandedKeys(binding: Binding, transaction: Transaction): string[] {
   if (transaction.deleteSet.clients.size === 0) return [];
   const keys: string[] = [];
   for (const [key, collab] of binding.collabNodeMap) {
-    const item = (collab as unknown as CollabLike).getSharedType?.()._item;
+    const item = (collab as unknown as CollabLike).getSharedType?.()?._item;
     if (!(item instanceof Item) || !item.deleted) continue;
     const ranges = transaction.deleteSet.clients.get(item.id.client);
     if (ranges?.some(({ clock, len }) => item.id.clock >= clock && item.id.clock < clock + len)) keys.push(key);
