@@ -87,10 +87,10 @@ const personOf = (attachment: Attachment): KeptWordsPerson => ({ principalId: at
 /** The names of the note's shared types that read differently in `copy` (T9.57 dual write); names only, never content. */
 export function copyDiffers(live: Y.Doc, copy: Y.Doc): string[] {
   const differs: string[] = [];
-  const read = (type: Y.AbstractType<unknown>) => JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : type.toJSON());
+  const read = (type: unknown) => JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : (type as { toJSON(): unknown }).toJSON());
   for (const [name, type] of live.share) {
     // A root the update named but nothing read yet is a bare AbstractType: read it as the note's own type.
-    const theirs = copy.get(name, type.constructor as never) as Y.AbstractType<unknown>;
+    const theirs: unknown = copy.get(name, type.constructor as never);
     if (read(type) !== read(theirs)) differs.push(name);
   }
   return differs;
@@ -2895,7 +2895,7 @@ export class DocDO extends YServer<SyncEnv> {
     const now = Date.now();
     let marks = false;
     const events: KeptWordsEvent[] = [];
-    const clashes: [Parameters<AgentWrites['rollBack']>[0], Y.AbstractType<unknown>][] = [];
+    const clashes: [Parameters<AgentWrites['rollBack']>[0], Y.XmlText][] = [];
     for (const { txn, origin, seq } of work) {
       const writer = isConnection(origin) ? attachmentOf(origin) : null;
       const deleter = writer ? personOf(writer) : this.#actor;

@@ -37,10 +37,10 @@ function deleteSetOf(ranges: Ranges): ReturnType<typeof Y.createDeleteSet> {
 }
 
 /** The block (a text type directly in the note's root, or in a list or table) that holds `item`. */
-function blockOf(item: Y.Item): Y.AbstractType<unknown> | null {
-  let type = item.parent as Y.AbstractType<unknown> | null;
-  while (type && type._item) {
-    const parent = type._item.parent as Y.AbstractType<unknown>;
+function blockOf(item: Y.Item): Y.XmlText | null {
+  let type: unknown = item.parent;
+  while (type instanceof Y.AbstractType && type._item) {
+    const parent: unknown = type._item.parent;
     if (type instanceof Y.XmlText && !(parent instanceof Y.XmlText && parent._item)) return type;
     type = parent;
   }
@@ -93,8 +93,8 @@ export class AgentWrites {
    * The agent writes a person's transaction typed against, each with the blocks it clashed in. `seen` is the
    * person's window's confirmed position (0 when unknown).
    */
-  clashes(transaction: Y.Transaction, seen: number): Map<WriteRow, Set<Y.AbstractType<unknown>>> {
-    const out = new Map<WriteRow, Set<Y.AbstractType<unknown>>>();
+  clashes(transaction: Y.Transaction, seen: number): Map<WriteRow, Set<Y.XmlText>> {
+    const out = new Map<WriteRow, Set<Y.XmlText>>();
     if (!this.#rows.length) return out;
     for (const [client, after] of transaction.afterState) {
       const before = transaction.beforeState.get(client) ?? 0;
@@ -121,12 +121,12 @@ export class AgentWrites {
    * Takes the agent's change in `block` back (its insertions removed, its deletions restored), as an undo scoped to
    * that block, and stores the notice its next push returns. The person's words are left as they are.
    */
-  rollBack(row: WriteRow, block: Y.AbstractType<unknown>, now: number): void {
+  rollBack(row: WriteRow, block: Y.XmlText, now: number): void {
     let wrote = '';
-    const walk = (type: Y.AbstractType<unknown>) => {
+    const walk = (type: { _start: Y.Item | null }) => {
       for (let item = type._start; item; item = item.right) {
         if (!item.deleted && item.content instanceof Y.ContentString && has(row.inserted, item.id)) wrote += item.content.str;
-        if (item.content instanceof Y.ContentType) walk(item.content.type as Y.AbstractType<unknown>);
+        if (item.content instanceof Y.ContentType) walk(item.content.type as unknown as { _start: Y.Item | null });
       }
     };
     walk(block);
