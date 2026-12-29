@@ -56,7 +56,9 @@ export const docText = (actor: Actor, id: string): Promise<string> => ui.body(ac
   return editor.getEditorState().read(() => editor.getEditorState()._nodeMap.get('root')!.getTextContent());
 });
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export const paragraph = (actor: Actor, id: string, start: string) => ui.body(actor, id).locator('p').filter({ hasText: new RegExp(`^${escaped(start)}`) });
+/** A paragraph whose text starts with `start`; the locator's text is trimmed, so a leading space is optional. */
+export const paragraph = (actor: Actor, id: string, start: string) =>
+  ui.body(actor, id).locator('p').filter({ hasText: new RegExp(`^\\s*${escaped(start.trimStart())}`) });
 /** How many times `words` stand in `text`. */
 export const count = (text: string, words: string): number => text.split(words).length - 1;
 
@@ -151,9 +153,11 @@ export async function pressUntil(actor: Actor, id: string, key: string, want: st
 export async function screens(who: Actor[], id: string, want: string | RegExp, message: string, words?: string) {
   if (words) {
     for (const actor of who) {
-      await expect.poll(async () => count(await docText(actor, id), words), {
-        message: `${message}: "${words.trim()}" stands exactly once on ${actor.label}'s screen`, timeout: PEER_TIMEOUT,
-      }).toBe(1);
+      const once = `${message}: "${words.trim()}" stands exactly once on ${actor.label}'s screen`;
+      await expect.poll(async () => count(await docText(actor, id), words), { message: once, timeout: PEER_TIMEOUT }).toBe(1).catch(async () => {
+        const text = await docText(actor, id);
+        expect(count(text, words), `${once}, which reads ${JSON.stringify(text)}`).toBe(1);
+      });
     }
   }
   for (const actor of who) {
