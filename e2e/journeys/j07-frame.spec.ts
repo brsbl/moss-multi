@@ -11,7 +11,7 @@ import { authHeadroom } from '../lib/auth-pace.ts';
 import { cookieHeader } from '../lib/doc-client.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import type { BrowserContext, FrameLocator, Page } from '@playwright/test';
-import { APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_STATE_ATTR, LEXICAL_EDITOR_SELECTOR, paneSelector, SYNC_UNACKED_ATTR } from '../lib/contract.ts';
+import { APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR } from '../lib/contract.ts';
 import { expect, test } from '../lib/test.ts';
 
 const BOOT_TIMEOUT = 30_000;
@@ -58,13 +58,13 @@ async function useTheApp(root: Root, page: Page, person: Principal, docId: strin
   await form.getByRole('button', { name: 'Sign in', exact: true }).click();
 
   const pane = root.locator(paneSelector(docId));
+  const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
   const waitBody = async () => {
     await expect(pane, `${where}: the note goes live`).toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BOOT_TIMEOUT });
-    await expect(pane.locator(`[${BODY_BINDING_ATTR}]`), `${where}: its body binds`).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    await expect(body, `${where}: its body binds`).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BOOT_TIMEOUT });
   };
   await waitBody();
   const text = `typed in ${where} ${Date.now()}`;
-  const body = pane.locator(LEXICAL_EDITOR_SELECTOR);
   await expect(async () => {
     await body.click();
     expect(await body.evaluate((element) => element.contains(document.activeElement))).toBe(true);
