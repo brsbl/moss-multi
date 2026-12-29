@@ -65,6 +65,10 @@ export const GROUPS = {
   title: ['j02'],
   // A doc's connection: drops, stalls, limits.
   session: ['j03'],
+  // Unsent edits kept on the device: sent once when Moss opens again, after a closed, reloaded or killed tab.
+  unsent: ['j03-unsent'],
+  // Kept edits that cannot be sent, offered back: access, Trash, the size limit, the protocol, another account.
+  unsentRefused: ['j03-unsent-refused'],
   // Hibernation and wake, including the staging canary's owner-route leg (T8.D).
   hibernation: ['j04'],
   // Trash, folders, vaults, export.
