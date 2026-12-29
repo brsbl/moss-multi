@@ -3,12 +3,15 @@
 // that payload is dismissed, whatever else the pane shows meanwhile, and nothing here applies it to the note. Text a
 // comment thread could not keep (comments.md §12, host/comments/held.ts) is offered back in the same card, each text
 // a payload of its own; nothing here puts it into a thread.
-import { COMMENT_HELD_ATTR, SUGGEST_UNSAVED_ATTR } from '@moss-multi/protocol/dom-contract';
+import { COMMENT_HELD_ATTR, SUGGEST_UNSAVED_ATTR, UNSENT_HANDBACK_ATTR } from '@moss-multi/protocol/dom-contract';
+import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { AlertTriangle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Banner } from '../../../../../../packages/ui/src/Banner.tsx';
 import { dismissHeld, heldNotice, shownText, useHeld, type HeldText } from '../../comments/held.ts';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../../notice-stack.ts';
+import { dismissHandBack, type HandBack } from '../unsent/handback.ts';
+import { useShownHandBacks } from '../unsent/shown.ts';
 import { dismissUnsaved, useNoSuggestionRoom, useUnsaved, type UnsavedPayload } from './mode.ts';
 import { noRoomNotice } from './notices.ts';
 
@@ -71,14 +74,32 @@ const timeOf = (at: number): string => new Date(at).toLocaleTimeString(undefined
 /** Copy and Show text state is per payload; a held text's key keeps it apart from a suggestion's. */
 const heldKey = (entry: HeldText): string => `held:${entry.id}`;
 const payloadKey = (payload: UnsavedPayload): string => `suggestion:${payload.id}`;
+const backKey = (entry: HandBack): string => `unsent:${entry.id}`;
+const backText = (entry: HandBack): string => entry.blocks.join('\n\n');
+
+/** Why words typed before Moss closed could not be sent (A§10.6), in the note's name. */
+const backCopy: Record<HandBackReason, (title: string) => string> = {
+  deleted: (title) => `${title} was deleted, so what you typed in it earlier was not saved.`,
+  revoked: (title) => `You can no longer edit ${title}, so what you typed in it earlier was not saved.`,
+  full: (title) => `${title} is at its size limit, so what you typed in it earlier was not saved.`,
+  outdated: (title) => `Moss was updated, so what you typed in ${title} earlier could not be sent.`,
+  unresolved: (title) => `What you typed in ${title} earlier no longer fits the note, so it was not saved.`,
+  suggestion: (title) => `What you suggested in ${title} before Moss closed was not sent.`,
+};
+const named = (entry: HandBack): string => (entry.title ? `“${entry.title}”` : 'an untitled note');
+export const handBackNotice = (entry: HandBack): string => {
+  const text = backCopy[entry.reason](named(entry));
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode }): ReactNode {
   const payloads = useUnsaved(docId);
   const held = useHeld(docId);
   const full = useNoSuggestionRoom(docId);
+  const back = useShownHandBacks(docId);
   const [copies, setCopies] = useState<Record<string, Copy>>({});
   const [shown, setShown] = useState<Record<string, boolean>>({});
-  if (payloads.length === 0 && held.length === 0 && !full) return null;
+  if (payloads.length === 0 && held.length === 0 && back.length === 0 && !full) return null;
   const copyOf = (key: string): Copy => copies[key] ?? 'idle';
   const actions = (key: string, text: string, onDismiss: () => void, copyLabel: string): ReactNode => (
     <PayloadActions
@@ -95,8 +116,25 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
     actions(heldKey(entry), shownText(entry.text), () => dismissHeld(docId, entry.id), copyLabel);
   const icon = <AlertTriangle aria-hidden className="h-3.5 w-3.5 shrink-0 text-accent-terracotta/80" />;
 
+  // What one note kept on the device could not send, and nothing else: its own sentence.
+  if (back.length === 1 && held.length === 0 && payloads.length === 0 && !full) {
+    const only = back[0];
+    const key = backKey(only);
+    const detail = shown[key] ? <PayloadText text={backText(only)} refused={copyOf(key) === 'failed'} /> : undefined;
+    return (
+      <Banner
+        {...{ [SUGGEST_UNSAVED_ATTR]: '', [UNSENT_HANDBACK_ATTR]: only.reason, role: 'alert' }}
+        icon={icon}
+        action={<>{actions(key, backText(only), () => void dismissHandBack(only.id), 'Copy what wasn’t saved')}{extra}</>}
+        detail={detail}
+      >
+        {handBackNotice(only)}
+      </Banner>
+    );
+  }
+
   // One text a comment thread could not keep, and nothing else: its own sentence.
-  if (held.length === 1 && payloads.length === 0 && !full) {
+  if (held.length === 1 && payloads.length === 0 && back.length === 0 && !full) {
     const only = held[0];
     const key = heldKey(only);
     const detail = shown[key] ? <PayloadText text={shownText(only.text)} refused={copyOf(key) === 'failed'} /> : undefined;
@@ -108,19 +146,19 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
   }
 
   const message = full
-    ? noRoomNotice(full === 'room' ? null : full, payloads.length + held.length > 0)
-    : held.length > 0
+    ? noRoomNotice(full === 'room' ? null : full, payloads.length + held.length + back.length > 0)
+    : held.length > 0 || back.length > 0
       ? 'Some of what you typed was not saved.'
       : payloads.length > 1
         ? `${payloads.length} suggestions were closed while you typed, so those changes were not saved.`
         : 'This suggestion was closed while you typed, so your last changes were not saved.';
   const attrs = { [SUGGEST_UNSAVED_ATTR]: '', role: 'alert' };
   const dropPayload = (payload: UnsavedPayload) => () => dismissUnsaved(docId, payload.id);
-  if (payloads.length === 0 && held.length === 0) {
+  if (payloads.length === 0 && held.length === 0 && back.length === 0) {
     const dismiss = <button type="button" className={NOTICE_DISMISS} onClick={() => dismissUnsaved(docId)}>Dismiss</button>;
     return <Banner {...attrs} icon={icon} action={<>{dismiss}{extra}</>}>{message}</Banner>;
   }
-  if (payloads.length === 1 && held.length === 0) {
+  if (payloads.length === 1 && held.length === 0 && back.length === 0) {
     const only = payloads[0];
     const key = payloadKey(only);
     const detail = shown[key] ? <PayloadText text={textOf(only)} refused={copyOf(key) === 'failed'} /> : undefined;
@@ -152,6 +190,23 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
               <>
                 <p className="text-xs text-ink-muted">{heldNotice(entry)}</p>
                 <PayloadText text={shownText(entry.text)} refused={copyOf(key) === 'failed'} />
+              </>
+            ) : null}
+          </li>
+        );
+      })}
+      {back.map((entry) => {
+        const key = backKey(entry);
+        return (
+          <li key={key} {...{ [UNSENT_HANDBACK_ATTR]: entry.reason }} className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="text-ink-faint">{named(entry)} · {timeOf(entry.at)}</span>
+              {actions(key, backText(entry), () => void dismissHandBack(entry.id), 'Copy')}
+            </div>
+            {shown[key] ? (
+              <>
+                <p className="text-xs text-ink-muted">{handBackNotice(entry)}</p>
+                <PayloadText text={backText(entry)} refused={copyOf(key) === 'failed'} />
               </>
             ) : null}
           </li>

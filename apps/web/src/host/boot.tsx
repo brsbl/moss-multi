@@ -6,8 +6,10 @@ import { useEffect, type ComponentType } from 'react';
 import { readyWhenShellRenders } from './app-state.ts';
 import { auth } from './auth.ts';
 import { setSignedIn } from './vault-name.ts';
-import { closeDocsToWrites, endTrashedDocs, liveAgain, pauseDocWrites, reaskDocRoles, reopenDocs, severDocSessions, waitDocsAcked } from './collab/doc-session.ts';
+import { closeDocsToWrites, endTrashedDocs, liveAgain, pauseDocWrites, reaskDocRoles, reopenDocs, severDocSessions, subscribeDocOwners, waitDocsAcked } from './collab/doc-session.ts';
 import { anyTerminal, subscribeTerminal } from './collab/terminal.ts';
+import { startDevice } from './collab/unsent/device.ts';
+import { handBacksShownChanged } from './collab/unsent/handback.ts';
 import { ImageContextMenu } from './media/ImageContextMenu.tsx';
 import { ReloadConfirmation } from './surfaces/ReloadConfirmation.tsx';
 import { SignOutConfirmation } from './surfaces/SignOutConfirmation.tsx';
@@ -66,7 +68,29 @@ async function keepUnlistedNotesOffTheList(bridge: Bridge): Promise<void> {
   keep(getDefaultStore(), bridge[WORKSPACE].outsideListing);
 }
 
+/**
+ * Unsent edits on this device (A§10.6): once the tab knows who is signed in, its store and key open, and what an
+ * earlier tab left in notes no pane opens is sent; the note the address opens sends its own when its pane syncs.
+ */
+function startUnsent(): void {
+  const start = (): boolean => {
+    const state = auth.get();
+    if (state.status === 'signed-in') startDevice(state.user.id);
+    else if (state.status === 'signed-out') startDevice(null);
+    else return false;
+    const opening = docIdFromPath(window.location.pathname);
+    void import('./collab/unsent/flush.ts').then(({ sendLeftovers }) => sendLeftovers((docId) => docId === opening));
+    return true;
+  };
+  if (start()) return;
+  const stop = auth.subscribe(() => {
+    if (start()) stop();
+  });
+}
+
 export async function bootMoss(): Promise<{ default: ComponentType }> {
+  startUnsent();
+  subscribeDocOwners(handBacksShownChanged);
   const bridge = installBridge(
     auth,
     createTrashGuard({ close: closeDocsToWrites, waitAcked: waitDocsAcked, confirm: askTrashConfirmation, end: endTrashedDocs }),

@@ -14,6 +14,7 @@ import { useCue } from './connection.ts';
 import { useRestoreNotice } from './restore-notice.ts';
 import { useNoSuggestionRoom, useUnsaved } from './suggest/mode.ts';
 import { UnsavedCard } from './suggest/UnsavedCard.tsx';
+import { useShownHandBacks } from './unsent/shown.ts';
 
 /** A lead's disclosure of a card it hides: pressed, the card shows just above it. */
 function Disclose({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }): ReactNode {
@@ -36,6 +37,8 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
   // Text a comment thread could not keep is offered back in the same card (comments.md §12).
   const held = useHeld(docId);
   const noRoom = useNoSuggestionRoom(docId);
+  // Words a closed tab kept on this device that could not be sent (A§10.6).
+  const back = useShownHandBacks(docId);
   const restore = useRestoreNotice(docId);
   // What the reader opened, for this note only: another note starts closed, and its payloads are all still there.
   const [opened, setOpened] = useState<{ docId: string; recover: boolean; restore: boolean }>({ docId, recover: false, restore: false });
@@ -43,15 +46,16 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
   const toggle = (which: 'recover' | 'restore') => setOpened({ ...open, [which]: !open[which] });
   const arranged = arrangeNotices({
     ...classifyConnectionNotice(notice),
-    unsaved: payloads.length > 0 || held.length > 0 || noRoom !== null,
+    unsaved: payloads.length > 0 || held.length > 0 || back.length > 0 || noRoom !== null,
     restore: restore !== null,
     trashNotice,
   });
   // Recovery is offered only for text this window really holds.
-  const recover = arranged.recover && payloads.length + held.length > 0;
+  const offered = payloads.length + held.length + back.length;
+  const recover = arranged.recover && offered > 0;
   const extra = recover || arranged.restoreDetails ? (
     <>
-      {recover ? <Disclose open={open.recover} onToggle={() => toggle('recover')}>Recover unsaved text ({payloads.length + held.length})</Disclose> : null}
+      {recover ? <Disclose open={open.recover} onToggle={() => toggle('recover')}>Recover unsaved text ({offered})</Disclose> : null}
       {arranged.restoreDetails ? <Disclose open={open.restore} onToggle={() => toggle('restore')}>Restore details</Disclose> : null}
     </>
   ) : undefined;
@@ -90,12 +94,15 @@ export function NoticeBand({ docId, refusals = docId === null, trashed = null }:
   // A refusal showing re-renders this, so the region stands above a Trash notice that appeared since.
   useRefusalMessage();
   const floating = docId === null && notice;
+  // With no note bound, words of notes no pane holds still show here (A§10.6).
+  const orphans = useShownHandBacks(null).length > 0 && docId === null && !trashed;
   return <div {...{ [NOTICE_BAND_ATTR]: '' }} className="shrink-0">
-    {floating || refusals || trashed ? (
+    {floating || refusals || trashed || orphans ? (
       <div {...{ [BOTTOM_REGION_ATTR]: '' }} ref={(el) => standAboveTrashNotice(el)} className={BOTTOM_REGION}>
         {refusals ? <RefusalAnnouncer /> : null}
         {trashed ? <NoticeStack docId={trashed} trashNotice /> : null}
         {floating ? <NoticeCard docId={null} notice={notice} /> : null}
+        {orphans ? <UnsavedCard docId="" /> : null}
       </div>
     ) : null}
   </div>;

@@ -5,7 +5,7 @@
 // card leads the region, the connection's or another notice's, is NoticeStack's to decide (T9.41).
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@moss/shared/components/ui/dropdown-menu';
 import {
-  CONNECTION_ATTR, CONNECTION_BANNER_ATTR, CONNECTION_CUE_ATTR, type ConnectionBanner, type ConnectionState, type TerminalReason,
+  CONNECTION_ATTR, CONNECTION_BANNER_ATTR, CONNECTION_CUE_ATTR, UNSENT_DEVICE_ATTR, type ConnectionBanner, type ConnectionState, type TerminalReason,
 } from '@moss-multi/protocol/dom-contract';
 import { TRASH_COPY } from '@moss-multi/protocol/retention';
 import { AlertTriangle, Cloud, CloudOff, CloudUpload } from 'lucide-react';
@@ -19,6 +19,7 @@ import { holdCue, useDocConnection, useUnacked, type Cue } from './connection.ts
 import { retryDoc } from './doc-session.ts';
 import { retrySuggest, useSuggestBusy } from './suggest/mode.ts';
 import { useTerminal } from './terminal.ts';
+import { useKeptOnDevice } from './unsent/device.ts';
 
 const Menu = DropdownMenu as ComponentType<{ children: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
 
@@ -68,7 +69,9 @@ export function useConnectionState(docId: string | null): { connection: Connecti
  */
 export function ConnectionIndicator({ docId }: { docId: string }) {
   const { connection, label } = useConnectionState(docId);
-  return <span {...{ [CONNECTION_ATTR]: connection }} role="status" className="sr-only">{label}</span>;
+  // Where the note's unacked edits are kept: on this device, where they outlive the tab (A§10.6), or in this window.
+  const kept = useKeptOnDevice(docId) ? 'kept' : 'window';
+  return <span {...{ [CONNECTION_ATTR]: connection, [UNSENT_DEVICE_ATTR]: kept }} role="status" className="sr-only">{label}</span>;
 }
 
 export type ConnectionNoticeView = NonNullable<ReturnType<typeof useNotice>>;
@@ -81,11 +84,14 @@ export function useNotice(docId: string | null): { kind: ConnectionBanner; termi
   const terminal = useTerminal(docId) ?? (ended ? 'session-ended' : null);
   const busy = useSuggestBusy(docId);
   const unacked = useUnacked(docId);
+  const onDevice = useKeptOnDevice(docId);
   const kind = terminal ?? (view?.retrying ? 'retrying' : view?.synced && view.connection === 'offline' ? 'offline' : busy ? 'suggest-busy' : null);
   if (!kind) return null;
   const message = terminal === 'deleted' && unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
     ? 'Still connecting… Your note will open when sync finishes.'
-    : 'Connection lost. Your edits are kept in this window and will sync when the connection returns.');
+    : onDevice
+      ? 'Connection lost. Your edits are saved on this device and will sync when the connection returns.'
+      : 'Connection lost. Your edits are kept in this window and will sync when the connection returns.');
   return { kind, terminal, message };
 }
 
@@ -110,10 +116,11 @@ export function ConnectionDetails({ docId }: { docId: string | null }): ReactNod
   const view = useDocConnection(docId);
   const terminal = useTerminal(docId);
   const unacked = useUnacked(docId);
+  const onDevice = useKeptOnDevice(docId);
   const saved = !docId
     ? null
     : unacked
-      ? (terminal ? 'Changes not saved' : view?.connection === 'online' ? 'Saving changes…' : 'Changes kept in this window until it reconnects')
+      ? (terminal ? 'Changes not saved' : view?.connection === 'online' ? 'Saving changes…' : onDevice ? 'Changes saved on this device until it reconnects' : 'Changes kept in this window until it reconnects')
       : view?.synced && !terminal ? 'All changes saved' : null;
   return (
     <>

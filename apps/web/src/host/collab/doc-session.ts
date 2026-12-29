@@ -37,6 +37,9 @@ import { isSuggestReply, SuggestLedger } from './suggest-acks.ts';
 import { markSession, markUnacked } from './unacked.ts';
 import { heardRestore } from './restore-notice.ts';
 import { clearUndoOf } from './undo.ts';
+import { ACCOUNT_PARAM, type HandBackReason } from '@moss-multi/protocol/unsent';
+import { deviceAccount } from './unsent/device.ts';
+import { UnsentKeeper } from './unsent/keeper.ts';
 
 const PARTY = 'doc-d-o';
 const ACCESS_TIMEOUT_MS = 10_000;
@@ -507,12 +510,18 @@ export class DocSession {
   readonly #applied = new Set<string>();
   /** The DocDO's state vector, as its acks report it. */
   readonly #ackedSv = new Map<number, number>();
+  /** Unacked edits kept on the device until acked, and what earlier sessions left there (unsent/keeper.ts). */
+  readonly #unsent: UnsentKeeper;
+  #unsentRestore = false;
+  /** The last write refusal's reason, and whether a large paste was cut by it (its rollback owns that text). */
+  #refusal: { reason: WriteRefusalReason; paste: boolean } | null = null;
   /** Where to scroll the pane once a rolled-back note shows: where it was when the paste began. */
   rolledBackScroll: number | null = null;
   readonly #tick: ReturnType<typeof setInterval>;
   readonly #deadline: ReturnType<typeof setTimeout>;
 
   constructor(readonly docId: string, canWrite = true) {
+    this.#unsent = new UnsentKeeper(docId, this.doc, this.payloads);
     this.#state.canWrite = canWrite;
     this.#link = startLink(Date.now());
     this.provider = new YProvider(window.location.host, docId, this.doc, {
@@ -526,7 +535,8 @@ export class DocSession {
       // The protocol lets a server that has moved on refuse this bundle before it writes (4426, rule 10).
       params: () => {
         const share = shareToken();
-        return { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), ...(share ? { share } : {}) };
+        const account = share ? null : deviceAccount();
+        return { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), ...(share ? { share } : {}), ...(account ? { [ACCOUNT_PARAM]: account } : {}) };
       },
     });
     // An async params lookup cannot reopen a session that ended while it was in flight.
@@ -650,6 +660,11 @@ export class DocSession {
     return this.#state;
   }
 
+  /** Resolves once what earlier sessions left on this device for the note has been sent or offered back. */
+  get restored(): Promise<void> {
+    return this.#unsent.restored;
+  }
+
   trackPaste(abort: () => void): PasteTrack | null {
     if (this.#ended || this.#disposed) return null;
     const track = new PasteTrack(this.doc, this.payloads, abort, () => this.#release());
@@ -735,6 +750,7 @@ export class DocSession {
     } else {
       this.#suggest.held(request);
     }
+    this.#unsent.suggested(request);
     if (!this.#state.unacked) this.#set({ unacked: true });
   }
 
@@ -780,6 +796,8 @@ export class DocSession {
     this.#pagePresence = null;
     this.provider.shouldConnect = false;
     setTerminal(this.docId, reason);
+    const lost: Partial<Record<TerminalReason, HandBackReason>> = { deleted: 'deleted', revoked: 'revoked', unavailable: 'revoked', outdated: 'outdated' };
+    if (lost[reason]) void this.#unsent.handBack(lost[reason]);
     // A demotion's notice no longer holds once the note has ended (its banner says why).
     settleRefusal(VIEW_ONLY, 0);
     if (this.#lingering && !retriable(reason)) {
@@ -864,6 +882,7 @@ export class DocSession {
     this.#disposeListeners.clear();
     this.#suggestListeners.clear();
     this.#payloadSync.destroy();
+    this.#unsent.dispose();
     this.doc.destroy();
     this.payloads.destroy();
   }
@@ -953,17 +972,28 @@ export class DocSession {
     this.#rollbacks = new Set(stored.keys());
     if (stored.size === 0) {
       this.#set({ synced: true, retrying: false });
+      this.#restoreUnsent();
       return;
     }
     // Without write access the landed part stays (docs/METHOD.md): nothing is tried, so nothing is refused again.
     if (!this.#state.canWrite || !roleAtLeast(knownRole(this.docId) ?? 'editor', 'editor')) {
       this.#dropRollbacks();
       this.#set({ synced: true, retrying: false });
+      this.#restoreUnsent();
       return;
     }
     void this.#rollBack(stored).then(() => {
       if (!this.#disposed && !this.#state.synced) this.#set({ synced: true, retrying: false });
+      this.#restoreUnsent();
     });
+  }
+
+  /** Once, at the first sync: what earlier sessions of the note left on this device goes out, or is offered back. */
+  #restoreUnsent(): void {
+    if (this.#unsentRestore || this.#disposed) return;
+    this.#unsentRestore = true;
+    const canWrite = !this.#ended && this.#state.canWrite && roleAtLeast(knownRole(this.docId) ?? 'editor', 'editor');
+    void this.#unsent.restore({ canWrite, arrival: (ids) => this.#arrival(ids, Infinity) });
   }
 
   /** Resolves once none of `ids` is still arriving, or after `ms`. */
@@ -1069,13 +1099,17 @@ export class DocSession {
         this.provider.shouldConnect = false;
         void this.#reask('revoked');
         return;
-      case 'refused':
+      case 'refused': {
+        const refusal = this.#refusal;
+        // A large paste cut short is rolled back instead (T3.B32); anything else that cannot land is offered back.
+        if (!refusal?.paste) void this.#unsent.handBack(refusal?.reason === 'doc-cap' ? 'full' : refusal?.reason === 'role' ? 'revoked' : 'unresolved');
         this.#ended = true;
         this.provider.shouldConnect = false;
         refuseInput(this.#refusedMessage);
         this.#set({ resync: true });
         if (this.#lingering) this.dispose();
         return;
+      }
       case 'retry':
         // A designed refusal opens and then closes with its code, so a handshake that keeps failing is the network
         // or the Worker: stop the ladder and ask REST what is true (A§10.5).
@@ -1116,6 +1150,7 @@ export class DocSession {
         if (!answer.canWrite && !(cause === 'handshake' && answer.canSuggest)) {
           refuseInput(VIEW_ONLY);
           this.#dropRollbacks();
+          void this.#unsent.handBack('revoked');
           this.#ended = true;
           this.#set({ canWrite: false, resync: true });
           if (this.#lingering) this.dispose();
@@ -1227,6 +1262,7 @@ export class DocSession {
 
   #wrote(update: Uint8Array, payload?: string): void {
     this.#ledger.wrote(update, payload);
+    this.#unsent.wrote(update, payload);
     if (!this.#state.unacked && this.#ledger.unacked) this.#set({ unacked: true });
   }
 
@@ -1256,15 +1292,18 @@ export class DocSession {
       }
       const started = performance.now();
       if (this.#state.unacked && this.#ledger.acked(event)) this.#settleUnacked();
+      this.#unsent.settle(this.#ledger);
       if (this.#pastes.size > 0) this.#release();
       // A slow ack read is a User Timing measure, so a held tab can be told apart from the paste's batches.
       if (performance.now() - started > 50) performance.measure('moss-sync-ack', { start: started });
     } else if (isSuggestReply(event)) {
       // A reply to a frame this window never sent settles nothing; each fork checks it against its own requests.
-      this.#suggest.replied(event);
+      const settled = this.#suggest.replied(event);
+      if (settled) this.#unsent.suggestSettled(settled);
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
+      this.#refusal = { reason: event.reason, paste: (event.reason === 'doc-cap' || event.reason === 'unresolved') && this.#pastes.size > 0 };
       this.#refusedMessage = event.reason === 'doc-cap' && event.limit && event.limit !== 'state'
         ? DOC_LIMIT_NOTICE[event.limit]
         : WRITE_REFUSED[event.reason] ?? WRITE_REFUSED.role;
