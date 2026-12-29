@@ -19,7 +19,7 @@ const BOOT_TIMEOUT = 30_000;
 const KEEPS_FRAME_SESSION: Record<string, boolean> = { chromium: true, webkit: false };
 
 /** The other site: a page that is nothing but a frame of its `?src=`. */
-async function serveEmbedder(origin: string): Promise<Server> {
+async function servePage(origin: string): Promise<Server> {
   const server = createServer((request, response) => {
     const src = new URL(request.url ?? '/', origin).searchParams.get('src') ?? '';
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -93,7 +93,7 @@ test('j07-frame: inside a frame on a listed site, sign in, open a note, type, re
   actors.solo('one person uses the app inside another site; nobody else is in the note');
   const person = await actors.principal('ada');
   const docId = await noteOf(stack.baseUrl, person);
-  const server = await serveEmbedder(FRAMING_ORIGIN);
+  const server = await servePage(FRAMING_ORIGIN);
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -131,7 +131,7 @@ test('j07-frame: the frame session is the partitioned cookie, apart from the app
   test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the leg above shows its tab)');
   const person = await actors.principal('ada');
   const docId = await noteOf(stack.baseUrl, person);
-  const server = await serveEmbedder(FRAMING_ORIGIN);
+  const server = await servePage(FRAMING_ORIGIN);
   const context = await browser.newContext();
   try {
     // Signed in in a tab of the app's own: one Lax cookie.
@@ -176,7 +176,7 @@ test('j07-frame: the frame session is the partitioned cookie, apart from the app
 // local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: a site off the list gets no app in its frame @local-only @p:ppl-1', async ({ actors, browser, stack }) => {
   actors.solo('nobody signs in: the frame is refused');
-  const servers = [await serveEmbedder(FRAMING_ORIGIN), await serveEmbedder(UNLISTED_FRAMING_ORIGIN)];
+  const servers = [await servePage(FRAMING_ORIGIN), await servePage(UNLISTED_FRAMING_ORIGIN)];
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
