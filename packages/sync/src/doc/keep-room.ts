@@ -12,7 +12,9 @@
 // such window has answered past it; then it is collected exactly as published Yjs would have. A window that never
 // comes back is given up after KEEP_CUTOFF_MS, the cutoff a vanished device needs (Cassandra's gc_grace_seconds,
 // 10 days by default; Figma keeps offline changes up to 30 days): words it sends later for a collected block are
-// refused out loud and offered back, never lost silently. Alone in a note, a deleted block is collected at once.
+// refused out loud and offered back, never lost silently. The deleter's own window is one of them while it is open:
+// its undo puts the block's insides back into the block itself, so words a co-editor typed there stand in one line.
+// A delete with no window open (a server write with nobody in the note) is collected at once.
 import * as Y from 'yjs';
 import { collectHomes, isSkeleton, skeletonsOf } from '../keep-rule.ts';
 
@@ -131,12 +133,14 @@ export class KeepRoom {
   }
 
   /**
-   * Blocks that died in one stored write at position `n`. In company they are kept, listed with their position; alone
-   * they are collected at once, as today. Returns whether any is kept (a mark is then due).
+   * Blocks that died in one stored write at position `n`. While the deleter's window is open, or another window could
+   * still type, they are kept, listed with their position; otherwise collected at once, as today. Returns whether any
+   * is kept (a mark is then due).
    */
   died(homes: Y.Item[], n: number, now: number, deleter: string | null, window: string | null): boolean {
     if (homes.length === 0) return false;
-    if (!this.company(window, now)) {
+    const own = window !== null && this.#windows().some((row) => row.id === window && row.open);
+    if (!own && !this.company(window, now)) {
       collectHomes(this.doc, homes);
       return false;
     }
@@ -169,7 +173,8 @@ export class KeepRoom {
     const stable: Y.Item[] = [];
     for (const row of this.#skeletons()) {
       const home = this.#home(row);
-      const done = !home || windows.every((w) => w.id === row.window || w.seen >= row.died);
+      // The deleter's window holds its blocks until it ends (its undo may put their insides back); others until seen.
+      const done = !home || windows.every((w) => w.id !== row.window && w.seen >= row.died);
       if (!done) continue;
       if (home) stable.push(home);
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
@@ -184,8 +189,14 @@ export class KeepRoom {
   takeBack(now: number, want = Infinity): number {
     let freed = 0;
     const homes: Y.Item[] = [];
+    const windows = this.#windows();
+    // Held only for its deleter's undo, a block is taken back at any age: that undo is then refused and its text
+    // offered back (lostOnArrival), as at the limit today.
+    const unseen = (row: SkeletonRow) =>
+      windows.some((w) => w.id !== row.window && w.seen < row.died && (w.open || (w.dropped_at !== null && now - w.dropped_at < KEEP_CUTOFF_MS)));
     for (const row of this.#skeletons()) {
-      if (now - row.at < TAKE_BACK_FLOOR_MS || freed >= want) break;
+      if (freed >= want) break;
+      if (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
       const home = this.#home(row);
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
       if (!home) continue;

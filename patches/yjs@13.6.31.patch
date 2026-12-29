@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f38ca50537 100644
+index 5b5690eb2f172cd99d244ff33394ff59f44fe103..7ab481ce5955c8b06cd4e908cb9a4ac93d322a4c 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -257,11 +257,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -470,10 +470,27 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
    }
  
    /**
-@@ -9651,6 +9983,32 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9651,6 +9983,49 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
++/** The homes a redo step puts something back inside, per step. @type {WeakMap<Set<any>, Set<any>>} */
++const insideOfStep = new WeakMap();
++/** moss-multi patch (T9.57): whether this redo step puts back a sequence child of `home`. @param {Set<any>} redoitems @param {any} home */
++const redoesInside = (redoitems, home) => {
++  let homes = insideOfStep.get(redoitems);
++  if (homes === undefined) {
++    homes = new Set();
++    redoitems.forEach((/** @type {any} */ struct) => {
++      if (struct.parentSub === null && struct.countable && struct.parent !== null && struct.parent._item != null) {
++        homes.add(struct.parent._item);
++      }
++    });
++    insideOfStep.set(redoitems, homes);
++  }
++  return homes.has(home)
++};
++
 +/**
 + * moss-multi patch (T9.57): redoes a dead home as a copy in its place (and each dead home above it), and gives the copy
 + * the home's current attributes, which a kept home's death left in place and no undo step holds.
@@ -503,7 +520,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
  /**
   * Redoes the effect of this operation.
   *
-@@ -9673,6 +10031,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9673,6 +10048,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -512,10 +529,17 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
 +  if (!item.deleted) {
 +    return item
 +  }
++  // moss-multi patch (T9.57): a dead home whose insides this step puts back comes back to life in place, by them, never
++  // as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
++  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
++  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
++  if (isHome(item) && canReviveHome(item) && redoesInside(redoitems, item)) {
++    return item
++  }
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9686,7 +10049,13 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9686,7 +10073,13 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -530,7 +554,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
      }
      while (parentItem.redone !== null) {
        parentItem = getItemCleanStart(transaction, parentItem.redone);
-@@ -10047,9 +10416,17 @@ class Item extends AbstractStruct {
+@@ -10047,9 +10440,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -550,7 +574,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10149,6 +10526,10 @@ class Item extends AbstractStruct {
+@@ -10149,6 +10550,10 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -561,7 +585,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
      }
    }
  
-@@ -10398,6 +10779,8 @@ exports.emptySnapshot = emptySnapshot;
+@@ -10398,6 +10803,8 @@ exports.emptySnapshot = emptySnapshot;
  exports.encodeRelativePosition = encodeRelativePosition;
  exports.encodeSnapshot = encodeSnapshot;
  exports.encodeSnapshotV2 = encodeSnapshotV2;
@@ -571,7 +595,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5a3a48bb7bccf7559a52cfa3753255f3
  exports.encodeStateAsUpdateV2 = encodeStateAsUpdateV2;
  exports.encodeStateVector = encodeStateVector;
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669005bb033 100644
+index 10d633d8e71171b2702c45376553832504921877..7c3ea32f92e2b09d70d8340a98c14ecd64948342 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -220,11 +220,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -1042,10 +1066,27 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
    }
  
    /**
-@@ -9614,6 +9946,32 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9614,6 +9946,49 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
++/** The homes a redo step puts something back inside, per step. @type {WeakMap<Set<any>, Set<any>>} */
++const insideOfStep = new WeakMap();
++/** moss-multi patch (T9.57): whether this redo step puts back a sequence child of `home`. @param {Set<any>} redoitems @param {any} home */
++const redoesInside = (redoitems, home) => {
++  let homes = insideOfStep.get(redoitems);
++  if (homes === undefined) {
++    homes = new Set();
++    redoitems.forEach((/** @type {any} */ struct) => {
++      if (struct.parentSub === null && struct.countable && struct.parent !== null && struct.parent._item != null) {
++        homes.add(struct.parent._item);
++      }
++    });
++    insideOfStep.set(redoitems, homes);
++  }
++  return homes.has(home)
++};
++
 +/**
 + * moss-multi patch (T9.57): redoes a dead home as a copy in its place (and each dead home above it), and gives the copy
 + * the home's current attributes, which a kept home's death left in place and no undo step holds.
@@ -1075,7 +1116,7 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
  /**
   * Redoes the effect of this operation.
   *
-@@ -9636,6 +9994,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9636,6 +10011,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -1084,10 +1125,17 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
 +  if (!item.deleted) {
 +    return item
 +  }
++  // moss-multi patch (T9.57): a dead home whose insides this step puts back comes back to life in place, by them, never
++  // as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
++  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
++  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
++  if (isHome(item) && canReviveHome(item) && redoesInside(redoitems, item)) {
++    return item
++  }
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9649,7 +10012,13 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9649,7 +10036,13 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -1102,7 +1150,7 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
      }
      while (parentItem.redone !== null) {
        parentItem = getItemCleanStart(transaction, parentItem.redone);
-@@ -10010,9 +10379,17 @@ class Item extends AbstractStruct {
+@@ -10010,9 +10403,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -1122,7 +1170,7 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10112,6 +10489,10 @@ class Item extends AbstractStruct {
+@@ -10112,6 +10513,10 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -1133,7 +1181,7 @@ index 10d633d8e71171b2702c45376553832504921877..33b6f349ae58cef1e9d7f71b9a6e9669
      }
    }
  
-@@ -10295,5 +10676,5 @@ if (glo[importIdentifier] === true) {
+@@ -10295,5 +10700,5 @@ if (glo[importIdentifier] === true) {
  }
  glo[importIdentifier] = true;
  
