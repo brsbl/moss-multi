@@ -863,7 +863,7 @@ export class DocDO extends YServer<SyncEnv> {
     // A client that names no window (a script, a test client) is a window per socket: it may type too.
     const named = params.get(WINDOW_PARAM);
     const window = !roleAtLeast(attachment.role, 'editor') ? undefined
-      : isWindowId(named) ? named : isWindowId(`s-${connection.id}`) ? `s-${connection.id}` : undefined;
+      : isWindowId(named) ? named : `s-${crypto.randomUUID()}`;
     attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null, ...(window ? { window } : {}) });
     // An editor window could type into what dies from here on (T9.57); one the server knows keeps its position.
     if (window) {
