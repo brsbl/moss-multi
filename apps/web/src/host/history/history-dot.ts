@@ -2,6 +2,7 @@
 // last visit ended, or they opened Version history). Their own edits never raise it. The DocDO keeps who saw what;
 // this tab asks when the note binds and when it returns to view, and marks it seen when History opens.
 import { useSyncExternalStore } from 'react';
+import { myPrincipalId } from '../comments/people.ts';
 import { sessionFetch } from '../session-fetch.ts';
 
 const unseen = new Map<string, boolean>();
@@ -28,8 +29,12 @@ function set(docId: string, value: boolean): void {
 
 /** Asks the DocDO whether someone else changed docId since this person last saw it. */
 export async function refreshHistoryDot(docId: string): Promise<void> {
+  // Only a signed-in person has a last visit to compare with; a link without an account has no dot.
+  if (!myPrincipalId()) return;
+  // A role that comes from a share link travels with the call, as History's own do.
+  const share = new URLSearchParams(window.location.search).get('share');
   try {
-    const response = await sessionFetch(url(docId), { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
+    const response = await sessionFetch(url(docId), { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) } });
     if (!response.ok) return;
     const json = (await response.json()) as { unseen?: unknown };
     set(docId, json.unseen === true);

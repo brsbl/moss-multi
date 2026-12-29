@@ -44,7 +44,7 @@ async function sharedNote(actors: Actors, baseUrl: string, adaViewport?: Viewpor
   const ben = await actors.open(benPrincipal, { path: '/d/' + id });
   await open(ben, id);
   await actors.requireDistinct(2);
-  return { id, ada, ben, adaPrincipal };
+  return { id, ada, ben, adaPrincipal, benPrincipal };
 }
 
 /** Selects needle in an editable body through the editor. */
@@ -75,7 +75,7 @@ const historyView = (actor: Actor, id: string): Locator => ui.pane(actor, id).lo
 const moreActions = (actor: Actor, id: string): Locator => ui.pane(actor, id).getByRole('button', { name: 'More actions', exact: true });
 
 test('j17-deletions: someone typing in a line another person deletes is told who, and Restore puts it back as an edit Cmd+Z undoes @p:mean-3 @evidence', async ({ actors, stack }) => {
-  const { id, ada, ben } = await sharedNote(actors, stack.baseUrl);
+  const { id, ada, ben, benPrincipal } = await sharedNote(actors, stack.baseUrl);
   await ui.body(ada, id).getByText(LINE).click();
   await ada.page.keyboard.press('End');
   await ada.page.keyboard.type(' Ada is typing.');
@@ -84,7 +84,7 @@ test('j17-deletions: someone typing in a line another person deletes is told who
 
   await benDeletesLine(ben, id, LINE + ' Ada is typing.');
   const pill = feedback(ada, id);
-  await expect(pill, 'Ada is told who deleted it').toContainText('Ben deleted', { timeout: PEER_TIMEOUT });
+  await expect(pill, 'Ada is told who deleted it').toContainText(benPrincipal.name + ' deleted what you were typing', { timeout: PEER_TIMEOUT });
   await expect(feedback(ben, id), 'never for your own deletion').not.toContainText('deleted');
   await actors.checkpoint('deletions-pill');
   await pill.getByRole('button', { name: 'Restore', exact: true }).click();
@@ -97,7 +97,7 @@ test('j17-deletions: someone typing in a line another person deletes is told who
 
 for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as const) {
   test('j17-deletions: a deletion while you were away raises the dot, is listed with who made it, and Restore puts the line back (' + size + ') @p:mean-3 @evidence', async ({ actors, stack }) => {
-    const { id, ada, ben, adaPrincipal } = await sharedNote(actors, stack.baseUrl, viewport);
+    const { id, ada, ben, adaPrincipal, benPrincipal } = await sharedNote(actors, stack.baseUrl, viewport);
     await expect(moreActions(ada, id).locator('[' + HISTORY_DOT_ATTR + ']'), 'no dot for a note you are on').toHaveCount(0);
     await ada.page.close();
 
@@ -117,7 +117,7 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     if (viewport) await view.getByRole('button', { name: 'Back to versions', exact: true }).click();
     const row = view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]');
     await expect(row).toHaveCount(1);
-    await expect(row).toContainText('Ben deleted a line');
+    await expect(row).toContainText(benPrincipal.name + ' deleted a line');
     await actors.checkpoint('deletions-list-' + size);
     await row.click();
     const passage = view.locator('[' + REMOVED_PASSAGE_ATTR + ']');
