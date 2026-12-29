@@ -71,8 +71,8 @@ export class AgentWrites {
     });
   }
 
-  /** A stored agent write at position `seq`. */
-  recorded(transaction: Y.Transaction, principal: string, seq: number, now: number): void {
+  /** What a transaction deleted and inserted, as id ranges. */
+  rangesOf(transaction: Y.Transaction): { deleted: Ranges; inserted: Ranges } {
     const deleted: Ranges = [];
     for (const [client, list] of transaction.deleteSet.clients) for (const { clock, len } of list) deleted.push([client, clock, len]);
     const inserted: Ranges = [];
@@ -80,9 +80,56 @@ export class AgentWrites {
       const before = transaction.beforeState.get(client) ?? 0;
       if (after > before) inserted.push([client, before, after - before]);
     }
+    return { deleted, inserted };
+  }
+
+  /** A stored agent write at position `seq`. */
+  recorded(transaction: Y.Transaction, principal: string, seq: number, now: number): void {
+    const { deleted, inserted } = this.rangesOf(transaction);
     if (!deleted.length && !inserted.length) return;
     this.#sql.exec('INSERT OR REPLACE INTO keep_agent_writes (seq, principal, deleted, inserted, at) VALUES (?, ?, ?, ?, ?)', seq, principal, JSON.stringify(deleted), JSON.stringify(inserted), now);
     this.#rows.push({ seq, principal, deleted, inserted });
+  }
+
+  /**
+   * The blocks where `transaction`, an agent's write from a base text it pulled, deleted the neighbours of words a
+   * person typed that the base did not hold: the person's words survive the write, the agent's change beside them
+   * would garble them. `server` is the server's own client id (its writes are nobody's typing).
+   */
+  unseenBy(transaction: Y.Transaction, base: string, server: number): Set<Y.XmlText> {
+    const blocks = new Set<Y.XmlText>();
+    const deleted = transaction.deleteSet;
+    const isGone = (id: Y.ID | null) => !!id && (deleted.clients.get(id.client) ?? []).some(({ clock, len }) => id.clock >= clock && id.clock < clock + len);
+    const seen = new Set<Y.XmlText>();
+    // Read, never split: this runs after the transaction's cleanup.
+    const touched: Y.Item[] = [];
+    for (const [client, list] of deleted.clients) {
+      const structs = this.doc.store.clients.get(client) ?? [];
+      for (const { clock, len } of list) {
+        if (!structs.length || clock >= Y.getState(this.doc.store, client)) continue;
+        for (let i = Y.findIndexSS(structs as never, clock); i < structs.length && structs[i]!.id.clock < clock + len; i += 1) {
+          const struct = structs[i];
+          if (struct instanceof Y.Item) touched.push(struct);
+        }
+      }
+    }
+    for (const struct of touched) {
+      const block = blockOf(struct);
+      if (!block || seen.has(block)) continue;
+      seen.add(block);
+      const walk = (type: { _start: Y.Item | null }) => {
+        for (let item = type._start; item; item = item.right) {
+          if (item.content instanceof Y.ContentType) walk(item.content.type as unknown as { _start: Y.Item | null });
+          if (item.deleted || item.id.client === server || !(item.content instanceof Y.ContentString)) continue;
+          if ((transaction.beforeState.get(item.id.client) ?? 0) <= item.id.clock) continue;
+          if (!isGone(item.origin) && !isGone(item.rightOrigin)) continue;
+          const words = item.content.str.trim();
+          if (words && !base.includes(words)) blocks.add(block);
+        }
+      };
+      walk(block);
+    }
+    return blocks;
   }
 
   get newest(): number {

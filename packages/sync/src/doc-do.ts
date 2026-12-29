@@ -560,6 +560,8 @@ export class DocDO extends YServer<SyncEnv> {
   #markTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whom a server write acts for, for the kept-words event: a push's agent, a restorer, an accepting reviewer. */
   #actor: KeptWordsPerson | null = null;
+  /** The base text the running push was made from, for its clash check (doc/agent-writes.ts). */
+  #pushBase: string | null = null;
   /** The last version saved because words were kept, and the one waiting for its turn (A§14 bounds). */
   #keptVersionAt = 0;
   #keptVersionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2166,12 +2168,14 @@ export class DocDO extends YServer<SyncEnv> {
         }
         // The push acts for its agent: what it deletes is held for concurrent words, and a clash is told back (T9.57).
         this.#actor = { principalId: reviewer.id, name: input.presence?.name ?? input.authorName ?? '', isAgent: true };
+        this.#pushBase = base;
         let outcome: ReturnType<typeof landPush>;
         try {
           outcome = landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
             (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
         } finally {
           this.#actor = null;
+          this.#pushBase = null;
         }
         if (!outcome.ok) {
           return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
@@ -2899,9 +2903,17 @@ export class DocDO extends YServer<SyncEnv> {
     for (const { txn, origin, seq } of work) {
       const writer = isConnection(origin) ? attachmentOf(origin) : null;
       const deleter = writer ? personOf(writer) : this.#actor;
+      // The words this write brought are its writer's, whatever presence says yet.
+      const own = new Map<number, KeptWordsPerson>();
+      if (writer) for (const [client, after] of txn.afterState) if (after > (txn.beforeState.get(client) ?? 0)) own.set(client, personOf(writer));
       if (origin === CLI_PUSH && this.#actor?.isAgent && this.#agentWrites) {
         this.#agentWrites.recorded(txn, this.#actor.principalId, seq, now);
         marks = true;
+        // A person's words the push's base did not hold, beside what it rewrote: theirs stay, its change there goes.
+        if (this.#pushBase !== null) {
+          const row = { seq, principal: this.#actor.principalId, ...this.#agentWrites.rangesOf(txn) };
+          for (const block of this.#agentWrites.unseenBy(txn, this.#pushBase, this.document.clientID)) clashes.push([row, block]);
+        }
       } else if (writer && writer.kind !== 'agent' && this.#agentWrites) {
         // A person typed against words an agent rewrote at the same time: theirs stay, the agent's change goes.
         for (const [row, blocks] of this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0)) {
@@ -2913,7 +2925,7 @@ export class DocDO extends YServer<SyncEnv> {
         const listed = keep.deleterOf(home);
         keep.revived(home);
         const by = listed ? parsePerson(listed) : deleter;
-        const writers = this.#writersOf(home);
+        const writers = this.#writersOf(home, own);
         if (writers.length) events.push({ t: 'kept-words', block: { client: home.id.client, clock: home.id.clock }, writers, deletedBy: by, at: now });
       }
       const died = diedIn(txn).filter((home) => isHome(home));
@@ -2928,14 +2940,13 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   /** Who wrote the live text a kept block holds: each writing client's person, as the note's presence names them. */
-  #writersOf(home: Y.Item): KeptWordsPerson[] {
+  #writersOf(home: Y.Item, own: ReadonlyMap<number, KeptWordsPerson> = new Map()): KeptWordsPerson[] {
     const people = new Map<string, KeptWordsPerson>();
     const states = this.document.awareness.getStates() as Map<number, { user?: { principalId?: unknown; name?: unknown; isAgent?: unknown } }>;
     for (const client of writersOf(home)) {
       const user = states.get(client)?.user;
-      let person: KeptWordsPerson | null = user && typeof user.principalId === 'string'
-        ? { principalId: user.principalId, name: typeof user.name === 'string' ? user.name : '', isAgent: user.isAgent === true }
-        : null;
+      let person: KeptWordsPerson | null = own.get(client) ?? null;
+      if (!person && user && typeof user.principalId === 'string') person = { principalId: user.principalId, name: typeof user.name === 'string' ? user.name : '', isAgent: user.isAgent === true };
       if (!person) {
         for (const connection of this.getConnections()) {
           if (this.#written.get(connection)?.has(client)) {
