@@ -185,7 +185,7 @@ export class AgentWrites {
     } finally {
       undo.destroy();
     }
-    const plain = (xml: string) => xml.replace(/<[^>]*>/g, '');
+    const plain = (xml: string) => xml.replace(/<[^<>]*>/g, '');
     const hunk = `@@ not placed: someone was editing these words at the same time; theirs were kept @@\n-${plain(before).slice(0, HUNK_MAX_CHARS)}\n+${wrote.slice(0, HUNK_MAX_CHARS)}\n`;
     this.#sql.exec('INSERT INTO keep_agent_notices (principal, hunk, at) VALUES (?, ?, ?)', row.principal, hunk, now);
     this.#sql.exec('DELETE FROM keep_agent_notices WHERE principal = ? AND id NOT IN (SELECT id FROM keep_agent_notices WHERE principal = ? ORDER BY id DESC LIMIT ?)', row.principal, row.principal, NOTICES_MAX);

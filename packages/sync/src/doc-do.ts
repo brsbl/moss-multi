@@ -84,6 +84,29 @@ const SEEN_MAX_CHARS = 64;
 
 const personOf = (attachment: Attachment): KeptWordsPerson => ({ principalId: attachment.principalId, name: attachment.name, isAgent: attachment.kind === 'agent' });
 
+/** How each of a note's shared types reads, by name: what copyDiffers compares. */
+export function readsOf(doc: Y.Doc): Map<string, string> {
+  const reads = new Map<string, string>();
+  for (const [name, type] of doc.share) {
+    reads.set(name, JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : (type as { toJSON(): unknown }).toJSON()));
+  }
+  return reads;
+}
+
+/**
+ * Above this many structs the copy is not read beside the note after a save, which would hold two full docs at once
+ * (past the isolate's budget at the note limits): the next wake reads the copy alone first, then the note.
+ */
+const COPY_READ_STRUCTS = 60_000;
+/** Meta key: a save of a large note left its copy for the next wake to read; its value names the note's roots. */
+const COPY_CHECK_DUE = 'copyCheckDue';
+const ROOT_KINDS = { XmlText: Y.XmlText, Text: Y.Text, Map: Y.Map, Array: Y.Array, XmlFragment: Y.XmlFragment } as const;
+type RootKind = keyof typeof ROOT_KINDS;
+const kindOf = (type: unknown): RootKind | null => {
+  for (const [kind, ctor] of Object.entries(ROOT_KINDS)) if ((type as object).constructor === ctor) return kind as RootKind;
+  return null;
+};
+
 /** The names of the note's shared types that read differently in `copy` (T9.57 dual write); names only, never content. */
 export function copyDiffers(live: Y.Doc, copy: Y.Doc): string[] {
   const differs: string[] = [];
@@ -694,7 +717,11 @@ export class DocDO extends YServer<SyncEnv> {
     this.document.on('beforeObserverCalls', (txn: Y.Transaction) => {
       if (txn.origin === CLI_PUSH && this.#actor?.isAgent) agents.hold(txn);
     });
+    // A large note's copy, left by its last save to be read now: alone, before the note is in memory (COPY_READ_STRUCTS).
+    const due = store.switched ? store.meta(COPY_CHECK_DUE) : null;
+    const copyReads = due && due !== '0' ? this.#readCopy(store, due) : null;
     store.load(this.document);
+    if (copyReads && store.switched) this.#compareCopy(store, copyReads);
     store.startFresh();
     // Before anything counts the note: the load retains every dead block, and only those a window may still type
     // into stay (T9.57). A note nobody has edited since the update then holds exactly what the earlier build held.
@@ -2982,11 +3009,17 @@ export class DocDO extends YServer<SyncEnv> {
    * itself is never touched. Runs after a save, never inside a frame.
    */
   #checkCopy(store: DocStore): boolean {
+    if (!store.switched) return true;
+    if (structCount(this.document) > COPY_READ_STRUCTS) {
+      const roots = JSON.stringify([...this.document.share].map(([name, type]) => [name, kindOf(type)]).filter(([, kind]) => kind));
+      if (store.meta(COPY_CHECK_DUE) !== roots) store.setMeta(COPY_CHECK_DUE, roots);
+      return true;
+    }
     const stored = store.oldCopy();
     if (!stored) return true;
     const started = Date.now();
     const copy = new Y.Doc({ gc: true });
-    let differs: string[] = [];
+    let differs: string[];
     try {
       Y.applyUpdate(copy, stored, PERSISTENCE);
       differs = copyDiffers(this.document, copy);
@@ -3001,6 +3034,36 @@ export class DocDO extends YServer<SyncEnv> {
     console.error(`DocDO: the old-form copy differs from the note in ${differs.join(', ')}; rebuilding it`);
     store.rebuildOld(this.document);
     return false;
+  }
+
+  /** How the stored copy reads, built and dropped before the note loads; null when there is none. */
+  #readCopy(store: DocStore, due: string): Map<string, string> | null {
+    const stored = store.oldCopy();
+    if (!stored) return null;
+    const copy = new Y.Doc({ gc: true });
+    try {
+      // Each root as the type the note used at the save, so a root read in both reads the same way.
+      for (const [name, kind] of JSON.parse(due) as [string, RootKind][]) copy.get(name, ROOT_KINDS[kind] as never);
+      Y.applyUpdate(copy, stored, PERSISTENCE);
+      const reads = readsOf(copy);
+      for (const [name, type] of copy.share) if (!kindOf(type)) reads.delete(name);
+      return reads;
+    } catch {
+      return new Map([['(unreadable)', '']]);
+    } finally {
+      copy.destroy();
+    }
+  }
+
+  /** The wake-time half of a large note's copy check: the copy as read before the load, against the note. */
+  #compareCopy(store: DocStore, copyReads: Map<string, string>): void {
+    store.setMeta(COPY_CHECK_DUE, '0');
+    const live = readsOf(this.document);
+    const differs = [...live].filter(([name, read]) => copyReads.has(name) && copyReads.get(name) !== read).map(([name]) => name);
+    if (copyReads.has('(unreadable)')) differs.push('(unreadable)');
+    if (differs.length === 0) return;
+    console.error('DocDO: the old-form copy differs from the note in ' + differs.join(', ') + '; rebuilding it');
+    store.rebuildOld(this.document);
   }
 
   /** A mark to every editor window that has not confirmed the newest death, soon (receipts, keep-room.ts). */
