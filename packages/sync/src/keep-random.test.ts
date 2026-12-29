@@ -5,11 +5,14 @@
 // patched copies keep, which shows the check can fail. Every failure names its seed; KEEP_RANDOM_SEED moves the range.
 import { expect, it } from 'vitest';
 import * as Y from 'yjs';
-import * as PY from '../test/fixtures/yjs-published/yjs.mjs';
+import * as published from '../test/fixtures/yjs-published/yjs.mjs';
 import { addBlock, allText, blocksUnder, indexIn, newDoc, ownText, read, REMOTE, rootOf } from './keep-test-support.ts';
 // keep-api:start
 import { encodeOldFormState } from './keep-rule.ts';
 // keep-api:end
+
+/** Published Yjs, typed as the installed one: the same API. */
+const PY = published as unknown as typeof Y;
 
 const SCHEDULES = 200;
 const STEPS = 60;

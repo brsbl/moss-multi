@@ -3,9 +3,9 @@
 // attributes, never revived.
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { addBlock, at, blockById, childBlocks, itemOf, newDoc, ownText, read, REMOTE, rootOf, syncPair } from './keep-test-support.ts';
+import { addBlock, at, blockById, childBlocks, itemOf, newDoc, ownText, read, rootOf, syncPair } from './keep-test-support.ts';
 // keep-api:start
-import { recordUpdates } from './keep-test-support.ts';
+import { recordUpdates, REMOTE } from './keep-test-support.ts';
 import { collectHomes, lostOnArrival, skeletonsOf } from './keep-rule.ts';
 // keep-api:end
 

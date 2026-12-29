@@ -3,7 +3,7 @@
 // case runs on the patched Yjs the product installs, and the loss it prevents is shown on the published Yjs.
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import * as PY from '../test/fixtures/yjs-published/yjs.mjs';
+import * as published from '../test/fixtures/yjs-published/yjs.mjs';
 import {
   addBlock, allText, at, blockById, childBlocks, isNamed, itemOf, namedLive, newDoc, ownText, permutations, read,
   recordUpdates, REMOTE, rootOf, syncPair, type Yjs,
@@ -12,6 +12,9 @@ import {
 import { profile } from './keep-test-support.ts';
 import { collectHomes, diedIn, encodeOldFormState, isSkeleton, isSpared, keptIn, lostOnArrival, revivedIn, skeletonsOf } from './keep-rule.ts';
 // keep-api:end
+
+/** Published Yjs, typed as the installed one: the same API. */
+const PY = published as unknown as typeof Y;
 
 interface LossCase {
   name: string;
