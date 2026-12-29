@@ -85,6 +85,8 @@ export const GROUPS = {
   replica: ['j18-replica'],
   // Version history: the History view, restore under a peer.
   history: ['j17'],
+  // Deletions in Version history: who deleted what, the dot, and Restore (history's shard is full).
+  deletions: ['j17-deletions'],
   // The quiet note shell: its cues, More actions entries and the footer's app menu (shell's WebKit shard is full).
   quietShell: ['j21'],
   // The quiet shell's composed states (quietShell's WebKit shard is full).

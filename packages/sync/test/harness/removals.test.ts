@@ -104,7 +104,9 @@ describe('deletion events @p:mean-3', () => {
     await settled(ada, ben);
     const events = await removals(opened);
     expect(events).toHaveLength(1);
-    expect(events[0]!.passages.map((p) => [p.markdown, p.whole])).toEqual([['yped.', false]]);
+    const full = await opened.dobj.getRemoval({ id: events[0]!.id, reviewer: ADA });
+    const shown = full.ok ? JSON.stringify(full.removal, (key, value) => (key === 'comments' || key === 'anchors' ? undefined : value)).slice(0, 900) : 'refused';
+    expect(events[0]!.passages.map((p) => [p.markdown, p.whole]), shown).toEqual([['yped.', false]]);
   });
 
   it('makes no event when you fix your own typing as you go', async () => {

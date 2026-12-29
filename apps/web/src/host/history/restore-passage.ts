@@ -38,7 +38,7 @@ export function registerLiveEditor(docId: string, editor: LexicalEditor): () => 
 export const liveEditorOf = (docId: string): LexicalEditor | null => editors.get(docId) ?? null;
 
 /** A markdown line as plain text, to find the block it became. */
-const plainOf = (line: string) => line.replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s*/, '').replace(/[*_~`\[\]]|\(([^)]*)\)/g, '').trim();
+const plainOf = (line: string) => line.replace(/^\s*(?:[#>]+|[-*+]|\d+[.)]|- \[[ xX]\])\s*/, '').replace(/[*_~`[\]]|\(([^()]*)\)/g, '').trim();
 
 /** The root index the passage's text context names: after the line before it, else before the line after it. */
 function $indexByContext(passage: RestorablePassage): number | null {

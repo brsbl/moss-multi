@@ -271,8 +271,7 @@ export class RemovalLog {
 
   /** principal changed the note at at; written at most once every few seconds per person. */
   changed(principal: string, at: number): void {
-    const [row] = this.sql.exec<{ at: number }>('SELECT at FROM history_changed WHERE principal = ?', principal).toArray();
-    if (row && at - Number(row.at) < 5_000) return;
+    // Always the latest time: a throttled, older time could fall before someone's seen time and hide the change.
     this.sql.exec('INSERT OR REPLACE INTO history_changed (principal, at) VALUES (?, ?)', principal, at);
   }
 

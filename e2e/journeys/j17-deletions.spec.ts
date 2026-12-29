@@ -113,6 +113,8 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     await menu.locator('[' + HISTORY_BUTTON_ATTR + ']').click();
     const view = historyView(back, id);
     await expect(view).not.toHaveAttribute(HISTORY_VIEW_ATTR, 'loading', { timeout: BIND_TIMEOUT });
+    // Narrower than md the newest version replaces the list, as in moss; the list is one step back.
+    if (viewport) await view.getByRole('button', { name: 'Back to versions', exact: true }).click();
     const row = view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]');
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('Ben deleted a line');
