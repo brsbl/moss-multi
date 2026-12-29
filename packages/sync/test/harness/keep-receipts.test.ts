@@ -1,7 +1,7 @@
 // T9.57 (docs/ARCHITECTURE.md §10.12, doc/keep-room.ts): receipts, not a timer. A dead block keeps its insides while
 // another editor window could still type into it, and is collected once every such window has answered the
 // server's {t:'mark', n} with {t:'seen', n}. Windows and dead blocks are stored and survive a restart; a window that
-// dropped is given up after KEEP_CUTOFF_MS; alone in a note a block goes at once; under the structure limit the
+// dropped is given up after KEEP_CUTOFF_MS; the deleter's own window holds its blocks until it ends; under the structure limit the
 // oldest dead blocks are taken back first, never one younger than TAKE_BACK_FLOOR_MS.
 import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -161,20 +161,22 @@ describe('receipts', () => {
     expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
   });
 
-  it('alone in a note a dead block goes at once, and no mark is sent', async () => {
+  it('alone in a note a dead block is held for its deleter\'s undo, with no mark sent, and goes when her window ends', async () => {
     const opened = await note();
     const ada = await pane(opened, ADA, 'ada-window-01');
     const held = skeletons(opened);
     removeHolding(ada.editor, 'Two is here.');
     await ada.sync();
-    expect(skeletonRows(opened.backing)).toEqual([]);
-    expect(skeletons(opened)).toBe(held);
+    expect(skeletonRows(opened.backing), 'held while her window is open').toHaveLength(1);
     vi.advanceTimersByTime(1_000);
     await ada.down();
-    expect(ada.marks()).toEqual([]);
+    expect(ada.marks(), 'her own deaths ask nothing of her').toEqual([]);
+    await ada.socket.drop(1000);
+    expect(skeletonRows(opened.backing)).toEqual([]);
+    expect(skeletons(opened)).toBe(held);
   });
 
-  it('a window that closed cleanly holds nothing: the block goes at once', async () => {
+  it('a window that closed cleanly holds nothing: the block goes once its deleter\'s window ends', async () => {
     const opened = await note();
     const ada = await pane(opened, ADA, 'ada-window-01');
     const ben = await pane(opened, BEN, 'ben-window-01');
@@ -183,6 +185,7 @@ describe('receipts', () => {
     const held = skeletons(opened);
     removeHolding(ada.editor, 'Two is here.');
     await ada.sync();
+    await ada.socket.drop(1000);
     expect(skeletonRows(opened.backing)).toEqual([]);
     expect(skeletons(opened)).toBe(held);
   });

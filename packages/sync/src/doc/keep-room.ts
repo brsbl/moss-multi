@@ -214,11 +214,17 @@ export class KeepRoom {
     return row?.at == null ? null : Number(row.at) + KEEP_CUTOFF_MS;
   }
 
-  /** The windows that have not answered past the newest listed death: a mark to them is due. */
+  /** The windows that have not answered past the newest listed death another window caused: a mark to them is due. */
   behind(also = 0): Set<string> {
-    const died = Number(this.#sql.exec<{ n: number | null }>('SELECT max(died) AS n FROM keep_skeletons').toArray()[0]?.n ?? 0);
-    const newest = Math.max(died, also);
-    return new Set(this.#windows().filter((w) => w.open && w.seen < newest).map((w) => w.id));
+    const deaths = this.#sql.exec<{ died: number; window: string | null }>('SELECT died, window FROM keep_skeletons').toArray();
+    const out = new Set<string>();
+    for (const w of this.#windows()) {
+      if (!w.open) continue;
+      let newest = also;
+      for (const row of deaths) if (row.window !== w.id && row.died > newest) newest = Number(row.died);
+      if (w.seen < newest) out.add(w.id);
+    }
+    return out;
   }
 
   /** The smallest position every window has answered: a server write at or below it was seen by all. */

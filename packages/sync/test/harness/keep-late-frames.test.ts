@@ -41,12 +41,14 @@ describe('late frames', () => {
   it('words typed into a block that was collected meanwhile are refused out loud with unresolved (4409), and the note takes none of them', async () => {
     const opened = await note();
     const [ada, ben] = await panes(opened);
-    // Ben's window closes cleanly, so Ada is alone in the note when she removes the line: it is collected at once.
+    // Ben's window closes cleanly, so Ada is alone in the note when she removes the line; it is collected once her
+    // window ends too (until then her undo may put it back).
     await ben.socket.drop(1000);
     typeAfter(ben.editor, 'Two is here.', ' LATE WORDS');
     ben.lexical.flush();
     removeHolding(ada.editor, 'Two is here.');
     await ada.sync();
+    await ada.socket.drop(1000);
     expect(await opened.dobj.exportMarkdown()).not.toContain('Two is here.');
     const before = Y.encodeStateVector(opened.dobj.document);
     // Ben comes back: his answer to the server's step 1 carries the words typed while he was away.
@@ -55,7 +57,6 @@ describe('late frames', () => {
     expect(ben.socket.closed?.code).toBe(CLOSE.writeRefused);
     expect(Y.encodeStateVector(opened.dobj.document), 'nothing of the frame is stored').toEqual(before);
     expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
-    expect(ada.socket.closed, 'Ada is not touched').toBeNull();
   });
 
   it('the very first key typed into an empty line is refused the same way once the line is collected', async () => {
@@ -78,6 +79,7 @@ describe('late frames', () => {
       $getRoot().getChildren().find(isEmptyLine)?.remove();
     });
     await ada.sync();
+    await ada.socket.drop(1000);
     const before = Y.encodeStateVector(opened.dobj.document);
     await ben.attach();
     expect(refusals(ben.socket)).toContainEqual({ t: 'write-refused', reason: 'unresolved' });
@@ -101,6 +103,9 @@ describe('late frames', () => {
     const removal = ada.socket.drain();
     for (const frame of removal) await ada.socket.deliver(frame);
     await ada.down();
+    // Ada's window ends, so the line is collected; she comes back in a new session.
+    await ada.socket.drop(1000);
+    await ada.attach();
     expect(await opened.dobj.exportMarkdown()).not.toContain('EARLY');
     // Ben's reconnect, his earlier frames again, his whole state as a step 2, and Ada's removal again.
     await ben.attach();

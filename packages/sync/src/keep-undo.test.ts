@@ -179,3 +179,29 @@ function collectedServerTakes(state: Uint8Array, updates: Uint8Array[], writer: 
   expect(read(rootOf(Y, server))).toBe(read(rootOf(Y, writer)));
 }
 // keep-api:end
+
+describe('the deleter undoes her new line and redoes it before the other person\'s words in it arrive', () => {
+  it('puts it back in place, so one line holds her words and his, on both copies', () => {
+    const { deleter, typist } = note();
+    const undo = undoOf(deleter);
+    addBlock(Y, rootOf(Y, deleter), 1, 'paragraph', 'Alpha');
+    syncPair(Y, deleter, typist);
+    const line = itemOf(at(rootOf(Y, deleter), [1])).id;
+    // His words, typed into her line and not yet sent.
+    const before = Y.encodeStateVector(deleter);
+    const typed = at(rootOf(Y, typist), [1]);
+    typed.insert(typed.length, ' BEN');
+    const his = Y.encodeStateAsUpdate(typist, before);
+    undo.undo();
+    expect(blockById(Y, deleter, line).item.deleted, 'her undo takes the line').toBe(true);
+    undo.redo();
+    Y.applyUpdate(deleter, his, 'remote');
+    syncPair(Y, deleter, typist);
+    for (const doc of [deleter, typist]) {
+      const blocks = childBlocks(rootOf(Y, doc));
+      expect(blocks.map(ownText)).toEqual(['Hello world', 'Alpha BEN', 'Next line']);
+      expect(itemOf(blocks[1]).id, 'the line itself, not a copy').toEqual(line);
+      expect(blocks[1].getAttributes()).toEqual({ __type: 'paragraph' });
+    }
+  });
+});
