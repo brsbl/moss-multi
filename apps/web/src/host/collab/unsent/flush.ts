@@ -5,6 +5,7 @@ import { askAccess, docOwner, openDocSession } from '../doc-session.ts';
 import { deviceReady, ownerLock, type Device } from './device.ts';
 import { loadHandBacks } from './handback.ts';
 import { handBackLeftovers } from './keeper.ts';
+import type { StoredEdit } from './store.ts';
 
 /** The owner the background sessions open under: no pane. */
 const FLUSHER = {};
@@ -41,7 +42,7 @@ export async function sendLeftovers(opening: (docId: string) => boolean = () => 
   const device = await deviceReady();
   if (!device) return;
   await loadHandBacks(device);
-  let rows;
+  let rows: StoredEdit[];
   let held: Set<string>;
   try {
     [rows, held] = await Promise.all([device.store.list(device.account), device.locks.held()]);

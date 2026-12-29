@@ -5,6 +5,7 @@ import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { useSyncExternalStore } from 'react';
 import { decodeBody, wordsOf, type EditBody } from './body.ts';
 import { deviceReady, type Device } from './device.ts';
+import type { StoredEdit } from './store.ts';
 
 export interface HandBack {
   id: string;
@@ -93,14 +94,14 @@ export async function dismissHandBack(id: string): Promise<void> {
 
 /** Offers again what this account had offered back on this device before (a reload, another tab, a killed one). */
 export async function loadHandBacks(device: Device): Promise<void> {
-  let rows;
+  let rows: StoredEdit[];
   try {
     rows = (await device.store.list(device.account)).filter((row) => row.state === 'handed-back');
   } catch {
     return;
   }
   const known = new Set([...entries.values()].flatMap((entry) => entry.keys));
-  const groups = new Map<string, typeof rows>();
+  const groups = new Map<string, StoredEdit[]>();
   for (const row of rows) {
     if (known.has(row.key)) continue;
     const group = `${row.doc}\u0000${row.reason ?? 'unresolved'}`;

@@ -35,10 +35,10 @@ export function sealerFor(key: CryptoKey): Pick<Device, 'seal' | 'open'> {
   return {
     async seal(data) {
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      return { iv, data: new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data)) };
+      return { iv, data: new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new Uint8Array(data))) };
     },
     async open(sealed) {
-      return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv }, key, sealed.data));
+      return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(sealed.iv) }, key, new Uint8Array(sealed.data)));
     },
   };
 }
@@ -71,7 +71,7 @@ function webLocks(): Locks | null {
     hold: (name) => new Promise((granted, refused) => {
       manager.request(name, () => new Promise<void>((release) => granted(() => release()))).catch(refused);
     }),
-    exclusive: (name, run) => manager.request(name, run),
+    exclusive: <T>(name: string, run: () => Promise<T>) => manager.request(name, run) as unknown as Promise<T>,
     async held() {
       const snapshot = await manager.query();
       return new Set((snapshot.held ?? []).map((lock) => lock.name ?? '').filter(Boolean));
@@ -94,7 +94,7 @@ async function deviceKey(): Promise<CryptoKey | null> {
     if (!response.ok) return null;
     const { key } = (await response.json()) as { key?: unknown };
     if (typeof key !== 'string') return null;
-    return await crypto.subtle.importKey('raw', base64ToBytes(key), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    return await crypto.subtle.importKey('raw', new Uint8Array(base64ToBytes(key)), 'AES-GCM', false, ['encrypt', 'decrypt']);
   } catch {
     return null;
   }

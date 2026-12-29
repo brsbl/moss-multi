@@ -87,7 +87,7 @@ const backCopy: Record<HandBackReason, (title: string) => string> = {
   suggestion: (title) => `What you suggested in ${title} before Moss closed was not sent.`,
 };
 const named = (entry: HandBack): string => (entry.title ? `“${entry.title}”` : 'an untitled note');
-export const handBackNotice = (entry: HandBack): string => {
+const handBackNotice = (entry: HandBack): string => {
   const text = backCopy[entry.reason](named(entry));
   return text.charAt(0).toUpperCase() + text.slice(1);
 };

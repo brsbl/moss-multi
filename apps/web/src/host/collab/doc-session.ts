@@ -797,7 +797,8 @@ export class DocSession {
     this.provider.shouldConnect = false;
     setTerminal(this.docId, reason);
     const lost: Partial<Record<TerminalReason, HandBackReason>> = { deleted: 'deleted', revoked: 'revoked', unavailable: 'revoked', outdated: 'outdated' };
-    if (lost[reason]) void this.#unsent.handBack(lost[reason]);
+    const handBack = lost[reason];
+    if (handBack) void this.#unsent.handBack(handBack);
     // A demotion's notice no longer holds once the note has ended (its banner says why).
     settleRefusal(VIEW_ONLY, 0);
     if (this.#lingering && !retriable(reason)) {

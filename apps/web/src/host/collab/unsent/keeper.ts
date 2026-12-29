@@ -175,7 +175,7 @@ export class UnsentKeeper {
     const keys = await device.store.add(edits);
     batch.forEach((kept, index) => { kept.key = keys[index]; });
     // Acked while it was being stored.
-    const late = batch.filter((kept) => kept.settled && !kept.handedBack).map((kept) => kept.key!);
+    const late = keys.filter((_, index) => batch[index].settled && !batch[index].handedBack);
     if (late.length) await device.store.remove(late);
   }
 
