@@ -37,7 +37,7 @@ export function frameAncestorsProblem(value: string | undefined): string | null 
   const entries = frameAncestorEntries(value);
   if (entries.length > MAX_FRAME_ANCESTORS) return `MOSS_FRAME_ANCESTORS lists more than ${MAX_FRAME_ANCESTORS} origins`;
   for (const [index, entry] of entries.entries()) {
-    let url: URL | null = null;
+    let url: URL | null;
     try {
       url = new URL(entry);
     } catch {

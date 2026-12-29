@@ -88,6 +88,7 @@ async function useTheApp(root: Root, page: Page, person: Principal, docId: strin
 const cookieNamed = async (context: BrowserContext, name: string) => (await context.cookies()).find((cookie) => cookie.name === name);
 
 // Contexts of their own, not actors: the embedding page is another site's, with none of the app's build stamps.
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: inside a frame on a listed site, sign in, open a note, type, reload and find it, sign out @local-only @p:ppl-1', async ({ actors, browser, browserName, stack }) => {
   actors.solo('one person uses the app inside another site; nobody else is in the note');
   const person = await actors.principal('ada');
@@ -124,6 +125,7 @@ test('j07-frame: inside a frame on a listed site, sign in, open a note, type, re
   }
 });
 
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: the frame session is the partitioned cookie, apart from the app tab @local-only @p:ppl-1', async ({ actors, browser, browserName, stack }) => {
   actors.solo('one person, in a tab of the app and in a frame on another site');
   test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the leg above shows its tab)');
@@ -171,6 +173,7 @@ test('j07-frame: the frame session is the partitioned cookie, apart from the app
   }
 });
 
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: a site off the list gets no app in its frame @local-only @p:ppl-1', async ({ actors, browser, stack }) => {
   actors.solo('nobody signs in: the frame is refused');
   const servers = [await serveEmbedder(FRAMING_ORIGIN), await serveEmbedder(UNLISTED_FRAMING_ORIGIN)];

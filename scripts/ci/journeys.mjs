@@ -67,6 +67,8 @@ export const GROUPS = {
   session: ['j03'],
   // Hibernation and wake, including the staging canary's owner-route leg (T8.D).
   hibernation: ['j04'],
+  // The app framed by another site: a listed one signed in, an unlisted one refused (the shell shard was full).
+  frame: ['j07-frame'],
   // Trash, folders, vaults, export.
   workspace: ['j05', 'j06', 'j13', 'export'],
   // The notes panel's Shared section (T9.97).
