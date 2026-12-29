@@ -52,7 +52,7 @@ test('j03-unsent: words typed offline in the body, the title and a code block ou
 
 test('j03-unsent: a page killed with no unload event half a second after typing keeps the words, on a 390x844 phone @evidence', async ({ actors, stack }) => {
   actors.solo('one person, one device: nobody else is in the note');
-  const { ada, docId } = await ownNote(actors, stack, { viewport: PHONE, before: (actor) => actor.context.addInitScript(swallowLifecycle) });
+  const { ada, docId } = await ownNote(actors, stack, { viewport: PHONE, before: async (actor) => { await actor.context.addInitScript(swallowLifecycle); } });
   // Her frames never reach the server: they are lost with the page, as with a phone that kills the tab.
   ada.sever!.hold(docId);
   await ui.typeBody(ada, docId, ' typed then killed');
@@ -173,7 +173,7 @@ test('j03-unsent: opening Moss at another note sends what a closed tab left in t
 
 test('j03-unsent: with storage refused, Moss says the edits are kept in this window, and syncs as before', async ({ actors, stack }) => {
   actors.solo('one person, one device');
-  const { ada, docId } = await ownNote(actors, stack, { before: (actor) => actor.context.addInitScript(denyStorage) });
+  const { ada, docId } = await ownNote(actors, stack, { before: async (actor) => { await actor.context.addInitScript(denyStorage); } });
   await expectKeptOn(ada, docId, 'window');
   ada.sever!.blackhole({ swallowCloses: true });
   await ui.typeBody(ada, docId, ' only in this window');
