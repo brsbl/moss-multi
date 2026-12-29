@@ -1,6 +1,6 @@
 // j01-caret-flight (T9.47): Ben's keys are still on their way to the server when Ada's block change reaches him. His
-// caret stays on his words; keys the stored layout cannot keep are absent in both windows, exactly as before
-// (storage limit, PROGRESS.md T9.47). Ben's frames are held with sever.hold and delivered after, never raced.
+// caret stays on his words; keys typed into the block Ada replaced stand once, in that old block, in both windows
+// (the keep rule, ARCHITECTURE.md §10.12). Ben's frames are held with sever.hold and delivered after, never raced.
 import type { Locator } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
 import { between, caretNote, converged, lines, park, pick, PEER_TIMEOUT, PREVIOUS, TARGET } from '../lib/caret-note.ts';
@@ -32,14 +32,14 @@ const split = async (ben: Actor, id: string) => {
   await expect.poll(() => between(ben, id, PREVIOUS, 'First item'), { message: "Ada's Enter reaches Ben", timeout: PEER_TIMEOUT }).toHaveLength(2);
 };
 const FLIGHTS: Flight[] = [
-  // storage limit, PROGRESS.md T9.47: abc is absent.
-  { name: 'K1 abc unsent when Ada\'s checkbox arrives', back: 7, keys: (ben) => ben.page.keyboard.type('abc'), act: checkbox, seen: reaches(item), want: ['Target paragraph where BenX waits.'] },
-  // storage limit, PROGRESS.md T9.47: the twelve keys are absent.
+  // The keep rule: abc stands in the old block, before the checkbox.
+  { name: 'K1 abc unsent when Ada\'s checkbox arrives', back: 7, keys: (ben) => ben.page.keyboard.type('abc'), act: checkbox, seen: reaches(item), want: ['abc', 'Target paragraph where BenX waits.'] },
+  // The keep rule: the twelve keys stand in the old block, before the heading.
   {
     name: 'K2 twelve keys unsent when Ada\'s Heading 2 arrives', back: 7, keys: (ben) => ben.page.keyboard.type('abcdefghijkl'),
-    act: (ada) => pick(ada, 'Heading level', 'Heading 2'), seen: reaches(h2), want: ['Target paragraph where BenX waits.'],
+    act: (ada) => pick(ada, 'Heading level', 'Heading 2'), seen: reaches(h2), want: ['abcdefghijkl', 'Target paragraph where BenX waits.'],
   },
-  // storage limit, PROGRESS.md T9.47: the deleted characters are back.
+  // Deletes are not kept words: the deleted characters are back.
   {
     name: 'K3 two Backspaces unsent when Ada\'s checkbox arrives', back: 7,
     keys: async (ben) => { await ben.page.keyboard.press('Backspace'); await ben.page.keyboard.press('Backspace'); },
@@ -47,10 +47,10 @@ const FLIGHTS: Flight[] = [
   },
   // storage limit, PROGRESS.md T9.47: abc stays at the end of the first block.
   { name: 'K4 abc unsent when Ada\'s Enter after "Target" arrives', back: 7, keys: (ben) => ben.page.keyboard.type('abc'), act: (ada) => ada.page.keyboard.press('Enter'), seen: split, want: ['Targetabc', ' paragraph where BenX waits.'] },
-  // storage limit, PROGRESS.md T9.47: " and" is absent.
+  // The keep rule: " and" stands in the old block, and his caret, at its end, stays there.
   {
     name: 'K5 " and" unsent at the end of the line when Ada\'s Heading 2 arrives', back: 0, keys: (ben) => ben.page.keyboard.type(' and'),
-    act: (ada) => pick(ada, 'Heading level', 'Heading 2'), seen: reaches(h2), want: ['Target paragraph where Ben waits.X'],
+    act: (ada) => pick(ada, 'Heading level', 'Heading 2'), seen: reaches(h2), want: [' andX', 'Target paragraph where Ben waits.'],
   },
   { name: 'K6 abc unsent at the end of the line when Ada\'s Enter after "Target" arrives (as before)', back: 0, keys: (ben) => ben.page.keyboard.type('abc'), act: (ada) => ada.page.keyboard.press('Enter'), seen: split, want: ['TargetabcX', ' paragraph where Ben waits.'] },
 ];

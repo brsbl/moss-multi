@@ -181,7 +181,8 @@ test('j01 keep: a tab whose doc socket speaks protocol 2 is closed 4426 and show
   await ben.page.keyboard.type(UNSENT);
   await expect(ui.pane(ben, id), 'his text is not sent').toHaveAttribute(SYNC_UNACKED_ATTR, '1');
   await ben.page.evaluate((flag) => sessionStorage.setItem(flag, '1'), OLD_FLAG);
-  ben.expectReconnects(1, id);
+  // The stopped tab's protocol-2 socket, then the next tab's own.
+  ben.expectReconnects(2, id);
   sever.reset();
   sever.restore();
   await expect(ui.pane(ben, id), 'the tab on protocol 2 is stopped as outdated').toHaveAttribute(TERMINAL_REASON_ATTR, 'outdated', { timeout: 15_000 });
