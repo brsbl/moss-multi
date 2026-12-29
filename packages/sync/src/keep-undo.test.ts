@@ -3,7 +3,7 @@
 // attributes, never revived.
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { addBlock, at, blockById, childBlocks, itemOf, newDoc, ownText, read, REMOTE, rootOf, syncPair } from './keep-test-support.ts';
+import { addBlock, at, blockById, childBlocks, itemOf, newDoc, ownText, read, rootOf, syncPair } from './keep-test-support.ts';
 
 const undoOf = (doc: Y.Doc) => new Y.UndoManager(rootOf(Y, doc), { captureTimeout: 0 });
 
