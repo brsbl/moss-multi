@@ -93,19 +93,24 @@ describe('deletion events @p:mean-3', () => {
 
   it('makes one event of a run of deletions in one place, with only the letters that went', async () => {
     const { opened, ada, ben } = await shared();
+    const trail: string[] = [];
+    const errors = vi.spyOn(console, 'error');
     for (let i = 0; i < 5; i += 1) {
       update(ben, () => {
         const text = $text($last());
         text.setTextContent(text.getTextContent().slice(0, -1));
       });
       await syncAll(ben, ada);
+      const listed = await opened.dobj.listVersions({ reviewer: ADA });
+      trail.push(i + ': versions ' + (listed.ok ? listed.versions.length : 'refused') + ', ben ' + JSON.stringify(ben.editor.getEditorState().read(() => $getRoot().getTextContent())));
       await vi.advanceTimersByTimeAsync(500);
     }
+    trail.push('errors ' + JSON.stringify(errors.mock.calls.map((call) => String(call[0]).slice(0, 120))));
     await settled(ada, ben);
     const events = await removals(opened);
     expect(events).toHaveLength(1);
     const full = await opened.dobj.getRemoval({ id: events[0]!.id, reviewer: ADA });
-    const shown = full.ok ? JSON.stringify(full.removal, (key, value) => (key === 'comments' || key === 'anchors' ? undefined : value)).slice(0, 900) : 'refused';
+    const shown = trail.join(' | ') + ' || ' + (full.ok ? JSON.stringify(full.removal, (key, value) => (key === 'comments' || key === 'anchors' ? undefined : value)).slice(0, 900) : 'refused');
     expect(events[0]!.passages.map((p) => [p.markdown, p.whole]), shown).toEqual([['yped.', false]]);
   });
 

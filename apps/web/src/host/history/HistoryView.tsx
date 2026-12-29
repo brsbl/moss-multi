@@ -533,7 +533,7 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   const me = myPrincipalId();
   // Opening History is seeing what changed: its dot goes.
   useEffect(() => {
-    void markHistorySeen(docId);
+    markHistorySeen(docId);
   }, [docId]);
   const [listRound, setListRound] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);

@@ -38,14 +38,9 @@ export async function refreshHistoryDot(docId: string): Promise<void> {
   }
 }
 
-/** History opened on docId: the dot goes, here and on the server. */
-export async function markHistorySeen(docId: string): Promise<void> {
+/** History opened on docId: the dot goes here; the server marks it seen as History lists the deletions. */
+export function markHistorySeen(docId: string): void {
   set(docId, false);
-  try {
-    await sessionFetch(url(docId), { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: '{}' });
-  } catch {
-    // Seen again next time History opens.
-  }
 }
 
 export function useHistoryDot(docId: string | null): boolean {
@@ -53,5 +48,5 @@ export function useHistoryDot(docId: string | null): boolean {
   return docId !== null && (unseen.get(docId) ?? false);
 }
 
-/** Moss's own dot on a control that has something new (CanvasAreaContent's actions-panel badge). */
-export const DOT_CLASS = 'absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-chalk-green';
+/** The shape of moss's dot on a control that has something new (CanvasAreaContent's actions-panel badge), in moss's chalk green (highlight-chalk-green): the badge's own bg-chalk-green is no color in moss's theme, so it paints nothing. */
+export const DOT_CLASS = 'absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-highlight-chalk-green';

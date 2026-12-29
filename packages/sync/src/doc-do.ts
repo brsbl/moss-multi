@@ -2268,7 +2268,12 @@ export class DocDO extends YServer<SyncEnv> {
 
   /** The note's deletion events, newest first, for any reader (A§14). */
   async listRemovals(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; removals: RemovalMeta[] } | ReviewRefusal> {
-    const result = await this.#review(input, 'viewer', () => this.#removals?.log.list() ?? []);
+    // Opening History lists the deletions, so it is what marks the note seen by this reader (A§14).
+    const result = await this.#review(input, 'viewer', (reviewer) => {
+      const log = this.#removals?.log;
+      log?.seen(reviewer.id, Date.now());
+      return log?.list() ?? [];
+    });
     return Array.isArray(result) ? { ok: true, removals: result } : result;
   }
 
