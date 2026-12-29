@@ -153,7 +153,7 @@ describe('a cut paste rolled back (T3.B32)', () => {
     } finally { again.dispose(); cut.ben.dispose(); }
   });
 
-  it('deletes only whole top-level blocks, the last first, each batch whole blocks', async () => {
+  it('deletes only whole top-level blocks, the last first, each batch whole blocks, naming every item in them (T9.57)', async () => {
     const { rollbackUpdates } = use();
     const cut = await cutPaste();
     const again = await LiveClient.open(cut.doc, { id: 'ada' });
@@ -172,8 +172,11 @@ describe('a cut paste rolled back (T3.B32)', () => {
           for (const { clock, len } of items) {
             for (let c = clock; c < clock + len; c += 1) {
               const item = Y.getItem(again.doc.store, Y.createID(client, c)) as Y.Item;
-              expect(item.parent, 'a top-level block, never a part of one').toBe(root);
-              deleted.push(order.get(item)!);
+              // Each item named is a top-level block or inside one: the keep rule removes only what a delete names.
+              let block = item;
+              while (block.parent !== root) block = (block.parent as Y.AbstractType<unknown>)._item!;
+              expect(order.has(block), 'in a top-level block').toBe(true);
+              deleted.push(order.get(block)!);
             }
           }
         });

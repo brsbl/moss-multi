@@ -1,6 +1,6 @@
 // Client minting (docs/design/comments.md §4): a new comment's positions come from the live selection through the
 // pane's binding. A character's index in its paragraph's Y.XmlText is `getOffset() + 1 + offset` (a text node's
-// property map comes first), the start names its first unit (assoc 0) and the end its last (assoc -1). A block
+// property map comes first, except for kept text with no map of its own, T9.57), the start names its first unit (assoc 0) and the end its last (assoc -1). A block
 // comment names the decorator's one embed. The server validates both and computes the quote itself.
 import type { Binding } from '@lexical/yjs';
 import { toBase64 } from '@moss-multi/core/tree-anchor';
@@ -18,7 +18,7 @@ export interface Minted {
   quote: string;
 }
 
-interface CollabText { _parent: { _xmlText: Y.XmlText }; getOffset(): number }
+interface CollabText { _parent: { _xmlText: Y.XmlText }; getOffset(): number; _bare?: boolean }
 interface CollabDecorator { _xmlElem: Y.XmlElement }
 
 const encode = (position: Y.RelativePosition) => toBase64(Y.encodeRelativePosition(position));
@@ -26,7 +26,7 @@ const encode = (position: Y.RelativePosition) => toBase64(Y.encodeRelativePositi
 function index(binding: Binding, node: TextNode, offset: number): [Y.XmlText, number] | null {
   const collab = binding.collabNodeMap.get(node.getKey()) as unknown as CollabText | undefined;
   const at = collab?.getOffset() ?? -1;
-  return collab && at >= 0 ? [collab._parent._xmlText, at + 1 + offset] : null;
+  return collab && at >= 0 ? [collab._parent._xmlText, at + (collab._bare ? 0 : 1) + offset] : null;
 }
 
 /** The selected characters' first and last text nodes with offsets, skipping empty edges. */
