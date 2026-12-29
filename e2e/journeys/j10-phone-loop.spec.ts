@@ -27,7 +27,7 @@ async function expectReachable(actor: Actor, what: string, scope: string | null 
 
 /** Selects the first occurrence of the needle in the body with a DOM range, as a long press on a word leaves it. */
 async function selectText(actor: Actor, docId: string, needle: string): Promise<void> {
-  await ui.bodyEditor(actor, docId).evaluate((editor, needle) => {
+  await ui.body(actor, docId).evaluate((editor, needle) => {
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const at = (node as Text).data.indexOf(needle);
@@ -74,6 +74,7 @@ async function longPress(actor: Actor, target: Locator): Promise<void> {
 }
 
 test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a checkbox and a picture, formats, comments, undoes, pins, searches, switches, trashes, turns the phone and loses the connection, all by touch', async ({ actors, browserName }) => {
+  actors.solo('one owner on one phone: the loop is her own; co-editing on a phone is j10-stranger-phone');
   const principal = await actors.principal('ada');
   const ada = await actors.anonymous('/login', { label: 'ada', viewport: PHONE, severable: true });
   const page = ada.page;
@@ -88,9 +89,11 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   const docId = await ui.createNote(ada);
   await expect(page.locator(PANEL), '+ Note puts the panel away').toHaveCount(0);
   await ui.typeTitle(ada, docId, 'Reference pictures', { enter: true });
+  // Paced like a person typing, under the socket's write rate (WRITE_RATE, 300 writes in 5 s).
   for (let i = 1; i <= 30; i += 1) {
-    await page.keyboard.type('Line ' + i + ' of a long note about a quick brown fox.');
+    await page.keyboard.type('Line ' + i + ' about a quick brown fox.');
     await page.keyboard.press('Enter');
+    await page.waitForTimeout(600);
   }
   await page.keyboard.type('- first item');
   await page.keyboard.press('Enter');
@@ -100,8 +103,8 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   await page.keyboard.type('[] a task');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
-  await expect(ui.bodyEditor(ada, docId).locator('li'), 'two list items and a checkbox').toHaveCount(3);
-  await expect(ui.bodyEditor(ada, docId).getByRole('checkbox'), 'the checkbox item').toHaveCount(1);
+  await expect(ui.body(ada, docId).locator('li'), 'two list items and a checkbox').toHaveCount(3);
+  await expect(ui.body(ada, docId).getByRole('checkbox'), 'the checkbox item').toHaveCount(1);
 
   // A picture from the phone, then text under it.
   await page.keyboard.type('/media');
@@ -109,14 +112,14 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   const chooser = page.waitForEvent('filechooser', { timeout: BIND_TIMEOUT });
   await page.getByRole('option', { name: /From computer/ }).tap();
   await (await chooser).setFiles({ name: 'pattern.png', mimeType: 'image/png', buffer: PICTURE });
-  const picture = ui.bodyEditor(ada, docId).locator('img');
+  const picture = ui.body(ada, docId).locator('img');
   await expect(picture, 'the picture lands').toHaveCount(1, { timeout: BIND_TIMEOUT });
   await expect.poll(() => picture.evaluate((img) => (img as HTMLImageElement).naturalWidth), { message: 'the picture decodes', timeout: BIND_TIMEOUT }).toBeGreaterThan(0);
   await page.keyboard.type('Written under the picture.');
   await expect.poll(() => bodyText(ada, docId)).toContain('Written under the picture.');
 
   // Typing mid-note: the text stops above Moss's docked toolbar instead of running under it.
-  await caretAfter(ada, docId, 'Line 20 of');
+  await caretAfter(ada, docId, 'Line 20 about');
   const docked = page.locator(DOCKED_BAR);
   await expect(docked, 'the docked toolbar shows while typing').toBeVisible();
   const canvasBottom = await ui.pane(ada, docId).locator('[data-editor-canvas]').evaluate((el) => el.getBoundingClientRect().bottom);
@@ -130,10 +133,10 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   await expect(selectionBar, 'the selection toolbar opens').toBeVisible();
   await expectReachable(ada, 'the selection toolbar', SELECTION_BAR);
   await selectionBar.getByRole('button', { name: 'Toggle bold', exact: true }).tap();
-  await expect(ui.bodyEditor(ada, docId).locator('strong', { hasText: 'quick brown' }), 'the selection is bold').toHaveCount(1);
+  await expect(ui.body(ada, docId).locator('strong', { hasText: 'quick brown' }), 'the selection is bold').toHaveCount(1);
 
   // Comment on a selection, then open the thread from its gutter icon and answer it.
-  await selectText(ada, docId, 'long note');
+  await selectText(ada, docId, 'Line 2 about');
   await page.locator(SELECTION_BAR).getByRole('button', { name: 'Add comment', exact: true }).tap();
   const composer = page.getByRole('dialog', { name: 'Add comment' });
   await expect(composer, 'the comment composer opens').toBeVisible();
@@ -157,7 +160,7 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   await caretAfter(ada, docId, 'Written under the picture.');
   await page.keyboard.type(' Typo');
   await expect.poll(() => bodyText(ada, docId)).toContain(' Typo');
-  await ui.bodyEditor(ada, docId).evaluate((el) => el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true })));
+  await ui.body(ada, docId).evaluate((el) => el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true })));
   await expect.poll(() => bodyText(ada, docId), { message: 'undo takes the typo back' }).not.toContain(' Typo');
 
   // The notes panel: the pin shows without hover and takes a tap; search finds the note.
@@ -220,7 +223,7 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
   if (!sever) throw new Error('the phone is not severable');
   sever.blackhole();
   await expect(banner(ada, docId), 'the phone says the connection is gone').toBeVisible({ timeout: 25_000 });
-  await caretAfter(ada, docId, 'Line 5 of');
+  await caretAfter(ada, docId, 'Line 5 about');
   await page.keyboard.type(' typed offline');
   await expectReachable(ada, 'offline', '[data-top-bar], ' + DOCKED_BAR);
   // The first socket, its heartbeat reconnect into the black hole, and at most one more before the restore (j03).

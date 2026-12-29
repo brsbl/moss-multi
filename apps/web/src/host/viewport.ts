@@ -42,7 +42,7 @@ export const TOUCH_QUERY = '(hover: none) and (pointer: coarse)';
 
 // The on-screen keyboard (phone shell): what of the layout viewport's bottom the keyboard covers, in CSS px. iOS
 // Safari keeps the layout viewport and only shrinks the visual one, so a control fixed to the bottom would sit under
-// the keyboard; Android Chrome resizes the layout viewport itself (the root route's interactive-widget), so it is 0
+// the keyboard; Android Chrome resizes the layout viewport itself (interactive-widget, set below), so it is 0
 // there. Published as --keyboard-inset on the root for the phone rules in styles.css, and to React below.
 let keyboardInset = 0;
 const insetListeners = new Set<() => void>();
@@ -56,7 +56,9 @@ export function coveredByKeyboard(view: { innerHeight: number; height: number; o
 /**
  * Tracks the keyboard on a touch phone, and keeps iOS Safari from zooming the page in when a field with text under
  * 16 px takes focus (a comment's reply box), which cut the note's left edge off and pushed the box off screen. iOS
- * still lets a person pinch to zoom with maximum-scale set. Returns the uninstall.
+ * still lets a person pinch to zoom with maximum-scale set. On Android the keyboard resizes the page instead of
+ * covering its bottom (interactive-widget, which WebKit does not know and logs as an error, so only there). Returns
+ * the uninstall.
  */
 export function installPhoneViewport(): () => void {
   if (typeof window === 'undefined' || !window.matchMedia(TOUCH_QUERY).matches) return () => {};
@@ -64,6 +66,7 @@ export function installPhoneViewport(): () => void {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const content = meta?.content ?? null;
   if (meta && ios && !/maximum-scale/.test(meta.content)) meta.content = `${meta.content}, maximum-scale=1`;
+  if (meta && /Android/.test(navigator.userAgent) && !/interactive-widget/.test(meta.content)) meta.content = `${meta.content}, interactive-widget=resizes-content`;
   const view = window.visualViewport;
   const root = document.documentElement;
   const update = () => {
