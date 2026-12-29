@@ -34,6 +34,11 @@ export const GROUPS = {
   caret: ['j01-caret'],
   caretFlight: ['j01-caret-flight'],
   caretKeep: ['j01-caret-keep'],
+  // A block removed while a co-editor's words in it are unseen keeps them: the loss cases, nobody else typing, a tab on
+  // the previous protocol; Cmd+Z after a kept line and removed tables, callouts and tab panels; every other block removal.
+  keep: ['j01-keep'],
+  keepUndo: ['j01-keep-undo', 'j01-keep-tables'],
+  keepBlocks: ['j01-keep-blocks'],
   // Code, HTML and formula fields across joins, moves and removals; auto-linking on long words.
   registers: ['j01-registers', 'j01-autolink'],
   // Typing in a 40,000-line note against a small control (T3.B13); comments on blocks and what a comment composer
