@@ -26,6 +26,9 @@ import { attach, attachmentOf, awarenessTooLarge, awarenessFrame, receivePresenc
 import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from '@moss-multi/protocol/presence';
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
+import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
+import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn, writersOf } from './keep-rule.ts';
+import type { KeptWordsEvent, KeptWordsPerson } from '@moss-multi/protocol/kept-words';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
@@ -49,6 +52,7 @@ import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
   attachPayloadSource, exportDocMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  payloadSourceOf,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -64,6 +68,26 @@ import {
 
 /** A restore's server write (A§14). */
 export const VERSION_RESTORE = 'version-restore';
+
+/** Writes that are not a person's or an agent's edit, so a note's first one does not switch its form (T9.57). */
+const UNEDITED = new Set<string>([SERVER_SEED, 'frontmatter-migration', JANITOR]);
+/** At most one version for kept words this often (A§14 bounds the rest). */
+const KEPT_VERSION_MS = 10 * 60_000;
+/** Marks for one burst of deaths go out together. */
+const MARK_DELAY_MS = 150;
+/** A receipt is a few dozen characters. */
+const SEEN_MAX_CHARS = 64;
+
+const personOf = (attachment: Attachment): KeptWordsPerson => ({ principalId: attachment.principalId, name: attachment.name, isAgent: attachment.kind === 'agent' });
+
+function parsePerson(json: string): KeptWordsPerson | null {
+  try {
+    const person = JSON.parse(json) as Partial<KeptWordsPerson>;
+    return typeof person.principalId === 'string' && typeof person.name === 'string' ? { principalId: person.principalId, name: person.name, isAgent: person.isAgent === true } : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A CLI push's server write (A§17). */
 export const CLI_PUSH = 'cli-push';
@@ -511,6 +535,16 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   #store: DocStore | null = null;
+  /** When deleted blocks may go, and which windows could still type into them (T9.57, doc/keep-room.ts). */
+  #keep: KeepRoom | null = null;
+  /** Stored note writes whose blocks are decided once every transaction of the turn is over (#settleKeep). */
+  #keepWork: { txn: Y.Transaction; origin: unknown; seq: number }[] = [];
+  #markTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Whom a server write acts for, for the kept-words event: a push's agent, a restorer, an accepting reviewer. */
+  #actor: KeptWordsPerson | null = null;
+  /** The last version saved because words were kept, and the one waiting for its turn (A§14 bounds). */
+  #keptVersionAt = 0;
+  #keptVersionTimer: ReturnType<typeof setTimeout> | undefined;
   #comments: DocComments | null = null;
   /** Where a socket's finished paste moved commented text, for its next sync frame (T4.W). */
   readonly #moves = new WeakMap<Connection, AnchorMove[]>();
@@ -631,14 +665,23 @@ export class DocDO extends YServer<SyncEnv> {
     this.#versions = new VersionStore(this.ctx.storage.sql, this.name, () => Doc.versionBlobs(this.env), Doc.versionSpillBytes,
       (run) => this.ctx.storage.transactionSync(run), () => Doc.versionBounds);
     this.#bases = new BaseCache(this.ctx.storage.sql);
+    // Each transaction also yields its update in the old form, for the copy the earlier build opens (T9.57).
+    askOldForm(this.document);
     store.load(this.document);
+    // Before anything counts the note: the load retains every dead block, and only those a window may still type
+    // into stay (T9.57). A note nobody has edited since the update then holds exactly what the earlier build held.
+    const keep = new KeepRoom(this.ctx.storage.sql, this.document);
+    keep.loaded(new Set([...this.#all()].map((connection) => attachmentOf(connection)?.window).filter(isWindowId)), Date.now());
+    this.#keep = keep;
     // The note's text is counted once the replay is in, then kept exact per transaction and re-counted per compaction.
     const text = new TextCount(this.document);
     store.compacted = () => text.recount();
     this.#text = text;
     this.#store = store;
     this.#payloads = payloads;
-    this.document.on('update', (update: Uint8Array, origin: unknown) => this.#persist(store, update, origin));
+    this.document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, txn: Y.Transaction) => this.#persist(store, update, origin, txn));
+    // Blocks that died or were kept are decided once the turn's transactions are over, never inside one (T9.57).
+    this.document.on('afterAllTransactions', () => this.#settleKeep());
     this.document.on('afterTransaction', (txn: Y.Transaction) => {
       if (txn.deleteSet.clients.size > 0) this.#deleted = null;
     });
@@ -774,7 +817,14 @@ export class DocDO extends YServer<SyncEnv> {
     }
     const check = this.#accessCheck();
     // Pending until validated: no broadcast reaches it and none of its frames apply before then (A§8).
-    attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null });
+    const params = new URL(ctx.request.url).searchParams;
+    const window = roleAtLeast(attachment.role, 'editor') && isWindowId(params.get(WINDOW_PARAM)) ? params.get(WINDOW_PARAM)! : undefined;
+    attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null, ...(window ? { window } : {}) });
+    // An editor window could type into what dies from here on (T9.57); one the server knows keeps its position.
+    if (window) {
+      const retires = params.get(RETIRES_PARAM);
+      this.#keep?.opened(window, attachment.principalId, store.lastSeq, isWindowId(retires) ? retires : null);
+    }
     this.#register(connection, attachment, store);
     // Admission re-checks once the socket is registered, so a revocation that commits while the Worker resolved the
     // role, or after, is seen here or by the socket's first frame (A§8 pull validation).
@@ -796,6 +846,8 @@ export class DocDO extends YServer<SyncEnv> {
     // The payload bytes the cap counts, withheld ones too (a client holds only the payloads its tree names); none: 0.
     const payloadBytes = this.#payloads?.totalBytes ?? 0;
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
+    // A window that comes back behind a death confirms it once its backlog is in (receipts, T9.57).
+    this.#sendMarks(connection);
     // Presence as the admission's own validation left it: a link-only socket sees no one (A§8).
     const admitted = attachmentOf(connection);
     if (admitted && !admitted.pending && admitted.presenceAllowed && this.document.awareness.getStates().size) {
@@ -1012,7 +1064,13 @@ export class DocDO extends YServer<SyncEnv> {
       const guarded = () => !!this.#comments?.check(decoded);
       // Only the DocDO writes `suggestions` (I2), and a leased client id only ever writes a record (A§5.1 step 4).
       const leased = () => !!this.#suggestions?.touches(decoded) || !!this.#ingest?.namesLease(frame.update);
-      if (changes && this.#refused(connection, attachment, () => this.#noteLimit(store, frame.update), missing, guarded, leased)) return;
+      if (changes && this.#refused(connection, attachment, () => this.#noteLimitTakingBack(store, frame.update), missing, guarded, leased)) return;
+      // Words for a block the server has collected would be stored as empty placeholders: refused out loud instead,
+      // so the window offers them back (T9.57). A frame that only names what the doc holds is never one.
+      if (changes && lostOnArrival(this.document, decoded.structs)) {
+        this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
+        return;
+      }
       // Gate 2b on every step 2 or update, inert or not, whatever the role: no client frame reaches `comments`
       // (comments.md §3, I1). O(frame · log); it follows no references.
       if (!changes && guarded()) {
@@ -1111,6 +1169,15 @@ export class DocDO extends YServer<SyncEnv> {
     const attachment = attachmentOf(connection);
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
+    // A window's receipt (T9.57): small, answered by nothing, never counted as a write.
+    if (message.length <= SEEN_MAX_CHARS && message.startsWith('{"t":"seen"')) {
+      try {
+        this.#seen(connection, (JSON.parse(message) as { n?: unknown }).n);
+      } catch {
+        // A malformed receipt confirms nothing.
+      }
+      return;
+    }
     // A socket its fork has left: what arrives late on it was replayed on the new one. O(1), no reply, not counted.
     if (retired(connection)) return;
     if (this.#coolingDown(attachment.principalId)) {
@@ -1189,8 +1256,14 @@ export class DocDO extends YServer<SyncEnv> {
     return false;
   }
 
-  override async onClose(connection: Connection): Promise<void> {
+  override async onClose(connection: Connection, code?: number): Promise<void> {
     const nonce = attachmentOf(connection)?.nonce;
+    // The window's last socket: a clean close ends it, any other may come back with words (T9.57).
+    const window = attachmentOf(connection)?.window;
+    if (window && ![...this.#all()].some((other) => other !== connection && isOpen(other) && attachmentOf(other)?.window === window)) {
+      this.#keep?.closed(window, code ?? 1006, Date.now());
+      this.#keep?.collectStable(Date.now());
+    }
     if (nonce) this.#ingest?.expireConnection(nonce);
     leavePresence(this.document.awareness, connection, this.getConnections());
     this.#dropWaiting(connection);
@@ -1727,6 +1800,9 @@ export class DocDO extends YServer<SyncEnv> {
       }
     }
     await this.#recover(store, now);
+    // Windows gone past the cutoff are given up, and what only they could still type into goes (T9.57).
+    this.#keep?.collectStable(now);
+    this.#sendMarks();
     await this.#schedule(holdsOf(store));
   }
 
@@ -2599,6 +2675,8 @@ export class DocDO extends YServer<SyncEnv> {
     if (this.#tickAt !== null) due.push(this.#tickAt);
     if (this.#idleAt !== null) due.push(this.#idleAt);
     if (this.#feedRetryAt !== null) due.push(this.#feedRetryAt);
+    const cutoff = this.#keep?.nextCutoff();
+    if (cutoff != null) due.push(cutoff);
     for (const connection of this.#all()) {
       const attachment = connection === closing ? null : attachmentOf(connection);
       if (attachment) due.push(agesAt(attachment));
@@ -2685,11 +2763,16 @@ export class DocDO extends YServer<SyncEnv> {
     store.setMeta('seeded', '1');
   }
 
-  #persist(store: DocStore, update: Uint8Array, origin: unknown): void {
+  #persist(store: DocStore, update: Uint8Array, origin: unknown, txn?: Y.Transaction): void {
     this.#exported = null;
     this.#working = null;
     if (origin === PERSISTENCE) return;
-    store.record(update);
+    // The note's first edit under the keep rule (T9.57): a version of it as it stood, then the new form from here on.
+    if (!store.switched && !UNEDITED.has(origin as string)) this.#switchForm(store);
+    if (store.switched && txn) {
+      store.record(update, oldFormUpdateOf(txn), revivedIn(txn));
+      this.#keepWork.push({ txn, origin, seq: store.lastSeq });
+    } else store.record(update);
     this.#edited(store);
     this.#versionTouched(store, origin);
     if (isConnection(origin)) {
@@ -2701,6 +2784,131 @@ export class DocDO extends YServer<SyncEnv> {
       // repair runs inside a client frame's apply, before that purge, so the frame's own #afterFrame compacts.
       store.compactIfDue(this.document);
     }
+  }
+
+  /**
+   * The note's first edit under the keep rule (T9.57): a normal auto version of the note as it stood just before, read
+   * from its stored rows (the edit has not been stored yet), written in this same turn; then the new form. A version
+   * that cannot be written stops the edit's turn: the note is never switched without one.
+   */
+  #switchForm(store: DocStore): void {
+    const versions = this.#versions;
+    if (!versions) throw new Error('DocDO started without its versions');
+    const stored = store.storedOld();
+    const before = new Y.Doc();
+    try {
+      if (stored) Y.applyUpdate(before, stored, PERSISTENCE);
+      attachPayloadSource(before, payloadSourceOf(this.document));
+      const prepared = versions.stage(versions.prepare(captureContent(before, this.name)));
+      versions.insert('auto', prepared, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
+    } finally {
+      before.destroy();
+    }
+    store.switchForm();
+    if (versions.staged()) void this.#versionsChanged();
+  }
+
+  /**
+   * After the turn's transactions (T9.57): blocks that died while another window could still type into them are
+   * kept until every such window has confirmed it saw them die; alone, they are collected at once. Blocks kept for
+   * words their deleter never saw are told to every socket, and a version that holds them as ordinary text is due.
+   */
+  #settleKeep(): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    const work = this.#keepWork.splice(0);
+    if (!keep || !store || work.length === 0) return;
+    const now = Date.now();
+    let marks = false;
+    const events: KeptWordsEvent[] = [];
+    for (const { txn, origin, seq } of work) {
+      const writer = isConnection(origin) ? attachmentOf(origin) : null;
+      const deleter = writer ? personOf(writer) : this.#actor;
+      for (const home of keptIn(txn)) {
+        // Words arrived for a block that had died: it leaves the list, and the one who removed it is named from it.
+        const listed = keep.deleterOf(home);
+        keep.revived(home);
+        const by = listed ? parsePerson(listed) : deleter;
+        const writers = this.#writersOf(home);
+        if (writers.length) events.push({ t: 'kept-words', block: { client: home.id.client, clock: home.id.clock }, writers, deletedBy: by, at: now });
+      }
+      const died = diedIn(txn).filter((home) => isHome(home));
+      if (died.length && keep.died(died, seq, now, deleter ? JSON.stringify(deleter) : null, writer?.window ?? null)) marks = true;
+    }
+    if (marks) this.#markSoon();
+    if (events.length) {
+      for (const event of events) for (const connection of this.getConnections()) this.sendCustomMessage(connection, JSON.stringify(event));
+      this.#keptVersion(store);
+    }
+  }
+
+  /** Who wrote the live text a kept block holds: each writing client's person, as the note's presence names them. */
+  #writersOf(home: Y.Item): KeptWordsPerson[] {
+    const people = new Map<string, KeptWordsPerson>();
+    const states = this.document.awareness.getStates() as Map<number, { user?: { principalId?: unknown; name?: unknown; isAgent?: unknown } }>;
+    for (const client of writersOf(home)) {
+      const user = states.get(client)?.user;
+      let person: KeptWordsPerson | null = user && typeof user.principalId === 'string'
+        ? { principalId: user.principalId, name: typeof user.name === 'string' ? user.name : '', isAgent: user.isAgent === true }
+        : null;
+      if (!person) {
+        for (const connection of this.getConnections()) {
+          if (this.#written.get(connection)?.has(client)) {
+            const attachment = attachmentOf(connection);
+            if (attachment) person = personOf(attachment);
+            break;
+          }
+        }
+      }
+      person ??= { principalId: '', name: '', isAgent: false };
+      people.set(person.principalId || `client:${client}`, person);
+    }
+    return [...people.values()];
+  }
+
+  /**
+   * Words were kept: a normal version that holds them as ordinary text, which the earlier build restores (T9.57).
+   * At most one each KEPT_VERSION_MS, the next one at the end of that time, within the note's version bounds (A§14).
+   */
+  #keptVersion(store: DocStore): void {
+    if (this.#keptVersionTimer !== undefined) return;
+    const wait = Math.max(0, this.#keptVersionAt + KEPT_VERSION_MS - Date.now());
+    this.#keptVersionTimer = setTimeout(() => {
+      this.#keptVersionTimer = undefined;
+      this.#keptVersionAt = Date.now();
+      void this.#autoVersion(store).catch((error: unknown) => console.error('DocDO could not store the version of kept words', error));
+    }, wait);
+  }
+
+  /** A mark to every editor window that has not confirmed the newest death, soon (receipts, keep-room.ts). */
+  #markSoon(): void {
+    if (this.#markTimer !== undefined) return;
+    this.#markTimer = setTimeout(() => {
+      this.#markTimer = undefined;
+      this.#sendMarks();
+    }, MARK_DELAY_MS);
+  }
+
+  #sendMarks(only?: Connection): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    if (!keep || !store || !store.switched) return;
+    const behind = keep.behind();
+    if (behind.size === 0) return;
+    const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
+    for (const connection of only ? [only] : this.getConnections()) {
+      const window = attachmentOf(connection)?.window;
+      if (window && behind.has(window)) this.sendCustomMessage(connection, event);
+    }
+  }
+
+  /** A window's answer to a mark (T9.57): blocks every window has now seen die are collected. */
+  #seen(connection: Connection, n: unknown): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    const window = attachmentOf(connection)?.window;
+    if (!keep || !store || !window || typeof n !== 'number') return;
+    if (keep.seen(window, n, store.lastSeq)) keep.collectStable(Date.now());
   }
 
   /** An edit to the note or a payload: the search index may lack it until the next feed. */
@@ -2882,6 +3090,13 @@ export class DocDO extends YServer<SyncEnv> {
    * Which limit a client's note frame would pass (text, structure, then the stored bytes), or null. A frame of only
    * deletions is held to the structure guard and its headroom alone, so a note stored past the byte cap can shrink.
    */
+  /** #noteLimit, after taking back kept skeletons first when the structure limit would refuse (T9.57). */
+  #noteLimitTakingBack(store: DocStore, update: Uint8Array): DocLimit | null {
+    const limit = this.#noteLimit(store, update);
+    if (limit !== 'structure' || !this.#keep?.skeletonCount) return limit;
+    return this.#keep.takeBack(Date.now()) > 0 ? this.#noteLimit(store, update) : limit;
+  }
+
   #noteLimit(store: DocStore, update: Uint8Array): DocLimit | null {
     // The defaults keepLeanKeys would write back after it are counted with it: a struct and some bytes each.
     const repairs = predictRepairs(this.document, update, serverLeanDefaults());

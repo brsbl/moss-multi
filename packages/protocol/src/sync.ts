@@ -115,6 +115,13 @@ export type ServerEvent =
    */
   | { t: 'ack'; sv: string; ds?: string; p?: Record<string, PayloadAck>; pb?: number }
   /**
+   * The server's position in the note's writes (T9.57 receipts). The window answers {t:'seen', n} once it has applied
+   * everything before it and sent everything it typed before applying it; a deleted block goes once every window has.
+   */
+  | { t: 'mark'; n: number }
+  /** Text an outdated tab of this person typed and the server could not take (T9.57): offered back to restore. */
+  | { t: 'handback'; blocks: string[]; at: number }
+  /**
    * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
    * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads
    * its tree names, so it adds this, not its own, to its cap estimate (T3.S6). Sent only when there are any; an ack

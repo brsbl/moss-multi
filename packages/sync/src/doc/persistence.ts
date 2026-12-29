@@ -2,7 +2,9 @@
 // item identity, into ystate chunks under the 2 MB row cap; meta holds flags and stateBytes; revocations are
 // durable so a woken DO already knows them.
 import * as Y from 'yjs';
+import { digest as sha256 } from 'lib0/hash/sha256';
 import type { DeleteSet } from './admission.ts';
+import { encodeOldFormState } from '../keep-rule.ts';
 
 /** The origin of everything replayed from storage; it is never persisted again. */
 export const PERSISTENCE = 'persistence';
@@ -32,11 +34,39 @@ function concat(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** meta key: set once the note has had its first edit under the keep rule; from then it is stored in the new form. */
+export const KEEP_FORM = 'keep-form';
+/** meta keys of the old-form copy's fingerprint at its last rebuild: the hash of its state chunks, its last log row. */
+const OLD_HASH = 'old-copy-hash';
+const OLD_SEQ = 'old-copy-seq';
+/** meta key: the old-form copy is behind the new form (a revived block); it is rebuilt before anything else reads it. */
+const OLD_STALE = 'old-copy-stale';
+
+const hashOf = (bytes: Uint8Array): string => {
+  let hex = '';
+  for (const byte of sha256(bytes)) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+};
+
+/**
+ * The note's rows (A§5.1). Until its first edit under the keep rule a note is stored as the earlier build stored it:
+ * `ystate` and `yupdates`. From that edit on (T9.57) the note lives in `kstate` and `kupdates`, the new form, which
+ * only this build reads correctly, and every write also keeps `ystate` and `yupdates` as an old-form copy derived from
+ * it in the same durable write: what the earlier build opens as it is, with every kept word as ordinary text. Nothing
+ * edits the copy; it is an output. If the earlier build has written the copy since (the note was served by it), the new
+ * form no longer holds the note and is set aside: the note reads the copy and switches again at its next edit.
+ */
 export class DocStore {
   private readonly sql: SqlStorage;
   private rows = 0;
   private bytes = 0;
   #oversized = false;
+  #switched = false;
+  /** The old-form copy's last log row, as the new form's rows record it. */
+  #oldSeq = 0;
+  #oldStale = false;
+  /** The newest new-form row's seq: the server's position in the note's stream of writes (receipts, T9.57). */
+  lastSeq = 0;
   /** The encoded doc state: exact at load and at each compaction, plus each update's bytes in between. */
   stateBytes = 0;
   /** Runs after each compaction, which re-encodes the doc anyway: the suggestion share is measured afresh there. */
@@ -51,13 +81,45 @@ export class DocStore {
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS revocations (kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, id))',
     );
+    this.sql.exec('CREATE TABLE IF NOT EXISTS kupdates (seq INTEGER PRIMARY KEY AUTOINCREMENT, data BLOB NOT NULL, old_seq INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS kstate (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)');
+    this.#switched = this.meta(KEEP_FORM) !== null;
+  }
+
+  /** Whether the note has had its first edit under the keep rule, so it is stored in the new form. */
+  get switched(): boolean {
+    return this.#switched;
+  }
+
+  #chunks(table: 'ystate' | 'kstate'): Uint8Array | null {
+    const chunks = this.sql.exec<{ data: ArrayBuffer }>(`SELECT data FROM ${table} ORDER BY idx`).toArray();
+    return chunks.length > 0 ? concat(chunks.map((row) => new Uint8Array(row.data))) : null;
+  }
+
+  #maxOldSeq(): number {
+    return Number(this.sql.exec<{ seq: number | null }>('SELECT max(seq) AS seq FROM yupdates').toArray()[0]?.seq ?? 0);
+  }
+
+  /** The old-form copy is as this build last wrote it: no other build has written it since. */
+  #copyIntact(): boolean {
+    const last = this.sql.exec<{ old_seq: number }>('SELECT old_seq FROM kupdates ORDER BY seq DESC LIMIT 1').toArray()[0];
+    const expected = last ? Number(last.old_seq) : Number(this.meta(OLD_SEQ) ?? 0);
+    if (this.#maxOldSeq() !== expected) return false;
+    const state = this.#chunks('ystate');
+    return (state ? hashOf(state) : '') === (this.meta(OLD_HASH) ?? '');
   }
 
   /** Applies the state chunks in idx order, then every update row in seq order, under PERSISTENCE. */
   load(doc: Y.Doc): void {
-    const chunks = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM ystate ORDER BY idx').toArray();
-    if (chunks.length > 0) Y.applyUpdate(doc, concat(chunks.map((row) => new Uint8Array(row.data))), PERSISTENCE);
-    const updates = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM yupdates ORDER BY seq').toArray();
+    if (this.#switched && !this.#copyIntact()) {
+      // Never content: the note reads the copy the earlier build left and switches again at its next edit.
+      console.error('DocDO: the old-form copy was written by another build since the last save; reading it, and setting the new form aside');
+      this.#unswitch();
+    }
+    const [stateTable, logTable] = this.#switched ? (['kstate', 'kupdates'] as const) : (['ystate', 'yupdates'] as const);
+    const state = this.#chunks(stateTable);
+    if (state) Y.applyUpdate(doc, state, PERSISTENCE);
+    const updates = this.sql.exec<{ data: ArrayBuffer }>(`SELECT data FROM ${logTable} ORDER BY seq`).toArray();
     for (const row of updates) {
       const update = new Uint8Array(row.data);
       Y.applyUpdate(doc, update, PERSISTENCE);
@@ -69,6 +131,41 @@ export class DocStore {
     for (const row of this.sql.exec<{ kind: string; id: string; at: number }>('SELECT kind, id, at FROM revocations').toArray()) {
       if (row.kind in this.revoked) this.revoked[row.kind as RevocationKind].set(row.id, Number(row.at));
     }
+    this.lastSeq = Number(this.sql.exec<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'kupdates'").toArray()[0]?.seq ?? 0);
+    this.#oldSeq = this.#maxOldSeq();
+    this.#oldStale = this.#switched && this.meta(OLD_STALE) === '1';
+    // A copy left behind by a crash between a revived block and its rebuild is rebuilt before anyone reads it.
+    if (this.#oldStale) this.rebuildOld(doc);
+  }
+
+  /**
+   * The note's first edit under the keep rule: from here it is stored in the new form. Until now the two forms are
+   * the same bytes, so the new form starts as a copy of the rows; the copy's fingerprint is taken from them.
+   */
+  switchForm(): void {
+    if (this.#switched) return;
+    this.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM kstate');
+      this.sql.exec('DELETE FROM kupdates');
+      this.sql.exec('INSERT INTO kstate (idx, data) SELECT idx, data FROM ystate');
+      this.sql.exec('INSERT INTO kupdates (data, old_seq) SELECT data, seq FROM yupdates ORDER BY seq');
+      const state = this.#chunks('ystate');
+      this.setMeta(OLD_HASH, state ? hashOf(state) : '');
+      this.setMeta(OLD_SEQ, String(this.#maxOldSeq()));
+      this.setMeta(KEEP_FORM, '2');
+    });
+    this.#switched = true;
+    this.#oldSeq = this.#maxOldSeq();
+    this.lastSeq = Number(this.sql.exec<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'kupdates'").toArray()[0]?.seq ?? 0);
+  }
+
+  #unswitch(): void {
+    this.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM kstate');
+      this.sql.exec('DELETE FROM kupdates');
+      this.sql.exec('DELETE FROM meta WHERE key IN (?, ?, ?, ?)', KEEP_FORM, OLD_HASH, OLD_SEQ, OLD_STALE);
+    });
+    this.#switched = false;
   }
 
   /** Persists a revocation before anyone acts on it; a principal keeps its latest time (A§8). */
@@ -86,21 +183,86 @@ export class DocStore {
    * Persists an update `doc` has applied as a log row. It never compacts here: the update handler runs inside the
    * transaction, before the DocDO purges what a client frame left parked, and a compaction encodes parked structs
    * (comments.md §3, I2). An update too large for one row is left to `compactIfDue`, which the DocDO runs next.
+   *
+   * In the new form `old` is the same update as the earlier build writes it, or null when it changes nothing there;
+   * `revived` says it brought a dead block back, which an update in the old form cannot say, so the copy is marked
+   * behind in the same write and rebuilt (rebuildOld) once nothing is parked.
    */
-  record(update: Uint8Array): void {
-    if (update.byteLength > STATE_CHUNK_BYTES) {
-      this.#oversized = true;
-      return;
+  record(update: Uint8Array, old: Uint8Array | null = update, revived = false): void {
+    if (!this.#switched) {
+      if (update.byteLength > STATE_CHUNK_BYTES) {
+        this.#oversized = true;
+        return;
+      }
+      this.sql.exec('INSERT INTO yupdates (data) VALUES (?)', blob(update));
+    } else {
+      const behind = this.#oldStale || revived || (old !== null && old.byteLength > STATE_CHUNK_BYTES);
+      if (update.byteLength > STATE_CHUNK_BYTES) {
+        // The compaction that follows writes both forms afresh.
+        this.#oversized = true;
+        return;
+      }
+      this.storage.transactionSync(() => {
+        if (behind && !this.#oldStale) this.setMeta(OLD_STALE, '1');
+        else if (!behind && old !== null) {
+          this.#oldSeq = Number(this.sql.exec<{ seq: number }>('INSERT INTO yupdates (data) VALUES (?) RETURNING seq', blob(old)).one().seq);
+        }
+        this.lastSeq = Number(this.sql.exec<{ seq: number }>('INSERT INTO kupdates (data, old_seq) VALUES (?, ?) RETURNING seq', blob(update), this.#oldSeq).one().seq);
+      });
+      if (behind) this.#oldStale = true;
     }
-    this.sql.exec('INSERT INTO yupdates (data) VALUES (?)', blob(update));
     this.rows += 1;
     this.bytes += update.byteLength;
     this.stateBytes += update.byteLength;
   }
 
+  /** Whether the old-form copy is behind the new form and waits for rebuildOld. */
+  get oldBehind(): boolean {
+    return this.#oldStale;
+  }
+
+  /** Writes the old-form copy afresh from the new form. Call it only with nothing parked. */
+  rebuildOld(doc: Y.Doc): void {
+    if (!this.#switched) return;
+    const old = encodeOldFormState(doc);
+    this.storage.transactionSync(() => {
+      this.#writeChunks('ystate', old);
+      this.sql.exec('DELETE FROM yupdates');
+      this.setMeta(OLD_HASH, hashOf(old));
+      this.setMeta(OLD_SEQ, String(this.#maxOldSeq()));
+      this.sql.exec('DELETE FROM meta WHERE key = ?', OLD_STALE);
+      // The new form's rows name the copy's log as it is now: none.
+      this.sql.exec('UPDATE kupdates SET old_seq = 0');
+    });
+    this.#oldSeq = 0;
+    this.#oldStale = false;
+  }
+
+  /** The old-form copy's state as stored: its chunks and log rows merged. Null before the first edit. */
+  oldCopy(): Uint8Array | null {
+    return this.#switched ? this.storedOld() : null;
+  }
+
+  /** The rows the earlier build reads, merged: before the first edit the note itself, after it the copy. */
+  storedOld(): Uint8Array | null {
+    const parts: Uint8Array[] = [];
+    const state = this.#chunks('ystate');
+    if (state) parts.push(state);
+    for (const row of this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM yupdates ORDER BY seq').toArray()) parts.push(new Uint8Array(row.data));
+    return parts.length ? Y.mergeUpdates(parts) : new Uint8Array([0, 0]);
+  }
+
+  #writeChunks(table: 'ystate' | 'kstate', state: Uint8Array): void {
+    this.sql.exec(`DELETE FROM ${table}`);
+    for (let offset = 0, idx = 0; offset < state.byteLength; offset += STATE_CHUNK_BYTES, idx += 1) {
+      this.sql.exec(`INSERT INTO ${table} (idx, data) VALUES (?, ?)`, idx, blob(state.subarray(offset, offset + STATE_CHUNK_BYTES)));
+    }
+  }
+
   /** Compacts when the log is due or an update was too large for a row. Call it only with nothing parked. */
   compactIfDue(doc: Y.Doc): void {
     if (this.#oversized || this.shouldCompact) this.compact(doc);
+    else if (this.#oldStale) this.rebuildOld(doc);
   }
 
   get pendingRows(): number {
@@ -111,20 +273,30 @@ export class DocStore {
     return this.rows > COMPACT_MAX_ROWS || this.bytes > COMPACT_MAX_BYTES;
   }
 
-  /** Swaps the log for the re-encoded live doc in one transaction. */
+  /** Swaps the log for the re-encoded live doc in one transaction; in the new form, both forms. */
   compact(doc: Y.Doc): void {
     const state = Y.encodeStateAsUpdate(doc);
+    const old = this.#switched ? encodeOldFormState(doc) : null;
     this.storage.transactionSync(() => {
-      this.sql.exec('DELETE FROM ystate');
-      for (let offset = 0, idx = 0; offset < state.byteLength; offset += STATE_CHUNK_BYTES, idx += 1) {
-        this.sql.exec('INSERT INTO ystate (idx, data) VALUES (?, ?)', idx, blob(state.subarray(offset, offset + STATE_CHUNK_BYTES)));
+      if (old) {
+        this.#writeChunks('kstate', state);
+        this.sql.exec('DELETE FROM kupdates');
+        this.#writeChunks('ystate', old);
+        this.sql.exec('DELETE FROM yupdates');
+        this.setMeta(OLD_HASH, hashOf(old));
+        this.setMeta(OLD_SEQ, '0');
+        this.sql.exec('DELETE FROM meta WHERE key = ?', OLD_STALE);
+      } else {
+        this.#writeChunks('ystate', state);
+        this.sql.exec('DELETE FROM yupdates');
       }
-      this.sql.exec('DELETE FROM yupdates');
       this.setMeta('stateBytes', String(state.byteLength));
     });
     this.rows = 0;
     this.bytes = 0;
     this.#oversized = false;
+    this.#oldSeq = 0;
+    this.#oldStale = false;
     this.stateBytes = state.byteLength;
     this.compacted?.();
     this.onCompacted?.();

@@ -1,0 +1,237 @@
+// When a deleted block's insides can go (T9.57). The keep rule needs a deleted block's skeleton while some window
+// could still type into it: words typed there unseen must find their block. That is causal stability (Shapiro,
+// Preguiça, Baquero, Zawirski, "A comprehensive study of CRDTs", INRIA RR-7506, 2011, §4.1): a tombstone may be
+// discarded once every update concurrent with the delete has been delivered, which needs the set of replicas known
+// and each one reporting how far it has got. Notion keeps deleted characters as tombstones for the same reason
+// ("there may be in-flight or offline operations that depend on the IDs of the deleted characters").
+//
+// Here the replicas are the note's editor windows. The server marks its position in the note's stream of writes
+// ({t:'mark', n}, n the newest stored row); a window answers {t:'seen', n} once it has applied everything before the
+// mark and sent everything it typed before applying it (the doc socket is ordered, so its writes precede its answer).
+// A block that dies while another editor window could still type is kept, with the position it died at, until every
+// such window has answered past it; then it is collected exactly as published Yjs would have. A window that never
+// comes back is given up after KEEP_CUTOFF_MS, the cutoff a vanished device needs (Cassandra's gc_grace_seconds,
+// 10 days by default; Figma keeps offline changes up to 30 days): words it sends later for a collected block are
+// refused out loud and offered back, never lost silently. Alone in a note, a deleted block is collected at once.
+import * as Y from 'yjs';
+import { collectHomes, isSkeleton, skeletonsOf } from '../keep-rule.ts';
+
+/** A window gone without a clean close is waited for this long, then given up (T9.57; Figma's 30 days). */
+export const KEEP_CUTOFF_MS = 30 * 24 * 60 * 60 * 1000;
+/** Under the size limit, skeletons younger than this are never taken back early: the measured redelivery after an
+ * outage is under 9 s and the measured server restarts about 35 s (docs/ARCHITECTURE.md §5.1). */
+export const TAKE_BACK_FLOOR_MS = 5 * 60 * 1000;
+
+/** A window id as the client sends it on the doc socket's URL. */
+export const WINDOW_PARAM = 'window';
+/** The id of the window this one replaces after a refusal: its unsent text was handed back, so it is gone. */
+export const RETIRES_PARAM = 'retires';
+export const isWindowId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value);
+
+interface WindowRow {
+  id: string;
+  principal: string;
+  seen: number;
+  open: number;
+  dropped_at: number | null;
+}
+
+interface SkeletonRow {
+  client: number;
+  clock: number;
+  died: number;
+  at: number;
+  deleter: string | null;
+  window: string | null;
+}
+
+const key = (id: Y.ID) => `${id.client}:${id.clock}`;
+
+export class KeepRoom {
+  readonly #sql: SqlStorage;
+
+  constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
+    this.#sql = sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, open INTEGER NOT NULL, dropped_at INTEGER)');
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, PRIMARY KEY (client, clock))');
+  }
+
+  #windows(): WindowRow[] {
+    return this.#sql.exec<WindowRow>('SELECT id, principal, seen, open, dropped_at FROM keep_windows').toArray();
+  }
+
+  #skeletons(): SkeletonRow[] {
+    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window FROM keep_skeletons ORDER BY at').toArray();
+  }
+
+  get skeletonCount(): number {
+    return Number(this.#sql.exec<{ n: number }>('SELECT count(*) AS n FROM keep_skeletons').one().n);
+  }
+
+  /**
+   * After a load: the windows still connected are those with a socket now (a hibernation wake keeps them); any other
+   * window marked open went with the restart and is dropped as of now. Every dead block the list does not hold is
+   * collected (the load retains them all), so a note reads and stores as published Yjs would have it.
+   */
+  loaded(openWindows: ReadonlySet<string>, now: number): void {
+    for (const row of this.#windows()) {
+      if (row.open && !openWindows.has(row.id)) this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, row.id);
+    }
+    const listed = new Set(this.#skeletons().map((row) => `${row.client}:${row.clock}`));
+    const loose = skeletonsOf(this.doc).filter((home) => !listed.has(key(home.id)));
+    collectHomes(this.doc, loose);
+    // A listed block that is no longer dead (revived) or no longer held leaves the list.
+    for (const row of this.#skeletons()) {
+      const home = this.#home(row);
+      if (!home) this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+    }
+  }
+
+  #home(row: { client: number; clock: number }): Y.Item | null {
+    const id = Y.createID(row.client, row.clock);
+    if (Y.getState(this.doc.store, id.client) <= id.clock) return null;
+    const struct = Y.getItem(this.doc.store, id);
+    return isSkeleton(struct) && struct.id.clock === row.clock ? struct : null;
+  }
+
+  /**
+   * An editor window's socket opened. A window the server does not know holds nothing older than now (its doc is
+   * fresh), so it starts at `position`; a known one keeps what it last answered. `retires` names a window this one
+   * replaces, whose unsent text was handed back: it is gone.
+   */
+  opened(window: string, principal: string, position: number, retires: string | null): void {
+    if (retires && retires !== window) this.#sql.exec('DELETE FROM keep_windows WHERE id = ? AND principal = ?', retires, principal);
+    this.#sql.exec(
+      'INSERT INTO keep_windows (id, principal, seen, open, dropped_at) VALUES (?, ?, ?, 1, NULL) ON CONFLICT(id) DO UPDATE SET open = 1, dropped_at = NULL',
+      window,
+      principal,
+      position,
+    );
+  }
+
+  /**
+   * A window's last socket closed. A clean close (1000, or 1001 as the page leaves) ends it: the client closes cleanly
+   * only once the server has acked everything it holds (A§10.1). Any other close may come back with words.
+   */
+  closed(window: string, code: number, now: number): void {
+    if (code === 1000 || code === 1001) this.#sql.exec('DELETE FROM keep_windows WHERE id = ?', window);
+    else this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
+  }
+
+  /** The window's answer to a mark: it has applied everything before `n` and sent everything it typed before that. */
+  seen(window: string, n: number, newest: number): boolean {
+    if (!Number.isSafeInteger(n) || n < 0 || n > newest) return false;
+    this.#sql.exec('UPDATE keep_windows SET seen = max(seen, ?) WHERE id = ?', n, window);
+    return true;
+  }
+
+  /** Whether any editor window other than `except` could still be typing: open, or dropped and not given up. */
+  company(except: string | null, now: number): boolean {
+    return this.#windows().some((row) => row.id !== except && (row.open || (row.dropped_at !== null && now - row.dropped_at < KEEP_CUTOFF_MS)));
+  }
+
+  /**
+   * Blocks that died in one stored write at position `n`. In company they are kept, listed with their position; alone
+   * they are collected at once, as today. Returns whether any is kept (a mark is then due).
+   */
+  died(homes: Y.Item[], n: number, now: number, deleter: string | null, window: string | null): boolean {
+    if (homes.length === 0) return false;
+    if (!this.company(window, now)) {
+      collectHomes(this.doc, homes);
+      return false;
+    }
+    for (const home of homes) {
+      this.#sql.exec(
+        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window',
+        home.id.client, home.id.clock, n, now, deleter, window,
+      );
+    }
+    return true;
+  }
+
+  /** Who removed a listed block (a principal id), for the kept-words event of words arriving after it died. */
+  deleterOf(home: Y.Item): string | null {
+    return this.#sql.exec<{ deleter: string | null }>('SELECT deleter FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock).toArray()[0]?.deleter ?? null;
+  }
+
+  /** A listed block came back (words arrived for it): it leaves the list. */
+  revived(home: Y.Item): void {
+    this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock);
+  }
+
+  /**
+   * Collects every listed block that every window which could still type into it has confirmed, and gives up
+   * windows past the cutoff. Returns how many blocks went.
+   */
+  collectStable(now: number): number {
+    this.#sql.exec('DELETE FROM keep_windows WHERE open = 0 AND dropped_at IS NOT NULL AND dropped_at <= ?', now - KEEP_CUTOFF_MS);
+    const windows = this.#windows();
+    const stable: Y.Item[] = [];
+    for (const row of this.#skeletons()) {
+      const home = this.#home(row);
+      const done = !home || windows.every((w) => w.id === row.window || w.seen >= row.died);
+      if (!done) continue;
+      if (home) stable.push(home);
+      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+    }
+    return collectHomes(this.doc, stable);
+  }
+
+  /**
+   * Under the size limit: takes back listed blocks older than the floor, oldest first, `want` structs' worth or all of
+   * them. A window that later sends words for one is refused and offered its text back.
+   */
+  takeBack(now: number, want = Infinity): number {
+    let freed = 0;
+    const homes: Y.Item[] = [];
+    for (const row of this.#skeletons()) {
+      if (now - row.at < TAKE_BACK_FLOOR_MS || freed >= want) break;
+      const home = this.#home(row);
+      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+      if (!home) continue;
+      homes.push(home);
+      freed += structsUnder(home);
+    }
+    collectHomes(this.doc, homes);
+    return freed;
+  }
+
+  /** When the next window is given up, so the alarm can run collectStable then; null when none waits. */
+  nextCutoff(): number | null {
+    if (this.skeletonCount === 0) return null;
+    const row = this.#sql.exec<{ at: number | null }>('SELECT min(dropped_at) AS at FROM keep_windows WHERE open = 0 AND dropped_at IS NOT NULL').toArray()[0];
+    return row?.at == null ? null : Number(row.at) + KEEP_CUTOFF_MS;
+  }
+
+  /** The windows that have not answered past the newest listed death: a mark to them is due. */
+  behind(): Set<string> {
+    const newest = Number(this.#sql.exec<{ n: number | null }>('SELECT max(died) AS n FROM keep_skeletons').toArray()[0]?.n ?? 0);
+    return new Set(this.#windows().filter((w) => w.open && w.seen < newest).map((w) => w.id));
+  }
+
+  /** The smallest position every window has answered: a server write at or below it was seen by all. */
+  floor(): number {
+    const row = this.#sql.exec<{ n: number | null }>('SELECT min(seen) AS n FROM keep_windows').toArray()[0];
+    return row?.n == null ? Infinity : Number(row.n);
+  }
+
+  /** Each window's answered position, for the agent-write check (T9.57). */
+  seenOf(window: string): number | null {
+    const row = this.#sql.exec<{ seen: number }>('SELECT seen FROM keep_windows WHERE id = ?', window).toArray()[0];
+    return row ? Number(row.seen) : null;
+  }
+}
+
+/** The structs a dead block's collection frees, about: the block's insides less the GC struct they merge into. */
+function structsUnder(home: Y.Item): number {
+  let count = 0;
+  const walk = (type: Y.AbstractType<unknown>) => {
+    for (let child = type._start; child; child = child.right) {
+      count += 1;
+      if (child.content instanceof Y.ContentType) walk(child.content.type as Y.AbstractType<unknown>);
+    }
+    for (const entry of type._map.values()) for (let at: Y.Item | null = entry; at; at = at.left) count += 1;
+  };
+  if (home.content instanceof Y.ContentType) walk(home.content.type as Y.AbstractType<unknown>);
+  return Math.max(0, count - 1);
+}

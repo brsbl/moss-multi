@@ -168,6 +168,21 @@ export function rollbackPlan(
     const from = Math.max(item.id.clock, part.from);
     return [part.client, from, Math.min(item.id.clock + item.length, part.to) - from];
   };
+  /** `item` and every live item under it, as ranges. */
+  const under = (item: Y.Item): Ranges => {
+    const ranges: Ranges = [];
+    const stack = [item];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (next.deleted) continue;
+      ranges.push(range(next));
+      if (!(next.content instanceof Y.ContentType)) continue;
+      const type = next.content.type as Y.AbstractType<unknown>;
+      for (let child = type._start; child; child = child.right) stack.push(child);
+      for (const child of type._map.values()) stack.push(child);
+    }
+    return ranges;
+  };
   // Each type's top-level block: the item in a root type it is under, null for a root type itself.
   const tops = new Map<Y.AbstractType<unknown>, Y.Item | null>();
   const topOf = (type: Y.AbstractType<unknown>): Y.Item | null => {
@@ -223,7 +238,10 @@ export function rollbackPlan(
       kept += 1;
       continue;
     }
-    batch.push(range(ordered[i]));
+    // KEEP_AT_MERGE (T9.57): a delete set removes the ids it names and nothing under them, so the block goes with
+    // every live item it holds named. An item another copy holds and this one does not is not named, and keeps the
+    // block there.
+    batch.push(...under(ordered[i]));
     size += count;
     if (size >= maxStructs) {
       updates.push(deletesUpdate(mergeRanges(batch)));
@@ -256,7 +274,7 @@ export function rollbackPlan(
       }
     }
     if (others) kept += 1;
-    else updates.push(deletesUpdate(mergeRanges(run.map(range))));
+    else updates.push(deletesUpdate(mergeRanges(run.flatMap(under))));
   }
   return { updates, kept };
 }
