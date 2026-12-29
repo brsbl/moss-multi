@@ -35,6 +35,8 @@ export interface Attachment {
   withheld?: string[];
   /** The editor window this socket serves (T9.57 receipts): one per client doc, across its reconnects. */
   window?: string;
+  /** An outdated bundle let in only to hand back its text (T9.57): its first sync answer is kept, never applied. */
+  handback?: boolean;
 }
 
 /** The Worker's trusted headers, or null with no principal or no known role. */

@@ -285,6 +285,8 @@ export const TRUSTED = {
   epoch: 'x-moss-epoch',
   /** An anonymous socket's client address bucket at upgrade (A§7): its answer budget and socket cap are per link and address. */
   address: 'x-moss-address',
+  /** An outdated bundle let in only to hand back the text it holds (T9.57); it never writes. */
+  handback: 'x-moss-handback',
 } as const;
 
 export const PRINCIPAL_KINDS = ['user', 'agent', 'anonymous'] as const;

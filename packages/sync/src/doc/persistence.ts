@@ -86,6 +86,16 @@ export class DocStore {
     this.#switched = this.meta(KEEP_FORM) !== null;
   }
 
+  /**
+   * A note this build creates has nothing stored in the earlier form to keep a version of: it starts in the new form.
+   * Call it after load; it does nothing for a note with any row.
+   */
+  startFresh(): void {
+    if (this.#switched) return;
+    const any = this.sql.exec('SELECT 1 FROM ystate LIMIT 1').toArray().length + this.sql.exec('SELECT 1 FROM yupdates LIMIT 1').toArray().length;
+    if (any === 0) this.switchForm();
+  }
+
   /** Whether the note has had its first edit under the keep rule, so it is stored in the new form. */
   get switched(): boolean {
     return this.#switched;

@@ -16,7 +16,7 @@ import { LIMIT_WORDS } from '@moss-multi/protocol/push';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import {
-  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
+  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, TRUSTED, type PayloadAck, type PayloadFrame,
   type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
@@ -27,6 +27,8 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
+import { Handbacks, textMissing } from './doc/handback.ts';
+import { AgentWrites } from './doc/agent-writes.ts';
 import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn, writersOf } from './keep-rule.ts';
 import type { KeptWordsEvent, KeptWordsPerson } from '@moss-multi/protocol/kept-words';
 import {
@@ -75,10 +77,24 @@ const UNEDITED = new Set<string>([SERVER_SEED, 'frontmatter-migration', JANITOR]
 const KEPT_VERSION_MS = 10 * 60_000;
 /** Marks for one burst of deaths go out together. */
 const MARK_DELAY_MS = 150;
+/** An outdated bundle answers step 1 at once; one that does not is closed after this long. */
+const HANDBACK_WAIT_MS = 10_000;
 /** A receipt is a few dozen characters. */
 const SEEN_MAX_CHARS = 64;
 
 const personOf = (attachment: Attachment): KeptWordsPerson => ({ principalId: attachment.principalId, name: attachment.name, isAgent: attachment.kind === 'agent' });
+
+/** The names of the note's shared types that read differently in `copy` (T9.57 dual write); names only, never content. */
+export function copyDiffers(live: Y.Doc, copy: Y.Doc): string[] {
+  const differs: string[] = [];
+  const read = (type: Y.AbstractType<unknown>) => JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : type.toJSON());
+  for (const [name, type] of live.share) {
+    // A root the update named but nothing read yet is a bare AbstractType: read it as the note's own type.
+    const theirs = copy.get(name, type.constructor as never) as Y.AbstractType<unknown>;
+    if (read(type) !== read(theirs)) differs.push(name);
+  }
+  return differs;
+}
 
 function parsePerson(json: string): KeptWordsPerson | null {
   try {
@@ -539,6 +555,8 @@ export class DocDO extends YServer<SyncEnv> {
   #keep: KeepRoom | null = null;
   /** Stored note writes whose blocks are decided once every transaction of the turn is over (#settleKeep). */
   #keepWork: { txn: Y.Transaction; origin: unknown; seq: number }[] = [];
+  /** Agent writes a person's concurrent words may still clash with (doc/agent-writes.ts). */
+  #agentWrites: AgentWrites | null = null;
   #markTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whom a server write acts for, for the kept-words event: a push's agent, a restorer, an accepting reviewer. */
   #actor: KeptWordsPerson | null = null;
@@ -667,7 +685,15 @@ export class DocDO extends YServer<SyncEnv> {
     this.#bases = new BaseCache(this.ctx.storage.sql);
     // Each transaction also yields its update in the old form, for the copy the earlier build opens (T9.57).
     askOldForm(this.document);
+    // What an agent write deleted keeps its text until every window has confirmed the write (T9.57).
+    const agents = new AgentWrites(this.ctx.storage.sql, this.document);
+    this.#agentWrites = agents;
+    this.document.gcFilter = (item) => !agents.protects(item);
+    this.document.on('beforeObserverCalls', (txn: Y.Transaction) => {
+      if (txn.origin === CLI_PUSH && this.#actor?.isAgent) agents.hold(txn);
+    });
     store.load(this.document);
+    store.startFresh();
     // Before anything counts the note: the load retains every dead block, and only those a window may still type
     // into stay (T9.57). A note nobody has edited since the update then holds exactly what the earlier build held.
     const keep = new KeepRoom(this.ctx.storage.sql, this.document);
@@ -775,7 +801,9 @@ export class DocDO extends YServer<SyncEnv> {
       return;
     }
     const started = Date.now();
-    if (this.#store && this.#store.pendingRows > 0) this.#store.compact(this.document);
+    const wrote = !!this.#store && this.#store.pendingRows > 0;
+    if (this.#store && wrote) this.#store.compact(this.document);
+    if (this.#store && wrote) this.#checkCopy(this.#store);
     await this.#feedSearch();
     if (this.#store) await this.#activityVersion(this.#store);
     this.#saveMs = Date.now() - started;
@@ -815,10 +843,27 @@ export class DocDO extends YServer<SyncEnv> {
       connection.close(CLOSE.connectionLimit, SUGGEST_COOLDOWN_REASON);
       return;
     }
+    // An outdated bundle (T9.57): asked for what it holds, which is kept for its person, then closed as outdated.
+    if (ctx.request.headers.get(TRUSTED.handback) === '1') {
+      if (!roleAtLeast(attachment.role, 'editor')) {
+        connection.close(CLOSE.outdated, 'outdated');
+        return;
+      }
+      attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: true, handback: true });
+      const ask = encoding.createEncoder();
+      encoding.writeVarUint(ask, 0);
+      writeSyncStep1(ask, this.document);
+      connection.send(encoding.toUint8Array(ask));
+      setTimeout(() => { if (isOpen(connection)) connection.close(CLOSE.outdated, 'outdated'); }, HANDBACK_WAIT_MS);
+      return;
+    }
     const check = this.#accessCheck();
     // Pending until validated: no broadcast reaches it and none of its frames apply before then (A§8).
     const params = new URL(ctx.request.url).searchParams;
-    const window = roleAtLeast(attachment.role, 'editor') && isWindowId(params.get(WINDOW_PARAM)) ? params.get(WINDOW_PARAM)! : undefined;
+    // A client that names no window (a script, a test client) is a window per socket: it may type too.
+    const named = params.get(WINDOW_PARAM);
+    const window = !roleAtLeast(attachment.role, 'editor') ? undefined
+      : isWindowId(named) ? named : isWindowId(`s-${connection.id}`) ? `s-${connection.id}` : undefined;
     attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null, ...(window ? { window } : {}) });
     // An editor window could type into what dies from here on (T9.57); one the server knows keeps its position.
     if (window) {
@@ -848,6 +893,11 @@ export class DocDO extends YServer<SyncEnv> {
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
     // A window that comes back behind a death confirms it once its backlog is in (receipts, T9.57).
     this.#sendMarks(connection);
+    // Text an outdated tab of this person held, offered back here (T9.57).
+    if (window) {
+      const blocks = new Handbacks(this.ctx.storage.sql).take(attachment.principalId, Date.now());
+      if (blocks.length) this.sendCustomMessage(connection, JSON.stringify({ t: 'handback', blocks, at: Date.now() } satisfies ServerEvent));
+    }
     // Presence as the admission's own validation left it: a link-only socket sees no one (A§8).
     const admitted = attachmentOf(connection);
     if (admitted && !admitted.pending && admitted.presenceAllowed && this.document.awareness.getStates().size) {
@@ -864,6 +914,10 @@ export class DocDO extends YServer<SyncEnv> {
    * while one validation is in flight share the next.
    */
   override onMessage(connection: Connection, message: WSMessage): void | Promise<void> {
+    if (attachmentOf(connection)?.handback) {
+      this.#handback(connection, message);
+      return;
+    }
     if (!this.#accessCheck()) {
       this.#handle(connection, message);
       return;
@@ -883,6 +937,16 @@ export class DocDO extends YServer<SyncEnv> {
     this.#inbox.push([connection, message, Date.now()]);
     this.#armExpiry();
     return this.#drain();
+  }
+
+  /** An outdated bundle's answer to step 1: the text the note lacks is kept for its person, never applied (T9.57). */
+  #handback(connection: Connection, message: WSMessage): void {
+    const attachment = attachmentOf(connection);
+    if (!attachment || typeof message === 'string') return;
+    const frame = parseFrame(message as ArrayBuffer);
+    if (frame.kind !== 'sync') return;
+    new Handbacks(this.ctx.storage.sql).put(attachment.principalId, textMissing(this.document, frame.update), Date.now());
+    connection.close(CLOSE.outdated, 'outdated');
   }
 
   /** A waiting frame leaves the bound's accounting: applied, dropped or refused. */
@@ -1261,7 +1325,8 @@ export class DocDO extends YServer<SyncEnv> {
     // The window's last socket: a clean close ends it, any other may come back with words (T9.57).
     const window = attachmentOf(connection)?.window;
     if (window && ![...this.#all()].some((other) => other !== connection && isOpen(other) && attachmentOf(other)?.window === window)) {
-      this.#keep?.closed(window, code ?? 1006, Date.now());
+      // A window per socket cannot come back: its close ends it whatever the code.
+      this.#keep?.closed(window, window.startsWith('s-') ? 1000 : (code ?? 1006), Date.now());
       this.#keep?.collectStable(Date.now());
     }
     if (nonce) this.#ingest?.expireConnection(nonce);
@@ -2099,8 +2164,15 @@ export class DocDO extends YServer<SyncEnv> {
           }
           return suggested;
         }
-        const outcome = landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
-          (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+        // The push acts for its agent: what it deletes is held for concurrent words, and a clash is told back (T9.57).
+        this.#actor = { principalId: reviewer.id, name: input.presence?.name ?? input.authorName ?? '', isAgent: true };
+        let outcome: ReturnType<typeof landPush>;
+        try {
+          outcome = landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
+            (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+        } finally {
+          this.#actor = null;
+        }
         if (!outcome.ok) {
           return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
         }
@@ -2114,7 +2186,9 @@ export class DocDO extends YServer<SyncEnv> {
             store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
           }
         }
-        return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
+        // Edits an earlier push could not place, because a person was editing the same words, come back as failed hunks.
+        const notPlaced = this.#agentWrites?.notices(reviewer.id) ?? [];
+        return { ok: true, applied: outcome.applied, failedHunks: [...notPlaced, ...outcome.failedHunks] };
       } catch (error) {
         if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
         if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
@@ -2821,9 +2895,19 @@ export class DocDO extends YServer<SyncEnv> {
     const now = Date.now();
     let marks = false;
     const events: KeptWordsEvent[] = [];
+    const clashes: [Parameters<AgentWrites['rollBack']>[0], Y.AbstractType<unknown>][] = [];
     for (const { txn, origin, seq } of work) {
       const writer = isConnection(origin) ? attachmentOf(origin) : null;
       const deleter = writer ? personOf(writer) : this.#actor;
+      if (origin === CLI_PUSH && this.#actor?.isAgent && this.#agentWrites) {
+        this.#agentWrites.recorded(txn, this.#actor.principalId, seq, now);
+        marks = true;
+      } else if (writer && writer.kind !== 'agent' && this.#agentWrites) {
+        // A person typed against words an agent rewrote at the same time: theirs stay, the agent's change goes.
+        for (const [row, blocks] of this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0)) {
+          for (const block of blocks) clashes.push([row, block]);
+        }
+      }
       for (const home of keptIn(txn)) {
         // Words arrived for a block that had died: it leaves the list, and the one who removed it is named from it.
         const listed = keep.deleterOf(home);
@@ -2835,6 +2919,7 @@ export class DocDO extends YServer<SyncEnv> {
       const died = diedIn(txn).filter((home) => isHome(home));
       if (died.length && keep.died(died, seq, now, deleter ? JSON.stringify(deleter) : null, writer?.window ?? null)) marks = true;
     }
+    for (const [row, block] of clashes) this.#agentWrites?.rollBack(row, block, now);
     if (marks) this.#markSoon();
     if (events.length) {
       for (const event of events) for (const connection of this.getConnections()) this.sendCustomMessage(connection, JSON.stringify(event));
@@ -2880,6 +2965,33 @@ export class DocDO extends YServer<SyncEnv> {
     }, wait);
   }
 
+  /**
+   * The old-form copy against the note (T9.57): every shared type (text and blocks, title, frontmatter, comments,
+   * suggestions) must read the same in both. A mismatch is logged without content and the copy rebuilt; the note
+   * itself is never touched. Runs after a save, never inside a frame.
+   */
+  #checkCopy(store: DocStore): boolean {
+    const stored = store.oldCopy();
+    if (!stored) return true;
+    const started = Date.now();
+    const copy = new Y.Doc({ gc: true });
+    let differs: string[] = [];
+    try {
+      Y.applyUpdate(copy, stored, PERSISTENCE);
+      differs = copyDiffers(this.document, copy);
+    } catch {
+      differs = ['(unreadable)'];
+    } finally {
+      copy.destroy();
+    }
+    const ms = Date.now() - started;
+    if (ms > SLOW_FRAME_MS) console.warn(`DocDO: the old-form copy check took ${ms} ms (${stored.byteLength} bytes)`);
+    if (differs.length === 0) return true;
+    console.error(`DocDO: the old-form copy differs from the note in ${differs.join(', ')}; rebuilding it`);
+    store.rebuildOld(this.document);
+    return false;
+  }
+
   /** A mark to every editor window that has not confirmed the newest death, soon (receipts, keep-room.ts). */
   #markSoon(): void {
     if (this.#markTimer !== undefined) return;
@@ -2893,7 +3005,7 @@ export class DocDO extends YServer<SyncEnv> {
     const keep = this.#keep;
     const store = this.#store;
     if (!keep || !store || !store.switched) return;
-    const behind = keep.behind();
+    const behind = keep.behind(this.#agentWrites?.newest ?? 0);
     if (behind.size === 0) return;
     const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
     for (const connection of only ? [only] : this.getConnections()) {
@@ -2908,7 +3020,10 @@ export class DocDO extends YServer<SyncEnv> {
     const store = this.#store;
     const window = attachmentOf(connection)?.window;
     if (!keep || !store || !window || typeof n !== 'number') return;
-    if (keep.seen(window, n, store.lastSeq)) keep.collectStable(Date.now());
+    if (keep.seen(window, n, store.lastSeq)) {
+      keep.collectStable(Date.now());
+      this.#agentWrites?.settle(keep.floor());
+    }
   }
 
   /** An edit to the note or a payload: the search index may lack it until the next feed. */

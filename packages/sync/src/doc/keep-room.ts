@@ -28,22 +28,22 @@ export const WINDOW_PARAM = 'window';
 export const RETIRES_PARAM = 'retires';
 export const isWindowId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(value);
 
-interface WindowRow {
+type WindowRow = {
   id: string;
   principal: string;
   seen: number;
   open: number;
   dropped_at: number | null;
-}
+};
 
-interface SkeletonRow {
+type SkeletonRow = {
   client: number;
   clock: number;
   died: number;
   at: number;
   deleter: string | null;
   window: string | null;
-}
+};
 
 const key = (id: Y.ID) => `${id.client}:${id.clock}`;
 
@@ -204,8 +204,9 @@ export class KeepRoom {
   }
 
   /** The windows that have not answered past the newest listed death: a mark to them is due. */
-  behind(): Set<string> {
-    const newest = Number(this.#sql.exec<{ n: number | null }>('SELECT max(died) AS n FROM keep_skeletons').toArray()[0]?.n ?? 0);
+  behind(also = 0): Set<string> {
+    const died = Number(this.#sql.exec<{ n: number | null }>('SELECT max(died) AS n FROM keep_skeletons').toArray()[0]?.n ?? 0);
+    const newest = Math.max(died, also);
     return new Set(this.#windows().filter((w) => w.open && w.seen < newest).map((w) => w.id));
   }
 

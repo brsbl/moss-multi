@@ -37,6 +37,10 @@ import { isSuggestReply, SuggestLedger } from './suggest-acks.ts';
 import { markSession, markUnacked } from './unacked.ts';
 import { heardRestore } from './restore-notice.ts';
 import { clearUndoOf } from './undo.ts';
+import { parseKeptWords } from '@moss-multi/protocol/kept-words';
+import { heardKeptWords, type KeptBlockId } from './kept-words.ts';
+import { newWindowId, Receipts, retireWindow, takeRetired, unackedText } from './kept-receipts.ts';
+import { offerUnsaved } from './suggest/mode.ts';
 
 const PARTY = 'doc-d-o';
 const ACCESS_TIMEOUT_MS = 10_000;
@@ -464,6 +468,7 @@ export class DocSession {
   #state: SessionState = { synced: false, resync: false, unacked: false, retrying: false, connection: 'reconnecting', canWrite: true, writePaused: false };
   readonly #listeners = new Set<Listener>();
   #refusedMessage = HALTED_REFUSED;
+  #refusedReason: string | null = null;
   #disposed = false;
   /** Released by its pane while edits were unacked: connected, without a pane, until the DocDO acks them. */
   #lingering = false;
@@ -507,6 +512,14 @@ export class DocSession {
   readonly #applied = new Set<string>();
   /** The DocDO's state vector, as its acks report it. */
   readonly #ackedSv = new Map<number, number>();
+  /** This window, on every socket of the session (T9.57 receipts); a refusal retires it. */
+  readonly #window = newWindowId();
+  readonly #retires: string | null;
+  readonly #receipts: Receipts;
+  /** The person signed in here, so a kept-words notice knows whose words are this window's. */
+  self: string | null = null;
+  /** Maps a kept block to the Lexical node that shows it; the pane sets it from the editor's binding. */
+  keptNode: ((block: KeptBlockId) => string | null) | null = null;
   /** Where to scroll the pane once a rolled-back note shows: where it was when the paste began. */
   rolledBackScroll: number | null = null;
   readonly #tick: ReturnType<typeof setInterval>;
@@ -515,6 +528,13 @@ export class DocSession {
   constructor(readonly docId: string, canWrite = true) {
     this.#state.canWrite = canWrite;
     this.#link = startLink(Date.now());
+    this.#retires = takeRetired(docId);
+    this.#receipts = new Receipts(this.doc, (text) => {
+      const ws = this.provider?.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;
+      ws.send(text);
+      return true;
+    });
     this.provider = new YProvider(window.location.host, docId, this.doc, {
       party: PARTY,
       // The binding plugin makes the one connect; a second would be a second socket (L§4.3).
@@ -526,7 +546,8 @@ export class DocSession {
       // The protocol lets a server that has moved on refuse this bundle before it writes (4426, rule 10).
       params: () => {
         const share = shareToken();
-        return { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), ...(share ? { share } : {}) };
+        const retires = this.#retires;
+        return { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), window: this.#window, ...(retires ? { retires } : {}), ...(share ? { share } : {}) };
       },
     });
     // An async params lookup cannot reopen a session that ended while it was in flight.
@@ -1045,6 +1066,7 @@ export class DocSession {
     const opened = this.#socketOpen;
     this.#socketOpen = false;
     this.#suggest.dropped();
+    this.#receipts.reset();
     // What it had not sent stays in the ledger; the next socket replays it.
     this.#replay.cancel();
     // Each socket gets its own partyserver connection id (`_pk`, read at every reconnect): the DocDO keys acks by
@@ -1070,6 +1092,11 @@ export class DocSession {
         void this.#reask('revoked');
         return;
       case 'refused':
+        // Words for a block the server had already let go (T9.57): offered back, and this window is retired.
+        if (this.#refusedReason === 'unresolved') {
+          offerUnsaved(this.docId, unackedText(this.doc, this.#ackedSv.get(this.doc.clientID) ?? 0));
+          retireWindow(this.docId, this.#window);
+        }
         this.#ended = true;
         this.provider.shouldConnect = false;
         refuseInput(this.#refusedMessage);
@@ -1256,6 +1283,7 @@ export class DocSession {
       }
       const started = performance.now();
       if (this.#state.unacked && this.#ledger.acked(event)) this.#settleUnacked();
+      this.#receipts.settle(this.#ackedSv.get(this.doc.clientID) ?? 0);
       if (this.#pastes.size > 0) this.#release();
       // A slow ack read is a User Timing measure, so a held tab can be told apart from the paste's batches.
       if (performance.now() - started > 50) performance.measure('moss-sync-ack', { start: started });
@@ -1265,6 +1293,7 @@ export class DocSession {
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
+      this.#refusedReason = event.reason;
       this.#refusedMessage = event.reason === 'doc-cap' && event.limit && event.limit !== 'state'
         ? DOC_LIMIT_NOTICE[event.limit]
         : WRITE_REFUSED[event.reason] ?? WRITE_REFUSED.role;
@@ -1288,6 +1317,17 @@ export class DocSession {
         if (cut) this.#refusedMessage = PASTE_ROLLED_BACK;
       }
       refuseInput(this.#refusedMessage);
+    } else if (event.t === 'mark') {
+      // Answered after a turn, so an edit Lexical is still committing is sent (and acked) first.
+      setTimeout(() => {
+        this.#receipts.heard(event.n);
+        this.#receipts.settle(this.#ackedSv.get(this.doc.clientID) ?? 0);
+      }, 0);
+    } else if (event.t === 'handback') {
+      offerUnsaved(this.docId, event.blocks.filter((block) => typeof block === 'string'));
+    } else if (event.t === 'kept-words') {
+      const kept = parseKeptWords(event);
+      if (kept) heardKeptWords(this.docId, kept, this.self, this.keptNode?.(kept.block) ?? null);
     } else if (event.t === 'doc-deleted') {
       this.end('deleted');
     } else if (event.t === 'restored') {

@@ -5,12 +5,16 @@
 /**
  * The protocol this bundle speaks. Bump it with any client/server change an older bundle cannot follow, and raise
  * MIN_CLIENT_PROTOCOL with it when older bundles must stop writing. 1: decorator payload docs (A§10.10). 2: the lean
- * stored layout (A§5.1), whose left-out defaults an earlier bundle's undo deletes.
+ * stored layout (A§5.1), whose left-out defaults an earlier bundle's undo deletes. 3: the keep rule (T9.57), under
+ * which a bundle on published Yjs would drop words the server kept, and receipts.
  */
-export const CLIENT_PROTOCOL = 2;
+export const CLIENT_PROTOCOL = 3;
 
 /** The oldest protocol the server admits. A doc socket without one is 0: a bundle from before payload docs. */
-export const MIN_CLIENT_PROTOCOL = 2;
+export const MIN_CLIENT_PROTOCOL = 3;
+
+/** An outdated bundle the Worker hands to the DocDO anyway, so the text it holds can be handed back (T9.57). */
+export const HANDBACK_PROTOCOL = 2;
 
 /** On the doc socket's URL; a browser cannot set headers on a WebSocket. */
 export const PROTOCOL_PARAM = 'protocol';

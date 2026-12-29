@@ -52,6 +52,7 @@ import { NoticeBand, NoticeStack } from './NoticeStack.tsx';
 import { showActionFeedback, withdrawActionFeedback } from './feedback.ts';
 import { settleRefusal } from '../refusal.ts';
 import { RoleBand, watchRefusedTyping } from './RoleBand.tsx';
+import { bindingOf } from './binding-registry.ts';
 import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
 import { BOTTOM_REGION, keepCaretInNote, REGION_BOTTOM_PX, REGION_GAP_PX, useToolbarHeight } from './bottom-row.ts';
 
@@ -467,6 +468,18 @@ class PaneBinding implements SuggestPane {
   /** Called from the plugin's provider factory with the session it opened. */
   attach(session: DocSession): void {
     this.#session = session;
+    // A kept-words notice names this person's own words, and the block the editor shows them in (T9.57).
+    const state = auth.get();
+    session.self = state.status === 'signed-in' ? state.user.id : null;
+    session.keptNode = (block) => {
+      const binding = this.#editor && bindingOf(this.#editor);
+      if (!binding) return null;
+      for (const [key, collab] of binding.collabNodeMap) {
+        const item = (collab as unknown as { getSharedType(): { _item: { id: { client: number; clock: number } } | null } }).getSharedType()._item;
+        if (item && item.id.client === block.client && item.id.clock === block.clock) return key;
+      }
+      return null;
+    };
     if (this.#trashed) session.end('deleted');
     this.set({ docState: 'binding' });
     showMode(this.docId, this.#mode);

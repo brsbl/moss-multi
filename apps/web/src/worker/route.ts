@@ -1,9 +1,9 @@
 // The Worker's routing order (A§4.1). Pure: server.ts supplies the handlers, so the order is unit-tested in Node.
 import {
-  isOutdated, OUTDATED_ERROR, OUTDATED_STATUS, PROTOCOL_HEADER, PROTOCOL_PARAM, protocolOf,
+  HANDBACK_PROTOCOL, isOutdated, OUTDATED_ERROR, OUTDATED_STATUS, PROTOCOL_HEADER, PROTOCOL_PARAM, protocolOf,
 } from '@moss-multi/protocol/client-protocol';
 import { JSON_BODY_CAP_BYTES } from '@moss-multi/protocol/limits';
-import { CLOSE } from '@moss-multi/protocol/sync';
+import { CLOSE, TRUSTED } from '@moss-multi/protocol/sync';
 import type { Build } from '../provenance.ts';
 import { HTML_FRAME_PATH, htmlFrameResponse } from './html-frame.ts';
 
@@ -117,7 +117,10 @@ async function routePartyRequest(request: Request, deps: RouteDeps): Promise<Res
   const parts = new URL(request.url).pathname.split('/').filter(Boolean);
   if (parts.length !== 3 || parts[1] !== DOC_PARTY) return json({ error: 'not-found' }, 404);
   // Before anything else: a bundle older than the server's protocol must not write, whoever it is (rule 10).
-  if (isOutdated(protocolOf(new URL(request.url).searchParams.get(PROTOCOL_PARAM)))) {
+  const protocol = protocolOf(new URL(request.url).searchParams.get(PROTOCOL_PARAM));
+  // The bundle from just before the keep rule is let in to hand back the text it holds, never to write (T9.57).
+  const handback = isOutdated(protocol) && protocol === HANDBACK_PROTOCOL && isUpgrade(request);
+  if (isOutdated(protocol) && !handback) {
     return isUpgrade(request) ? deps.refuseSocket(CLOSE.outdated) : outdatedResponse();
   }
   const auth = await deps.authenticateParty(request, parts[2]);
@@ -127,7 +130,8 @@ async function routePartyRequest(request: Request, deps: RouteDeps): Promise<Res
     const [status, error] = PARTY_STATUS[auth.code];
     return json({ error }, status);
   }
-  const response = await deps.routeParty(forwardPartyRequest(request, auth.headers));
+  const trusted = handback ? { ...auth.headers, [TRUSTED.handback]: '1' } : auth.headers;
+  const response = await deps.routeParty(forwardPartyRequest(request, trusted));
   return response ?? json({ error: 'not-found' }, 404);
 }
 
