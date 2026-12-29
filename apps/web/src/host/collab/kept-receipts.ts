@@ -54,7 +54,7 @@ export function unackedText(doc: Y.Doc, from: number): string[] {
   const structs = doc.store.clients.get(doc.clientID) ?? [];
   const blocks = new Map<Y.AbstractType<unknown>, string>();
   for (const struct of structs) {
-    if (struct.id.clock + struct.length <= from || !(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) continue;
+    if (struct.id.clock + struct.length <= from || !(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentString)) continue;
     const text = struct.content.str.slice(Math.max(0, from - struct.id.clock));
     if (!text) continue;
     const parent = struct.parent as Y.AbstractType<unknown>;
