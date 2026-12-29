@@ -165,10 +165,11 @@ test('j10-phone-loop 390x844: the owner signs in, writes a note with a list, a c
 
   // The notes panel: the pin shows without hover and takes a tap; search finds the note.
   await openPanel(ada);
-  const pin = row(ada, docId).getByRole('button', { name: 'Pin note', exact: true });
+  // Moss's pin is a labelled div, not a button.
+  const pin = row(ada, docId).locator('[aria-label="Pin note"]');
   await expect.poll(() => pin.evaluate((el) => getComputedStyle(el).opacity), { message: 'the pin shows on a touch screen' }).toBe('1');
   await pin.tap();
-  await expect(page.getByRole('button', { name: 'Unpin note', exact: true }).first(), 'the note is pinned').toBeVisible();
+  await expect(row(ada, docId).locator('[aria-label="Unpin note"]'), 'the note is pinned').toBeVisible();
   await expectReachable(ada, 'the notes panel with a pinned note', PANEL);
   await page.getByRole('button', { name: 'Search notes', exact: true }).first().tap();
   await page.keyboard.type('Refer');
