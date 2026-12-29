@@ -122,15 +122,18 @@ export function leftText(parts: readonly Part[], updates: readonly Uint8Array[])
 }
 
 /**
- * The strings an update inserts, read from the update alone: one text per run of characters each typed after the
- * one before it. For a suggestion's op, whose fork is gone once its window is.
+ * The strings updates insert, read from the updates alone, in order: one text per run of characters each typed after
+ * the one before it, across updates (a suggestion's ops go one keystroke at a time). For suggestion ops, whose fork
+ * is gone once its window is.
  */
-export function typedRuns(update: Uint8Array): string[] {
-  let structs: ReturnType<typeof Y.decodeUpdate>['structs'];
-  try {
-    structs = Y.decodeUpdate(update).structs;
-  } catch {
-    return [];
+export function typedRuns(updates: Uint8Array | readonly Uint8Array[]): string[] {
+  const structs: ReturnType<typeof Y.decodeUpdate>['structs'] = [];
+  for (const update of updates instanceof Uint8Array ? [updates] : updates) {
+    try {
+      structs.push(...Y.decodeUpdate(update).structs);
+    } catch {
+      // an op that does not decode holds no words
+    }
   }
   const runs: string[] = [];
   let last: { client: number; clock: number } | null = null;

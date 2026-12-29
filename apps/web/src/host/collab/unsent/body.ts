@@ -50,13 +50,15 @@ export function decodeBody(bytes: Uint8Array): EditBody | null {
 export function wordsOf(bodies: readonly EditBody[]): string[] {
   const writes = bodies.filter((body) => body.kind !== 'suggest');
   const words = leftText(writes.flatMap((body) => body.parts), writes.flatMap((body) => (body.update ? [body.update] : [])));
+  const ops: Uint8Array[] = [];
   for (const body of bodies) {
     if (body.kind !== 'suggest' || body.request?.t !== 'suggest-ops') continue;
     try {
-      words.push(...typedRuns(base64ToBytes(body.request.update)));
+      ops.push(base64ToBytes(body.request.update));
     } catch {
       // an op that does not decode holds no words
     }
   }
+  words.push(...typedRuns(ops));
   return words;
 }

@@ -15,7 +15,7 @@ import { DOC_SOCKET_PATH } from '../lib/contract.ts';
 import { PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
 import { UNSENT_HANDBACK_ATTR } from '../../packages/protocol/src/dom-contract.ts';
 
-const HANDED_BACK = { pending: 0, handedBack: 1 };
+const HANDED_BACK = { pending: 0, handedBack: 'some' } as const;
 
 /** Init script (j03-connection's): this page's doc sockets speak no protocol, as a bundle older than the server's. */
 function olderBundle({ path, param }: { path: string; param: string }): void {
@@ -69,6 +69,7 @@ test('j03-unsent-refused: the note went to Trash meanwhile: the words are offere
   expect(trashed.status(), 'declared setup: it goes to Trash').toBe(200);
 
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
+  back.expectHttp(404, new RegExp(`/api/docs/${docId}`));
   const entry = await handedBackEntry(back, 'deleted');
   await expect(entry).toContainText('typed before Trash');
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');
@@ -89,6 +90,8 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: the words a
   await peer.acked();
   peer.close();
 
+  // The restored words are refused (4409) and the pane binds the saved note again.
+  ada.expectReconnects(1, docId);
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   const entry = await handedBackEntry(back, 'full');
   await expect(entry).toContainText('these words no longer fit');
@@ -131,7 +134,7 @@ test('j03-unsent-refused: another person signed in on this device never sees or 
   await his.page.waitForTimeout(3_000);
   await expect(his.page.locator(`[${UNSENT_HANDBACK_ATTR}]`), 'nothing of hers is offered to him').toHaveCount(0);
   expect(count((await serverText(stack, ben, docId)).body, 'hers alone'), 'nothing of hers is sent as him').toBe(0);
-  await expectStored(his, { pending: 1, handedBack: 0 }, 'her words wait for her');
+  await expectStored(his, { pending: 'some', handedBack: 0 }, 'her words wait for her');
   await his.page.close();
 
   await ada.context.clearCookies();
@@ -155,10 +158,11 @@ test('j03-unsent-refused: a tab whose session became someone else\'s sends nothi
   await ada.context.addCookies(await signIn(stack.baseUrl, ben));
   ada.sever!.dropHeld();
   ada.sever!.reset();
+  ada.sever!.restore();
   ada.expectReconnects(1, docId);
   await expect(ui.pane(ada, docId), 'her tab ends rather than write as him').toHaveAttribute(TERMINAL_REASON_ATTR, 'session-ended', { timeout: SEND_TIMEOUT });
   expect(count((await serverText(stack, ben, docId)).body, 'typed as her'), 'nothing of hers is sent as him').toBe(0);
-  await expectStored(ada, { pending: 1, handedBack: 0 }, 'her words wait for her on the device');
+  await expectStored(ada, { pending: 'some', handedBack: 0 }, 'her words wait for her on the device');
 });
 
 test('j03-unsent-refused: a suggestion typed offline is offered back when the note opens again', async ({ actors, stack }) => {

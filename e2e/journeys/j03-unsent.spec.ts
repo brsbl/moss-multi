@@ -10,7 +10,7 @@ import {
 } from '../lib/unsent.ts';
 import { grantDoc } from '../lib/grants.ts';
 
-const NONE = { pending: 0, handedBack: 0 };
+const NONE = { pending: 0, handedBack: 0 } as const;
 const PHONE = { width: 390, height: 844, mobile: true };
 /** 12 s of silence closes the socket 4408, then the 1 s check (j03-connection). */
 const BANNER_TIMEOUT = 20_000;
@@ -22,6 +22,8 @@ test('j03-unsent: words typed offline in the body, the title and a code block ou
   const { ada, docId } = await ownNote(actors, stack, { markdown: '```js\nseed\n```\n\nShared line.' });
   await expectKeptOn(ada, docId, 'kept');
   ada.sever!.blackhole({ swallowCloses: true });
+  // Her socket goes silent, closes and reopens once while she types (4408), still into the black hole.
+  ada.expectReconnects(1, docId);
   await ui.typeBody(ada, docId, ' typed offline');
   await ui.typeTitle(ada, docId, 'Offline title');
   await ui.body(ada, docId).locator('.moss-codeblock-pre').click();
@@ -78,7 +80,11 @@ test('j03-unsent: two tabs of the note opening at once send the words once', asy
   await ada.page.close();
   ada.sever!.dropHeld();
 
-  const [one, two] = await Promise.all([reopen(actors, ada, `/d/${docId}`, 'ada-one'), reopen(actors, ada, `/d/${docId}`, 'ada-two')]);
+  // The second tab opens as soon as the first has its socket, before either has synced: both race to claim the words.
+  const opened = ada.telemetry.sockets.length;
+  const one = await reopen(actors, ada, `/d/${docId}`, 'ada-one');
+  await expect.poll(() => ada.telemetry.sockets.length, { message: 'the first tab opens its socket', timeout: SEND_TIMEOUT }).toBeGreaterThan(opened);
+  const two = await reopen(actors, ada, `/d/${docId}`, 'ada-two');
   await Promise.all([ui.waitLive(one, docId), ui.waitLive(two, docId)]);
   for (const tab of [one, two]) {
     await expect.poll(async () => count(await ui.fieldText(tab, docId, 'body'), 'from the closed tab'), { message: `${tab.label} shows the words once`, timeout: SEND_TIMEOUT }).toBe(1);

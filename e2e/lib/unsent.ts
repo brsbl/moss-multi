@@ -2,6 +2,7 @@
 // opens again, or offered back. A closed or killed tab is a page of the same context closed with its frames undelivered;
 // the same context's next page is the next open of Moss on that device (one browser profile, one IndexedDB).
 import type { Locator } from '@playwright/test';
+import * as Y from 'yjs';
 import { Actor, type Actors, type Viewport } from './actors.ts';
 import { CONNECTION_ATTR, UNSENT_DEVICE_ATTR, UNSENT_HANDBACK_ATTR, paneSelector } from './contract.ts';
 import { cookieHeader, openDocClient, type DocClient } from './doc-client.ts';
@@ -41,6 +42,8 @@ export async function reopen(actors: Actors, from: Actor, path: string, label: s
   const page = await from.context.newPage();
   const telemetry = Telemetry.install(page, { routed: !!from.sever });
   await telemetry.ready;
+  // The context's routed sockets are counted on the actor that made its sever: a new page is a new document there.
+  from.telemetry.epoch += 1;
   const actor = new Actor(actors, label, from.context, page, telemetry, from.principal, from.sever);
   actors.list.push(actor);
   await actor.goto(path);
@@ -92,8 +95,15 @@ export const storedEdits = (actor: Actor): Promise<Stored | null> =>
     };
   }), { name: UNSENT_DB, store: UNSENT_STORE });
 
-export async function expectStored(actor: Actor, want: Stored, message: string, timeout = SEND_TIMEOUT): Promise<void> {
-  await expect.poll(() => storedEdits(actor), { message, timeout }).toEqual(want);
+/** How many edits are kept in each state, as none or some: the device keeps one record per write. */
+export interface Kept { pending: 0 | 'some'; handedBack: 0 | 'some' }
+const some = (n: number): 0 | 'some' => (n > 0 ? 'some' : 0);
+
+export async function expectStored(actor: Actor, want: Kept, message: string, timeout = SEND_TIMEOUT): Promise<void> {
+  await expect.poll(async () => {
+    const stored = await storedEdits(actor);
+    return stored && { pending: some(stored.pending), handedBack: some(stored.handedBack) };
+  }, { message, timeout }).toEqual(want);
 }
 
 /** Waits until the device keeps at least one unsent edit. */
@@ -108,10 +118,20 @@ export async function serverCopy(stack: Stack, principal: Principal, docId: stri
   return client;
 }
 
+/**
+ * Every string in a shared type, blocks first to last: read from Yjs, not through a headless editor, which knows none of
+ * Moss's decorator nodes (a code block) and so would drop the update that made one.
+ */
+function yText(type: Y.XmlText | Y.XmlElement): string {
+  if (type instanceof Y.XmlElement) return type.toArray().map((child) => (child instanceof Y.XmlText || child instanceof Y.XmlElement ? yText(child) : '')).join('');
+  return (type.toDelta() as { insert: unknown }[]).map(({ insert }) =>
+    typeof insert === 'string' ? insert : insert instanceof Y.XmlText || insert instanceof Y.XmlElement ? `\n${yText(insert)}` : '').join('');
+}
+
 export async function serverText(stack: Stack, principal: Principal, docId: string): Promise<{ title: string; body: string }> {
   const client = await serverCopy(stack, principal, docId);
   try {
-    return { title: client.doc.getText('title').toString(), body: client.text() };
+    return { title: client.doc.getText('title').toString(), body: yText(client.doc.get('root', Y.XmlText)) };
   } finally {
     client.close();
   }

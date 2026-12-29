@@ -13,12 +13,14 @@ const SYNC_WAIT_MS = 20_000;
 
 let started = false;
 
-async function sendNote(device: Device, docId: string): Promise<void> {
+async function sendNote(device: Device, docId: string, opening: boolean): Promise<void> {
   const access = await askAccess(docId);
+  // A note that is gone, or no longer hers to edit, opens no session to offer its words back: they are offered here.
   if (access.kind === 'deleted') return handBackLeftovers(device, docId, 'deleted');
   if (access.kind === 'gone' || (access.kind === 'role' && !access.canWrite)) return handBackLeftovers(device, docId, 'revoked');
-  // Signed out, or the server could not say: left as it is, for the next open.
-  if (access.kind !== 'role' || docOwner(docId) !== null) return;
+  // Signed out, or the server could not say: left as it is, for the next open. The note the address opens sends its
+  // own once its pane syncs.
+  if (access.kind !== 'role' || opening || docOwner(docId) !== null) return;
   access.remember();
   const session = openDocSession(docId, FLUSHER, true);
   if (!session) return;
@@ -29,8 +31,11 @@ async function sendNote(device: Device, docId: string): Promise<void> {
   session.release();
 }
 
-/** Once per tab, when its device is known: earlier hand-backs are offered again, and what is left is sent. */
-export async function sendLeftovers(skip: (docId: string) => boolean = () => false): Promise<void> {
+/**
+ * Once per tab, when its device is known: earlier hand-backs are offered again, and what is left is sent. ‹opening›:
+ * the note the address opens, whose pane sends what it can.
+ */
+export async function sendLeftovers(opening: (docId: string) => boolean = () => false): Promise<void> {
   if (started) return;
   started = true;
   const device = await deviceReady();
@@ -44,5 +49,5 @@ export async function sendLeftovers(skip: (docId: string) => boolean = () => fal
     return;
   }
   const docs = new Set(rows.filter((row) => row.state === 'pending' && !held.has(ownerLock(row.owner))).map((row) => row.doc));
-  await Promise.all([...docs].filter((docId) => !skip(docId)).map((docId) => sendNote(device, docId).catch(() => undefined)));
+  await Promise.all([...docs].map((docId) => sendNote(device, docId, opening(docId)).catch(() => undefined)));
 }
