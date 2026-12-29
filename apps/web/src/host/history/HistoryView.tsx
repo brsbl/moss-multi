@@ -11,13 +11,13 @@ import { Input } from '@moss/shared/components/ui/input';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@moss/shared/components/ui/tooltip';
 import { noteEntityAtom } from '@moss/shared/state/note-atoms';
 import {
-  HISTORY_VIEW_ATTR, RESTORE_NOTICE_ATTR, VERSION_CONTENT_ATTR, VERSION_ID_ATTR, VERSION_ROW_ATTR, VERSION_TITLE_ATTR,
-  type HistoryViewState,
+  HISTORY_VIEW_ATTR, REMOVAL_ID_ATTR, REMOVAL_ROW_ATTR, REMOVED_PASSAGE_ATTR, RESTORE_NOTICE_ATTR, VERSION_CONTENT_ATTR, VERSION_ID_ATTR,
+  VERSION_ROW_ATTR, VERSION_TITLE_ATTR, type HistoryViewState,
 } from '@moss-multi/protocol/dom-contract';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
 import { captureRestoreBase, type RestoreBase } from '@moss-multi/sync/restore-base';
 import { useAtomValue } from 'jotai';
-import { ArrowLeft, ChevronRight, Info, Loader2, Plus, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Info, Loader2, Plus, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useDocRole } from '../access.ts';
 import { useAuthState } from '../auth.ts';
@@ -29,6 +29,10 @@ import { clearUndoOf } from '../collab/undo.ts';
 import { displayTitle } from '../collab/title-binding.ts';
 import { versionPreviewNoteId } from '../media/web-asset-url.ts';
 import { diffStats, diffText } from './diff.ts';
+import { markHistorySeen } from './history-dot.ts';
+import { restoreRemoval } from './removal-notice.ts';
+import { RESTORE_LABEL, type RestorablePassage } from './restore-passage.ts';
+import { myPrincipalId } from '../comments/people.ts';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
 
@@ -41,6 +45,42 @@ interface VersionMeta {
   createdAt: number;
   title: string;
   bytes: number;
+  /** Who changed the note in this version (A§14), as the DocDO recorded their sockets and pushes. */
+  authorIds?: string[];
+}
+
+/** A removed passage as a deletion event holds it (packages/sync/src/doc/removals.ts). */
+interface RemovedPassage extends RestorablePassage {
+  start: number;
+  end: number;
+  comments: { id: string; quote: string }[];
+  cut?: boolean;
+}
+
+/** One deletion event as History lists it (A§14). */
+interface RemovalMeta {
+  id: string;
+  at: number;
+  by: string;
+  byName: string;
+  byKind: 'user' | 'agent';
+  authorIds: string[];
+  passages: RemovedPassage[];
+  restored: { passage: number; by: string; byName: string; at: number }[];
+  hasBefore: boolean;
+}
+
+/** One deletion event with the note as it was just before, when kept. */
+interface RemovalText extends RemovalMeta {
+  title: string;
+  before: string | null;
+}
+
+/** What the list shows: versions, deletion events and the names of whoever made them. */
+interface Listed {
+  versions: VersionMeta[];
+  removals: RemovalMeta[];
+  names: Record<string, string>;
 }
 
 /** One version as GET /versions/:vid returns it: the whole title and the markdown. */
@@ -192,34 +232,77 @@ const labelOf = (v: VersionMeta): string => v.name ?? (v.kind === 'restore-point
 const detailsOf = (v: VersionMeta): string =>
   `${v.kind === 'named' ? 'Named version' : v.kind === 'restore-point' ? 'Restore point, kept before a restore' : 'Saved automatically'} · ${new Date(v.createdAt).toLocaleString()} · ${formatBytes(v.bytes)}`;
 
-type ListEntry = { type: 'row'; v: VersionMeta } | { type: 'fold'; key: string; count: number; open: boolean };
+type ListEntry =
+  | { type: 'row'; v: VersionMeta }
+  | { type: 'fold'; key: string; count: number; open: boolean }
+  | { type: 'removal'; r: RemovalMeta }
+  | { type: 'restore'; r: RemovalMeta; key: string; byName: string; by: string; at: number };
+
+type Timed = { type: 'row'; v: VersionMeta; at: number } | { type: 'removal'; r: RemovalMeta; at: number }
+  | { type: 'restore'; r: RemovalMeta; key: string; byName: string; by: string; at: number };
 
 /**
- * The list's entries: every run of automatic saves shows its newest, and the rest fold under one quiet line. A folded
- * version that is selected still shows. Nothing is dropped from the history.
+ * The list's entries, newest first: versions, deletion events and restores of them in time order. Every run of
+ * automatic saves shows its newest, and the rest fold under one quiet line; an event between two saves ends a run. A
+ * folded version that is selected still shows. Nothing is dropped from the history.
  */
-function listEntries(versions: VersionMeta[], unfolded: ReadonlySet<string>, selectedId: string | null): ListEntry[] {
+function listEntries(versions: VersionMeta[], removals: RemovalMeta[], unfolded: ReadonlySet<string>, selectedId: string | null): ListEntry[] {
+  const timed: Timed[] = [
+    ...versions.map((v) => ({ type: 'row' as const, v, at: v.createdAt })),
+    ...removals.map((r) => ({ type: 'removal' as const, r, at: r.at })),
+    ...removals.flatMap((r) => r.restored.map((entry, index) => ({ type: 'restore' as const, r, key: r.id + ':' + index, byName: entry.byName, by: entry.by, at: entry.at }))),
+  ];
+  // Newest first; the server's own order breaks ties.
+  const order = new Map(timed.map((item, index) => [item, index]));
+  timed.sort((a, b) => b.at - a.at || order.get(a)! - order.get(b)!);
   const out: ListEntry[] = [];
-  for (let i = 0; i < versions.length;) {
-    const head = versions[i]!;
-    if (head.kind !== 'auto') {
-      out.push({ type: 'row', v: head });
+  for (let i = 0; i < timed.length;) {
+    const head = timed[i]!;
+    if (head.type !== 'row' || head.v.kind !== 'auto') {
+      out.push(head.type === 'row' ? { type: 'row', v: head.v } : head);
       i += 1;
       continue;
     }
     let end = i + 1;
-    while (end < versions.length && versions[end]!.kind === 'auto') end += 1;
-    const rest = versions.slice(i + 1, end);
-    out.push({ type: 'row', v: head });
+    while (end < timed.length && timed[end]!.type === 'row' && (timed[end] as { v: VersionMeta }).v.kind === 'auto') end += 1;
+    const rest = timed.slice(i + 1, end).map((item) => (item as { v: VersionMeta }).v);
+    out.push({ type: 'row', v: head.v });
     if (rest.length > 0) {
-      const open = unfolded.has(head.id);
+      const open = unfolded.has(head.v.id);
       for (const v of rest) if (open || v.id === selectedId) out.push({ type: 'row', v });
-      out.push({ type: 'fold', key: head.id, count: rest.length, open });
+      out.push({ type: 'fold', key: head.v.id, count: rest.length, open });
     }
     i = end;
   }
   return out;
 }
+
+/** Who did something, as a row says it: "You" for this person. */
+const whoOf = (id: string, name: string, me: string | null): string => (me !== null && id === me ? 'You' : name);
+
+/** What a deletion event's row says it is. */
+function removalLabel(r: RemovalMeta, me: string | null): string {
+  const n = r.passages.length;
+  const first = r.passages[0];
+  const what = n > 1 ? 'deleted ' + n + ' passages' : first?.whole ? (first.markdown.includes('
+') ? 'deleted lines' : 'deleted a line') : 'deleted text';
+  return whoOf(r.by, r.byName, me) + ' ' + what;
+}
+
+/** The first words of a removed passage, as plain text for a row. */
+const snippetOf = (r: RemovalMeta): string => {
+  const text = (r.passages[0]?.markdown ?? '').replace(/!\[[^\]]*\]\([^)]*\)/g, 'image').replace(/[#>*_~`[\]()-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.length > 60 ? text.slice(0, 59) + '…' : text;
+};
+
+/** The names of who changed the note in a version, as its row says them; none when not recorded. */
+function authorsOf(v: VersionMeta, names: Record<string, string>, me: string | null): string {
+  const known = (v.authorIds ?? []).filter((id) => id === me || names[id]);
+  return known.map((id) => whoOf(id, names[id] ?? '', me)).join(', ');
+}
+
+/** A small inline text action beside a removed passage. */
+const INLINE_ACTION = 'ml-1 cursor-pointer rounded px-1 align-baseline font-sans text-xs text-ink-muted underline underline-offset-2 opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15';
 
 /** Moss's quiet text action (Settings' Add, 12 px neutral, 28 px tall). */
 const TEXT_ACTION = 'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 text-xs text-ink-muted transition-colors hover:bg-surface-note-hover/40 hover:text-ink-default focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15';
@@ -383,6 +466,60 @@ function VersionReader({ docId, id, text }: { docId: string; id: string; text: V
   );
 }
 
+/**
+ * A deletion event: the note just before it, as Compare with current shows text (markdown, the removed passage struck
+ * through where it was), scrolled to the passage. With several passages each has its own Restore. When the note as it
+ * was is no longer kept, the passages alone.
+ */
+function RemovalReader({ text, me, canRestore, onRestore }: { text: RemovalText; me: string | null; canRestore: boolean; onRestore: (passage: number) => void }): ReactNode {
+  const first = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    first.current?.scrollIntoView({ block: 'center' });
+  }, [text.id]);
+  const restored = new Map(text.restored.map((entry) => [entry.passage, entry]));
+  const many = text.passages.length > 1;
+  const order = text.passages.map((p, i) => ({ p, i })).sort((a, b) => a.p.start - b.p.start);
+  const mark = (p: RemovedPassage, i: number, firstShown: boolean): ReactNode => (
+    <span key={'p' + i}>
+      <del ref={firstShown ? (el) => { first.current = el; } : undefined} {...{ [REMOVED_PASSAGE_ATTR]: String(i) }} className="text-ink-faint">{p.markdown}</del>
+      {many && canRestore && !restored.has(i) ? (
+        <button type="button" className={INLINE_ACTION} onClick={() => onRestore(i)}>{RESTORE_LABEL}</button>
+      ) : null}
+    </span>
+  );
+  const restoredBy = [...new Set(text.restored.map((entry) => whoOf(entry.by, entry.byName, me)))];
+  const comments = text.passages.reduce((sum, p) => sum + p.comments.length, 0);
+  const said = [
+    text.before !== null ? 'The note just before this deletion, the deleted words struck through.' : 'The note as it was is no longer kept. The deleted words:',
+    restoredBy.length ? 'Restored by ' + restoredBy.join(', ') + '.' : '',
+    comments ? (comments === 1 ? 'A comment was on them.' : comments + ' comments were on them.') : '',
+  ].filter(Boolean).join(' ');
+  const pieces: ReactNode[] = [];
+  if (text.before !== null) {
+    let at = 0;
+    order.forEach(({ p, i }, n) => {
+      if (p.start < at) return;
+      pieces.push(<span key={'e' + i}>{text.before!.slice(at, p.start)}</span>);
+      pieces.push(mark(p, i, n === 0));
+      at = p.end;
+    });
+    pieces.push(<span key="rest">{text.before.slice(at)}</span>);
+  }
+  return (
+    <div className="mx-auto w-full max-w-canvas-prose">
+      <p className="mb-4 text-xs text-ink-muted">{said}</p>
+      <p {...{ [VERSION_TITLE_ATTR]: '' }} className="mb-1 break-words text-h1 font-semibold tracking-title text-ink-default">{displayTitle(text.title)}</p>
+      {text.before !== null ? (
+        <pre className="m-0 whitespace-pre-wrap break-words font-sans text-base leading-relaxed text-ink-default">{pieces}</pre>
+      ) : (
+        order.map(({ p, i }, n) => (
+          <pre key={i} className="m-0 mb-3 whitespace-pre-wrap break-words font-sans text-base leading-relaxed text-ink-default">{mark(p, i, n === 0)}</pre>
+        ))
+      )}
+    </div>
+  );
+}
+
 type Loaded<T> = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; value: T };
 
 /** The pane's History view. */
@@ -390,7 +527,15 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   const role = useDocRole(docId);
   const editor = roleAtLeast(role, 'editor');
   const note = useAtomValue(noteEntityAtom(docId)) as { title?: string } | null;
-  const [list, setList] = useState<Loaded<VersionMeta[]>>({ state: 'loading' });
+  const [list, setList] = useState<Loaded<Listed>>({ state: 'loading' });
+  // A deletion event chosen in the list: it shows in place of a version (A§14).
+  const [removalId, setRemovalId] = useState<string | null>(null);
+  const [removalTexts, setRemovalTexts] = useState<Record<string, Loaded<RemovalText>>>({});
+  const me = myPrincipalId();
+  // Opening History is seeing what changed: its dot goes.
+  useEffect(() => {
+    void markHistorySeen(docId);
+  }, [docId]);
   const [listRound, setListRound] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
@@ -416,11 +561,14 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   useEffect(() => {
     let live = true;
     setList((was) => (was.state === 'ready' ? was : { state: 'loading' }));
-    call(`${docUrl(docId)}/versions`).then(
-      ({ ok, json }) => {
+    // Deletion events are read beside the versions; a note whose events cannot be read still lists its versions.
+    Promise.all([call(`${docUrl(docId)}/versions`), call(`${docUrl(docId)}/removals`).catch(() => null)]).then(
+      ([{ ok, json }, removed]) => {
         if (!live) return;
         const versions = json.versions;
-        if (ok && Array.isArray(versions)) setList({ state: 'ready', value: versions as VersionMeta[] });
+        const removals = removed?.ok && Array.isArray(removed.json.removals) ? removed.json.removals as RemovalMeta[] : [];
+        const names = json.names && typeof json.names === 'object' ? json.names as Record<string, string> : {};
+        if (ok && Array.isArray(versions)) setList({ state: 'ready', value: { versions: versions as VersionMeta[], removals, names } });
         else setList({ state: 'error', message: `Version history could not be loaded. ${refusal(json, 'Try again.')}` });
       },
       () => live && setList({ state: 'error', message: 'Version history could not be loaded. The server could not be reached.' }),
@@ -436,13 +584,37 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
     if (!want) return;
     setSelectedId(want);
     setRestoreError(null);
-    if (list.state === 'ready' && !list.value.some((v) => v.id === want)) setListRound((r) => r + 1);
+    setRemovalId(null);
+    if (list.state === 'ready' && !list.value.versions.some((v) => v.id === want)) setListRound((r) => r + 1);
     wanted.delete(docId);
   }, [docId, want]);
 
-  const versions = list.state === 'ready' ? list.value : [];
+  const versions = list.state === 'ready' ? list.value.versions : [];
+  const removals = list.state === 'ready' ? list.value.removals : [];
+  const names = list.state === 'ready' ? list.value.names : {};
   const selected = versions.find((v) => v.id === selectedId) ?? versions[0] ?? null;
   const selectedText = selected ? texts[selected.id] : undefined;
+  const removal = removalId === null ? null : (removals.find((r) => r.id === removalId) ?? null);
+  const removalText = removal ? removalTexts[removal.id] : undefined;
+
+  // A deletion event's note as it was, read once it is chosen and kept after.
+  useEffect(() => {
+    if (!removal) return;
+    const id = removal.id;
+    const had = removalTexts[id];
+    if (had && had.state !== 'error') return;
+    const live = () => shownDoc.current === docId;
+    setRemovalTexts((all) => ({ ...all, [id]: { state: 'loading' } }));
+    call(`${docUrl(docId)}/removals/${encodeURIComponent(id)}`).then(
+      ({ ok, json }) => {
+        if (!live()) return;
+        const shown = json.removal as RemovalText | undefined;
+        setRemovalTexts((all) => ({ ...all, [id]: ok && shown ? { state: 'ready', value: shown } : { state: 'error', message: refusal(json, 'This deletion could not be loaded.') } }));
+      },
+      () => live() && setRemovalTexts((all) => ({ ...all, [id]: { state: 'error', message: 'This deletion could not be loaded. The server could not be reached.' } })),
+    );
+    // removalTexts is read only to skip an event already loaded.
+  }, [docId, removal?.id, textRound]);
 
   // A version's answer is kept even after the selection moves on, so going back to it never finds it stuck loading.
   const shownDoc = useRef('');
@@ -496,7 +668,23 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
     };
   }, [docId, compare, selected?.id, currentRound]);
 
+  const chooseRemoval = useCallback((id: string) => {
+    setRemovalId(id);
+    setRestoreError(null);
+    setNarrowList(false);
+  }, []);
+
+  // The note goes back to the editor, the passage goes back where it was as this person's own edit, and the pane
+  // scrolls there: a frame later, once the editor shows again.
+  const restoreFrom = (id: string, passage?: number) => {
+    setHistoryOpen(docId, false);
+    requestAnimationFrame(() => {
+      setTimeout(() => void restoreRemoval(docId, id, passage), 0);
+    });
+  };
+
   const choose = useCallback((id: string) => {
+    setRemovalId(null);
     setSelectedId(id);
     setRestoreError(null);
     setCurrentRound((r) => r + 1);
@@ -529,14 +717,17 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
     confirmRestore(docId, result.point);
   };
 
-  const viewState: HistoryViewState = list.state === 'loading' ? 'loading' : list.state === 'error' ? 'error' : versions.length === 0 ? 'empty' : 'ready';
+  const viewState: HistoryViewState = list.state === 'loading' ? 'loading' : list.state === 'error' ? 'error' : versions.length === 0 && removals.length === 0 ? 'empty' : 'ready';
   const saved = (id: string) => {
     if (id) setSelectedId(id);
     setNaming(false);
     setNarrowList(false);
     setListRound((r) => r + 1);
   };
-  const entries = useMemo(() => listEntries(versions, unfolded, selected?.id ?? null), [versions, unfolded, selected?.id]);
+  const entries = useMemo(() => listEntries(versions, removals, unfolded, removalId === null ? (selected?.id ?? null) : null), [versions, removals, unfolded, selected?.id, removalId]);
+  // Deletion events newest first, for stepping between them.
+  const removalIndex = removal ? removals.indexOf(removal) : -1;
+  const canRestoreRemoval = editor && removal !== null && removal.restored.length < removal.passages.length;
   const fold = (key: string) => setUnfolded((was) => {
     const next = new Set(was);
     if (next.has(key)) next.delete(key);
@@ -605,7 +796,25 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
           ) : (
             <ul aria-label="Versions" className="m-0 flex min-h-0 flex-1 list-none flex-col gap-px overflow-y-auto px-2 pb-4 pt-0">
               {entries.map((entry) =>
-                entry.type === 'fold' ? (
+                entry.type === 'removal' || entry.type === 'restore' ? (
+                  <li key={entry.type === 'removal' ? 'removal-' + entry.r.id : 'restore-' + entry.key}>
+                    <button
+                      type="button"
+                      {...{ [REMOVAL_ROW_ATTR]: entry.type, [REMOVAL_ID_ATTR]: entry.r.id }}
+                      aria-pressed={entry.type === 'removal' && removalId === entry.r.id}
+                      onClick={() => chooseRemoval(entry.r.id)}
+                      className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-sidebar-row-x py-sidebar-row-y text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15 ${entry.type === 'removal' && removalId === entry.r.id ? 'bg-surface-note-selected/70 opacity-100' : 'opacity-80 hover:bg-surface-note-hover hover:opacity-100'}`}
+                    >
+                      <span className="truncate text-caption font-book text-ink-default">
+                        {entry.type === 'removal' ? removalLabel(entry.r, me) : `${whoOf(entry.by, entry.byName, me)} restored deleted text`}
+                      </span>
+                      <span className="truncate text-micro font-light text-ink-muted/70">
+                        {whenOf(entry.type === 'restore' ? entry.at : entry.r.at)}{snippetOf(entry.r) ? ` · “${snippetOf(entry.r)}”` : ''}
+                        {entry.type === 'removal' && entry.r.restored.length ? ' · Restored' : ''}
+                      </span>
+                    </button>
+                  </li>
+                ) : entry.type === 'fold' ? (
                   <li key={`fold-${entry.key}`}>
                     <button
                       type="button"
@@ -622,12 +831,18 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
                     <button
                       type="button"
                       {...{ [VERSION_ROW_ATTR]: entry.v.kind, [VERSION_ID_ATTR]: entry.v.id }}
-                      aria-pressed={selected?.id === entry.v.id}
+                      aria-pressed={removalId === null && selected?.id === entry.v.id}
                       onClick={() => choose(entry.v.id)}
-                      className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-sidebar-row-x py-sidebar-row-y text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15 ${selected?.id === entry.v.id ? 'bg-surface-note-selected/70 opacity-100' : 'opacity-80 hover:bg-surface-note-hover hover:opacity-100'}`}
+                      className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-sidebar-row-x py-sidebar-row-y text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15 ${removalId === null && selected?.id === entry.v.id ? 'bg-surface-note-selected/70 opacity-100' : 'opacity-80 hover:bg-surface-note-hover hover:opacity-100'}`}
                     >
                       <span className="truncate text-caption font-book text-ink-default">{labelOf(entry.v)}</span>
-                      {entry.v.kind === 'auto' ? null : <span className="text-micro font-light text-ink-muted/70">{whenOf(entry.v.createdAt)}</span>}
+                      {entry.v.kind === 'auto' ? (
+                        authorsOf(entry.v, names, me) ? <span className="truncate text-micro font-light text-ink-muted/70">{authorsOf(entry.v, names, me)}</span> : null
+                      ) : (
+                        <span className="truncate text-micro font-light text-ink-muted/70">
+                          {whenOf(entry.v.createdAt)}{authorsOf(entry.v, names, me) ? ` · ${authorsOf(entry.v, names, me)}` : ''}
+                        </span>
+                      )}
                     </button>
                   </li>
                 ),
@@ -637,7 +852,59 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
         </aside>
 
         <div className={`${listFirst ? 'hidden md:flex' : 'flex'} min-h-0 min-w-0 flex-1 flex-col`}>
-          {selected ? (
+          {removal ? (
+            <>
+              <div className="flex h-10 shrink-0 items-center gap-1 px-3">
+                <button type="button" className={`${TEXT_ACTION} md:hidden`} onClick={() => setNarrowList(true)}>
+                  <ArrowLeft aria-hidden className="h-3.5 w-3.5" />
+                  Back to versions
+                </button>
+                <p className="hidden min-w-0 truncate px-1 text-xs text-ink-muted sm:block">
+                  {removalLabel(removal, me)} · {whenOf(removal.at)}
+                </p>
+                <div className="ml-auto flex items-center gap-1">
+                  <Tip tip="Earlier deletion">
+                    <button type="button" aria-label="Earlier deletion" className={`${ICON_ACTION} disabled:cursor-default disabled:opacity-40`}
+                      disabled={removalIndex < 0 || removalIndex >= removals.length - 1} onClick={() => chooseRemoval(removals[removalIndex + 1]!.id)}>
+                      <ChevronDown aria-hidden className="h-3.5 w-3.5" />
+                    </button>
+                  </Tip>
+                  <Tip tip="Later deletion">
+                    <button type="button" aria-label="Later deletion" className={`${ICON_ACTION} disabled:cursor-default disabled:opacity-40`}
+                      disabled={removalIndex <= 0} onClick={() => chooseRemoval(removals[removalIndex - 1]!.id)}>
+                      <ChevronUp aria-hidden className="h-3.5 w-3.5" />
+                    </button>
+                  </Tip>
+                  {editor ? (
+                    <button type="button" className={NEUTRAL_ACTION} disabled={!canRestoreRemoval} onClick={() => restoreFrom(removal.id)}>
+                      <RotateCcw aria-hidden className="h-3 w-3" />{RESTORE_LABEL}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <div className="mx-auto w-full max-w-canvas-blocks px-canvas-gutter pb-24 pt-canvas-body-top">
+                  {!removalText || removalText.state === 'loading' ? (
+                    <p className="mx-auto max-w-canvas-prose text-sm text-ink-faint">Loading…</p>
+                  ) : removalText.state === 'error' ? (
+                    <div className="mx-auto flex max-w-canvas-prose flex-wrap items-center gap-2">
+                      <p role="alert" className="text-sm text-ink-muted">{removalText.message}</p>
+                      <button type="button" className={TEXT_ACTION} onClick={() => setTextRound((r) => r + 1)}>Try again</button>
+                    </div>
+                  ) : (
+                    <div {...{ [VERSION_CONTENT_ATTR]: 'removal' }}>
+                      <RemovalReader
+                        text={{ ...removalText.value, restored: removal.restored }}
+                        me={me}
+                        canRestore={editor}
+                        onRestore={(passage) => restoreFrom(removal.id, passage)}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : selected ? (
             <>
               <div className="flex h-10 shrink-0 items-center gap-1 px-3">
                 <button type="button" className={`${TEXT_ACTION} md:hidden`} onClick={() => setNarrowList(true)}>

@@ -174,6 +174,8 @@ import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
 // moss-multi seam: action-feedback (T9.4): host actions confirm themselves in this pane's feedback pill
 import { subscribeActionFeedback } from '@moss-multi/host/collab/feedback';
+// moss-multi seam: history-dot (A§14): someone else changed the note since this person last saw it
+import { HistoryDot } from '@moss-multi/host/history/HistoryDot';
 
 const TRASH_RETENTION_DAYS = 30;
 const MS_IN_DAY = 24 * 60 * 60 * 1000;
@@ -1449,13 +1451,14 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
   }, [contentHydratedForNoteId]);
 
   // Helper to show action feedback with auto-clear timeout
-  const showActionFeedback = useCallback((feedback: { type: 'success' | 'error'; message: string; position?: 'top' | 'bottom'; action?: { label: string; onClick: () => void } }) => {
+  const showActionFeedback = useCallback((feedback: { type: 'success' | 'error'; message: string; position?: 'top' | 'bottom'; action?: { label: string; onClick: () => void }; durationMs?: number }) => {
     // Clear any existing timeout
     if (actionFeedbackTimeoutRef.current) {
       clearTimeout(actionFeedbackTimeoutRef.current);
     }
     setActionFeedback(feedback);
-    const duration = feedback.type === 'success' ? ACTION_FEEDBACK_DISMISS_MS : ACTION_ERROR_DISMISS_MS;
+    // moss-multi seam: action-feedback (A§14): a pill that names who removed your words stays long enough to act on
+    const duration = feedback.durationMs ?? (feedback.type === 'success' ? ACTION_FEEDBACK_DISMISS_MS : ACTION_ERROR_DISMISS_MS);
     actionFeedbackTimeoutRef.current = setTimeout(() => {
       setActionFeedback(null);
       actionFeedbackTimeoutRef.current = null;
@@ -4733,10 +4736,11 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none"
+                    className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none" // moss-multi seam: history-dot (A§14)
                     aria-label="More actions"
                   >
                     <EllipsisVertical aria-hidden className="h-4 w-4" />
+                    <HistoryDot docId={note?.id} /* moss-multi seam: history-dot (A§14) */ />
                   </button>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
