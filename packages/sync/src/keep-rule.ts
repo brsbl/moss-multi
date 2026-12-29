@@ -129,3 +129,39 @@ export function writersOf(home: Y.Item): number[] {
   if (home.content instanceof Y.ContentType) walk(home.content.type as Y.AbstractType<unknown>);
   return [...clients];
 }
+
+// The window's side of the deleter's holds (T9.57, doc/keep-room.ts): the patched yjs redoes a block this copy
+// removed in place, by putting its insides back, only while these allow it.
+
+/**
+ * The server's release of blocks this window removed (T9.57): nobody else can type into them now, and they go once
+ * this window answers, so its undo puts them back as copies from here on.
+ */
+export function releaseHomes(doc: Y.Doc, homes: readonly (readonly [number, number])[]): void {
+  for (const [client, clock] of homes) {
+    if (Y.getState(doc.store, client) <= clock) continue;
+    const item = Y.getItem(doc.store, Y.createID(client, clock));
+    if (item instanceof Y.Item && item.id.clock === clock) (item as Y.Item & { _diedHere?: boolean })._diedHere = false;
+  }
+}
+
+/**
+ * Whether this window's undo may put a block it removed back in place (the patched Yjs reads it): only while its socket
+ * is live, when the server still holds what it removed. Offline, an undo puts copies back, as published Yjs does.
+ */
+export function redoInPlace(doc: Y.Doc, live: boolean): void {
+  (doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = live;
+}
+
+/**
+ * A new socket: the server may have let go of blocks this window removed while it was away, so an undo puts back
+ * copies of all of them; blocks it removes from now on come back in place again.
+ */
+export function forgetOwnDeaths(doc: Y.Doc): void {
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) {
+      if (struct instanceof Y.Item && (struct as Y.Item & { _diedHere?: boolean })._diedHere) (struct as Y.Item & { _diedHere?: boolean })._diedHere = false;
+    }
+  }
+}
+

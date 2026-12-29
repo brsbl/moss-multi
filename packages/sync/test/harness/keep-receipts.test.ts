@@ -161,17 +161,18 @@ describe('receipts', () => {
     expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
   });
 
-  it('alone in a note a dead block is held for its deleter\'s undo, with no mark sent, and goes when her window ends', async () => {
+  it('alone in a note a dead block is held for its deleter\'s undo until her window answers its release, and no mark is sent', async () => {
     const opened = await note();
     const ada = await pane(opened, ADA, 'ada-window-01');
     const held = skeletons(opened);
     removeHolding(ada.editor, 'Two is here.');
     await ada.sync();
-    expect(skeletonRows(opened.backing), 'held while her window is open').toHaveLength(1);
+    expect(skeletonRows(opened.backing), 'held until her window is told').toHaveLength(1);
     vi.advanceTimersByTime(1_000);
     await ada.down();
-    expect(ada.marks(), 'her own deaths ask nothing of her').toEqual([]);
-    await ada.socket.drop(1000);
+    expect(ada.marks(), 'her own deaths ask no mark of her').toEqual([]);
+    expect(ada.socket.events.filter((event) => event.t === 'release'), 'a release names the line').toHaveLength(1);
+    await ada.release();
     expect(skeletonRows(opened.backing)).toEqual([]);
     expect(skeletons(opened)).toBe(held);
   });
@@ -297,5 +298,69 @@ describe('at the note limits', () => {
     expect(structs2).toBeLessThan(structs1);
     expect(heap1 - heap0, 'a generous bound on the heap the kept lines take').toBeLessThan(512 * 1_048_576);
     expect(deleteMs + saveMs + collectMs).toBeLessThan(120_000);
+  });
+});
+
+// Undo is never worse than m9 (T9.57): a person alone near the structure cap who removes a large part and presses
+// Cmd+Z gets it back, whether the server still holds what she removed (it comes back in place) or has let it go
+// (it comes back as a copy, as published Yjs puts it back). Kept blocks are left out of the limits, as m9 never has them.
+describe('undo near the structure limit, alone', () => {
+  const PASSAGE = Array.from({ length: 120 }, (_, i) => 'Passage line ' + i + ' with a few words.').join('\n\n');
+  const NOTE = 'Keep this first.\n\n' + PASSAGE + '\n\nKeep this last.\n';
+
+  async function nearTheCap(): Promise<{ opened: Opened; ada: Pane; before: string; limits: DocLimits }> {
+    const limits = { ...DocDO.limits } as DocLimits;
+    class Capped extends DocDO {
+      static override limits = limits;
+    }
+    const opened = await note(NOTE, new Backing(), Capped);
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const before = await opened.dobj.exportMarkdown();
+    // A handful of structs of room: putting the passage back as new text would not fit beside a held copy of it.
+    limits.structCap = structsOf(opened.dobj.document) + 8;
+    edit(ada.editor, () => {
+      const lines = $getRoot().getChildren();
+      for (const line of lines.slice(1, -1)) line.remove();
+    });
+    await ada.sync();
+    expect(await opened.dobj.exportMarkdown()).not.toContain('Passage line');
+    return { opened, ada, before, limits };
+  }
+
+  it('let go early (her window answered its release), her Cmd+Z puts the passage back as a copy, refused nothing', async () => {
+    const { opened, ada, before } = await nearTheCap();
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'the server has let the passage go').toEqual([]);
+    ada.lexical.undo.undo();
+    await ada.sync();
+    expect(refusals(ada.socket)).toEqual([]);
+    expect(ada.socket.closed).toBeNull();
+    expect(await opened.dobj.exportMarkdown()).toBe(before);
+    expect(ada.markdown()).toBe(before);
+  });
+
+  it('still held (Cmd+Z before the release arrives), her Cmd+Z puts the passage back in place, refused nothing', async () => {
+    const { opened, ada, before } = await nearTheCap();
+    expect(skeletonRows(opened.backing).length, 'held for her undo').toBeGreaterThan(0);
+    ada.lexical.undo.undo();
+    await ada.sync();
+    expect(refusals(ada.socket)).toEqual([]);
+    expect(ada.socket.closed).toBeNull();
+    expect(await opened.dobj.exportMarkdown()).toBe(before);
+    expect(skeletonRows(opened.backing), 'nothing left held').toEqual([]);
+  });
+
+  it('a release that crosses her Cmd+Z in flight is harmless: the undo lands in place before her answer', async () => {
+    const { opened, ada, before } = await nearTheCap();
+    vi.advanceTimersByTime(1_000);
+    ada.lexical.undo.undo();
+    ada.lexical.flush();
+    await ada.socket.push();
+    await ada.down();
+    await ada.release();
+    expect(refusals(ada.socket)).toEqual([]);
+    expect(await opened.dobj.exportMarkdown()).toBe(before);
   });
 });

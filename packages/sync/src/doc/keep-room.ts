@@ -12,9 +12,10 @@
 // such window has answered past it; then it is collected exactly as published Yjs would have. A window that never
 // comes back is given up after KEEP_CUTOFF_MS, the cutoff a vanished device needs (Cassandra's gc_grace_seconds,
 // 10 days by default; Figma keeps offline changes up to 30 days): words it sends later for a collected block are
-// refused out loud and offered back, never lost silently. The deleter's own window is one of them while it is open:
-// its undo puts the block's insides back into the block itself, so words a co-editor typed there stand in one line.
-// A delete with no window open (a server write with nobody in the note) is collected at once.
+// refused out loud and offered back, never lost silently. The deleter's own window also holds its blocks, until the
+// server has told it ({t:'release'}) that no one else can type into them and it has answered: until then its undo puts
+// a block's insides back into the block itself, so words a co-editor typed there stand in one line; after, its undo
+// puts a copy back, as published Yjs does. A delete with no window open (a server write) is collected at once.
 import * as Y from 'yjs';
 import { collectHomes, isSkeleton, skeletonsOf } from '../keep-rule.ts';
 
@@ -45,6 +46,8 @@ type SkeletonRow = {
   at: number;
   deleter: string | null;
   window: string | null;
+  /** The position of the release sent to its deleter's window, or null before one. */
+  released: number | null;
 };
 
 const key = (id: Y.ID) => `${id.client}:${id.clock}`;
@@ -55,7 +58,7 @@ export class KeepRoom {
   constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
     this.#sql = sql;
     sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, open INTEGER NOT NULL, dropped_at INTEGER)');
-    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, PRIMARY KEY (client, clock))');
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, released INTEGER, PRIMARY KEY (client, clock))');
   }
 
   #windows(): WindowRow[] {
@@ -63,7 +66,26 @@ export class KeepRoom {
   }
 
   #skeletons(): SkeletonRow[] {
-    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window FROM keep_skeletons ORDER BY at').toArray();
+    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window, released FROM keep_skeletons ORDER BY at').toArray();
+  }
+
+  /** The structs inside listed blocks, which published Yjs would have collected; recounted after any change. */
+  #held: number | null = null;
+
+  /**
+   * What the listed blocks hold that published Yjs would not: the note's limits leave it out, so a write is admitted
+   * exactly where the earlier build would admit it (an undo that puts a block back included).
+   */
+  heldStructs(): number {
+    if (this.#held === null) {
+      let held = 0;
+      for (const row of this.#skeletons()) {
+        const home = this.#home(row);
+        if (home) held += structsUnder(home);
+      }
+      this.#held = held;
+    }
+    return this.#held;
   }
 
   get skeletonCount(): number {
@@ -85,7 +107,10 @@ export class KeepRoom {
     // A listed block that is no longer dead (revived) or no longer held leaves the list.
     for (const row of this.#skeletons()) {
       const home = this.#home(row);
-      if (!home) this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+      if (!home) {
+        this.#held = null;
+        this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+      }
     }
   }
 
@@ -144,9 +169,10 @@ export class KeepRoom {
       collectHomes(this.doc, homes);
       return false;
     }
+    this.#held = null;
     for (const home of homes) {
       this.#sql.exec(
-        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window',
+        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window, released) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window, released = NULL',
         home.id.client, home.id.clock, n, now, deleter, window,
       );
     }
@@ -160,7 +186,8 @@ export class KeepRoom {
 
   /** A listed block came back (words arrived for it): it leaves the list. */
   revived(home: Y.Item): void {
-    this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock);
+    this.#held = null;
+      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock);
   }
 
   /**
@@ -173,10 +200,11 @@ export class KeepRoom {
     const stable: Y.Item[] = [];
     for (const row of this.#skeletons()) {
       const home = this.#home(row);
-      // The deleter's window holds its blocks until it ends (its undo may put their insides back); others until seen.
-      const done = !home || windows.every((w) => w.id !== row.window && w.seen >= row.died);
+      // Every other window has seen it die, and its deleter's window has answered its release (or is gone).
+      const done = !home || windows.every((w) => (w.id === row.window ? row.released !== null && w.seen >= row.released : w.seen >= row.died));
       if (!done) continue;
       if (home) stable.push(home);
+      this.#held = null;
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
     }
     return collectHomes(this.doc, stable);
@@ -190,14 +218,16 @@ export class KeepRoom {
     let freed = 0;
     const homes: Y.Item[] = [];
     const windows = this.#windows();
-    // Held only for its deleter's undo, a block is taken back at any age: that undo is then refused and its text
-    // offered back (lostOnArrival), as at the limit today.
-    const unseen = (row: SkeletonRow) =>
-      windows.some((w) => w.id !== row.window && w.seen < row.died && (w.open || (w.dropped_at !== null && now - w.dropped_at < KEEP_CUTOFF_MS)));
+    const live = (w: WindowRow) => w.open || (w.dropped_at !== null && now - w.dropped_at < KEEP_CUTOFF_MS);
+    // An open deleter's window not yet answered its release may be putting the block back in place right now: never
+    // taken back (that answer is a round trip away). Otherwise not before the floor while another window could type.
+    const pending = (row: SkeletonRow) => windows.some((w) => w.id === row.window && w.open && (row.released === null || w.seen < row.released));
+    const unseen = (row: SkeletonRow) => windows.some((w) => w.id !== row.window && w.seen < row.died && live(w));
     for (const row of this.#skeletons()) {
       if (freed >= want) break;
-      if (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
+      if (pending(row) || (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row))) continue;
       const home = this.#home(row);
+      this.#held = null;
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
       if (!home) continue;
       homes.push(home);
@@ -205,6 +235,27 @@ export class KeepRoom {
     }
     collectHomes(this.doc, homes);
     return freed;
+  }
+
+  /**
+   * The blocks no window but their deleter's can still type into, by that window, while it is open: a release is due
+   * to it (sent again on each mark round until answered). `n` is the position the release names.
+   */
+  releasable(n: number): Map<string, [number, number][]> {
+    const windows = this.#windows();
+    const byId = new Map(windows.map((w) => [w.id, w]));
+    const due = new Map<string, [number, number][]>();
+    for (const row of this.#skeletons()) {
+      const deleter = row.window === null ? undefined : byId.get(row.window);
+      if (!deleter?.open || (row.released !== null && deleter.seen >= row.released)) continue;
+      if (!windows.every((w) => w.id === row.window || w.seen >= row.died)) continue;
+      if (!this.#home(row)) continue;
+      this.#sql.exec('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', n, row.client, row.clock);
+      const homes = due.get(deleter.id) ?? [];
+      homes.push([Number(row.client), Number(row.clock)]);
+      due.set(deleter.id, homes);
+    }
+    return due;
   }
 
   /** When the next window is given up, so the alarm can run collectStable then; null when none waits. */

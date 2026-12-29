@@ -1,6 +1,7 @@
 // The window's side of the keep rule (T9.57): its id on the doc socket, its receipts for the server's marks, and the
 // text it typed that the server refused because the block it went into was already gone.
 import * as Y from 'yjs';
+export { forgetOwnDeaths, redoInPlace, releaseHomes } from '@moss-multi/sync/keep-rule';
 
 /** The window a refused session ended, per note: the next session names it so the server forgets it. */
 const retired = new Map<string, string>();

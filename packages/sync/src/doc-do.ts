@@ -3080,11 +3080,16 @@ export class DocDO extends YServer<SyncEnv> {
     const store = this.#store;
     if (!keep || !store || !store.switched) return;
     const behind = keep.behind(this.#agentWrites?.newest ?? 0);
-    if (behind.size === 0) return;
+    const released = keep.releasable(store.lastSeq);
+    if (behind.size === 0 && released.size === 0) return;
     const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
     for (const connection of only ? [only] : this.getConnections()) {
       const window = attachmentOf(connection)?.window;
-      if (window && behind.has(window)) this.sendCustomMessage(connection, event);
+      if (!window) continue;
+      const homes = released.get(window);
+      // A release is a mark too: one answer covers both.
+      if (homes) this.sendCustomMessage(connection, JSON.stringify({ t: 'release', n: store.lastSeq, homes } satisfies ServerEvent));
+      else if (behind.has(window)) this.sendCustomMessage(connection, event);
     }
   }
 
@@ -3097,6 +3102,8 @@ export class DocDO extends YServer<SyncEnv> {
     if (keep.seen(window, n, store.lastSeq)) {
       keep.collectStable(Date.now());
       this.#agentWrites?.settle(keep.floor());
+      // Another window's answer may leave blocks only their deleter's window holds: it is told.
+      this.#markSoon();
     }
   }
 
@@ -3232,7 +3239,9 @@ export class DocDO extends YServer<SyncEnv> {
   /** The note's size now (A§5.1 Limits). */
   #size(): NoteSize {
     const named = this.#payloads?.namedSize() ?? { chars: 0, structs: 0 };
-    return { chars: (this.#text?.chars ?? 0) + named.chars, structs: structCount(this.document) + named.structs };
+    // Blocks kept for words their deleter never saw are left out: the note is held to its limits as m9 holds it (T9.57).
+    const held = this.#keep?.heldStructs() ?? 0;
+    return { chars: (this.#text?.chars ?? 0) + named.chars, structs: structCount(this.document) - held + named.structs };
   }
 
   /**
@@ -3281,9 +3290,11 @@ export class DocDO extends YServer<SyncEnv> {
    */
   /** #noteLimit, after taking back kept skeletons first when the structure limit would refuse (T9.57). */
   #noteLimitTakingBack(store: DocStore, update: Uint8Array): DocLimit | null {
-    const limit = this.#noteLimit(store, update);
-    if (limit !== 'structure' || !this.#keep?.skeletonCount) return limit;
-    return this.#keep.takeBack(Date.now()) > 0 ? this.#noteLimit(store, update) : limit;
+    // The limits leave kept blocks out (#size); what they hold is bounded here: past the structure cap in all, the
+    // oldest that may go are taken back (keep-room.ts takeBack).
+    const keep = this.#keep;
+    if (keep?.skeletonCount && structCount(this.document) + (this.#payloads?.namedSize().structs ?? 0) > this.#limits.structCap) keep.takeBack(Date.now());
+    return this.#noteLimit(store, update);
   }
 
   #noteLimit(store: DocStore, update: Uint8Array): DocLimit | null {

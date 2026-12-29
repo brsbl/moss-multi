@@ -39,7 +39,7 @@ import { heardRestore } from './restore-notice.ts';
 import { clearUndoOf } from './undo.ts';
 import { parseKeptWords } from '@moss-multi/protocol/kept-words';
 import { heardKeptWords, type KeptBlockId } from './kept-words.ts';
-import { newWindowId, Receipts, retireWindow, takeRetired, unackedText } from './kept-receipts.ts';
+import { forgetOwnDeaths, newWindowId, Receipts, redoInPlace, releaseHomes, retireWindow, takeRetired, unackedText } from './kept-receipts.ts';
 import { offerUnsaved } from './suggest/mode.ts';
 
 const PARTY = 'doc-d-o';
@@ -932,6 +932,8 @@ export class DocSession {
 
   #opened(): void {
     this.#socketOpen = true;
+    forgetOwnDeaths(this.doc);
+    redoInPlace(this.doc, true);
     // The provider sends a step 1 on open; each held payload sends its own, and its unacked writes.
     this.#lastResync = Date.now();
     this.#resyncOwed = true;
@@ -1067,6 +1069,7 @@ export class DocSession {
     this.#socketOpen = false;
     this.#suggest.dropped();
     this.#receipts.reset();
+    redoInPlace(this.doc, false);
     // What it had not sent stays in the ledger; the next socket replays it.
     this.#replay.cancel();
     // Each socket gets its own partyserver connection id (`_pk`, read at every reconnect): the DocDO keys acks by
@@ -1317,6 +1320,13 @@ export class DocSession {
         if (cut) this.#refusedMessage = PASTE_ROLLED_BACK;
       }
       refuseInput(this.#refusedMessage);
+    } else if (event.t === 'release') {
+      // Before anything else this window does: from here its undo of these blocks puts copies back.
+      releaseHomes(this.doc, event.homes);
+      setTimeout(() => {
+        this.#receipts.heard(event.n);
+        this.#receipts.settle(this.#ackedSv.get(this.doc.clientID) ?? 0);
+      }, 0);
     } else if (event.t === 'mark') {
       // Answered after a turn, so an edit Lexical is still committing is sent (and acked) first.
       setTimeout(() => {

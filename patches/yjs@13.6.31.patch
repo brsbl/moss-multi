@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 5b5690eb2f172cd99d244ff33394ff59f44fe103..8e21323081619bb33a2122572532dd1339e84ae0 100644
+index 5b5690eb2f172cd99d244ff33394ff59f44fe103..a39123cc641e9c5f4701831adb059787e8ae35b3 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -257,11 +257,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -564,7 +564,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..8e21323081619bb33a2122572532dd13
 +  // as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
 +  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
 +  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
-+  if (redoitems.has(item) && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
++  if (redoitems.has(item) && /** @type {any} */ (doc)._redoInPlace !== false && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
 +    return item
 +  }
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
@@ -651,7 +651,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..8e21323081619bb33a2122572532dd13
  exports.encodeStateAsUpdateV2 = encodeStateAsUpdateV2;
  exports.encodeStateVector = encodeStateVector;
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 10d633d8e71171b2702c45376553832504921877..c29f15953963d0b1f34c5228d908b5b0874af08e 100644
+index 10d633d8e71171b2702c45376553832504921877..8c1e7453c2e19d4c46f7d1e8869e10148572f44a 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -220,11 +220,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -1216,7 +1216,7 @@ index 10d633d8e71171b2702c45376553832504921877..c29f15953963d0b1f34c5228d908b5b0
 +  // as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
 +  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
 +  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
-+  if (redoitems.has(item) && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
++  if (redoitems.has(item) && /** @type {any} */ (doc)._redoInPlace !== false && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
 +    return item
 +  }
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;

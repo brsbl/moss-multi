@@ -119,6 +119,11 @@ export type ServerEvent =
    * everything before it and sent everything it typed before applying it; a deleted block goes once every window has.
    */
   | { t: 'mark'; n: number }
+  /**
+   * To the window that removed these blocks (T9.57): no other window can still type into them, so its undo is to put
+   * them back as copies from now on. Answered with {t:'seen', n} like a mark; the blocks go once it is.
+   */
+  | { t: 'release'; n: number; homes: [client: number, clock: number][] }
   /** Text an outdated tab of this person typed and the server could not take (T9.57): offered back to restore. */
   | { t: 'handback'; blocks: string[]; at: number }
   /**

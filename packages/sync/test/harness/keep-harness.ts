@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 import { CUSTOM_PREFIX, encodePartyPrincipal, TRUSTED, type ServerEvent } from '@moss-multi/protocol/sync';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { exportDocMarkdown } from '../../src/server-doc.ts';
+import { releaseHomes } from '../../src/keep-rule.ts';
 import { bindLexical, openDoc, start, TestClient, type Backing, type BoundLexical, type Opened, type Who } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
 import { serverEnds } from './workerd.ts';
@@ -65,6 +66,7 @@ export class Pane {
   async attach(opened = this.opened, door: Omit<Door, 'window'> = {}): Promise<void> {
     this.opened = opened;
     this.socket = await connectWindow(opened, this.who, { window: this.window, ...door }, this.doc);
+    this.#released = 0;
     await this.socket.hello();
     await this.sync();
   }
@@ -93,6 +95,18 @@ export class Pane {
   /** The positions the server marked to this window, oldest first. */
   marks(): number[] {
     return this.socket.events.flatMap((event) => (event.t === 'mark' ? [event.n] : []));
+  }
+
+  #released = 0;
+
+  /** What the window does with each release the server sent it since the last call: copies from now on, then seen. */
+  async release(): Promise<void> {
+    const releases = this.socket.events.flatMap((event) => (event.t === 'release' ? [event] : []));
+    for (const event of releases.slice(this.#released)) {
+      releaseHomes(this.doc, event.homes);
+      await this.seen(event.n);
+    }
+    this.#released = releases.length;
   }
 
   /** The window's receipt for a mark (the newest it was sent by default). */
