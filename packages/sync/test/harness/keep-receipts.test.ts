@@ -1,0 +1,295 @@
+// T9.57 (docs/ARCHITECTURE.md §10.12, doc/keep-room.ts): receipts, not a timer. A dead block keeps its insides while
+// another editor window could still type into it, and is collected once every such window has answered the
+// server's {t:'mark', n} with {t:'seen', n}. Windows and dead blocks are stored and survive a restart; a window that
+// dropped is given up after KEEP_CUTOFF_MS; alone in a note a block goes at once; under the structure limit the
+// oldest dead blocks are taken back first, never one younger than TAKE_BACK_FLOOR_MS.
+import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as Y from 'yjs';
+import { CLOSE } from '@moss-multi/protocol/sync';
+import { DocDO, type DocLimits } from '../../src/doc-do.ts';
+import { KEEP_CUTOFF_MS, KeepRoom, TAKE_BACK_FLOOR_MS } from '../../src/doc/keep-room.ts';
+import { skeletonsOf } from '../../src/keep-rule.ts';
+import { Backing, openDoc, start, wake, type Opened } from './do-harness.ts';
+import {
+  ADA, BEN, connectWindow, edit, Pane, refusals, removeHolding, skeletonRows, storedBytes, typeAfter, windowRows,
+} from './keep-harness.ts';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+
+const CY = { id: 'cy', name: 'Cy', role: 'editor' };
+const LINES = 'One.\n\nTwo is here.\n\nThree.\n';
+const MINUTE = 60_000;
+
+async function note(markdown = LINES, backing = new Backing(), Doc: typeof DocDO = DocDO): Promise<Opened> {
+  const opened = await start(openDoc(backing, Doc as never));
+  await opened.dobj.create({ folderId: 'folder-1', ownerId: 'ada', markdown });
+  return opened;
+}
+
+async function pane(opened: Opened, who: typeof ADA, window: string): Promise<Pane> {
+  const made = await Pane.open(opened, who, window);
+  onTestFinished(() => made.doc.destroy());
+  return made;
+}
+
+const skeletons = (opened: Opened): number => skeletonsOf(opened.dobj.document).length;
+const structsOf = (doc: Y.Doc): number => [...doc.store.clients.values()].reduce((sum, structs) => sum + structs.length, 0);
+const idOf = (row: { client: number; clock: number }) => `${row.client}:${row.clock}`;
+const heldIds = (opened: Opened): string[] => skeletonsOf(opened.dobj.document).map((home) => idOf(home.id));
+
+describe('the cutoff and the floor', () => {
+  it('are 30 days and 5 minutes', () => {
+    expect(KEEP_CUTOFF_MS).toBe(30 * 24 * 60 * MINUTE);
+    expect(TAKE_BACK_FLOOR_MS).toBe(5 * MINUTE);
+  });
+});
+
+describe('receipts', () => {
+  it('a dead block stays while another window could type into it, and goes once every other window answers the mark', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    const cy = await pane(opened, CY, 'cy-window-001');
+    const held = skeletons(opened);
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    const [row] = skeletonRows(opened.backing);
+    expect(skeletonRows(opened.backing), 'one dead block is listed').toHaveLength(1);
+    expect(row!.window).toBe('ada-window-01');
+    expect(JSON.parse(row!.deleter ?? 'null')).toMatchObject({ principalId: 'ada' });
+    expect(skeletons(opened), 'its insides are still held').toBe(held + 1);
+    vi.advanceTimersByTime(1_000);
+    await ben.down();
+    await cy.down();
+    const n = ben.marks().at(-1);
+    expect(n, 'Ben is sent a mark').toBeDefined();
+    expect(n!).toBeGreaterThanOrEqual(row!.died);
+    expect(cy.marks().at(-1), 'Cy is sent the same mark').toBe(n);
+    await ben.seen(n);
+    expect(skeletonRows(opened.backing), 'Cy has not answered').toHaveLength(1);
+    await cy.seen(n! + 1_000);
+    expect(skeletonRows(opened.backing), 'a receipt past the newest write confirms nothing').toHaveLength(1);
+    await cy.seen(n);
+    expect(skeletonRows(opened.backing), 'every other window answered').toEqual([]);
+    expect(skeletons(opened), 'collected').toBe(held);
+    expect(windowRows(opened.backing).find((w) => w.id === 'ben-window-01')?.seen).toBe(n);
+  });
+
+  it('windows and dead blocks survive a restart, and the words a window typed before it still find their block', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    const held = skeletons(opened);
+    typeAfter(ben.editor, 'Two is here.', ' LATE WORDS');
+    ben.lexical.flush();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    expect(skeletonRows(opened.backing)).toHaveLength(1);
+    // A hibernation wake: the sockets stay.
+    const woken = await start(wake(opened));
+    ada.rebind(woken);
+    ben.rebind(woken);
+    expect(skeletonRows(woken.backing), 'the dead block is still listed').toHaveLength(1);
+    expect(skeletons(woken), 'and still held').toBe(held + 1);
+    expect(windowRows(woken.backing).map((w) => [w.id, w.open])).toEqual([['ada-window-01', 1], ['ben-window-01', 1]]);
+    await ben.up();
+    await ben.down();
+    await ada.down();
+    const md = await woken.dobj.exportMarkdown();
+    expect(md, 'Ben\'s words are kept').toContain('LATE WORDS');
+    expect(ada.markdown()).toBe(md);
+    expect(ben.markdown()).toBe(md);
+  });
+
+  it('a restart that loses the sockets counts their windows as dropped then, and a window that comes back still finds its block', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    typeAfter(ben.editor, 'Two is here.', ' LATE WORDS');
+    ben.lexical.flush();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    const restartAt = Date.now() + MINUTE;
+    vi.setSystemTime(restartAt);
+    opened.backing.sockets.length = 0;
+    const woken = await start(wake(opened));
+    expect(windowRows(woken.backing).map((w) => [w.id, w.open, w.dropped_at])).toEqual([['ada-window-01', 0, restartAt], ['ben-window-01', 0, restartAt]]);
+    expect(skeletonRows(woken.backing)).toHaveLength(1);
+    await ben.attach(woken);
+    await ada.attach(woken);
+    await ben.sync();
+    expect(refusals(ben.socket)).toEqual([]);
+    const md = await woken.dobj.exportMarkdown();
+    expect(md).toContain('LATE WORDS');
+    expect(ada.markdown()).toBe(md);
+  });
+
+  it('a window that dropped is waited for KEEP_CUTOFF_MS, then given up: its block goes and its late words are refused', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    const held = skeletons(opened);
+    await ben.socket.drop(1006);
+    const dropped = windowRows(opened.backing).find((w) => w.id === 'ben-window-01');
+    expect(dropped).toMatchObject({ open: 0, dropped_at: expect.any(Number) });
+    const droppedAt = dropped!.dropped_at!;
+    typeAfter(ben.editor, 'Two is here.', ' LATE WORDS');
+    ben.lexical.flush();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    expect(skeletonRows(opened.backing), 'kept for the dropped window').toHaveLength(1);
+    expect(opened.backing.alarm, 'an alarm is due by the cutoff').not.toBeNull();
+    expect(opened.backing.alarm!).toBeLessThanOrEqual(droppedAt + KEEP_CUTOFF_MS);
+    vi.setSystemTime(droppedAt + KEEP_CUTOFF_MS - MINUTE);
+    await opened.dobj.alarm();
+    expect(skeletonRows(opened.backing), 'a minute before the cutoff it is still kept').toHaveLength(1);
+    vi.setSystemTime(droppedAt + KEEP_CUTOFF_MS + 1);
+    await opened.dobj.alarm();
+    expect(skeletonRows(opened.backing), 'past the cutoff it goes').toEqual([]);
+    expect(skeletons(opened)).toBe(held);
+    expect(windowRows(opened.backing).map((w) => w.id), 'Ben\'s window is given up').not.toContain('ben-window-01');
+    await ben.attach();
+    expect(refusals(ben.socket)).toContainEqual({ t: 'write-refused', reason: 'unresolved' });
+    expect(ben.socket.closed?.code).toBe(CLOSE.writeRefused);
+    expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
+  });
+
+  it('alone in a note a dead block goes at once, and no mark is sent', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const held = skeletons(opened);
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    expect(skeletonRows(opened.backing)).toEqual([]);
+    expect(skeletons(opened)).toBe(held);
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    expect(ada.marks()).toEqual([]);
+  });
+
+  it('a window that closed cleanly holds nothing: the block goes at once', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    await ben.socket.drop(1000);
+    expect(windowRows(opened.backing).map((w) => w.id)).toEqual(['ada-window-01']);
+    const held = skeletons(opened);
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    expect(skeletonRows(opened.backing)).toEqual([]);
+    expect(skeletons(opened)).toBe(held);
+  });
+});
+
+describe('take-back under the structure limit', () => {
+  const OLD = 'Keep.\n\nOld one words.\n\nOld two words.\n\nYoung three words.\n\nTail.\n';
+
+  /** Ada removes each line at its time (ms after t0) while Ben's window stays open and never answers. */
+  async function deaths(opened: Opened, times: [needle: string, at: number][]): Promise<{ ada: Pane; t0: number }> {
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    await pane(opened, BEN, 'ben-window-01');
+    const t0 = Date.now();
+    for (const [needle, at] of times) {
+      vi.setSystemTime(t0 + at);
+      removeHolding(ada.editor, needle);
+      await ada.sync();
+    }
+    expect(skeletonRows(opened.backing)).toHaveLength(times.length);
+    return { ada, t0 };
+  }
+
+  it('a write past the structure limit takes back the dead blocks older than the floor, oldest first, never a younger one', async () => {
+    const limits = { ...DocDO.limits } as DocLimits;
+    class Capped extends DocDO {
+      static override limits = limits;
+    }
+    const opened = await note(OLD, new Backing(), Capped);
+    const { ada, t0 } = await deaths(opened, [['Old one', 0], ['Old two', 10 * MINUTE], ['Young three', 28 * MINUTE]]);
+    const young = skeletonRows(opened.backing).at(-1)!;
+    vi.setSystemTime(t0 + 30 * MINUTE);
+    limits.structCap = structsOf(opened.dobj.document) + 2;
+    edit(ada.editor, () => {
+      $getRoot().getLastChildOrThrow().insertAfter($createParagraphNode().append($createTextNode('A new line past the limit.')));
+    });
+    await ada.sync();
+    expect(skeletonRows(opened.backing).map(idOf), 'only the one younger than the floor is left').toEqual([idOf(young)]);
+    expect(heldIds(opened), 'and it keeps its insides').toContain(idOf(young));
+  });
+
+  it('takes the oldest first, as many as asked for, and none younger than TAKE_BACK_FLOOR_MS', async () => {
+    const opened = await note(OLD);
+    const { t0 } = await deaths(opened, [['Old one', 0], ['Old two', MINUTE], ['Young three', 2 * MINUTE]]);
+    const [first, second, third] = skeletonRows(opened.backing).map(idOf);
+    const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
+    expect(room.takeBack(t0 + 4 * MINUTE), 'every one younger than the floor: none goes').toBe(0);
+    expect(skeletonRows(opened.backing).map(idOf)).toEqual([first, second, third]);
+    room.takeBack(t0 + 5 * MINUTE + 30_000);
+    expect(skeletonRows(opened.backing).map(idOf), 'only the one past the floor goes').toEqual([second, third]);
+    expect(heldIds(opened)).not.toContain(first);
+    room.takeBack(t0 + 10 * MINUTE, 1);
+    expect(skeletonRows(opened.backing).map(idOf), 'asked for one: the oldest goes').toEqual([third]);
+    expect(heldIds(opened)).toContain(third);
+  });
+});
+
+describe('at the note limits', () => {
+  it('measures the memory and storage of many dead lines kept for a dropped window under the 30-day cutoff', { timeout: 600_000 }, async () => {
+    const COUNT = 27_000;
+    const markdown = `${Array.from({ length: COUNT }, (_, i) => `Line ${String(i).padStart(5, '0')} kept.`).join('\n\n')}\n`;
+    const opened = await note(markdown);
+    const doc = opened.dobj.document;
+    const ada = await connectWindow(opened, ADA, { window: 'ada-window-01' });
+    await ada.hello();
+    const ben = await connectWindow(opened, BEN, { window: 'ben-window-01' });
+    await ben.hello();
+    await ben.drop(1006);
+    const mb = (bytes: number) => (bytes / 1_048_576).toFixed(1);
+    const ms = (from: bigint) => Number(process.hrtime.bigint() - from) / 1e6;
+    const structs0 = structsOf(doc);
+    const heap0 = process.memoryUsage().heapUsed;
+    const root = ada.doc.get('root', Y.XmlText);
+    let started = process.hrtime.bigint();
+    ada.doc.transact(() => root.delete(1, root.length - 1));
+    await ada.flush();
+    const deleteMs = ms(started);
+    const kept = skeletonRows(opened.backing).length;
+    const structs1 = structsOf(doc);
+    const heap1 = process.memoryUsage().heapUsed;
+    started = process.hrtime.bigint();
+    await opened.dobj.onSave();
+    const saveMs = ms(started);
+    const stored = { kstate: storedBytes(opened.backing, 'kstate'), ystate: storedBytes(opened.backing, 'ystate') };
+    vi.setSystemTime(Date.now() + KEEP_CUTOFF_MS + 1);
+    started = process.hrtime.bigint();
+    await opened.dobj.alarm();
+    const collectMs = ms(started);
+    const structs2 = structsOf(doc);
+    const heap2 = process.memoryUsage().heapUsed;
+    console.log([
+      `dead lines kept for a dropped window at the structure limit (${COUNT} lines, ${structs0} structs before)`,
+      '| measure | value |',
+      '| --- | --- |',
+      `| lines kept (keep_skeletons rows) | ${kept} |`,
+      `| structs held while kept | ${structs1} |`,
+      `| heap while kept, MB (delta) | ${mb(heap1)} (${mb(heap1 - heap0)}) |`,
+      `| stored new form / old-form copy, MB | ${mb(stored.kstate)} / ${mb(stored.ystate)} |`,
+      `| the delete frame, ms | ${deleteMs.toFixed(0)} |`,
+      `| the save (both forms), ms | ${saveMs.toFixed(0)} |`,
+      `| collection past the cutoff, ms | ${collectMs.toFixed(0)} |`,
+      `| structs after collection | ${structs2} |`,
+      `| heap after collection, MB | ${mb(heap2)} |`,
+    ].join('\n'));
+    expect(kept).toBe(COUNT - 1);
+    expect(skeletonRows(opened.backing)).toEqual([]);
+    expect(structs2).toBeLessThan(structs1);
+    expect(heap1 - heap0, 'a generous bound on the heap the kept lines take').toBeLessThan(512 * 1_048_576);
+    expect(deleteMs + saveMs + collectMs).toBeLessThan(120_000);
+  });
+});
