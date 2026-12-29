@@ -169,7 +169,9 @@ function olderProtocol({ path, param, flag, protocol }: { path: string; param: s
 test('j01 keep: a tab whose doc socket speaks protocol 2 is closed 4426 and shows the update; the text it had not sent is offered back in the next tab on the note', async ({ actors, stack }) => {
   const { ada, ben, id } = await shared(actors, stack.baseUrl, 'Intro line.', {
     benSeverable: true,
-    benInit: (actor: Actor) => actor.context.addInitScript(olderProtocol, { path: DOC_SOCKET_PATH, param: PROTOCOL_PARAM, flag: OLD_FLAG, protocol: OLD_PROTOCOL }),
+    benInit: async (actor: Actor) => {
+      await actor.context.addInitScript(olderProtocol, { path: DOC_SOCKET_PATH, param: PROTOCOL_PARAM, flag: OLD_FLAG, protocol: OLD_PROTOCOL });
+    },
   });
   const sever = ben.sever;
   if (!sever) throw new Error('declared setup: Ben is severable');
