@@ -1,6 +1,7 @@
 // The doc socket's wire vocabulary (A§4.1, A§5.1, A§10.5): close codes and what a client does on each, the server's
 // unicast events and the trusted headers the Worker sets on a party request.
 import type { TerminalReason } from './dom-contract.ts';
+import type { KeptWordsEvent } from './kept-words.ts';
 import type { SuggestReply } from './suggest.ts';
 
 /** Close codes, defined once. 1001, 1006, 1011-1013, 4408 and 4420 are transient; the 44xx below are designed. */
@@ -126,6 +127,8 @@ export type ServerEvent =
    * the restore point that holds the note as it was. Undo stacks of the note clear on it; older clients ignore it.
    */
   | { t: 'restored'; by: string; point: string | null }
+  /** Words kept in a block someone removed without having seen them (T9.57, kept-words.ts). Older clients ignore it. */
+  | KeptWordsEvent
   | SuggestReply;
 
 /** The same coverage for one payload doc (A§10.10), keyed by its block id in the ack's `p`. */

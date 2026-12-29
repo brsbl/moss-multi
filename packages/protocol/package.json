@@ -7,6 +7,7 @@
     "./client-protocol": "./src/client-protocol.ts",
     "./dom-contract": "./src/dom-contract.ts",
     "./html-frame": "./src/html-frame.ts",
+    "./kept-words": "./src/kept-words.ts",
     "./limits": "./src/limits.ts",
     "./media": "./src/media.ts",
     "./presence": "./src/presence.ts",
