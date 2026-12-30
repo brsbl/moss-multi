@@ -70,12 +70,16 @@ const live = new Set<UnsentKeeper>();
 let windowDiscarded = false;
 
 /**
- * "Reload anyway": what this window keeps goes, as the dialog says, and nothing more is stored before the reload.
- * What other tabs, or closed ones, left on the device stays.
+ * "Reload anyway": what this window cannot keep through the reload goes, as the dialog says, and nothing more is
+ * stored before it. What is on the device (this window's, other tabs', closed ones') stays.
  */
 export async function discardThisWindow(): Promise<void> {
+  // Words a session keeps safely on the device stay: the reload sends them, or offers them back to copy. Only what
+  // cannot outlive the window (a suggesting session's, one whose store failed) goes.
+  const keeping = [...live].filter((keeper) => keeper.onDevice);
+  await Promise.all(keeping.map((keeper) => keeper.flushed()));
   windowDiscarded = true;
-  await Promise.all([...live].map((keeper) => {
+  await Promise.all([...live].filter((keeper) => !keeping.includes(keeper)).map((keeper) => {
     keeper.discard();
     return keeper.flushed();
   }));
@@ -115,6 +119,8 @@ export class UnsentKeeper {
   #next: RestoreOptions | null = null;
   #scanTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #watching = new Set<string>();
+  /** The last scan found records of the note this session does not hold. */
+  #waits = false;
   #unlisten: () => void = () => {};
   /** The claimed edit whose write the doc is about to emit (`restore›). */
   #adopting: Kept | null = null;
@@ -133,10 +139,14 @@ export class UnsentKeeper {
       }
       this.#device = found;
       // The browser took the store away (a cleared site, eviction): nothing more is kept, and the notice says so.
-      found.store.onLost(() => this.#fail());
-      this.#unlisten = onRows((doc, from) => {
+      const unlost = found.store.onLost(() => this.#fail());
+      const unrows = onRows((doc, from) => {
         if (doc === this.docId && from !== this) this.#scanSoon();
       });
+      this.#unlisten = () => {
+        unlost();
+        unrows();
+      };
       this.#publish();
     }).catch(() => undefined).finally(() => {
       this.#ready = true;
@@ -272,6 +282,8 @@ export class UnsentKeeper {
       this.#then(async () => {
         await this.#device?.store.remove(stored);
         announceRows(this.docId, this);
+        // A scan that read these rows before they were acked would leave "not synced yet" up: look again.
+        if (this.#waits) this.#scanSoon();
       });
     }
   }
@@ -374,7 +386,8 @@ export class UnsentKeeper {
     const mine = new Set<number>();
     for (const kept of this.#kept.values()) if (kept.key !== null) mine.add(kept.key);
     const waiting = rows.filter((row) => row.state === 'pending' && !mine.has(row.key));
-    publishWaiting(this.docId, this, waiting.length > 0);
+    this.#waits = waiting.length > 0;
+    publishWaiting(this.docId, this, this.#waits);
     let free = false;
     for (const row of waiting) {
       if (row.owner === this.owner) continue;
@@ -493,7 +506,10 @@ export class UnsentKeeper {
     this.#adopting = null;
     this.#restoreDone();
     clearTimeout(this.#scanTimer);
+    // Nothing the tab keeps (the store, the channel, a lock wait) holds this session, its doc or its owner after this.
     this.#unlisten();
+    this.#unlisten = () => {};
+    this.#more = null;
     publishKept(this.docId, this, null);
     publishWaiting(this.docId, this, false);
     const release = () => {

@@ -102,7 +102,9 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: what did no
   const head = typed.slice(0, typed.length - tail);
   expect(tail, 'the card holds the end of the words').toBeGreaterThan(0);
   expect(count(body, typed), 'not all of the words are in the note').toBe(0);
-  if (head.trim()) expect(count(body, head.trim()), 'what the card leaves out is in the note, once').toBe(1);
+  // Without that ack the card offers the whole of the words, saved head included, and the head comes out empty.
+  expect(head.trim(), 'the DocDO took the words that fit, and acked them before it refused the rest').not.toBe('');
+  expect(count(body, head.trim()), 'what the card leaves out is in the note, once').toBe(1);
 });
 
 test('j03-unsent-refused: Reload on a window Moss\'s update shut out reloads without asking; what the older bundle kept is offered back to copy, never written', async ({ actors, stack }) => {

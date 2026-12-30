@@ -86,6 +86,19 @@ export async function sendLeftovers(opening: (docId: string) => boolean = () => 
       void look(device, docId).catch(() => undefined);
     }, LOOK_DELAY_MS));
   });
+  // What could not be sent while the network was down (another tab closed meanwhile, or REST did not answer) goes
+  // once it is back, not at the next open.
+  const retry = () => {
+    void (async () => {
+      const [now, holding] = await Promise.all([device.store.list(device.account), device.locks.held()]);
+      const free = new Set(now.filter((row) => row.state === 'pending' && !holding.has(ownerLock(row.owner))).map((row) => row.doc));
+      await Promise.all([...free].map((docId) => look(device, docId)));
+    })().catch(() => undefined);
+  };
+  window.addEventListener('online', retry);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') retry();
+  });
   const docs = new Set(rows.filter((row) => row.state === 'pending' && !held.has(ownerLock(row.owner))).map((row) => row.doc));
   const owned = new Set(rows.filter((row) => row.state === 'pending' && held.has(ownerLock(row.owner))).map((row) => row.doc));
   for (const docId of owned) if (!docs.has(docId) && !opening(docId)) void look(device, docId).catch(() => undefined);

@@ -253,6 +253,23 @@ describe('unsent edits kept on the device', () => {
     expect(await pending(device)).toHaveLength(0);
   });
 
+  it('a lost store stops the keeping, and a session that ends leaves no listener on the store', async () => {
+    const device = await profile();
+    const store = device.store as MemoryEditStore;
+    const kept = new Tab(new Server('Line.'), device);
+    const lost = new Tab(new Server('Line.'), device);
+    await Promise.all([kept.keeper.flushed(), lost.keeper.flushed()]);
+    expect(store.lostListeners.size, 'each live session listens').toBe(2);
+    kept.keeper.dispose();
+    expect(store.lostListeners.size, 'an ended session is let go: the store holds neither it nor its doc').toBe(1);
+    expect(lost.keeper.onDevice).toBe(true);
+    store.lose();
+    await lost.keeper.flushed();
+    expect(lost.keeper.onDevice, 'the browser took the store away: the notice says "kept in this window"').toBe(false);
+    lost.keeper.dispose();
+    expect(store.lostListeners.size).toBe(0);
+  });
+
   it('a record sealed under a key the account no longer has is removed, never sent or offered', async () => {
     const device = await profile();
     await device.store.add([{
