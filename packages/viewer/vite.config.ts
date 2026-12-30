@@ -24,6 +24,7 @@ if (MOSS_VIEWER_INFO.version !== pkg.version) throw new Error(`MOSS_VIEWER_INFO.
 const SUBSTITUTES: Record<string, string> = {
   [`${editorUtils}/asset-url.ts`]: `${here}src/substitutes/asset-url.ts`,
   [`${editorUtils}/media-server-url.ts`]: `${here}src/substitutes/media-server-url.ts`,
+  [`${repoRoot}apps/web/src/host/comments/areas-switch.ts`]: `${here}src/substitutes/areas-switch.ts`,
 };
 
 /** Serves a substitute's source in place of the vendored module's; `?pristine` still reaches moss's own bytes. */
