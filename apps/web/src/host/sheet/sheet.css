@@ -21,7 +21,7 @@
   /* Column titles: Moss's caption size in the muted ink. */
   --sheet-title-font-size: 12px;
   --sheet-title-line-height: 1.4;
-  --sheet-title-font-weight: 400;
+  --sheet-title-font-weight: 500;
   --sheet-title-color: var(--ink-muted);
 
   /* The line under each column title: the gap above it, its width and color, and the gap below it. */
@@ -30,8 +30,10 @@
   --sheet-divider-color: var(--border-subtle);
   --sheet-divider-to-content: 16px;
 
-  /* Stacked rows: the space under each cell. */
+  /* Stacked rows: the space under each cell, and a column title's gaps to its line and from it to the cell. */
   --sheet-stack-cell-gap: 40px;
+  --sheet-stack-title-to-divider: 8px;
+  --sheet-stack-divider-to-content: 12px;
 }
 
 /* One lane for the title, the text and the table. */
@@ -45,6 +47,9 @@
   border: 0;
   border-radius: 0;
   background: transparent;
+  /* Columns take their set widths, never their pictures': a cell's width is then definite, so Moss's picture, sized to
+     at most its block's width, has a width to resolve against in every engine (in WebKit it collapsed without). */
+  table-layout: fixed;
 }
 
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] :is(.moss-table-cell, .moss-table-cell-header) {
@@ -96,37 +101,85 @@
   margin-bottom: var(--sheet-divider-to-content);
 }
 
-/* Stacked: one column, each cell under its column's title and line. */
+/* Stacked: one column, each cell under its column's title and line. The titles stay the header row's own cells, so
+   they are edited where they are: each sits over its column's cell in the first row, and every later cell shows its
+   column's title above it. The rows are one grid; `order` pairs each title with the first row's cell (12 columns;
+   past that the rest of both rows follow them in order). */
 @container canvas (max-width: 600px) {
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table],
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > :is(tbody, thead) {
-    display: block;
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     width: 100% !important;
     min-width: 0 !important;
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] colgroup,
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] tr:has(> .moss-table-cell-header) {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > colgroup {
     display: none;
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] tr {
-    display: block;
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr {
+    display: contents;
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] tr > .moss-table-cell,
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] tr > .moss-table-cell:last-child {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :is(.moss-table-cell, .moss-table-cell-header) {
     display: block;
-    width: 100%;
+    width: auto;
+    min-width: 0;
+    order: 1000;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > *,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > * {
+    order: 999;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(1) { order: 1; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(1) { order: 2; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(2) { order: 3; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(2) { order: 4; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(3) { order: 5; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(3) { order: 6; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(4) { order: 7; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(4) { order: 8; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(5) { order: 9; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(5) { order: 10; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(6) { order: 11; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(6) { order: 12; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(7) { order: 13; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(7) { order: 14; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(8) { order: 15; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(8) { order: 16; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(9) { order: 17; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(9) { order: 18; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(10) { order: 19; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(10) { order: 20; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(11) { order: 21; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(11) { order: 22; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(12) { order: 23; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(12) { order: 24; }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:last-child {
     padding: 0 0 var(--sheet-stack-cell-gap);
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell[data-sheet-title]:not([data-sheet-title=''])::before {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell-header,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell-header:last-child {
+    padding: 0;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header > :last-child {
+    padding-bottom: var(--sheet-stack-title-to-divider);
+    margin-bottom: var(--sheet-stack-divider-to-content);
+  }
+
+  /* The first row's cells sit under the titles themselves. */
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:not(:has(> .moss-table-cell-header) + tr) > .moss-table-cell[data-sheet-title]:not([data-sheet-title=''])::before {
     content: attr(data-sheet-title);
     display: block;
-    padding-bottom: var(--sheet-title-to-divider);
+    padding-bottom: var(--sheet-stack-title-to-divider);
     border-bottom: var(--sheet-divider-width) solid var(--sheet-divider-color);
-    margin-bottom: var(--sheet-divider-to-content);
+    margin-bottom: var(--sheet-stack-divider-to-content);
     color: var(--sheet-title-color);
     font-size: var(--sheet-title-font-size);
     line-height: var(--sheet-title-line-height);

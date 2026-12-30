@@ -12,8 +12,9 @@ import {
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
-import { composeFrontmatter, importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
+import { composeFrontmatter, importFrontmatter, isSheetPage, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { $importNoteBody, createConverterEditor, exportMarkdown, withSheetWidths } from './converter/index.ts';
+import { hydrateSheetWidths, landSheetWidths } from './sheet-widths.ts';
 import { $recomputeExportFormulas } from './formula-export.ts';
 import { bindRegisters, clientEditorReads } from './registers.ts';
 import { excludedPropertiesFor } from './excluded-properties.ts';
@@ -158,6 +159,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
   // nests in this discrete one: on its own it would queue its commit in a microtask, which held the whole mirror until
   // the caller returned.
   editor.update(() => Y.applyUpdate(doc, base?.state ?? Y.encodeStateAsUpdate(live), HYDRATE), { discrete: true, skipTransforms: true });
+  hydrateSheetWidths(editor, binding);
   return {
     doc,
     editor,
@@ -191,6 +193,7 @@ function runMutation(mirror: Mirror, mutate: Mutate): void {
       }, { discrete: true, skipTransforms: true });
     }
   }
+  landSheetWidths(mirror.editor, mirror.binding);
 }
 
 /** What `mutate` changes: an update against `live`'s state, and each payload it wrote. */
@@ -381,9 +384,7 @@ export function importBody(
 ): ImportedMarks {
   let marks: ImportedMarks = { ranges: new Map(), text: '' };
   serverWrite(live, SERVER_IMPORT, (doc) => {
-    // A Sheet's width comments are its shared widths (docs/design/sheet-page.md).
-    const sheet = isSheetPage(frontmatter === undefined ? readFrontmatter(doc) : parseFrontmatter(frontmatter));
-    withSheetWidths(sheet, () => refusingSpentImports(() => $importNoteBody(markdown, { comments: (comments ?? {}) as never })));
+    refusingSpentImports(() => $importNoteBody(markdown, { comments: (comments ?? {}) as never }));
     marks = $stripCommentMarks();
     if (2 * $nodesUnderRoot() > structs) throw new Error(IMPORT_STRUCTS_PAST);
     if (frontmatter !== undefined) {
@@ -492,6 +493,7 @@ function viewOf(live: Y.Doc): View {
         }, { discrete: true });
       }
     }
+    hydrateSheetWidths(editor, binding);
   } catch (error) {
     dispose();
     throw error;

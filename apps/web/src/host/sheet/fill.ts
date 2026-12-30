@@ -1,11 +1,15 @@
-// Several pictures dropped, pasted or chosen at once on a Sheet go one per cell (docs/design/sheet-page.md). Moss puts
-// several media where one goes; on a Sheet's table the first still lands there and each next one in the next empty
-// cell, in the order given, with rows added as needed, all in one update (one undo step). A failed upload keeps its
-// cell, so it neither shifts nor drops the others.
+// Pictures dropped, pasted or chosen on a Sheet's table go one per cell (docs/design/sheet-page.md). Where they go is
+// held when she drops, pastes or opens the picker, not read when the uploads end: the first lands where moss puts it,
+// in the cell she chose, while that cell is as it was; each next one in the next empty cell, in the order given, with
+// rows added as needed, all in one update (one undo step). A cell that is gone, or that someone has written in or put
+// a picture in meanwhile, is not used: its picture takes the next empty cell, so nothing lands over words and two
+// people dropping at once each get cells of their own. A failed upload keeps its cell. Until they land, leaving the
+// page asks first, as for any edit not yet saved.
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
 import { $findMatchingParent } from '@lexical/utils';
 import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
-import type { HeldInsertionPoint } from '../media/held-insertion.ts';
+import { markUnacked } from '../collab/unacked.ts';
+import { $holdInsertionPoint, type HeldInsertionPoint } from '../media/held-insertion.ts';
 import { AnnouncedRefusal } from '../refusal.ts';
 import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor, readIn } from './table.ts';
 
@@ -17,17 +21,18 @@ function $putInCell(cell: TableCellNode, node: LexicalNode): void {
 /**
  * Inside an update: `media` one per cell of `table`. The first goes where `$placeFirst` puts it (moss's own place, in
  * `start`); each next one in the next empty body cell after `start`, in reading order, with rows added at the end.
- * A null (a failed upload) takes its cell and leaves it empty. With no `start`, the first goes in the first empty cell.
+ * A null (a failed upload) takes its cell and leaves it empty. With no `start`, every one goes in an empty cell after
+ * the body cell at `after` (-1: from the first).
  */
 export function $fillCellsWithMedia(
-  table: TableNode, start: TableCellNode | null, media: readonly (LexicalNode | null)[], $placeFirst: (node: LexicalNode) => void,
+  table: TableNode, start: TableCellNode | null, media: readonly (LexicalNode | null)[], $placeFirst: PlaceFirst, after = -1,
 ): void {
   let cells = $bodyCells(table);
-  let at = start ? cells.findIndex((cell) => cell.is(start)) : -1;
+  let at = start ? cells.findIndex((cell) => cell.is(start)) : after;
   let rest = media;
   if (start) {
     const [first] = media;
-    if (first) $placeFirst(first);
+    if (first) $placeFirst(first, start);
     rest = media.slice(1);
   }
   for (const node of rest) {
@@ -45,12 +50,17 @@ export function $fillCellsWithMedia(
   }
 }
 
-/** Several media on their way into a Sheet's table, in the order given. */
+/** Where moss puts the first medium, in the cell held. */
+export type PlaceFirst = (node: LexicalNode, cell: TableCellNode) => void;
+
+/** Media on their way into a Sheet's table, in the order given. */
 export interface SheetFill {
   /** The next medium, made when it lands, or null when its upload failed. */
   add(make: (() => LexicalNode) | null): void;
-  /** Lands them all in one update; `$placeFirst` is where moss puts the first. */
-  commit($placeFirst: (node: LexicalNode) => void): void;
+  /** Lands them all in one update; `$placeFirst` is where moss puts the first, in the cell held. */
+  commit($placeFirst: PlaceFirst): void;
+  /** Lands nothing (the picker was cancelled). */
+  release(): void;
 }
 
 const $cellOf = (key: string | null): TableCellNode | null => {
@@ -58,31 +68,58 @@ const $cellOf = (key: string | null): TableCellNode | null => {
   return node ? $findMatchingParent(node, $isTableCellNode) as TableCellNode | null : null;
 };
 
+/** What a cell holds, to tell whether anyone changed it: each block and its text. */
+const $contentsOf = (cell: TableCellNode): string =>
+  cell.getChildren().map((block) => `${block.getKey()}:${block.getTextContent()}`).join('\u0000');
+
 /**
- * A fill for `count` media landing at `anchorKey` (a node in a cell, or the cell), or null unless that is a Sheet's
- * table and there are several: moss's own path then places them.
+ * Holds the cell at `anchorKey` (a node in a cell, or the cell) for media on their way, or null unless that is a cell
+ * of a Sheet's table: moss's own path then places them.
  */
-export function sheetMediaFill(editor: LexicalEditor, anchorKey: string | null, count: number): SheetFill | null {
-  if (count < 2 || !isSheetEditor(editor)) return null;
-  const cellKey = readIn(editor, () => {
+export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): SheetFill | null {
+  if (!isSheetEditor(editor)) return null;
+  const held = readIn(editor, () => {
     const cell = $cellOf(anchorKey);
-    return cell && $isSheetTable($findTableNode(cell)) ? cell.getKey() : null;
+    const table = cell ? $findTableNode(cell) : null;
+    if (!cell || !table || !$isSheetTable(table)) return null;
+    return { key: cell.getKey(), index: $bodyCells(table).findIndex((body) => body.is(cell)), contents: $contentsOf(cell) };
   });
-  if (!cellKey) return null;
+  if (!held) return null;
+  // Until they land, a leave asks first (unacked.ts); an editor that goes away first lets go.
+  const guard = {};
+  markUnacked(guard, true);
+  let done = false;
+  const stopRoot = editor.registerRootListener((root) => { if (!root) release(); });
+  function release() {
+    if (done) return;
+    done = true;
+    stopRoot();
+    markUnacked(guard, false);
+  }
   const made: ((() => LexicalNode) | null)[] = [];
   return {
     add: (make) => void made.push(make),
-    commit: ($placeFirst) => editor.update(() => {
-      const nodes = made.map((make) => (make ? make() : null));
-      const table = $sheetTable();
-      if (!table) {
-        for (const node of nodes) if (node) $placeFirst(node);
-        return;
-      }
-      const cell = $getNodeByKey(cellKey);
-      const start = $isTableCellNode(cell) && cell.isAttached() && table.isParentOf(cell) ? cell : null;
-      $fillCellsWithMedia(table, start, nodes, $placeFirst);
-    }),
+    release,
+    commit: ($placeFirst) => {
+      if (done) return;
+      editor.update(() => {
+        const nodes = made.map((make) => (make ? make() : null));
+        const table = $sheetTable();
+        if (!table) {
+          for (const node of nodes) if (node) $insertAtSelection(node);
+          return;
+        }
+        const cell = $getNodeByKey(held.key);
+        const there = $isTableCellNode(cell) && cell.isAttached() && table.isParentOf(cell) ? cell : null;
+        if (there && $contentsOf(there) === held.contents) {
+          $fillCellsWithMedia(table, there, nodes, $placeFirst);
+          return;
+        }
+        // Passed over: from the cell after it, or after the place it had when it is gone.
+        const after = there ? $bodyCells(table).findIndex((body) => body.is(there)) : held.index - 1;
+        $fillCellsWithMedia(table, null, nodes, $placeFirst, after);
+      }, { onUpdate: release });
+    },
   };
 }
 
@@ -100,17 +137,21 @@ export function $insertAtSelection(node: LexicalNode): void {
 }
 
 /**
- * VideoPastePlugin's seam: a paste of several media files into a Sheet's table. Takes the paste (true) when it is one;
- * the selection is held as moss's single-file paste holds it, each file uploads in turn, and they land together.
+ * VideoPastePlugin's seam: a paste of media files into a Sheet's table. Takes the paste (true) when it is one; the
+ * selection is held as moss's single-file paste holds it, each file uploads in turn, and they land together.
  */
 export function pasteIntoSheet(
   editor: LexicalEditor, event: ClipboardEvent, files: readonly File[],
   hold: () => HeldInsertionPoint | null, upload: (file: File) => Promise<(() => LexicalNode) | null>,
 ): boolean {
-  const fill = sheetMediaFill(editor, selectionAnchorKey(editor), files.length);
+  if (files.length === 0) return false;
+  const fill = holdSheetFill(editor, selectionAnchorKey(editor));
   if (!fill) return false;
   const held = hold();
-  if (!held) return false;
+  if (!held) {
+    fill.release();
+    return false;
+  }
   event.preventDefault();
   event.stopPropagation();
   void (async () => {
@@ -124,21 +165,44 @@ export function pasteIntoSheet(
         }
         fill.add(make);
       }
-      fill.commit((node) => {
+      fill.commit((node, cell) => {
         if (held.$restore()) $insertAtSelection(node);
+        else $putInCell(cell, node);
       });
     } finally {
       held.release();
+      fill.release();
     }
   })();
   return true;
 }
 
-/** The slash menu's "From computer" seam: chosen files in the order chosen, a failed one as null. */
-export function fillSheetFromPick<R>(editor: LexicalEditor, results: readonly (R | null)[], make: (result: R) => LexicalNode): boolean {
-  const fill = sheetMediaFill(editor, selectionAnchorKey(editor), results.length);
-  if (!fill) return false;
-  for (const result of results) fill.add(result ? () => make(result) : null);
-  fill.commit($insertAtSelection);
-  return true;
+/** A pick held before the picker opens: where the chosen files go, whatever the selection is when they have uploaded. */
+export interface SheetPick {
+  /** Lands the chosen files in the order chosen, a failed one as null; false when it is not a Sheet's pick. */
+  land<R>(results: readonly (R | null)[], make: (result: R) => LexicalNode): boolean;
+  release(): void;
+}
+
+/** The slash menu's "From computer" seam, called before the picker opens; null unless the caret is in a Sheet's table. */
+export function holdSheetPick(editor: LexicalEditor): SheetPick | null {
+  const fill = holdSheetFill(editor, selectionAnchorKey(editor));
+  if (!fill) return null;
+  const at = readIn(editor, () => $holdInsertionPoint());
+  const release = () => {
+    at?.release();
+    fill.release();
+  };
+  return {
+    release,
+    land: (results, make) => {
+      for (const result of results) fill.add(result ? () => make(result) : null);
+      fill.commit((node, cell) => {
+        if (at?.$restore()) $insertAtSelection(node);
+        else $putInCell(cell, node);
+      });
+      release();
+      return true;
+    },
+  };
 }

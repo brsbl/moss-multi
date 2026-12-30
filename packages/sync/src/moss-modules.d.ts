@@ -20,10 +20,7 @@ declare module '@moss-desktop/renderer/editor/markdown/transformers' {
 }
 
 declare module '@moss-desktop/renderer/editor/markdown/fixes' {
-  import type { StateConfig } from 'lexical';
-  /** A Sheet's shared column widths on its table (docs/design/sheet-page.md). */
-  export const sheetWidthsState: StateConfig<'mossSheetWidths', number[] | null>;
-  /** Runs a conversion of a Sheet's body: its tables' width comments are their shared widths, read and written back. */
+  /** Runs a conversion of a Sheet's body (docs/design/sheet-page.md): its tables' widths go into its file. */
   export function withSheetWidths<T>(sheet: boolean, run: () => T): T;
 }
 

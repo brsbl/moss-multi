@@ -14,6 +14,7 @@ import { keepLeanDefault } from '@moss-multi/sync/lean-defaults';
 import { BodyUndo, lexicalAction, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 
 import { REGISTER_LOCAL_ORIGIN } from '@moss-multi/sync/registers';
+import { sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { bindingCarets, noteCaretBefore } from './undo-caret.ts';
 
 export const UNDO_CAPTURE_TIMEOUT_MS = 1_000;
@@ -331,7 +332,8 @@ function createRootUndoManager(binding: Binding): UndoManager {
       if (kept.length) insertions.clients.set(item.id.client, kept as typeof ranges); else insertions.clients.delete(item.id.client);
     }
   };
-  const undo = new UndoManager(binding.root.getSharedType(), {
+  // A Sheet's shared column widths (docs/design/sheet-page.md) undo with the body: a resize is a step.
+  const undo = new UndoManager([binding.root.getSharedType(), sheetWidthsMap(doc)], {
     trackedOrigins,
     captureTimeout: UNDO_CAPTURE_TIMEOUT_MS,
     deleteFilter,

@@ -1,4 +1,4 @@
-import { $getState, $isTextNode, $setSelection, $setState, createState, type LexicalNode } from 'lexical';
+import { $isTextNode, $setSelection, type LexicalNode } from 'lexical';
 import { parseFormulaMarkdownPayload } from '../utils/formula-runtime';
 
 // Converter fixes called from seams in markdown/transformers.ts (A§12; docs/DEVIATIONS.md).
@@ -93,21 +93,12 @@ export function $selectEndOutsideDocumentImport(node: LexicalNode): void {
   if (!documentImport) node.selectEnd();
 }
 
-// A Sheet's shared column widths (docs/design/sheet-page.md). Elsewhere a table's widths are per viewer and never leave
-// the doc; on a Sheet they are the note's own: a resize is shared, and the `moss-table-column-widths` comment a file
-// carries is read into this state and written back, so a file round-trips unchanged.
-const isWidths = (value: unknown): value is number[] =>
-  Array.isArray(value) && value.length > 0 && value.every((width) => typeof width === 'number' && Number.isFinite(width) && width > 0);
-
-export const sheetWidthsState = createState('mossSheetWidths', {
-  parse: (value: unknown): number[] | null => (isWidths(value) ? [...value] : null),
-  isEqual: (a: number[] | null, b: number[] | null) =>
-    a === b || (!!a && !!b && a.length === b.length && a.every((width, index) => width === b[index])),
-});
-
+// A Sheet's column widths (docs/design/sheet-page.md). Elsewhere a table's widths are per viewer and never leave the
+// doc; on a Sheet they are the note's own, so the `moss-table-column-widths` comment moss reads into a table's widths is
+// written back from them and a file round-trips unchanged.
 let sheetBody = false;
 
-/** Runs a conversion of a Sheet's body (`sheet`), whose width comments are its tables' shared widths. */
+/** Runs a conversion of a Sheet's body (`sheet`), whose tables' widths go into its file. */
 export function withSheetWidths<T>(sheet: boolean, run: () => T): T {
   const outer = sheetBody;
   sheetBody = sheet;
@@ -118,13 +109,11 @@ export function withSheetWidths<T>(sheet: boolean, run: () => T): T {
   }
 }
 
-/** An imported width comment: on a Sheet, also the table's shared widths. */
-export function $importSheetWidths(table: LexicalNode, widths: number[]): void {
-  if (sheetBody) $setState(table, sheetWidthsState, [...widths]);
-}
-
-/** On a Sheet, the width comment to write before a table with shared widths; otherwise none. */
-export function $sheetWidthsComment(table: LexicalNode, format: (widths: readonly number[]) => string | null): string | null {
-  const widths = sheetBody ? $getState(table, sheetWidthsState) : null;
-  return widths ? format(widths) : null;
+/** On a Sheet, the width comment to write before a table with widths; otherwise none. */
+export function $sheetWidthsComment(
+  table: { getColWidths(): readonly number[] | undefined },
+  format: (widths: readonly number[]) => string | null,
+): string | null {
+  const widths = sheetBody ? table.getColWidths() : undefined;
+  return widths?.length ? format(widths) : null;
 }

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { landPush } from './push.ts';
 import { exportDocMarkdown, importBody } from './server-doc.ts';
+import { sheetWidthsMap } from './sheet-widths.ts';
 
 const NOTE = 'note-1';
 const PUSH = 'test-push';
@@ -47,6 +48,20 @@ describe('Sheet page round trip @p:col-1 @p:agt-1', () => {
     const next = base.replace('400, 200, 300', () => '100, 200, 300').replace('| Serif |', () => '| Sans |');
     expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live)).toBe(next);
+  });
+
+  it('a push that removes a Sheet\'s widths clears them, and its columns are equal again', () => {
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
+    const base = exported(live);
+    const next = base.replace(`${WIDTHS}\n`, () => '');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live)).toBe(next);
+    expect([...sheetWidthsMap(live).keys()]).toEqual([]);
+  });
+
+  it('keeps the widths beside the body, one per column', () => {
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
+    expect([...sheetWidthsMap(live).values()].sort()).toEqual([200, 300, 400]);
   });
 
   it('a push that makes a note a Sheet keeps the widths it brings', () => {

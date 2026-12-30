@@ -12,30 +12,40 @@ function unpaint(table: HTMLTableElement): void {
   for (const cell of table.querySelectorAll(`[${SHEET_TITLE_ATTR}]`)) cell.removeAttribute(SHEET_TITLE_ATTR);
 }
 
-function paintTable(table: HTMLTableElement): void {
+/** Each painted row and the titles it was painted with: an edit inside a cell repaints nothing. */
+type Painted = WeakMap<HTMLTableRowElement, string>;
+
+function paintTable(table: HTMLTableElement, painted: Painted): void {
   if (!table.hasAttribute(SHEET_TABLE_ATTR)) table.setAttribute(SHEET_TABLE_ATTR, '');
-  const rows = Array.from(table.rows);
-  const header = rows.find((row) => Array.from(row.cells).some(isHeaderCell));
-  const titles = header ? Array.from(header.cells).map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim()) : [];
+  const rows = table.rows;
+  let header: HTMLTableRowElement | null = null;
+  for (const row of rows) if (row.cells[0] && isHeaderCell(row.cells[0])) { header = row; break; }
+  const titles = header ? Array.from(header.cells, (cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim()) : [];
+  const signature = titles.join('\u0000');
   for (const row of rows) {
     if (row === header) continue;
-    Array.from(row.cells).forEach((cell, index) => {
+    const cells = row.cells;
+    if (painted.get(row) === `${cells.length}\u0001${signature}`) continue;
+    for (let index = 0; index < cells.length; index += 1) {
       const title = titles[index] ?? '';
-      if (cell.getAttribute(SHEET_TITLE_ATTR) !== title) cell.setAttribute(SHEET_TITLE_ATTR, title);
-    });
+      if (cells[index]!.getAttribute(SHEET_TITLE_ATTR) !== title) cells[index]!.setAttribute(SHEET_TITLE_ATTR, title);
+    }
+    painted.set(row, `${cells.length}\u0001${signature}`);
   }
 }
 
 /** Paints after every update; `paint` repaints at once, as after the note becomes a Sheet. */
 export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean): { paint: () => void; stop: () => void } {
   let painted: HTMLTableElement | null = null;
+  let rows: Painted = new WeakMap();
   const paint = () => {
     const key = isSheet() ? readIn(editor, () => $sheetTable()?.getKey() ?? null) : null;
     const element = key ? editor.getElementByKey(key) : null;
     const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
+    if (painted !== table) rows = new WeakMap();
     if (painted && painted !== table && painted.isConnected && editor.getRootElement()?.contains(painted)) unpaint(painted);
     painted = table;
-    if (table) paintTable(table);
+    if (table) paintTable(table, rows);
   };
   const stopListening = editor.registerUpdateListener(paint);
   paint();

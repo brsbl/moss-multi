@@ -4,12 +4,17 @@ import {
   $createTableCellNode, $createTableRowNode, $isTableCellNode, $isTableNode, $isTableRowNode, TableCellHeaderStates,
   type TableCellNode, type TableNode, type TableRowNode,
 } from '@lexical/table';
-import { $createParagraphNode, $getRoot, $isParagraphNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { $createParagraphNode, $isParagraphNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { $sheetTable as $firstTable } from '@moss-multi/sync/sheet-widths';
 
 const sheets = new WeakMap<LexicalEditor, boolean>();
 
 /** Reads the committed tree with `editor` active, as node state needs, without flushing pending updates. */
 export const readIn = <T>(editor: LexicalEditor, read: () => T): T => editor.getEditorState().read(read, { editor });
+
+/** Whether `editor` draws its tree now (a headless one never does, and has no DOM for Lexical's table plugin to read). */
+export const rendered = (editor: LexicalEditor): boolean =>
+  (editor as unknown as { _headless?: boolean })._headless === true || editor.getRootElement() !== null;
 
 /** Whether the note in `editor` is a Sheet now (its frontmatter says `page: sheet`). */
 export const isSheetEditor = (editor: LexicalEditor): boolean => sheets.get(editor) === true;
@@ -17,8 +22,8 @@ export const markSheetEditor = (editor: LexicalEditor, sheet: boolean): void => 
 
 /** The Sheet's table: the first table at the top level of the note. */
 export function $sheetTable(): TableNode | null {
-  for (const child of $getRoot().getChildren()) if ($isTableNode(child)) return child;
-  return null;
+  const table = $firstTable();
+  return $isTableNode(table) ? table : null;
 }
 
 export const $isSheetTable = (node: LexicalNode | null | undefined): node is TableNode =>
