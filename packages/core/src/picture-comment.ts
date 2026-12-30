@@ -11,11 +11,24 @@ export interface PictureFields {
 }
 
 /** A picture decorator's source and alt text, or null for any other type. */
-export function pictureOf(type: unknown): PictureFields | null {
-  if (!(type instanceof Y.XmlElement) || type.getAttribute('__type') !== 'image') return null;
-  const src: unknown = type.getAttribute('__src');
-  const alt: unknown = type.getAttribute('__altText');
+export function pictureOf(type: unknown, deleted = false): PictureFields | null {
+  if (!(type instanceof Y.XmlElement)) return null;
+  const field = (key: string): unknown => deleted ? removedAttribute(type, key) : type.getAttribute(key);
+  if (field('__type') !== 'image') return null;
+  const src = field('__src');
+  const alt = field('__altText');
   return typeof src === 'string' ? { src, alt: typeof alt === 'string' ? alt : '' } : null;
+}
+
+/**
+ * An attribute of a type deleted in the transaction being read: getAttribute reads a deleted one as absent, but until
+ * garbage collection its item still holds the value.
+ */
+function removedAttribute(type: Y.XmlElement, key: string): unknown {
+  const item = type._map.get(key);
+  if (!item || item.content instanceof Y.ContentDeleted) return undefined;
+  const values = item.content.getContent();
+  return values[values.length - 1];
 }
 
 function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null {
@@ -36,7 +49,7 @@ function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null
  */
 export function pictureRemoved(doc: Y.Doc, position: string): PictureFields | null {
   const item = itemNamed(doc, position, true);
-  return item && item.content instanceof Y.ContentType ? pictureOf(item.content.type) : null;
+  return item && item.content instanceof Y.ContentType ? pictureOf(item.content.type, item.deleted) : null;
 }
 
 /** The live picture decorator `position` names itself, or null. */
