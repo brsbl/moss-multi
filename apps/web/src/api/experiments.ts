@@ -1,5 +1,5 @@
 // A person's experiment switches (packages/protocol/src/experiments.ts): GET /api/experiments lists the ones they
-// set, PUT /api/experiments/:id with {"on": boolean} sets one. One set per person, kept in user_prefs, the same in every
+// turned on, PUT /api/experiments/:id with {"on": boolean} sets one; off removes it, freeing its place under the cap. One set per person, kept in user_prefs, the same in every
 // app they sign in to; a change tells their other open tabs over the workspace channel. The server stores switches
 // and never reads one, so it keeps any well-formed id, including one a newer build knows and this one doesn't.
 import { waitUntil } from 'cloudflare:workers';
@@ -25,14 +25,19 @@ async function set(request: Request, env: ExperimentsEnv, userId: string, id: st
   if (!isExperimentId(id)) return refuse(400, 'bad-request', 'That isn’t an experiment.');
   const body = await readJsonObject(request);
   if (!body || typeof body.on !== 'boolean') return refuse(400, 'bad-request', 'Say whether the experiment is on.');
-  // One statement, so two tabs setting different switches at once both land. A new id past the cap is refused.
+  // One statement each, so two tabs setting different switches at once both land. A new id past the cap is refused.
   const path = `$."${id}"`;
-  const result = await env.DB.prepare(`INSERT INTO user_prefs (user_id, experiments) VALUES (?1, json_object(?2, json(?3)))
-    ON CONFLICT (user_id) DO UPDATE SET experiments = json_set(coalesce(experiments, '{}'), ?4, json(?3))
-    WHERE json_type(coalesce(experiments, '{}'), ?4) IS NOT NULL
-       OR (SELECT count(*) FROM json_each(coalesce(experiments, '{}'))) < ?5`)
-    .bind(userId, id, body.on ? 'true' : 'false', path, EXPERIMENTS_MAX).run();
-  if (!changed(result)) return refuse(409, 'too-many', 'You have too many experiments set. Turn one off you no longer use.');
+  if (body.on) {
+    const result = await env.DB.prepare(`INSERT INTO user_prefs (user_id, experiments) VALUES (?1, json_object(?2, json('true')))
+      ON CONFLICT (user_id) DO UPDATE SET experiments = json_set(coalesce(experiments, '{}'), ?3, json('true'))
+      WHERE json_type(coalesce(experiments, '{}'), ?3) IS NOT NULL
+         OR (SELECT count(*) FROM json_each(coalesce(experiments, '{}'))) < ?4`)
+      .bind(userId, id, path, EXPERIMENTS_MAX).run();
+    if (!changed(result)) return refuse(409, 'too-many', 'You have too many experiments set. Turn one off you no longer use.');
+  } else {
+    await env.DB.prepare(`UPDATE user_prefs SET experiments = json_remove(experiments, ?2) WHERE user_id = ?1 AND experiments IS NOT NULL`)
+      .bind(userId, path).run();
+  }
   if (env.PrincipalDO) {
     waitUntil(publishTo({ DB: env.DB, PrincipalDO: env.PrincipalDO }, userId, { type: 'experiments' })
       .catch((error: unknown) => console.error('workspace experiments push failed', error)));

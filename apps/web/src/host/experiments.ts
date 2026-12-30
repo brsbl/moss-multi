@@ -1,7 +1,8 @@
 // This tab's experiment switches (packages/protocol/src/experiments.ts): one set per person, read from the server, the
-// same in every app they sign in to. Off until the server says on; the last answer is kept per person on this device
-// so a reload lays a page out the way it was, and the server's answer always replaces it. A switch another tab or app
-// changed arrives over the workspace channel, and a reconnect reads them again.
+// same in every app they sign in to. Off until the server says on; the server's last answer is kept per person on this
+// device so a reload lays a page out the way it was, and its next answer always replaces it. A change shows at once and
+// is sent one at a time, after the ones before it. A switch another tab or app changed arrives over the workspace
+// channel, and a reconnect reads them again.
 // Only entry points and special presentation call experimentOn or useExperiment, never storage or sync code.
 import { useSyncExternalStore } from 'react';
 import { EXPERIMENTS, parseExperiments, type Experiment } from '@moss-multi/protocol/experiments';
@@ -20,24 +21,38 @@ export interface ExperimentsDeps {
 export interface ExperimentsState {
   /** Switches set on, by id; anything absent is off. */
   on: Readonly<Record<string, boolean>>;
+  /** The person they are for; null when no one is signed in. */
+  user: string | null;
 }
 
 const CACHE_KEY = (user: string) => `moss-multi:experiments:${user}`;
 export const SET_FAILED = 'Couldn’t change that experiment. Check your connection and try again.';
-const EMPTY: ExperimentsState = { on: {} };
+const EMPTY: ExperimentsState = { on: {}, user: null };
 
 export function createExperiments({ fetch: fetcher, user, storage, registry = EXPERIMENTS }: ExperimentsDeps) {
   const known = new Set(registry.map((entry) => entry.id));
   let state: ExperimentsState = EMPTY;
   let owner: string | null = null;
   let generation = 0;
+  /** What the server last said, and the changes not yet answered, in the order made. */
+  let confirmed: Record<string, boolean> = {};
+  let pending: { id: string; on: boolean }[] = [];
+  /** The changes are sent one at a time: each after the one before it has its answer. */
+  let queue: Promise<unknown> = Promise.resolve();
   const listeners = new Set<() => void>();
-  const publish = (on: Record<string, boolean>) => {
-    state = { on };
+  const show = () => {
+    const on = { ...confirmed };
+    for (const change of pending) on[change.id] = change.on;
+    state = { on, user: owner };
+    for (const listener of listeners) listener();
+  };
+  /** The server's answer: kept on this device, and shown with the changes still on their way. */
+  const confirm = (on: Record<string, boolean>) => {
+    confirmed = on;
     if (owner) {
       try { storage?.setItem(CACHE_KEY(owner), JSON.stringify(on)); } catch { /* a full or refused storage keeps the tab's copy */ }
     }
-    for (const listener of listeners) listener();
+    show();
   };
   const cached = (id: string): Record<string, boolean> => {
     try { return parseExperiments(JSON.parse(storage?.getItem(CACHE_KEY(id)) ?? '{}')); } catch { return {}; }
@@ -48,12 +63,19 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
     if (id === owner) return id !== null;
     owner = id;
     generation += 1;
-    state = id ? { on: cached(id) } : EMPTY;
-    for (const listener of listeners) listener();
+    confirmed = id ? cached(id) : {};
+    pending = [];
+    show();
     return id !== null;
   };
 
   async function refresh(): Promise<void> {
+    if (!adopt()) return;
+    // After every change on its way: a read before its answer would bring the old switches back.
+    for (let waited = queue; ; waited = queue) {
+      await waited.catch(() => undefined);
+      if (waited === queue) break;
+    }
     if (!adopt()) return;
     const mine = ++generation;
     try {
@@ -67,7 +89,7 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
           return (await response.json()) as { experiments?: unknown };
         },
       );
-      if (mine === generation) publish(parseExperiments(body.experiments));
+      if (mine === generation) confirm(parseExperiments(body.experiments));
     } catch {
       // Keeps what it showed; the next push or reconnect reads again.
     }
@@ -82,31 +104,41 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
     /** On only when this build knows the experiment and the person turned it on. */
     on: (id: string): boolean => known.has(id) && state.on[id] === true,
     refresh,
-    /** Shows the change at once and keeps it once the server has it; a refusal puts the switch back. */
-    async set(id: string, on: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
-      if (!adopt()) return { ok: false, message: SET_FAILED };
-      const mine = ++generation;
-      const before = state.on;
-      publish({ ...before, [id]: on });
-      let message = SET_FAILED;
-      try {
-        const response = await fetcher(`/api/experiments/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          credentials: 'same-origin',
-          headers: { accept: 'application/json', 'content-type': 'application/json' },
-          body: JSON.stringify({ on }),
-        });
-        const body = (await response.json().catch(() => null)) as { experiments?: unknown; message?: string } | null;
-        if (response.ok) {
-          if (mine === generation) publish(parseExperiments(body?.experiments));
-          return { ok: true };
+    /** Shows the change at once and keeps it once the server has it; a refusal puts the switch back as the server has it. */
+    set(id: string, on: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
+      if (!adopt()) return Promise.resolve({ ok: false, message: SET_FAILED });
+      const who = owner;
+      // A read already on its way may predate this change: it is ignored, and this change's answer replaces it.
+      generation += 1;
+      const change = { id, on };
+      pending.push(change);
+      show();
+      const send = async (): Promise<{ ok: true } | { ok: false; message: string }> => {
+        let message = SET_FAILED;
+        let answer: Record<string, boolean> | null = null;
+        try {
+          const response = await fetcher(`/api/experiments/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json', 'content-type': 'application/json' },
+            body: JSON.stringify({ on }),
+          });
+          const body = (await response.json().catch(() => null)) as { experiments?: unknown; message?: string } | null;
+          if (response.ok) answer = parseExperiments(body?.experiments);
+          else if (typeof body?.message === 'string' && body.message) message = body.message;
+        } catch {
+          // Unreachable: the sentence above.
         }
-        if (typeof body?.message === 'string' && body.message) message = body.message;
-      } catch {
-        // Unreachable: the sentence above.
-      }
-      if (mine === generation) publish(before);
-      return { ok: false, message };
+        // Someone else signed in meanwhile: their switches are not this answer's.
+        if (owner !== who) return answer ? { ok: true } : { ok: false, message };
+        pending = pending.filter((other) => other !== change);
+        if (answer) confirm(answer);
+        else show();
+        return answer ? { ok: true } : { ok: false, message };
+      };
+      const result = queue.then(send, send);
+      queue = result;
+      return result;
     },
     /** The workspace channel: another tab or app changed a switch, or the channel reconnected. */
     receive(event: WorkspaceEvent): void {
