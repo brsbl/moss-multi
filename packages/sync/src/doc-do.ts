@@ -816,10 +816,11 @@ export class DocDO extends YServer<SyncEnv> {
     // The payload bytes the cap counts, withheld ones too (a client holds only the payloads its tree names); none: 0.
     const payloadBytes = this.#payloads?.totalBytes ?? 0;
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
-    // History's dot (A§14): whether someone else changed the note since this person last saw it.
+    // History's dot (A§14): sent only when someone else changed the note since this person last saw it; no dot
+    // is the default, so a socket with nothing new hears nothing.
     const removals = this.#removals?.log;
-    if (removals && attachment.kind !== 'anonymous') {
-      this.sendCustomMessage(connection, JSON.stringify({ t: 'history-dot', unseen: removals.unseen(attachment.principalId) } satisfies ServerEvent));
+    if (removals && attachment.kind !== 'anonymous' && removals.unseen(attachment.principalId)) {
+      this.sendCustomMessage(connection, JSON.stringify({ t: 'history-dot', unseen: true } satisfies ServerEvent));
     }
     // Presence as the admission's own validation left it: a link-only socket sees no one (A§8).
     const admitted = attachmentOf(connection);
