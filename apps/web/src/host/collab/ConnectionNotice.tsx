@@ -20,6 +20,7 @@ import { retryDoc } from './doc-session.ts';
 import { retrySuggest, useSuggestBusy } from './suggest/mode.ts';
 import { useTerminal } from './terminal.ts';
 import { useKeptOnDevice, useWaitingOnDevice } from './unsent/device.ts';
+import { appHere, platform } from '../platform/index.ts';
 
 const Menu = DropdownMenu as ComponentType<{ children: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
 
@@ -45,9 +46,11 @@ function terminalAction(terminal: TerminalReason | null, docId: string | null) {
     case 'conn-limit':
       return <button type="button" className={ACTION} onClick={() => { if (docId) retryDoc(docId); }}>Retry</button>;
     case 'session-ended':
-      return <button type="button" className={ACTION} onClick={() => leaveTo(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>Sign in</button>;
+      return <button type="button" className={ACTION} onClick={() => leaveTo(`/login?next=${encodeURIComponent(appHere())}`)}>Sign in</button>;
     // This bundle can no longer write; the reload loads the deployed one, asking first while edits are unacked.
     case 'outdated':
+      // An app whose client ships inside it would reload the same client: it says it needs updating instead.
+      if (platform.outdated === 'update-app') return undefined;
       return <button type="button" className={ACTION} onClick={reloadUnlessUnacked}>Reload</button>;
     default:
       return undefined;
@@ -87,7 +90,7 @@ export function useNotice(docId: string | null): { kind: ConnectionBanner; termi
   const onDevice = useKeptOnDevice(docId);
   const kind = terminal ?? (view?.retrying ? 'retrying' : view?.synced && view.connection === 'offline' ? 'offline' : busy ? 'suggest-busy' : null);
   if (!kind) return null;
-  const message = terminal === 'deleted' && unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
+  const message = terminal === 'deleted' && unacked ? TRASH_COPY.peerTrashedUnsaved : terminal ? (terminal === 'outdated' && platform.outdatedCopy) || terminalCopy[terminal] : kind === 'suggest-busy' ? SUGGEST_BUSY : (kind === 'retrying'
     ? 'Still connecting… Your note will open when sync finishes.'
     : onDevice
       ? 'Connection lost. Your edits are saved on this device and will sync when the connection returns.'

@@ -42,6 +42,7 @@ import { clearUndoOf } from './undo.ts';
 import { ACCOUNT_PARAM, type HandBackReason } from '@moss-multi/protocol/unsent';
 import { deviceAccount } from './unsent/device.ts';
 import { UnsentKeeper } from './unsent/keeper.ts';
+import { appPathname, appShareToken, platform } from '../platform/index.ts';
 
 const PARTY = 'doc-d-o';
 const ACCESS_TIMEOUT_MS = 10_000;
@@ -171,7 +172,7 @@ function closeNormally(provider: YProvider, held: () => boolean): void {
   };
 }
 
-const shareToken = (): string | null => new URLSearchParams(window.location.search).get('share');
+const shareToken = appShareToken;
 
 type AccessAnswer =
   /** `remember` applies the role to the tab unless a newer read or an access change superseded this one (T9.12). */
@@ -528,8 +529,13 @@ export class DocSession {
     this.#unsent.onMore(() => this.#restoreUnsent());
     this.#state.canWrite = canWrite;
     this.#link = startLink(Date.now());
+    // The host may carry the socket on a path of its own and admit it with a ticket (platform/types.ts, HostSockets).
+    const roomPath = `/parties/${PARTY}/${docId}`;
+    const socketPath = platform.sockets.path(roomPath);
     this.provider = new YProvider(window.location.host, docId, this.doc, {
       party: PARTY,
+      // y-partyserver takes a prefix as the whole path, room included.
+      ...(socketPath === roomPath ? {} : { prefix: socketPath, protocol: window.location.protocol === 'https:' ? 'wss' : 'ws' }),
       // The binding plugin makes the one connect; a second would be a second socket (L§4.3).
       connect: false,
       disableBc: true,
@@ -540,7 +546,7 @@ export class DocSession {
       params: () => {
         const share = shareToken();
         const account = share ? null : deviceAccount();
-        return { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), ...(share ? { share } : {}), ...(account ? { [ACCOUNT_PARAM]: account } : {}) };
+        return platform.sockets.query(roomPath, { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL), ...(share ? { share } : {}), ...(account ? { [ACCOUNT_PARAM]: account } : {}) });
       },
     });
     // An async params lookup cannot reopen a session that ended while it was in flight.
@@ -1122,7 +1128,7 @@ export class DocSession {
             if (!this.#disposed && this.#ended && terminalOf(this.docId) === 'suggest-cooldown') this.retry();
           }, SUGGEST_LIMITS.cooldownMs + COOLDOWN_SLACK_MS);
         }
-        if (event?.code === CLOSE.noPrincipal) leaveTo(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+        if (event?.code === CLOSE.noPrincipal) leaveTo(`/login?next=${encodeURIComponent(appPathname())}`);
         return;
       case 'reask':
         this.provider.shouldConnect = false;

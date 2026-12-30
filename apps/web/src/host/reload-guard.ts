@@ -26,24 +26,29 @@ const ask = () => {
   publish();
 };
 
-/** Reloads now, or asks first while anything in the tab would be lost (the one decision, `unsavedHere`). */
-export function reloadUnlessUnacked(): void {
+/** Whether the tab may go without losing words (the one decision, `unsavedHere`): at once when nothing is held or
+ * something only this window holds must be asked about, after the device has stored every unacked edit otherwise. */
+function durable(): boolean | Promise<boolean> {
   releaseKept(false);
   const unsaved = unsavedHere();
-  if (unsaved === null) {
-    reloadDocument();
-    return;
-  }
-  if (unsaved !== 'unacked' || !everyEditOnDevice()) {
-    ask();
-    return;
-  }
-  void allKeptFlushed().then(() => {
+  if (unsaved === null) return true;
+  if (unsaved !== 'unacked' || !everyEditOnDevice()) return false;
+  return allKeptFlushed().then(() => {
     const now = unsavedHere();
-    if (now === null || (now === 'unacked' && everyEditOnDevice())) reloadDocument();
-    else ask();
+    return now === null || (now === 'unacked' && everyEditOnDevice());
   });
 }
+
+/** Reloads now, or asks first while anything in the tab would be lost. */
+export function reloadUnlessUnacked(): void {
+  const go = durable();
+  if (go === true) reloadDocument();
+  else if (go === false) ask();
+  else void go.then((stored) => (stored ? reloadDocument() : ask()));
+}
+
+/** The host's question before it closes the window or quits (HostApp.mayLeave): the same decision as Reload. */
+export const mayLeave = async (): Promise<boolean> => durable();
 
 export function answerReload(discard: boolean): void {
   // The dialog closes itself after either button: that close answers nothing and must not undo the choice.

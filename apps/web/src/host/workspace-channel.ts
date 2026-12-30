@@ -3,7 +3,8 @@ import type { AuthStore } from './auth-state.ts';
 
 export interface WorkspaceChannelDeps {
   auth: Pick<AuthStore, 'get' | 'subscribe'>;
-  socket: () => WebSocket;
+  /** A new socket; a host that tickets each socket answers once it has one (platform/types.ts). */
+  socket: () => WebSocket | Promise<WebSocket>;
   visible: () => boolean;
   onPause?: () => void;
   /** True while a socket is opening; false once it opened (after its reconcile) or failed, or the channel stopped. */
@@ -21,6 +22,8 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
   let disposed = false;
   let terminal = false;
   let socket: WebSocket | null = null;
+  /** The socket being asked for, while a host answers asynchronously; a stop forgets it. */
+  let opening: object | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let probe: ReturnType<typeof setTimeout> | null = null;
@@ -41,6 +44,7 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
     retry = null;
     heartbeat = null;
     probe = null;
+    opening = null;
     const old = socket;
     socket = null;
     if (old) {
@@ -54,10 +58,21 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
     if (allowed()) retry = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 15_000));
   };
   function connect() {
-    if (!allowed() || socket) return;
+    if (!allowed() || socket || opening) return;
     retry = null;
-    let current: WebSocket;
-    try { current = deps.socket(); } catch { reconnect(); return; }
+    let made: WebSocket | Promise<WebSocket>;
+    try { made = deps.socket(); } catch { reconnect(); return; }
+    if (!(made instanceof Promise)) { attach(made); return; }
+    const asked = {};
+    opening = asked;
+    setConnecting(true);
+    made.then((current) => {
+      if (opening !== asked || !allowed()) { current.close(); return; }
+      opening = null;
+      attach(current);
+    }, () => { if (opening === asked) reconnect(); });
+  }
+  function attach(current: WebSocket) {
     socket = current;
     setConnecting(true);
     current.onopen = () => {
@@ -109,7 +124,7 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
         }, PROBE_MS);
       }
       if (Date.now() - lastReconcile >= RECONCILE_MS) reconcile();
-    } else if (!socket) { if (retry) clearTimeout(retry); connect(); }
+    } else if (!socket && !opening) { if (retry) clearTimeout(retry); connect(); }
   });
   connect();
   return () => { disposed = true; stop(); offAuth(); offVisible(); };

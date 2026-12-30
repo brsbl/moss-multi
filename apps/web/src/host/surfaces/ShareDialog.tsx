@@ -29,6 +29,7 @@ import { sessionFetch, useSessionEnded } from '../session-fetch.ts';
 import { useTerminal } from '../collab/terminal.ts';
 import { UNTITLED } from '../collab/title-binding.ts';
 import { heldRead, isLeaveCancelled, leaveAwareSend } from '../leave.ts';
+import { platform } from '../platform/index.ts';
 
 export type ShareTarget =
   | { type: 'doc'; id: string }
@@ -209,7 +210,7 @@ const apiBase = (target: ShareTarget) => `/api/${target.type === 'doc' ? 'docs' 
 
 /** The URL a link opens: the note itself, or the folder landing (A§4.2). */
 const linkUrl = (target: ShareTarget, token: string) =>
-  new URL(`/${target.type === 'doc' ? 'd' : 'f'}/${encodeURIComponent(target.id)}?share=${token}`, window.location.origin).href;
+  new URL(`/${target.type === 'doc' ? 'd' : 'f'}/${encodeURIComponent(target.id)}?share=${token}`, platform.address.publicOrigin()).href;
 
 /** A read is held while the page leaves and sent again if it stays; a change is sent at most once, and one a leave cut
  * off rejects with `LeaveCancelled` once the page stays, for the caller to read the lists again (leave.ts). */
