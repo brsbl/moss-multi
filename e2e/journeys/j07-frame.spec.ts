@@ -351,8 +351,9 @@ test('j07-frame: on a 390 px phone, inside a frame on a listed site, sign in, ty
   }
 });
 
-// local-only, as the phone leg above. A Sheet (docs/design/sheet-page.md) at a phone's width inside the frame: its rows
-// stack, each cell under its column title, and nothing pushes the frame sideways.
+// A Sheet (docs/design/sheet-page.md) at a phone's width inside the frame: its rows stack, each cell under its column
+// title, and nothing pushes the frame sideways.
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: on a 390 px phone inside a frame on a listed site, a Sheet stacks its rows under their column titles @local-only @p:tech-9 @evidence', async ({ actors, browser, browserName, stack }) => {
   actors.solo('one person reads a Sheet on a phone, inside another site; nobody else is in the note');
   test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the first leg shows its tab)');
