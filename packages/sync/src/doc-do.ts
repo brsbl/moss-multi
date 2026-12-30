@@ -1163,8 +1163,7 @@ export class DocDO extends YServer<SyncEnv> {
         decoded = Y.decodeUpdate(frame.update);
       } catch (error) {
         // KEEPDBG
-        console.log('KEEPDBG decode', String(error), (error as Error).stack?.split('
-').slice(0, 8).join(' | '), Array.from(frame.update.slice(0, 200)).join(','));
+        console.log('KEEPDBG decode', String(error), JSON.stringify((error as Error).stack ?? ''), Array.from(frame.update.slice(0, 200)).join(','));
         this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
         return;
       }
