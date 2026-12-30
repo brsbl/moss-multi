@@ -217,6 +217,7 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
             aria-valuenow={Math.round((edge === 'left' ? area.x : edge === 'right' ? area.x + area.w : edge === 'top' ? area.y : area.y + area.h) * 100)}
             className="moss-picture-area-edge"
             data-area-edge={edge}
+            data-comment-entry=""
             onPointerDown={drag(edge)}
             onKeyDown={nudge(edge)}
             onClick={(event) => event.stopPropagation()}
@@ -328,6 +329,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
       aria-label="Comment on this picture: click for the whole picture, or drag over a part. With the keyboard, Enter comments on the whole picture; arrow keys pick a part, Shift and arrow keys size it, then Enter. Escape stops."
       className="moss-picture-area-pick"
       data-picture-area-pick=""
+      data-comment-entry=""
       onPointerDown={down}
       onKeyDown={key}
       onClick={(event) => event.stopPropagation()}
