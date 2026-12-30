@@ -2039,10 +2039,17 @@ export class DocDO extends YServer<SyncEnv> {
    */
   acceptSuggestion(input: { id: string; reviewer: Reviewer; actor?: CommentActor; previewHash: string; digest: string; retried?: boolean }): Promise<ReviewResult | ReviewRefusal> {
     return this.#review(input, 'editor', (reviewer) => {
-      const result = acceptRecord(this.document, input.id, { previewHash: input.previewHash, digest: input.digest }, reviewer, {
-        stateCap: this.#limits.stateCapBytes,
-        limit: (update, payloads) => this.#acceptLimit(update, payloads),
-      });
+      // The reviewer is who removed what the accepted record takes out (T9.57 kept-words events).
+      this.#actor = this.#reviewerPerson(input.reviewer, input.actor);
+      let result: ReturnType<typeof acceptRecord>;
+      try {
+        result = acceptRecord(this.document, input.id, { previewHash: input.previewHash, digest: input.digest }, reviewer, {
+          stateCap: this.#limits.stateCapBytes,
+          limit: (update, payloads) => this.#acceptLimit(update, payloads),
+        });
+      } finally {
+        this.#actor = null;
+      }
       if (result.ok) {
         this.#comments?.flush();
         this.#projections?.touch();
@@ -2485,6 +2492,8 @@ export class DocDO extends YServer<SyncEnv> {
         const authorIds = [...this.#versionAuthors];
         const stored: { point: VersionMeta | null } = { point: null };
         let restored: RestoredSpans;
+        // The restorer is who removed what the restore takes out (T9.57 kept-words events).
+        this.#actor = this.#reviewerPerson(input.reviewer, input.actor);
         try {
           restored = restoreContent(this.document, VERSION_RESTORE, target, (diff, payloads) => {
             this.#admitServerWrite(store, diff, payloads);
@@ -2493,7 +2502,9 @@ export class DocDO extends YServer<SyncEnv> {
             if (prepared.staged) store.setMeta(VERSIONS_DIRTY, '1');
             this.#versionTaken(store, Date.now());
           }, base);
+          this.#actor = null;
         } catch (error) {
+          this.#actor = null;
           if (error instanceof StaleBase) return stale;
           if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'restore-unverified' };
           if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'doc-cap', ...(error.limit === 'state' ? {} : { limit: error.limit }) };
@@ -2989,6 +3000,12 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   /** Who wrote the live text a kept block holds: each writing client's person, as the note's presence names them. */
+  /** A reviewer acting through a request, as a kept-words event names them. */
+  #reviewerPerson(reviewer: Reviewer, actor?: CommentActor): KeptWordsPerson {
+    const isAgent = (actor as { kind?: string } | undefined)?.kind === 'agent';
+    return { principalId: reviewer.id, name: (reviewer as { name?: string }).name ?? '', isAgent };
+  }
+
   #writersOf(home: Y.Item, own: ReadonlyMap<number, KeptWordsPerson> = new Map()): KeptWordsPerson[] {
     const people = new Map<string, KeptWordsPerson>();
     const states = this.document.awareness.getStates() as Map<number, { user?: { principalId?: unknown; name?: unknown; isAgent?: unknown } }>;
