@@ -14,3 +14,4 @@ export const doneEdit: (noteId: string, commentId: string, text: string | null) 
 export const keptEdit: (noteId: string, commentId: string) => string | null = none;
 export const closedThread: (noteId: string, rootId: string, editingId?: string | null) => void = nothing;
 export const restoreWhenBound: (editor: unknown, noteId: string) => () => void = () => nothing;
+export const useKeptThread: (...args: never[]) => void = nothing;

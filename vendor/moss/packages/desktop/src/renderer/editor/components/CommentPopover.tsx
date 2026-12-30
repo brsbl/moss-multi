@@ -63,7 +63,7 @@ import {
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 // moss-multi seam: kept-boxes (comments.md §16): a reply or an edit being typed is kept on the device as it is typed
-import { closedThread, doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply } from '@moss-multi/host/comments/kept-boxes';
+import { closedThread, doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply, useKeptThread } from '@moss-multi/host/comments/kept-boxes';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
 
 const TOOLBAR_HEIGHT = 72;
@@ -743,19 +743,6 @@ export function CommentPopover({
     if (shared && deleteTarget && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) setDeleteTarget(null);
   }, [commentsMap, deleteTarget, shared]);
 
-  // moss-multi seam: kept-boxes (comments.md §16): a thread that goes, or gives way to another, clears its boxes as
-  // moss does below, and the device lets their words go; a page that goes with it open runs none of this
-  const keptThreadRef = useRef({ shared, noteId, rootId: root.id, editingId });
-  useEffect(() => {
-    const was = keptThreadRef.current;
-    if (was.shared && was.rootId !== root.id) closedThread(was.noteId, was.rootId, was.editingId);
-    keptThreadRef.current = { shared, noteId, rootId: root.id, editingId };
-  });
-  useEffect(() => () => {
-    const was = keptThreadRef.current;
-    if (was.shared) closedThread(was.noteId, was.rootId, was.editingId);
-  }, []);
-
   useEffect(() => {
     setEditingId(null);
     setEditText('');
@@ -775,12 +762,9 @@ export function CommentPopover({
     [noteId, shared]
   );
 
-  // moss-multi seam: kept-boxes (comments.md §16): a thread whose comment kept an edit opens it again with its words
-  useEffect(() => {
-    if (!open || !shared || editingId) return;
-    const kept = [root, ...replies].find((entry) => isMine(entry) && keptEdit(noteId, entry.id) !== null);
-    if (kept) startEdit(kept);
-  }, [open, shared, root.id]); // eslint-disable-line react-hooks/exhaustive-deps -- once per open thread
+  // moss-multi seam: kept-boxes (comments.md §16): a thread opens again on the edit it kept, and one that goes clears
+  // its boxes as moss does, the device letting their words go
+  useKeptThread(noteId, shared, open, root, replies, editingId, startEdit);
 
   useLayoutEffect(() => {
     const expectedScrollTop = pendingEditScrollTopRef.current;

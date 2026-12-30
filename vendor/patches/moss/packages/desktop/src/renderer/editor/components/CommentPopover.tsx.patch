@@ -13,7 +13,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
 +} from '@moss-multi/host/comments/adapter';
 +import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 +// moss-multi seam: kept-boxes (comments.md §16): a reply or an edit being typed is kept on the device as it is typed
-+import { closedThread, doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply } from '@moss-multi/host/comments/kept-boxes';
++import { closedThread, doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply, useKeptThread } from '@moss-multi/host/comments/kept-boxes';
 +import { MentionScope } from '@moss-multi/host/comments/mentions';
  
  const TOOLBAR_HEIGHT = 72;
@@ -146,7 +146,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
          releaseFocusLock();
          setEditingId(null);
          setEditText('');
-@@ -660,13 +707,54 @@ export function CommentPopover({
+@@ -660,13 +707,41 @@ export function CommentPopover({
        }
        onOpenChange(nextOpen);
      },
@@ -186,23 +186,10 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
 +    if (shared && deleteTarget && !stillConfirming(deleteTarget.opened, commentsMap[deleteTarget.id])) setDeleteTarget(null);
 +  }, [commentsMap, deleteTarget, shared]);
 +
-+  // moss-multi seam: kept-boxes (comments.md §16): a thread that goes, or gives way to another, clears its boxes as
-+  // moss does below, and the device lets their words go; a page that goes with it open runs none of this
-+  const keptThreadRef = useRef({ shared, noteId, rootId: root.id, editingId });
-+  useEffect(() => {
-+    const was = keptThreadRef.current;
-+    if (was.shared && was.rootId !== root.id) closedThread(was.noteId, was.rootId, was.editingId);
-+    keptThreadRef.current = { shared, noteId, rootId: root.id, editingId };
-+  });
-+  useEffect(() => () => {
-+    const was = keptThreadRef.current;
-+    if (was.shared) closedThread(was.noteId, was.rootId, was.editingId);
-+  }, []);
-+
    useEffect(() => {
      setEditingId(null);
      setEditText('');
-@@ -678,13 +766,21 @@ export function CommentPopover({
+@@ -678,13 +753,18 @@ export function CommentPopover({
    const startEdit = useCallback(
      (target: NoteComment) => {
        pendingEditScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
@@ -216,17 +203,14 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
 +    [noteId, shared]
    );
  
-+  // moss-multi seam: kept-boxes (comments.md §16): a thread whose comment kept an edit opens it again with its words
-+  useEffect(() => {
-+    if (!open || !shared || editingId) return;
-+    const kept = [root, ...replies].find((entry) => isMine(entry) && keptEdit(noteId, entry.id) !== null);
-+    if (kept) startEdit(kept);
-+  }, [open, shared, root.id]); // eslint-disable-line react-hooks/exhaustive-deps -- once per open thread
++  // moss-multi seam: kept-boxes (comments.md §16): a thread opens again on the edit it kept, and one that goes clears
++  // its boxes as moss does, the device letting their words go
++  useKeptThread(noteId, shared, open, root, replies, editingId, startEdit);
 +
    useLayoutEffect(() => {
      const expectedScrollTop = pendingEditScrollTopRef.current;
      const scrollElement = scrollRef.current;
-@@ -726,19 +822,50 @@ export function CommentPopover({
+@@ -726,19 +806,50 @@ export function CommentPopover({
        const existingUrls = target.imageUrls ?? (target.imageUrl ? [target.imageUrl] : []);
        const urlsChanged = JSON.stringify(editImageUrls) !== JSON.stringify(existingUrls);
        const hasContent = trimmedText.length > 0 || editImageUrls.length > 0;
@@ -280,7 +264,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
  
    const handleEditTransitionRunnerChange = useCallback(
      (commentId: string, runner: ((update: () => void) => void) | null) => {
-@@ -824,29 +951,90 @@ export function CommentPopover({
+@@ -824,29 +935,90 @@ export function CommentPopover({
        const text = (typeof currentText === 'string' ? currentText : replyText).trim();
        if (!onReply) return;
        if (!text && replyImageUrls.length === 0) return;
@@ -374,7 +358,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
  
    const side = placement === 'right-start' ? ('right' as const) : ('bottom' as const);
    const align = placement === 'right-start' ? ('start' as const) : ('end' as const);
-@@ -935,7 +1123,7 @@ export function CommentPopover({
+@@ -935,7 +1107,7 @@ export function CommentPopover({
    if (!anchorRect) return null;
  
    return (
@@ -383,7 +367,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
        <Popover.Root open={open} onOpenChange={handleOpenChange}>
          <Popover.Anchor virtualRef={virtualRef} />
          <Popover.Portal>
-@@ -963,6 +1151,10 @@ export function CommentPopover({
+@@ -963,6 +1135,10 @@ export function CommentPopover({
                if (target?.closest?.('.comment-mark')) {
                  e.preventDefault();
                }
@@ -394,7 +378,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                const dialog = target?.closest?.('[role="dialog"]');
                if (dialog && !dialog.closest('[data-radix-popper-content-wrapper]')) {
                  e.preventDefault();
-@@ -972,7 +1164,7 @@ export function CommentPopover({
+@@ -972,7 +1148,7 @@ export function CommentPopover({
                }
              }}
              onFocusOutside={e => {
@@ -403,7 +387,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  e.preventDefault();
                }
              }}
-@@ -1026,6 +1218,12 @@ export function CommentPopover({
+@@ -1026,6 +1202,12 @@ export function CommentPopover({
                    <span className="truncate text-caption font-normal text-ink-faint">
                      Comment
                    </span>
@@ -416,7 +400,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  </div>
                  <div data-comment-thread-actions className="flex items-center gap-0.5">
                    {(onResolveThread || onUnresolveThread) && (
-@@ -1075,13 +1273,14 @@ export function CommentPopover({
+@@ -1075,13 +1257,14 @@ export function CommentPopover({
                        </TooltipContent>
                      </Tooltip>
                    )}
@@ -432,7 +416,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                        >
                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                        </button>
-@@ -1090,6 +1289,7 @@ export function CommentPopover({
+@@ -1090,6 +1273,7 @@ export function CommentPopover({
                        Delete thread
                      </TooltipContent>
                    </Tooltip>
@@ -440,7 +424,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  </div>
                </div>
              </TooltipProvider>
-@@ -1110,7 +1310,7 @@ export function CommentPopover({
+@@ -1110,7 +1294,7 @@ export function CommentPopover({
                  editFooterPortalTarget={
                    editingId === root.id && isEditingLastComment ? editFooterHost : null
                  }
@@ -449,7 +433,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  onStartEdit={() => startEdit(root)}
                  onCancelEdit={handleCancelEdit}
                  onSaveEdit={text => handleSave(root, text)}
-@@ -1118,7 +1318,7 @@ export function CommentPopover({
+@@ -1118,7 +1302,7 @@ export function CommentPopover({
                  onEditImageAttach={handleEditImageAttach}
                  onEditImageRemove={handleEditImageRemove}
                  onOpenEditImage={openEditLightbox}
@@ -458,7 +442,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                  onSendToAgent={
                    onSendToAgent ? () => onSendToAgent(root, [root, ...replies]) : undefined
                  }
-@@ -1142,7 +1342,7 @@ export function CommentPopover({
+@@ -1142,7 +1326,7 @@ export function CommentPopover({
                    editFooterPortalTarget={
                      editingId === reply.id && isEditingLastComment ? editFooterHost : null
                    }
@@ -467,7 +451,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                    onStartEdit={() => startEdit(reply)}
                    onCancelEdit={handleCancelEdit}
                    onSaveEdit={text => handleSave(reply, text)}
-@@ -1150,7 +1350,7 @@ export function CommentPopover({
+@@ -1150,7 +1334,7 @@ export function CommentPopover({
                    onEditImageAttach={handleEditImageAttach}
                    onEditImageRemove={handleEditImageRemove}
                    onOpenEditImage={openEditLightbox}
@@ -476,7 +460,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                    onSendToAgent={
                      onSendToAgent ? () => onSendToAgent(reply, [root, ...replies]) : undefined
                    }
-@@ -1187,7 +1387,7 @@ export function CommentPopover({
+@@ -1187,7 +1371,7 @@ export function CommentPopover({
                    >
                      <CommentTextInput
                        value={replyText}
@@ -485,7 +469,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentPopover.tsx 
                        onSubmit={handleReplySubmit}
                        submitDisabled={!replyText.trim() && replyImageUrls.length === 0}
                        placeholder="Reply..."
-@@ -1235,8 +1435,16 @@ export function CommentPopover({
+@@ -1235,8 +1419,16 @@ export function CommentPopover({
          cancelLabel="Cancel"
          variant="danger"
          onConfirm={handleDeleteConfirm}

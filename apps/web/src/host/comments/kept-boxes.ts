@@ -8,13 +8,29 @@ import { commentDraftAtom, OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/rend
 import { OPEN_COMMENT_THREAD_EVENT } from '@moss-desktop/renderer/editor/utils/comment-entry-point';
 import { getDefaultStore } from 'jotai';
 import { KEY_DOWN_COMMAND, type LexicalEditor } from 'lexical';
-import { finishPick, startPick } from './areas.ts';
-import { canComment, composerTarget, isMine } from './adapter.ts';
-import { resendKept } from './api.ts';
+import { useEffect, useRef } from 'react';
+import type { PictureArea } from '@moss-multi/protocol/picture-area';
+import { draftArea, finishPick, startPick } from './areas.ts';
+import { canComment, composerOpenedOn, isMine } from './adapter.ts';
+import { resendKept } from './kept-sends.ts';
 import { handBack, type HeldCause } from './held.ts';
 import { kept, type KeptDraft } from './kept.ts';
+import { $mintNode, type Minted } from './mint.ts';
 import { modelFor } from './model.ts';
 import { noteBound, painterOf } from './paint.ts';
+
+/** What note noteId's new-comment box is on now: the words minted at open, or the block and its part. */
+function composerTarget(noteId: string): { anchor: Minted; area?: PictureArea } | null {
+  const opened = composerOpenedOn(noteId);
+  const painter = opened && painterOf(opened.editor);
+  if (!opened || !painter || painter.docId !== noteId) return null;
+  const { editor, target } = opened;
+  if ('text' in target) return target.text ? { anchor: target.text } : null;
+  const anchor = editor.getEditorState().read(() => $mintNode(painter.binding, target.block));
+  if (!anchor) return null;
+  const area = draftArea(editor, target.block);
+  return area ? { anchor, area } : { anchor };
+}
 
 /** A new comment's box in note noteId holds text now. */
 export function keepNewComment(noteId: string, text: string): void {
@@ -45,6 +61,32 @@ export function sentReply(noteId: string, rootId: string, text: string): void {
 export function closedThread(noteId: string, rootId: string, editingId?: string | null): void {
   kept.forget(noteId, 'reply:' + rootId);
   if (editingId) kept.forget(noteId, 'edit:' + editingId);
+}
+
+/**
+ * A thread view's kept boxes (CommentPopover): opened, it starts the edit of her comment that kept one; gone, or giving
+ * way to another thread, it clears its boxes as moss does, and the device lets their words go. A page that goes with
+ * the thread open runs none of this, so its words stay to come back.
+ */
+export function useKeptThread<T extends { id: string }>(
+  noteId: string, shared: boolean, open: boolean, root: T, replies: readonly T[], editingId: string | null, startEdit: (entry: T) => void,
+): void {
+  const was = useRef({ shared, noteId, rootId: root.id, editingId });
+  useEffect(() => {
+    const before = was.current;
+    if (before.shared && before.rootId !== root.id) closedThread(before.noteId, before.rootId, before.editingId);
+    was.current = { shared, noteId, rootId: root.id, editingId };
+  });
+  useEffect(() => () => {
+    const before = was.current;
+    if (before.shared) closedThread(before.noteId, before.rootId, before.editingId);
+  }, []);
+  useEffect(() => {
+    if (!open || !shared || editingId) return;
+    const edited = [root, ...replies].find((entry) => isMine(entry) && keptEdit(noteId, entry.id) !== null);
+    if (edited) startEdit(edited);
+    // Once per open thread: the records and startEdit change with every render.
+  }, [open, shared, root.id]);
 }
 
 /** The reply words thread rootId's box kept, to put back in it. */

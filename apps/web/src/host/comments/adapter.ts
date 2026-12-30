@@ -3,7 +3,6 @@
 // through a `moss-multi seam: comments` instead. Positions come from the painter's ranges, identities from the doc's
 // model, and every write goes through the REST API. An editor with no binding (the file-backed editor bundle) keeps
 // moss's own path: each seam asks `bound` first, and the readers answer null for it.
-import type { PictureArea } from '@moss-multi/protocol/picture-area';
 import { can } from '@moss-multi/protocol/roles';
 import { $getSelection, $isRangeSelection, type LexicalEditor } from 'lexical';
 import { useSyncExternalStore } from 'react';
@@ -61,17 +60,11 @@ export function stashCommentBlock(editor: LexicalEditor, nodeKey: string): void 
   if (painter) openedIn.set(painter.docId, editor);
 }
 
-/** What note `noteId`'s new-comment box is on now: the words minted at open, or the block and its part. */
-export function composerTarget(noteId: string): { anchor: Minted; area?: PictureArea } | null {
+/** The editor note `noteId`'s composer last opened in, and what it opened on (kept-boxes.ts's composerTarget). */
+export function composerOpenedOn(noteId: string): { editor: LexicalEditor; target: Target } | null {
   const editor = openedIn.get(noteId);
-  const painter = editor && painterOf(editor);
   const target = editor && stashed.get(editor);
-  if (!editor || !painter || painter.docId !== noteId || !target) return null;
-  if ('text' in target) return target.text ? { anchor: target.text } : null;
-  const anchor = editor.getEditorState().read(() => $mintNode(painter.binding, target.block));
-  if (!anchor) return null;
-  const area = draftArea(editor, target.block);
-  return area ? { anchor, area } : { anchor };
+  return editor && target ? { editor, target } : null;
 }
 
 /**
