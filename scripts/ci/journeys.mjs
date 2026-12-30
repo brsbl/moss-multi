@@ -18,8 +18,9 @@ export const ALL = 'all';
 export const GROUPS = {
   // Chrome, auth and invites.
   shell: ['j00-shell', 'j07', 'j10', 'j19'],
-  // The owner's own note loop by touch on a phone, and Moss in a narrow desktop panel (shell's WebKit shard is full).
-  phoneLoop: ['j10-phone-loop', 'j10-narrow-panel'],
+  // The owner's own note loop by touch on a phone, a phone's pictures, and Moss in a narrow desktop panel (shell's
+  // WebKit shard is full).
+  phoneLoop: ['j10-phone-loop', 'j10-narrow-panel', 'j10-phone-pictures'],
   // Sharing.
   share: ['j08'],
   // A share link to a note opened by someone with notes of their own (T9.54).

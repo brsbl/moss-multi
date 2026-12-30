@@ -9,6 +9,17 @@ declare module '@moss-desktop/renderer/App' {
   export default App;
 }
 
+declare module '@moss-desktop/renderer/editor/components/ImageLightbox' {
+  import type { PrimitiveAtom } from 'jotai';
+  export type LightboxScope = 'global' | `canvas:${string}`;
+  export type LightboxState =
+    | null
+    | { kind: 'image'; src: string; scope?: LightboxScope }
+    | { kind: 'carousel'; sources: string[]; index: number; scope?: LightboxScope };
+  export const lightboxSrcAtom: PrimitiveAtom<LightboxState>;
+  export const CANVAS_LIGHTBOX_SCOPE_ATTR: 'data-moss-lightbox-scope';
+}
+
 declare module '@moss-desktop/renderer/error-analytics' {
   export function installRendererErrorAnalytics(): void;
 }
