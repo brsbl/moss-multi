@@ -49,6 +49,8 @@ test('j03-unsent-refused: her access was removed meanwhile: the words are offere
 
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   back.expectHttp(404, new RegExp(`/api/docs/${docId}`));
+  // The note's address shows the access page; her notes, where Moss opens, offer the words back.
+  await back.page.getByRole('button', { name: 'Go to your notes' }).click();
   const entry = await handedBackEntry(back, 'revoked');
   await expect(entry).toContainText('typed before removal');
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');
@@ -57,7 +59,7 @@ test('j03-unsent-refused: her access was removed meanwhile: the words are offere
   await expectStored(back, { pending: 0, handedBack: 0 }, 'Dismiss lets it go');
 });
 
-test('j03-unsent-refused: the note went to Trash meanwhile: the words are offered back with its Trash notice, on a 390x844 phone @evidence', async ({ actors, stack }) => {
+test('j03-unsent-refused: the note went to Trash meanwhile: the words are offered back in her notes, on a 390x844 phone @evidence', async ({ actors, stack }) => {
   actors.solo('one person, one device');
   const { ada, docId } = await ownNote(actors, stack, { viewport: { width: 390, height: 844, mobile: true } });
   ada.sever!.hold(docId);
@@ -70,6 +72,7 @@ test('j03-unsent-refused: the note went to Trash meanwhile: the words are offere
 
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   back.expectHttp(404, new RegExp(`/api/docs/${docId}`));
+  await back.page.getByRole('button', { name: 'Go to your notes' }).click();
   const entry = await handedBackEntry(back, 'deleted');
   await expect(entry).toContainText('typed before Trash');
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');

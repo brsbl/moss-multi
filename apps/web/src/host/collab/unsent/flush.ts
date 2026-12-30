@@ -18,10 +18,11 @@ async function sendNote(device: Device, docId: string, opening: boolean): Promis
   const access = await askAccess(docId);
   // A note that is gone, or no longer hers to edit, opens no session to offer its words back: they are offered here.
   if (access.kind === 'deleted') return handBackLeftovers(device, docId, 'deleted');
-  if (access.kind === 'gone' || (access.kind === 'role' && !access.canWrite)) return handBackLeftovers(device, docId, 'revoked');
-  // Signed out, or the server could not say: left as it is, for the next open. The note the address opens sends its
-  // own once its pane syncs.
+  if (access.kind === 'gone') return handBackLeftovers(device, docId, 'revoked');
+  // Signed out, or the server could not say: left as it is, for the next open. The note the address opens sends, or
+  // offers back, its own once its pane syncs.
   if (access.kind !== 'role' || opening || docOwner(docId) !== null) return;
+  if (!access.canWrite) return handBackLeftovers(device, docId, 'revoked');
   access.remember();
   const session = openDocSession(docId, FLUSHER, true);
   if (!session) return;

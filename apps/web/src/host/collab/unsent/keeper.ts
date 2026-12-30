@@ -218,6 +218,12 @@ export class UnsentKeeper {
   }
 
   async #offer(device: Device | null, reason: HandBackReason, items: { body: EditBody; key: number | null; at: number }[]): Promise<void> {
+    // A suggestion is offered back as one, whatever ended its note: its words were never the note's.
+    const suggested = reason === 'suggestion' ? [] : items.filter((item) => item.body.kind === 'suggest');
+    if (suggested.length) {
+      await this.#offer(device, 'suggestion', suggested);
+      items = items.filter((item) => item.body.kind !== 'suggest');
+    }
     if (items.length === 0) return;
     const keys = items.flatMap((item) => (item.key === null ? [] : [item.key]));
     if (device && keys.length) await device.store.mark(keys, { state: 'handed-back', reason });
