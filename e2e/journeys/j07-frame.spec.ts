@@ -390,7 +390,9 @@ test('j07-frame: on a 390 px phone inside a frame on a listed site, a Sheet stac
       title: getComputedStyle(cell, '::before').content,
     })));
     expect(cells.map((cell) => cell.display), 'each cell is a row of its own').toEqual(cells.map(() => 'block'));
-    expect(cells.map((cell) => cell.title), 'each cell shows its column title').toEqual(['"Picture"', '"Type"', '"Notes"', '"Picture"', '"Type"', '"Notes"']);
+    // The first row sits under the titles themselves (each its own editable cell); later cells show their column's.
+    expect(cells.map((cell) => cell.title), 'each cell is under its column title').toEqual(['none', 'none', 'none', '"Picture"', '"Type"', '"Notes"']);
+    await expect(table.locator('th').first(), 'the titles stay on screen').toBeVisible();
     expect(await html.evaluate((root) => root.scrollWidth - window.innerWidth), 'nothing pushes the frame sideways').toBeLessThanOrEqual(0);
     await test.info().attach('sheet-frame-390.png', { body: await page.screenshot(), contentType: 'image/png' });
   } finally {
