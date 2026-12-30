@@ -31,9 +31,6 @@ const PAYLOADS: Readonly<Record<string, PayloadReconciler>> = Object.fromEntries
       const fresh = $parseSerializedNode(json as never) as unknown as Record<string, unknown>;
       const field = REGISTER_FIELDS[type];
       if (field) writeRegister(node, String(fresh[field] ?? ''));
-
-/** A Sheet's shared widths (docs/design/sheet-page.md) ride in its table's state. */
-const STATES = [sheetWidthsState];
       else writeMapRegister(node, fieldsOf(fresh, MAP_REGISTERS[type]!));
     },
     $writeProps(node: LexicalNode, json: SerializedNode) {
@@ -48,6 +45,9 @@ const STATES = [sheetWidthsState];
     },
   }]),
 );
+
+/** A Sheet's shared widths (docs/design/sheet-page.md) ride in its table's state. */
+const STATES = [sheetWidthsState];
 
 /** The live body as a serialized editor state: what a version keeps and a restore reconciles to. */
 export function bodyState(live: Y.Doc): SerializedEditorState {
