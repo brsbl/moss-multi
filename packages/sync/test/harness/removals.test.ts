@@ -625,7 +625,7 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(occurrences('sss', 'a s s s b'), 'the letter s is a letter, not spacing').toBe(0);
   });
 
-  it('takes a table row back with its padding changed as already back, and a copy deleted elsewhere does not change that', async () => {
+  it('takes a table row Ben undid as already back after another cell of its table changed', async () => {
     const { opened, ada, ben } = await shared();
     update(ada, () => $importNoteBody(['Intro.', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', 'Pears line copy.', '', 'End.'].join('\n')));
     await syncAll(ada, ben);
@@ -650,10 +650,6 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(now, 'declared setup: the row is back, padded anew').toContain('Pears');
     const claim = () => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA });
     expect(await claim(), 'back already, padding aside').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
-    // A line elsewhere is deleted meanwhile: the row is still back, once.
-    update(ada, () => $getRoot().getChildren().find((n) => n.getTextContent() === 'Pears line copy.')!.remove());
-    await syncAll(ada, ben);
-    expect(await claim()).toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
   });
 
   it('a copy of the line deleted elsewhere does not unblock a restore the deleter already undid', async () => {
