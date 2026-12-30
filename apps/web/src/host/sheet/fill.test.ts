@@ -1,16 +1,18 @@
 // Pictures dropped, pasted or chosen on a Sheet go one per cell, in the order given, each as its upload finishes,
 // filling the next empty cells and adding rows as needed; a failed upload keeps its cell (docs/design/sheet-page.md).
 // Where they go is held from the drop, by the cell: a cell someone wrote in or filled meanwhile is passed over, never
-// written over; a cell, column or table gone sends them on, never into the selection; until they land a leave asks
-// first and a note switch waits.
+// written over; a cell, column or table gone sends them on, never into the selection; until they land, leaving the page
+// or the note's pane asks first, and leaving anyway stops them. Several chosen at once land each as it uploads.
 // @p:note-8
 import { $createTableNodeWithDimensions, $isTableNode, type TableCellNode } from '@lexical/table';
 import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type LexicalNode } from 'lexical';
 import { unsavedHere } from '../collab/unacked.ts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConverterEditor } from '@moss-multi/sync/converter';
-import { holdSheetFill } from './fill.ts';
-import { SHEET_FILL_UNLANDED, sheetFillsLanded } from './landing.ts';
+import { createImagesApi } from '../media/uploads.ts';
+import { picked } from '../media/pick-slots.ts';
+import { holdSheetFill, holdSheetPick } from './fill.ts';
+import { leaveSheetNotes, trackSheetFill } from './landing.ts';
 import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
 
 /** A medium, as a labelled paragraph: the fill places nodes, whatever they are. */
@@ -109,25 +111,16 @@ describe('several pictures go one per cell @p:note-8', () => {
     expect(rowsOf(editor)).toEqual([TITLES, ['[a1]', '[a2]', '[b1]'], ['[b2]', '', '']]);
   });
 
-  it('until the last picture lands, leaving the page asks first and switching notes waits; a cancelled pick lets go', async () => {
+  it('until the last picture lands, leaving the page asks first; a released fill lands nothing more', () => {
     const editor = sheet([TITLES, ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
     expect(unsavedHere()).toBe('unacked');
-    let switched = false;
-    const waiting = sheetFillsLanded().then(() => { switched = true; });
     fill.place(() => medium('a'));
-    await Promise.resolve();
-    expect(switched, 'the switch waits for the last').toBe(false);
     fill.release();
-    await waiting;
-    expect(switched).toBe(true);
     expect(unsavedHere()).toBeNull();
-    holdSheetFill(editor, cellKey(editor, 1))!.release();
-    expect(unsavedHere()).toBeNull();
-    const stuck = holdSheetFill(editor, cellKey(editor, 1))!;
-    await expect(sheetFillsLanded(5), 'past the wait the note stays open, saying why').rejects.toThrow(SHEET_FILL_UNLANDED);
-    stuck.release();
+    fill.place(() => medium('late'));
+    expect(rowsOf(editor), 'nothing lands after the release').toEqual([TITLES, ['[a]', '', '']]);
   });
 
   it('leaves an ordinary note and a place outside the Sheet\'s table to moss', () => {
@@ -143,3 +136,62 @@ describe('several pictures go one per cell @p:note-8', () => {
 /** The key of the body cell at `index`, in reading order. */
 const cellKey = (editor: ReturnType<typeof createConverterEditor>, index: number): string =>
   editor.getEditorState().read(() => $bodyCells($sheetTable()!)[index]!.getKey());
+
+describe('leaving a note while its pictures upload @p:note-8', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const answering = (answer: boolean) => {
+    const confirm = vi.fn(() => answer);
+    vi.stubGlobal('window', { confirm, addEventListener: () => {}, removeEventListener: () => {} });
+    return confirm;
+  };
+
+  it('asks only for that note: an unrelated one is never held up; Cancel stays, leaving anyway stops its pictures', () => {
+    const stop = vi.fn();
+    const fill = {};
+    trackSheetFill(fill, 'sheet', stop);
+    const confirm = answering(false);
+    expect(leaveSheetNotes('other'), 'another note leaves at once').toBe(true);
+    expect(leaveSheetNotes(null), 'and a pane with no note').toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(leaveSheetNotes('other', 'sheet'), 'Cancel keeps the note open').toBe(false);
+    expect(stop).not.toHaveBeenCalled();
+    answering(true);
+    expect(leaveSheetNotes('sheet'), 'she leaves anyway').toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    trackSheetFill(fill, null, null);
+    const after = answering(false);
+    expect(leaveSheetNotes('sheet'), 'with nothing uploading it leaves at once').toBe(true);
+    expect(after).not.toHaveBeenCalled();
+  });
+});
+
+describe('several files chosen at once @p:note-8', () => {
+  it('each lands as it uploads, and a refused or cut-off one keeps its cell without holding back the others', () => {
+    const editor = sheet([TITLES, ['', '', '']]);
+    markSheetEditor(editor, true);
+    editor.update(() => $bodyCells($sheetTable()!)[0]!.selectStart(), { discrete: true });
+    const pick = holdSheetPick<{ name: string }>(editor, (result) => medium(result.name))!;
+    picked({ name: 'a' });
+    expect(rowsOf(editor), 'the first is in before the next uploads').toEqual([TITLES, ['[a]', '', '']]);
+    picked(null);
+    picked({ name: 'c' });
+    pick.release();
+    picked({ name: 'late' });
+    expect(rowsOf(editor)).toEqual([TITLES, ['[a]', '', '[c]']]);
+  });
+
+  it('a cut-off answer is a failed upload of that file alone', async () => {
+    const ok = (name: string) => new Response(JSON.stringify({ relativePath: `assets/${name}`, filename: name }), { status: 201 });
+    const cut = new Response(new ReadableStream({ start: (controller) => controller.error(new Error('cut off')) }), { status: 201 });
+    const answers = [ok('a.png'), cut, ok('c.png')];
+    const files = ['a.png', 'b.png', 'c.png'].map((name) => new File(['x'], name, { type: 'image/png' }));
+    const heard: (string | null)[] = [];
+    const api = createImagesApi({ request: async () => answers.shift()!, chooseFiles: async () => files, share: () => null });
+    const { onPicked } = await import('../media/pick-slots.ts');
+    onPicked<{ filename: string }>((result) => heard.push(result ? result.filename : null));
+    const results = await api.pick({ noteId: 'n' });
+    onPicked(null);
+    expect(results.map((result) => result.filename)).toEqual(['a.png', 'c.png']);
+    expect(heard, 'each as it uploads, in the order chosen').toEqual(['a.png', null, 'c.png']);
+  });
+});

@@ -1,42 +1,27 @@
-// Pictures on their way into a Sheet (fill.ts) land only in an open note, so until the last one lands, leaving the
-// page asks first, as for any edit not yet saved, and moss's note switch waits. Dependency-free, so moss's App can wait
-// here without loading the editor.
+// Pictures on their way into a Sheet (fill.ts) land only while their note's pane shows it, so until the last one lands,
+// leaving the page asks first, as for any edit not yet saved, and so does a pane leaving that note (moss's note switch,
+// a split's navigation or close), with a way to leave anyway. Dependency-free, so moss's App can ask without loading
+// the editor.
 import { markUnacked } from '../collab/unacked.ts';
 
-/** Fills with uploads still to land in this tab, and the switches waiting for them. */
-const filling = new Set<object>();
-const waiters = new Set<() => void>();
+/** Fills with uploads still to land in this tab: each one's note, and how to stop it landing. */
+const filling = new Map<object, { noteId: string | null; stop: () => void }>();
 
-/** `fill` has uploads still to land (`on`), or none any more. */
-export function trackSheetFill(fill: object, on: boolean): void {
-  markUnacked(fill, on);
-  if (on) filling.add(fill);
+/** `fill` has uploads still to land in `noteId`, stopped by `stop`; null: none any more. */
+export function trackSheetFill(fill: object, noteId: string | null, stop: (() => void) | null): void {
+  markUnacked(fill, stop !== null);
+  if (stop) filling.set(fill, { noteId, stop });
   else filling.delete(fill);
-  if (filling.size) return;
-  for (const done of [...waiters]) done();
-  waiters.clear();
 }
 
-/** The longest moss's note switch waits for pictures still uploading to a Sheet. */
-export const SHEET_FILL_WAIT_MS = 15_000;
-export const SHEET_FILL_UNLANDED = 'Pictures are still uploading to this Sheet, so it stayed open. Try again in a moment.';
+export const SHEET_FILL_LEAVE = 'Pictures are still uploading to this note. Leave it anyway? They won’t be added.';
 
-/**
- * Moss's note switch (flushBeforeNoteSwitch) waits here for pictures still uploading to a Sheet; past the wait it
- * throws, and moss stays on the note and says why, as for a save that failed.
- */
-export async function sheetFillsLanded(timeoutMs = SHEET_FILL_WAIT_MS): Promise<void> {
-  if (!filling.size) return;
-  const landed = await new Promise<boolean>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      resolve(true);
-    };
-    const timer = setTimeout(() => {
-      waiters.delete(done);
-      resolve(false);
-    }, timeoutMs);
-    waiters.add(done);
-  });
-  if (!landed) throw new Error(SHEET_FILL_UNLANDED);
+/** Whether a pane may leave the notes `noteIds`: at once with nothing uploading to them, else as she answers; leaving
+ * anyway stops their pictures landing. */
+export function leaveSheetNotes(...noteIds: (string | null | undefined)[]): boolean {
+  const leaving = [...filling.values()].filter((fill) => fill.noteId !== null && noteIds.includes(fill.noteId));
+  if (leaving.length === 0) return true;
+  if (!window.confirm(SHEET_FILL_LEAVE)) return false;
+  for (const fill of leaving) fill.stop();
+  return true;
 }

@@ -126,9 +126,17 @@ export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
   if (!plan) return;
   const before = taken.get(editor) ?? null;
   const map = sheetWidthsMap(binding.doc);
+  const after = plan.after && plan.after.length === plan.ids.length ? plan.after : null;
   binding.doc.transact(() => {
+    // A column whose width was only inferred keeps the width it showed when the write changes another's.
+    if (after?.some((width, index) => plan.ids[index] !== null && before?.get(plan.ids[index]!) !== width)) {
+      plan.ids.forEach((id, index) => {
+        const shown = id === null ? undefined : before?.get(id);
+        if (id !== null && !map.has(id) && isWidth(shown)) map.set(id, Math.round(shown));
+      });
+    }
     // The file's widths are the map's own: as written, against what was taken (none taken: every one written).
-    writeWidths(map, plan.ids, plan.ids.map((id) => (id === null ? undefined : before?.get(id))), plan.after && plan.after.length === plan.ids.length ? plan.after : null);
+    writeWidths(map, plan.ids, plan.ids.map((id) => (id === null ? undefined : before?.get(id))), after);
     // A column the write removed takes its width with it.
     for (const id of before?.keys() ?? []) if (!plan.ids.includes(id) && map.has(id)) map.delete(id);
   });

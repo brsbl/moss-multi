@@ -178,7 +178,7 @@ import { armOpeningGuard } from '@moss-multi/host/opening-guard';
 import { canCreateNote, noteTargetFolder } from '@moss-multi/host/folders';
 // moss-multi seam: sheet-page (docs/design/sheet-page.md)
 import { createSheetRecord, type NoteKind } from '@moss-multi/host/sheet/create';
-import { sheetFillsLanded } from '@moss-multi/host/sheet/landing';
+import { leaveSheetNotes } from '@moss-multi/host/sheet/landing';
 // moss-multi seam: notice-stack (T3.B17): a failure notice never covers the open note's Trash notice
 import { standAboveTrashNotice } from '@moss-multi/host/notice-stack';
 // moss-multi seam: phone-shell (T2.7, deviation 11): below 640 px the notes panel overlays the canvas
@@ -1849,9 +1849,10 @@ export function App() {
   }, []);
 
   const flushBeforeNoteSwitch = useCallback(async (): Promise<boolean> => {
+    // moss-multi seam: sheet-page (docs/design/sheet-page.md): pictures still uploading to the note leaving ask first
+    if (!leaveSheetNotes(store.get(activeNoteIdAtom))) return false;
     try {
       await canvasRef.current?.flushAndWait();
-      await sheetFillsLanded(); // moss-multi seam: sheet-page (docs/design/sheet-page.md): pictures uploading to a Sheet land first
       return true;
     } catch (error) {
       const message = error instanceof Error
@@ -1860,7 +1861,7 @@ export function App() {
       showOperationFailure(message);
       return false;
     }
-  }, [showOperationFailure]);
+  }, [showOperationFailure, store]);
 
   const handlePanelViewChange = useCallback(
     (nextView: AppMode) => {
@@ -1939,6 +1940,7 @@ export function App() {
         if (isSplit && focused === 'right') {
           const splitNoteId = store.get(splitTabNoteIdAtom);
           if (splitNoteId === noteId && !heading) return; // already showing this note location
+          if (!leaveSheetNotes(splitNoteId)) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
 
           // If clicking the same note as the left pane, close the split instead
           if (currentNoteId === noteId) {
@@ -1960,6 +1962,7 @@ export function App() {
         // Auto-close split if navigating to the same note shown in the split pane
         const splitNoteId = store.get(splitTabNoteIdAtom);
         if (splitNoteId === noteId) {
+          if (!leaveSheetNotes(splitNoteId)) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
           store.set(closeSplitTabAtom);
         }
 
@@ -2025,6 +2028,7 @@ export function App() {
         return;
       }
       if (paneId === 'right') {
+        if (!leaveSheetNotes(store.get(splitTabNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
         store.set(closeSplitPaneAtom, 'right');
         return;
       }
@@ -2034,6 +2038,8 @@ export function App() {
         if (!splitNoteId) {
           return;
         }
+        // moss-multi seam: sheet-page (docs/design/sheet-page.md): the split's note moves to the left pane's editor
+        if (!leaveSheetNotes(splitNoteId)) return;
 
         const canSwitch = await flushBeforeNoteSwitch();
         if (!canSwitch) {
@@ -2200,6 +2206,7 @@ export function App() {
                 }
 
                 if (store.get(isSplitOpenAtom)) {
+                  if (!leaveSheetNotes(store.get(splitTabNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
                   await splitRightPaneRef.current?.flushAndWait();
                   store.set(splitNavigateToNoteAtom, target.id);
                 } else {

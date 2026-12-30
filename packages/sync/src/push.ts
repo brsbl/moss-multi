@@ -61,7 +61,8 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
  * The converter does not re-import every export exactly (a fence inside a 4-backtick block, entity spaces), so a
  * target node the merge left as the export wrote it is swapped back for the live node it came from, and only edited
  * nodes are re-imported. Each run of nodes whose re-import differs from the live tree is swapped whole, when the
- * target keeps the whole run in place; a single such node the push edited keeps its untouched children the same way.
+ * target keeps the whole run in place; when it holds as many nodes there, each node the push edited keeps its untouched
+ * children the same way.
  * Returns null when the runs cannot be placed.
  */
 function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[]): SerializedNode[] | null {
@@ -83,9 +84,13 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       for (let k = r + 1; whole && k < ri; k++) whole = kept.get(k) === start! + (k - r);
       if (whole) {
         swaps.set(start!, { end: start! + (ri - r), blocks: live.slice(l, li) });
-      } else if (ri - r === 1 && li - l === 1 && before !== undefined && after === before + 2) {
-        // One node, edited by the push: it is the one target node between its kept neighbours.
-        swaps.set(before + 1, { end: before + 2, blocks: [reuseBlock(live[l]!, reimported[r]!, target[before + 1]!)] });
+      } else if (ri - r === li - l && before !== undefined && after === before + 1 + (ri - r)) {
+        // As many nodes, in place between their kept neighbours, some edited by the push: an untouched one is swapped
+        // back, an edited one keeps its untouched children.
+        for (let k = 0; k < ri - r; k++) {
+          const at = before + 1 + k;
+          swaps.set(at, { end: at + 1, blocks: [kept.get(r + k) === at ? live[l + k]! : reuseBlock(live[l + k]!, reimported[r + k]!, target[at]!)] });
+        }
       } else {
         return null;
       }

@@ -52,7 +52,6 @@ import { $createTabPanelNode } from '../nodes/TabPanelNode';
 import { imagesApi, systemApi } from '../../api/electron';
 // moss-multi seam: sheet-fill (docs/design/sheet-page.md)
 import { holdSheetPick } from '@moss-multi/host/sheet/fill';
-import { slotsOfPick } from '@moss-multi/host/media/pick-slots';
 import { openMediaSourceDialog } from '../dialogs/useMediaSourceDialog';
 import { extractAltFromUrl, preflightRemoteImageUrl } from '../utils/remote-image-url';
 import { isLocalVideoPath, isYouTubeUrl } from '../utils/video-url';
@@ -489,20 +488,16 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
 
         if (dialogResult.type === 'file') {
           // User chose to pick from computer
-          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): on a Sheet's table, where the files go is held now
-          const sheetPick = holdSheetPick(editor);
-          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId }).catch((error: unknown) => {
-            sheetPick?.release();
-            throw error;
-          });
-          const validResults = pickerResults.filter(r => r.absolutePath && r.filename);
-          if (validResults.length === 0) { sheetPick?.release(); return; } // User cancelled picker
-          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): files chosen on a Sheet's table go one per cell, in
-          // the order chosen, from the cell held; a refused one keeps its cell
-          if (sheetPick?.land(slotsOfPick(pickerResults), (result) =>
+          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): on a Sheet's table, where the files go is held now, and
+          // each lands in its own cell as it uploads, a refused one keeping its cell
+          const sheetPick = holdSheetPick(editor, (result: { relativePath: string; filename: string }) =>
             isLocalVideoPath(result.relativePath)
               ? $createVideoNode(result.relativePath, result.filename)
-              : $createImageNode(result.relativePath, result.filename))) return;
+              : $createImageNode(result.relativePath, result.filename));
+          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId }).finally(() => sheetPick?.release());
+          if (sheetPick) return;
+          const validResults = pickerResults.filter(r => r.absolutePath && r.filename);
+          if (validResults.length === 0) return; // User cancelled picker
 
           editor.update(() => {
             const mediaNodes = validResults.map((result) =>

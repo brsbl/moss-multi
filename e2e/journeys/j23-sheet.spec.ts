@@ -12,7 +12,7 @@
 //
 // Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
 // and typing are the browser's own.
-// journey-legs: 8
+// journey-legs: 11
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Route } from '@playwright/test';
@@ -617,19 +617,159 @@ test('j23-sheet: a picture that uploaded lands where she can see it, when the ta
   await expect.poll(() => media(ben, full), { message: 'for Ben too', timeout: PEER_TIMEOUT }).toEqual(landed);
   expect((await cells(ada, full)).slice(1, 5).flat(), 'nothing lands over words').toEqual(Array(8).fill('x'));
 
-  // Ada switches to another note while her pictures upload: the switch waits for them, and they are in the Sheet.
+  // Ada switches to another note while her pictures upload: she is asked first, and Cancel keeps the Sheet open. Once
+  // they have landed, the switch goes at once.
   const away = await noteFrom(ada, 'Elsewhere', 'Another note.\n');
   const sheet = await noteFrom(ada, 'Switched from', PICTURES);
   await ui.openNote(ada, sheet);
   await ui.waitBodyLive(ada, sheet);
   release = await holdUploads(ada);
   expect(await drop(ada, sheet, [PNG, JPG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
-  const switching = ui.openNote(ada, away);
-  await ada.page.waitForTimeout(1_000);
-  expect(await ui.paneIds(ada), 'the switch waits for the pictures').toContain(sheet);
+  const asked = answerLeave(ada, false);
+  await sidebarRow(ada, away).click();
+  expect(await asked, 'she is asked before the note goes').toContain('still uploading');
+  expect(await ui.paneIds(ada), 'Cancel keeps the Sheet open').toContain(sheet);
   await release();
-  await switching;
   await expect.poll(() => content(ada, sheet), { message: 'the pictures are in the Sheet', timeout: UPLOAD_TIMEOUT }).toMatch(new RegExp(`${PNG.name}[\\s\\S]*${JPG.name}`));
+  await ui.openNote(ada, away);
+});
+
+const sidebarRow = (actor: Actor, docId: string) => actor.page.locator(`[data-sidebar-row][data-doc-id="${docId}"]`);
+
+/** Answers the next leave question `answer` (leave anyway, or Cancel); resolves with what it asked. */
+const answerLeave = (actor: Actor, answer: boolean): Promise<string> => new Promise((done) => {
+  actor.page.once('dialog', (dialog) => {
+    done(dialog.message());
+    void (answer ? dialog.accept() : dialog.dismiss());
+  });
+});
+
+/** Every question the page asks from now on, each answered Cancel. */
+function questions(actor: Actor): string[] {
+  const asked: string[] = [];
+  actor.page.on('dialog', (dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  });
+  return asked;
+}
+
+test('j23-sheet: pictures uploading in the right split ask before that pane leaves its note; an unrelated note is never held up, and leaving anyway adds nothing @p:note-8', async ({ actors }) => {
+  actors.solo('one person\'s two panes; sharing is the first leg\'s');
+  const ada = await openShell(actors, 'ada');
+  const sheet = await noteFrom(ada, 'Uploading', PICTURES);
+  const third = await noteFrom(ada, 'Third note', 'A third note.\n');
+  const left = await noteFrom(ada, 'Left note', 'The left note.\n');
+  // The left note in the left pane (the newest, which her shell opens), the Sheet in the right split.
+  await ui.openNote(ada, left);
+  await ui.waitBodyLive(ada, left);
+  await sidebarRow(ada, sheet).click({ button: 'right' });
+  await ada.page.getByRole('menuitem', { name: 'Open in Split Tab', exact: true }).click();
+  await ui.waitBodyLive(ada, sheet);
+  const release = await holdUploads(ada);
+  expect(await drop(ada, sheet, [PNG, JPG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
+
+  // The left pane goes to another note at once: its own note has nothing uploading.
+  const asked = questions(ada);
+  await ui.body(ada, left).click();
+  await sidebarRow(ada, third).click();
+  await ui.waitBodyLive(ada, third);
+  expect(asked, 'nothing is asked for an unrelated note').toEqual([]);
+  expect(await ui.paneIds(ada), 'and the Sheet stays in the split').toContain(sheet);
+
+  // Closing the split asks; Cancel keeps it.
+  await ada.page.getByRole('button', { name: 'Close right split tab', exact: true }).click();
+  await expect.poll(() => asked.length, { message: 'closing the split asks first' }).toBe(1);
+  expect(asked[0]).toContain('still uploading');
+  expect(await ui.paneIds(ada), 'Cancel keeps the split').toContain(sheet);
+  ada.page.removeAllListeners('dialog');
+
+  // Leaving anyway closes it, and the pictures go nowhere.
+  const left2 = answerLeave(ada, true);
+  await ada.page.getByRole('button', { name: 'Close right split tab', exact: true }).click();
+  await left2;
+  await expect.poll(() => ui.paneIds(ada), { message: 'the split closes' }).not.toContain(sheet);
+  await release();
+  await ada.page.waitForTimeout(2_000);
+  const file = await content(ada, sheet);
+  expect(file, 'nothing lands in the Sheet').not.toContain(PNG.name);
+  for (const docId of [third, left]) expect(await content(ada, docId), 'nor in another note').not.toContain(PNG.name);
+});
+
+test('j23-sheet: words typed offline in an empty cell and a picture dropped there meanwhile both stay, and an agent then writes in that cell and the next row @p:note-8 @p:col-1 @p:agt-1', async ({ actors }) => {
+  const ada = await openShell(actors, 'ada');
+  const docId = await noteFrom(ada, 'Pictures', PICTURES);
+  await ui.openNote(ada, docId);
+  await ui.waitBodyLive(ada, docId);
+  const benPrincipal = await actors.principal('ben');
+  await grantDoc(ada, docId, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, severable: true });
+  await ui.waitBodyLive(ben, docId);
+
+  // Ben goes offline and types in the first empty cell; Ada drops a picture on it meanwhile.
+  ben.sever!.blackhole({ swallowCloses: true });
+  ben.expectReconnects(1, docId);
+  await ui.body(ben, docId).focus();
+  await caretInCell(ben, docId, 1, 0);
+  await ben.page.keyboard.type('Typed offline');
+  expect(await drop(ada, docId, [PNG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
+  await expect.poll(() => media(ada, docId), { message: 'Ada\'s picture lands', timeout: UPLOAD_TIMEOUT }).toEqual([PNG.name]);
+  await ui.waitAcked(ada, docId);
+  ben.sever!.restore();
+  const cell = (actor: Actor) => table(actor, docId).locator('tr').nth(1).locator('td').first().evaluate((element) => ({
+    text: (element.textContent ?? '').trim(),
+    pictures: element.querySelectorAll('img').length,
+  }));
+  for (const person of [ada, ben]) {
+    await expect.poll(() => cell(person), { message: `${person.label}: both the words and the picture are in the cell`, timeout: PEER_TIMEOUT }).toEqual({ text: 'Typed offline', pictures: 1 });
+  }
+  await ui.waitAcked(ben, docId);
+
+  // An agent writes under the picture, in its cell, and in the next row.
+  const pulled = await content(ada, docId);
+  const inCell = pulled.replace(`(assets/${PNG.name})`, () => `(assets/${PNG.name})\\n\\nUnder the picture`);
+  const last = inCell.lastIndexOf('|  |  |  |');
+  const pushed = `${inCell.slice(0, last)}| Next row |  |  |${inCell.slice(last + '|  |  |  |'.length)}`;
+  expect(pushed, 'the agent edits the picture\'s cell and the next row').not.toBe(pulled);
+  expect(pushed).toContain('Next row');
+  const push = await ada.context.request.post(`/api/docs/${docId}/push`, {
+    headers: { origin: origin(ada), 'content-type': 'application/json' },
+    data: { newText: pushed, baseHash: await sha256(pulled), baseText: pulled },
+  });
+  expect(push.status(), `the push lands: ${await push.text()}`).toBe(200);
+  await expect.poll(() => content(ada, docId), { message: 'the agent reads back what it pushed', timeout: PEER_TIMEOUT }).toBe(pushed.replace(/\n$/, ''));
+  await expect.poll(() => cell(ben), { message: 'Ben sees the words under the picture', timeout: PEER_TIMEOUT }).toEqual({ text: 'Typed offlineUnder the picture', pictures: 1 });
+});
+
+test('j23-sheet: several files chosen at once land each as it uploads, and one whose answer is cut off keeps its cell without holding back the others @p:note-8', async ({ actors }) => {
+  actors.solo('one person\'s pick; sharing is the first leg\'s');
+  const ada = await openShell(actors, 'ada');
+  const docId = await noteFrom(ada, 'Picked', PICTURES);
+  await ui.openNote(ada, docId);
+  await ui.waitBodyLive(ada, docId);
+  // The second answer is cut off as it is read; the third waits until the first is seen in its cell.
+  let posts = 0;
+  let third: (() => void) | null = null;
+  const thirdHeld = new Promise<void>((done) => { third = done; });
+  await ada.page.route(/\/api\/docs\/[^/]+\/assets\?/, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    posts += 1;
+    if (posts === 2) return route.fulfill({ status: 201, contentType: 'application/json', body: '{"relativePath":"assets/pat' });
+    if (posts === 3) await thirdHeld;
+    return route.continue();
+  });
+  await ui.body(ada, docId).focus();
+  await caretInCell(ada, docId, 1, 0);
+  // In a table cell moss's menu does not filter as she types, so she picks Media from the whole list.
+  await ada.page.keyboard.type('/');
+  await ada.page.locator('button[data-index]').filter({ hasText: /^Media/ }).first().click();
+  const chooser = ada.page.waitForEvent('filechooser', { timeout: 10_000 });
+  await ada.page.getByRole('option', { name: /From computer/ }).click();
+  await (await chooser).setFiles([PNG, JPG, WEBP].map((file) => ({ name: file.name, mimeType: file.type, buffer: readFileSync(new URL(file.name, FIXTURES)) })));
+  await expect.poll(() => media(ada, docId), { message: 'the first is in its cell while the third still uploads', timeout: UPLOAD_TIMEOUT }).toEqual([PNG.name]);
+  third!();
+  await expect.poll(() => cells(ada, docId), { message: 'the third lands after the cut-off one\'s cell', timeout: UPLOAD_TIMEOUT }).toEqual([TITLES, [PNG.name, 'Serif', ''], [WEBP.name, '', '']]);
+  await ada.page.unroute(/\/api\/docs\/[^/]+\/assets\?/);
 });
 
 for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {

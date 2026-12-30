@@ -4,7 +4,7 @@
 import { MEDIA_TYPES, mediaTypeOf } from '@moss-multi/protocol/media';
 import { AnnouncedRefusal, announceRefusal } from '../refusal.ts';
 import { pastedShareOf } from './pasted-shares.ts';
-import { recordPickSlots } from './pick-slots.ts';
+import { picked } from './pick-slots.ts';
 import { shareToken, webAssetUrl } from './web-asset-url.ts';
 
 /** moss's ImageSaveResult. */
@@ -67,7 +67,14 @@ export function createImagesApi({ request, chooseFiles, share = shareToken }: Up
   };
   const saved = async (noteId: string, response: Response): Promise<SavedMedia> => {
     if (!response.ok) throw announceRefusal(await sentenceOf(response));
-    const { relativePath, filename } = (await response.json()) as { relativePath: string; filename: string };
+    let body: { relativePath: string; filename: string };
+    try {
+      body = (await response.json()) as typeof body;
+    } catch {
+      // An answer cut off while it is read is a failed upload of this file alone.
+      throw announceRefusal(UPLOAD_FAILED);
+    }
+    const { relativePath, filename } = body;
     return { relativePath, absolutePath: webAssetUrl(noteId, filename), filename };
   };
   const send = async (path: string, init: RequestInit): Promise<Response> => {
@@ -92,18 +99,16 @@ export function createImagesApi({ request, chooseFiles, share = shareToken }: Up
     /** Each chosen file uploads in turn; one refused file is announced and the rest still land. */
     pick: async (input: { noteId?: string } = {}): Promise<SavedMedia[]> => {
       const results: SavedMedia[] = [];
-      const slots: (SavedMedia | null)[] = [];
       for (const file of await chooseFiles(MEDIA_ACCEPT)) {
         try {
           const saved = await upload(input.noteId, file.name, file.type, file);
           results.push(saved);
-          slots.push(saved);
+          picked(saved);
         } catch (error) {
           if (!(error instanceof AnnouncedRefusal)) throw error;
-          slots.push(null);
+          picked(null);
         }
       }
-      recordPickSlots(results, slots);
       return results;
     },
     /**

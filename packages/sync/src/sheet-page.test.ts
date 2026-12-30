@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { landPush } from './push.ts';
+import { bodyState, reconcileBody } from './reconcile.ts';
 import { exportDocMarkdown, importBody } from './server-doc.ts';
 import { sheetWidthsMap } from './sheet-widths.ts';
 
@@ -82,5 +83,81 @@ describe('Sheet page round trip @p:col-1 @p:agt-1', () => {
       // Refused as a block moss would store differently: nothing changed.
     }
     expect(exported(live)).toBe(TABLE);
+  });
+});
+
+// moss's drop leaves a cell's empty line before the picture ("| \\n![a](…) |"), which the file cannot say back: an
+// agent's edit next to it reuses the live cells it left alone, so it lands, and words someone types meanwhile in that
+// empty line stay. As in an ordinary table.
+describe('an agent edits a table of dropped pictures while someone types beside them @p:agt-1 @p:col-1', () => {
+  const ROWS = ['| Picture | Type | Notes |', '| --- | --- | --- |', '| ![a.png](assets/a.png) | Serif | Like one. |', '| ![b.png](assets/b.png) | Sans | Wide and quiet. |'];
+  type Json = { type: string; children?: Json[] } & Record<string, unknown>;
+  const tableOf = (state: unknown): Json => ((state as { root: Json }).root.children!).find((node) => node.type === 'table')!;
+  const cellAt = (state: unknown, row: number): Json => tableOf(state).children![row]!.children![0]!;
+  const EMPTY = { type: 'paragraph', children: [], direction: null, format: '', indent: 0, version: 1, textFormat: 0, textStyle: '' };
+  /** Both pictures as moss's drop leaves them, after an empty line. */
+  function dropped(head: string): Y.Doc {
+    const live = docOf(`${head}${ROWS.join('\n')}\n`);
+    const state = bodyState(live);
+    for (const row of [1, 2]) cellAt(state, row).children!.unshift({ ...EMPTY });
+    reconcileBody(live, state, 'drop');
+    return live;
+  }
+  const copyOf = (doc: Y.Doc): Y.Doc => {
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    return copy;
+  };
+  const edits = {
+    'the picture\'s own cell': (file: string) => file.replace('![b.png](assets/b.png)', () => '![b.png](assets/b.png)\\n\\nUnder b'),
+    'another cell of its row': (file: string) => file.replace('Wide and quiet.', () => 'Wide and loud.'),
+    'another row': (file: string) => file.replace('Like one.', () => 'Like two.'),
+  };
+  for (const [kind, head] of [['a Sheet', `${SHEET}${WIDTHS}\n`], ['an ordinary table', '']] as const) {
+    for (const [where, edit] of Object.entries(edits)) {
+      it(`on ${kind}, words in ${where} land, and words typed meanwhile in the empty line stay`, () => {
+        const live = dropped(head);
+        const base = exported(live);
+        expect(base, 'the export keeps the empty line').toContain('| \\n![b.png](assets/b.png) |');
+        // Ben types in the empty line before b's picture, unseen by the push.
+        const ben = copyOf(live);
+        const typed = bodyState(ben);
+        cellAt(typed, 2).children![0]!.children = [{ type: 'text', text: 'Typed', detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+        reconcileBody(ben, typed, 'typing');
+        const next = edit(base);
+        expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+        expect(exported(live), 'the push lands as written').toBe(next);
+        Y.applyUpdate(live, Y.encodeStateAsUpdate(ben));
+        Y.applyUpdate(ben, Y.encodeStateAsUpdate(live));
+        const merged = exported(live);
+        expect(merged, 'Ben\'s words stay, before the picture').toContain('| Typed\\n\\n![b.png](assets/b.png)');
+        expect(merged, 'and the agent\'s with them').toBe(next.replace('| \\n![b.png]', () => '| Typed\\n\\n![b.png]'));
+        expect(exported(ben), 'both see the same').toBe(merged);
+      });
+    }
+  }
+
+  it('still refuses a push that writes a cell the way moss would not store it', () => {
+    const live = dropped(`${SHEET}${WIDTHS}\n`);
+    const base = exported(live);
+    const before = exported(live);
+    expect(() => landPush(live, NOTE, { base, newText: base.replace('![b.png](assets/b.png)', () => '![b.png](assets/b.png)\\nUnder b'), force: false }, PUSH)).toThrow(/would be stored differently/);
+    expect(exported(live), 'nothing changed').toBe(before);
+  });
+});
+
+describe('an agent changing one Sheet width @p:agt-1 @p:tech-5', () => {
+  it('leaves a column whose width was only inferred as it showed, through a reload', () => {
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
+    const map = sheetWidthsMap(live);
+    // The third column has no width of its own (added since, say): it shows the others' average.
+    const third = [...map.keys()].find((id) => map.get(id) === 300)!;
+    map.delete(third);
+    const base = exported(live);
+    expect(base).toContain('<!-- moss-table-column-widths: 400, 200, 300 -->');
+    const next = base.replace('400, 200, 300', () => '100, 200, 300');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live), 'the third keeps its width').toBe(next);
+    expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(next);
   });
 });

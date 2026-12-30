@@ -5,11 +5,13 @@
 // meanwhile, or one that is gone with its row or column, is passed over for the next empty cell from the place it had;
 // with no table left, a picture goes on a new line at the end of the note. So nothing lands over words, and a picture
 // that uploaded always lands where she can see it. A failed upload keeps its cell. Until the last one lands, leaving
-// the page asks first, as for any edit not yet saved, and switching notes waits (landing.ts).
+// the page or the note's pane asks first (landing.ts).
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
 import { $findMatchingParent } from '@lexical/utils';
 import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
+import { DOC_ID_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
 import { AnnouncedRefusal } from '../refusal.ts';
+import { onPicked } from '../media/pick-slots.ts';
 import { trackSheetFill } from './landing.ts';
 import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor, readIn } from './table.ts';
 
@@ -66,7 +68,8 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
   });
   if (!held) return null;
   const fill = {};
-  trackSheetFill(fill, true);
+  const noteId = headless(editor) ? null : editor.getRootElement()?.closest(`[${EDITOR_PANE_ATTR}]`)?.getAttribute(DOC_ID_ATTR) ?? null;
+  trackSheetFill(fill, noteId, release);
   let done = false;
   // An editor that goes away first (its pane closed) lets go.
   const stopRoot = headless(editor) ? () => {} : editor.registerRootListener((root) => { if (!root) release(); });
@@ -74,7 +77,7 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     if (done) return;
     done = true;
     stopRoot();
-    trackSheetFill(fill, false);
+    trackSheetFill(fill, null, null);
   }
   /** The cell the last one took, and its place then; none yet: the cell held. */
   let last: { key: string; index: number } | null = null;
@@ -97,10 +100,7 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
           return;
         }
         last = { key: cell.getKey(), index: place(cell) };
-        if (!node) return;
-        // An empty cell's empty lines give way, so it holds the picture alone, as the file reads back.
-        if ($isEmptyCell(cell)) for (const child of cell.getChildren()) child.remove();
-        cell.append(node);
+        if (node) cell.append(node);
       }, { discrete: true });
     },
   };
@@ -143,23 +143,19 @@ export function pasteIntoSheet(
   return true;
 }
 
-/** A pick held before the picker opens: where the chosen files go, whatever the selection is when they have uploaded. */
-export interface SheetPick {
-  /** Lands the chosen files in the order chosen, a failed one as null. */
-  land<R>(results: readonly (R | null)[], make: (result: R) => LexicalNode): boolean;
-  release(): void;
-}
-
-/** The slash menu's "From computer" seam, called before the picker opens; null unless the caret is in a Sheet's table. */
-export function holdSheetPick(editor: LexicalEditor): SheetPick | null {
+/**
+ * The slash menu's "From computer" seam, called before the picker opens; null unless the caret is in a Sheet's table.
+ * Each chosen file lands as soon as it has uploaded, made by `make`, a refused one keeping its cell; `release` once
+ * the pick is over.
+ */
+export function holdSheetPick<R extends object>(editor: LexicalEditor, make: (result: R) => LexicalNode): { release(): void } | null {
   const fill = holdSheetFill(editor, selectionAnchorKey(editor));
   if (!fill) return null;
+  onPicked<R>((result) => fill.place(result ? () => make(result) : null));
   return {
-    release: fill.release,
-    land: (results, make) => {
-      for (const result of results) fill.place(result ? () => make(result) : null);
+    release: () => {
+      onPicked(null);
       fill.release();
-      return true;
     },
   };
 }
