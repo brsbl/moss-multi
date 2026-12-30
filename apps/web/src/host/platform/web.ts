@@ -107,6 +107,7 @@ export const webPlatform: HostPlatform = {
       }
     },
     publicOrigin: () => window.location.origin,
+    window: (path) => new URL(path, window.location.origin).href,
   },
   sockets: {
     path: (path) => path,
@@ -118,6 +119,7 @@ export const webPlatform: HostPlatform = {
     window.open(url, '_blank', 'noopener');
   },
   leave: 'browser',
+  session: 'browser',
   outdated: 'reload',
   outdatedCopy: null,
   socialSignIn: 'redirect',

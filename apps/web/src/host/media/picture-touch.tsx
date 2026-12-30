@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { swallowNextClick } from '@moss-multi/host/media/release-click';
 import { CANVAS_LIGHTBOX_SCOPE_ATTR, lightboxSrcAtom, type LightboxScope } from '@moss-desktop/renderer/editor/components/ImageLightbox';
 
 /** The room between the picture and its bar, and between the bar and the screen's edges. */
@@ -18,29 +19,6 @@ const BAR_GAP = 8;
 /** How long a press must hold still to be a long press, and how far it may move. */
 const LONG_PRESS_MS = 500;
 const TOUCH_SLOP = 10;
-
-/** How soon after a long press's release its click comes, at most. */
-const CLICK_AFTER_UP = 400;
-
-/**
- * Stops the click a long press's release sends, before any listener of the page sees it: it would open the full view
- * over the bar the press just showed.
- */
-function swallowNextClick(): void {
-  const at = performance.now();
-  const stop = (event: MouseEvent) => {
-    done();
-    if (event.timeStamp - at > CLICK_AFTER_UP) return;
-    event.stopPropagation();
-    event.preventDefault();
-  };
-  const done = () => {
-    window.removeEventListener('click', stop, true);
-    clearTimeout(timer);
-  };
-  window.addEventListener('click', stop, true);
-  const timer = setTimeout(done, CLICK_AFTER_UP);
-}
 
 /** The note's pictures, as shown, in reading order, and where `image` stands among them. */
 function notePictures(image: HTMLImageElement): { sources: string[]; index: number } {
@@ -175,9 +153,10 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
     return true;
   }, [image, setLightbox]);
 
-  // One of the bar's buttons was pressed: it does its work and the bar goes.
+  // One of the bar's buttons was pressed: it does its work and the bar goes, after the click. Put away in this capture
+  // phase, the bar would leave with the button before the click reached it.
   const onClickCapture = useCallback((event: ReactMouseEvent) => {
-    if (bar && (event.target as Element).closest?.('[data-media-node-header] button')) setBar(false);
+    if (bar && (event.target as Element).closest?.('[data-media-node-header] button')) setTimeout(() => setBar(false));
   }, [bar]);
 
   return {

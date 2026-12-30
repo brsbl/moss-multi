@@ -69,9 +69,19 @@ const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
 /** The first characters of a value that is plain text, not a quote, a collection, a block, an alias or a tag. */
 const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
 
+/** Whether one `key: value` line is YAML by itself. */
+function loadsAlone(line: string): boolean {
+  try {
+    jsYaml.load(line);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * `yaml` with each `key: value` line whose plain value holds ": " written as one quoted string, or null when it has
- * none. Such a line is not valid YAML ("description: How it's made: specs first"), though agents write it often; read
+ * `yaml` with each `key: value` line whose plain value holds ": " and that is not YAML by itself written as one quoted
+ * string, or null when it has none; every other line keeps its YAML. Such a line is not valid YAML ("description: How it's made: specs first"), though agents write it often; read
  * this way, it is the text it says. Must match markdown-layers.ts's splitFrontmatter seam.
  */
 export function quoteColonValues(yaml: string): string | null {
@@ -82,7 +92,8 @@ export function quoteColonValues(yaml: string): string | null {
     const colon = body.indexOf(': ');
     if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
     const value = body.slice(colon + 2).trim();
-    if (!value.includes(': ') || !PLAIN_START.test(value)) return line;
+    // Only a line that is broken on its own: "published: false # old: true" is YAML as it stands.
+    if (!value.includes(': ') || !PLAIN_START.test(value) || loadsAlone(body)) return line;
     changed = true;
     return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
   });

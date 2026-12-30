@@ -49,8 +49,9 @@ export function webAssetUrl(noteId: string, filename: string): string {
   return platform.address.resource(`/api/docs/${encodeURIComponent(assetOwner(noteId))}/assets/${encodeURIComponent(filename)}${share ? `?share=${encodeURIComponent(share)}` : ''}`);
 }
 
-/** A same-origin asset route URL, absolute or root-relative, read back to its note and file. */
-export function parseWebAssetUrl(url: string): WebAsset | null {
+/** A same-origin URL, absolute or root-relative, as the app route it names: on a host that serves the API elsewhere
+ * (the bb plugin's /m-api?p=…), the route it carries. */
+function appRoute(url: string): string | null {
   let path = url;
   if (/^https?:\/\//i.test(url)) {
     const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
@@ -62,7 +63,13 @@ export function parseWebAssetUrl(url: string): WebAsset | null {
       return null;
     }
   }
-  const match = ROUTE.exec(platform.kind === 'web' ? path : platform.address.appPath(path) ?? path);
+  return platform.kind === 'web' ? path : platform.address.appPath(path) ?? path;
+}
+
+/** A same-origin asset route URL, absolute or root-relative, read back to its note and file. */
+export function parseWebAssetUrl(url: string): WebAsset | null {
+  const route = appRoute(url);
+  const match = route === null ? null : ROUTE.exec(route);
   if (!match) return null;
   try {
     const noteId = decodeURIComponent(match[1]);
@@ -73,6 +80,16 @@ export function parseWebAssetUrl(url: string): WebAsset | null {
   }
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Asset URLs in HTML: the route itself, and on a host that serves it elsewhere, that address of it too. */
+function assetUrls(): RegExp {
+  const direct = String.raw`\/api\/docs\/[^\s"'<>/]+\/assets\/[^\s"'<>]+`;
+  const served = platform.address.resource('/api/docs/');
+  const hosted = served === '/api/docs/' ? '' : `|${escapeRegExp(served)}[^\\s"'<>]+`;
+  return new RegExp(String.raw`(?:https?:\/\/[^\s"'<>/]+)?(?:${direct}${hosted})`, 'gi');
+}
+
 /**
  * Every distinct asset route URL in clipboard HTML, as moss finds `moss-asset://` URLs there. The share link each
  * carries is kept for the cross-note copy (pasted-shares.ts).
@@ -80,12 +97,12 @@ export function parseWebAssetUrl(url: string): WebAsset | null {
 export function webAssetsInHtml(html: string): WebAsset[] {
   const found: WebAsset[] = [];
   const seen = new Set<string>();
-  for (const [url] of html.matchAll(/(?:https?:\/\/[^\s"'<>/]+)?\/api\/docs\/[^\s"'<>/]+\/assets\/[^\s"'<>]+/gi)) {
+  for (const [url] of html.matchAll(assetUrls())) {
     if (seen.has(url)) continue;
     const asset = parseWebAssetUrl(url);
     if (!asset) continue;
     seen.add(url);
-    const share = new URLSearchParams(/\?([^#]*)/.exec(url.replace(/&amp;/g, '&'))?.[1] ?? '').get('share');
+    const share = new URLSearchParams(/\?([^#]*)/.exec(appRoute(url.replace(/&amp;/g, '&')) ?? '')?.[1] ?? '').get('share');
     if (share) rememberPastedShare(asset.noteId, asset.relativePath, share);
     else forgetPastedShare(asset.noteId, asset.relativePath);
     found.push(asset);

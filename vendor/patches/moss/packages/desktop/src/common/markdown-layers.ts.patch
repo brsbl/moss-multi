@@ -8,7 +8,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
  
  // ---------------------------------------------------------------------------
  // Frontmatter
-@@ -26,6 +27,79 @@ function normalizeFrontmatterDates(value: unknown): unknown {
+@@ -26,6 +27,91 @@ function normalizeFrontmatterDates(value: unknown): unknown {
    return normalized;
  }
  
@@ -58,9 +58,20 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
 +
 +// moss-multi seam: colon-values (deviation 49): a `key: value` line whose plain value holds ": " is not valid YAML, though
 +// agents write it often ("description: How it's made: specs first"). A block that does not load is read again with
-+// each such value as one quoted string, so its properties show; packages/core/src/frontmatter.ts reads it the same way.
++// each such line that does not load by itself as one quoted string, so its properties show and the others keep their
++// YAML; packages/core/src/frontmatter.ts reads it the same way.
 +const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
 +const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
++/** Whether one `key: value` line is YAML by itself. */
++function loadsAlone(line: string): boolean {
++  try {
++    jsYaml.load(line);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
 +function quoteColonValues(yaml: string): string | null {
 +  let changed = false;
 +  const lines = yaml.split('\n').map((line) => {
@@ -69,7 +80,8 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
 +    const colon = body.indexOf(': ');
 +    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
 +    const value = body.slice(colon + 2).trim();
-+    if (!value.includes(': ') || !PLAIN_START.test(value)) return line;
++    // Only a line that is broken on its own: "published: false # old: true" is YAML as it stands.
++    if (!value.includes(': ') || !PLAIN_START.test(value) || loadsAlone(body)) return line;
 +    changed = true;
 +    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
 +  });
@@ -88,7 +100,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
  export interface FrontmatterSplitResult {
    data: Record<string, unknown> | null;
    body: string;
-@@ -44,7 +118,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
+@@ -44,7 +130,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
    const body = raw.slice(match[0].length);
  
    try {
@@ -97,7 +109,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
        return {
          data: normalizeFrontmatterDates(parsed) as Record<string, unknown>,
-@@ -110,6 +184,33 @@ export interface CommentMetadata {
+@@ -110,6 +196,33 @@ export interface CommentMetadata {
    imageUrls?: string[];
    resolvedAt?: number;
    resolvedBy?: 'user' | 'agent' | 'external';
@@ -131,7 +143,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
  }
  
  export type CommentMetadataMap = Record<string, CommentMetadata>;
-@@ -171,7 +272,8 @@ export function coerceCommentMetadataMap(value: unknown): CommentMetadataMap {
+@@ -171,7 +284,8 @@ export function coerceCommentMetadataMap(value: unknown): CommentMetadataMap {
        ...(typeof raw.imageUrl === 'string' ? { imageUrl: raw.imageUrl } : {}),
        ...(imageUrls && imageUrls.length > 0 ? { imageUrls } : {}),
        ...(typeof raw.resolvedAt === 'number' && Number.isFinite(raw.resolvedAt) ? { resolvedAt: raw.resolvedAt } : {}),
@@ -141,7 +153,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
      };
    }
  
-@@ -265,7 +367,8 @@ export function parseStrictCommentMetadataJson(jsonText: string): CommentMetadat
+@@ -265,7 +379,8 @@ export function parseStrictCommentMetadataJson(jsonText: string): CommentMetadat
          ? { imageUrls: raw.imageUrls as string[] }
          : {}),
        ...(typeof raw.resolvedAt === 'number' ? { resolvedAt: raw.resolvedAt } : {}),
@@ -151,7 +163,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
      };
    }
  
-@@ -291,15 +394,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
+@@ -291,15 +406,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
    return parseCommentFooter(markdown).strippedContent !== markdown;
  }
  
@@ -177,7 +189,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
        result.add(id);
      }
    }
-@@ -307,8 +414,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
+@@ -307,8 +426,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
  
  export function extractCommentAnchorIds(markdown: string): Set<string> {
    const result = new Set<string>();
@@ -188,7 +200,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
    return result;
  }
  
-@@ -379,11 +486,13 @@ export function collectReachableCommentThreadIds(
+@@ -379,11 +498,13 @@ export function collectReachableCommentThreadIds(
  }
  
  export function stripCommentAnchors(markdown: string): string {

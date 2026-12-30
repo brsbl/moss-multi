@@ -17,13 +17,14 @@ const BIND_TIMEOUT = 15_000;
 const PICTURE = readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url));
 const NAMES = ['front.png', 'side.png', 'far-right.png', 'below.png'];
 const SOURCE = 'example.com/wiki/File:A_long_made_up_source_name_for_a_picture';
+const NOTES = 'Made-up notes, long enough to widen their column: the grille, the lamps and the line of the roof';
 const MARKDOWN = [
   'Reference pictures for a made-up board.',
   '',
-  '| Front view of the made-up car | Side view of the made-up car | Far right |',
-  '| --- | --- | --- |',
-  '| ![front](assets/front.png) | ![side](assets/side.png) | ![far right](assets/far-right.png) |',
-  `| [${SOURCE}](https://example.com/a) | [${SOURCE}](https://example.com/b) | [c](https://example.com/c) |`,
+  '| Front view of the made-up car | Side view of the made-up car | Notes on both views | Far right |',
+  '| --- | --- | --- | --- |',
+  `| ![front](assets/front.png) | ![side](assets/side.png) | ${NOTES} | ![far right](assets/far-right.png) |`,
+  `| [${SOURCE}](https://example.com/a) | [${SOURCE}](https://example.com/b) | ${NOTES} | [c](https://example.com/c) |`,
   '',
   '![below](assets/below.png)',
 ].join('\n');
@@ -46,7 +47,10 @@ async function touch(cdp: CDPSession, steps: { x: number; y: number }[][], holdM
 /** The picture's bar as a finger finds it: hidden in its block, and shown after a long press in a layer beside it. */
 const BAR = '[data-picture-bar-layer] [data-media-node-header]';
 const barHidden = (block: Locator) =>
-  block.locator('[data-media-node-header]').evaluate((bar) => getComputedStyle(bar).opacity === '0' && getComputedStyle(bar).pointerEvents === 'none');
+  block.locator('[data-media-node-header]').evaluate((bar) => {
+    const style = getComputedStyle(bar);
+    return style.opacity === '0' && style.pointerEvents === 'none' && style.visibility === 'hidden';
+  });
 
 async function board(actors: Actors, baseUrl: string): Promise<{ id: string; ada: Actor }> {
   const ada = await actors.session(await actors.principal('ada'), { viewport: PHONE });
@@ -73,9 +77,11 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   const picture = (alt: string) => body.locator(`img[alt="${alt}"]`);
   const block = (alt: string) => body.locator(`[data-block-decorator-key]:has(img[alt="${alt}"])`);
 
-  // The far-right picture is past the screen's edge, inside the table's sideways scroller, and loads all the same.
+  // The far-right picture is past the table's visible right edge, clipped by its sideways scroller, and loads all
+  // the same.
   await expect.poll(() => picture('far right').evaluate((img) => ({
-    past: img.getBoundingClientRect().left >= window.innerWidth,
+    past: img.getBoundingClientRect().left >= Math.min(window.innerWidth,
+      (img.closest('.moss-table-scroll-viewport') ?? document.documentElement).getBoundingClientRect().right),
     loaded: (img as HTMLImageElement).naturalWidth > 0,
   })), { message: 'the picture past the table\'s right edge loads unscrolled', timeout: BIND_TIMEOUT }).toEqual({ past: true, loaded: true });
 
@@ -112,6 +118,10 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   await expect(lightbox).toHaveCount(0);
   expect(await barHidden(block('front')), 'closed, the picture is uncovered').toBe(true);
   await expect(page.locator(BAR)).toHaveCount(0);
+  // The hidden bar's buttons are out of a keyboard's reach: focus passes them by.
+  const hiddenDelete = block('front').getByRole('button', { name: 'Delete', includeHidden: true });
+  await hiddenDelete.evaluate((button) => (button as HTMLButtonElement).focus());
+  expect(await hiddenDelete.evaluate((button) => document.activeElement === button), 'the hidden Delete takes no focus').toBe(false);
 
   if (browserName === 'chromium') {
     // A long press: the bar, whose Delete removes the picture; no full view opens.
