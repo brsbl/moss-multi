@@ -4,6 +4,7 @@ import { isRole, type Role } from '@moss-multi/protocol/roles';
 import { useEffect, useSyncExternalStore } from 'react';
 import { refusedAsOutdated, reportOutdated } from './client-protocol.ts';
 import { heldRead } from './leave.ts';
+import { appShareToken } from './platform/index.ts';
 
 /** A doc's listing fields as `GET /api/docs/:id` returns them (epoch ms). */
 export interface AccessibleDoc {
@@ -73,7 +74,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-const shareParam = (): string | null => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('share'));
+const shareParam = (): string | null => (typeof window === 'undefined' ? null : appShareToken());
 
 /** One read of the doc and the caller's role; concurrent asks for one doc share it. */
 export function askDocAccess(docId: string, fetcher: typeof fetch = (input, init) => fetch(input, init)): Promise<DocAnswer> {

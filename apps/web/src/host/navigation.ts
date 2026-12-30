@@ -12,11 +12,12 @@ import { BODY_BINDING_ATTR, DOC_ID_ATTR, DOC_STATE_ATTR, EDITOR_PANE_ATTR } from
 import { allowUnload, unsavedHere, waitForAllAcked } from './collab/unacked.ts';
 import { armOpeningGuard } from './opening-guard.ts';
 import { refuseInput } from './refusal.ts';
+import { platform } from './platform/index.ts';
 
 /** Replaces this history entry with `href`, so Back never returns to the page that was left. */
 export function leaveTo(href: string): void {
   allowUnload();
-  window.location.replace(href);
+  window.location.replace(platform.address.page(href));
 }
 
 export function reloadDocument(): void {

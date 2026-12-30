@@ -11,7 +11,8 @@ import { displayTitle, liveTitle, writeLiveTitle } from '../collab/title-binding
 import { subscribeTerminal, terminalOf } from '../collab/terminal.ts';
 import { askDocAccess, rememberRole, startRoleRead } from '../access.ts';
 import { onNativeMenuCommand } from '../media/image-menu.ts';
-import { chooseFilesInBrowser, createImagesApi } from '../media/uploads.ts';
+import { createImagesApi } from '../media/uploads.ts';
+import { appPathname, appShareToken, openSocket, platform } from '../platform/index.ts';
 import { createWebEmbedPreviewApi } from '../embeds/web-embed-preview.ts';
 import { waitForAllAcked } from '../collab/unacked.ts';
 import { setWikiCandidates } from '../wiki-links.ts';
@@ -167,7 +168,7 @@ const collapsedKey = (id: string) => `moss-multi:collapsed-headings:${id}`;
 /** The one PDF export session a tab holds: the next Save as PDF replaces it, so session storage never accumulates. */
 const PDF_SESSION_KEY = 'moss-multi:pdf-export';
 /** Marks the hidden print frame Save as PDF loads in a page another site frames. */
-export const PDF_EXPORT_FRAME_ATTR = 'data-pdf-export-frame';
+export { PDF_EXPORT_FRAME_ATTR } from '../platform/web.ts';
 /** How long Save as Markdown waits for unacked edits before refusing. */
 export const EXPORT_ACK_WAIT_MS = 8_000;
 /** A listing read with no answer, headers or body, by then is given up and asked again. */
@@ -1231,7 +1232,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       moveWindowDrag: none,
       endWindowDrag: none,
       onGlobalShortcutActivated: silent,
-      onNativeMenuCommand,
+      // The image context menu's Edit Alt Text, and the app's own native menu where it has one (platform).
+      onNativeMenuCommand: (callback: (command: string) => void) => {
+        const offImage = onNativeMenuCommand(callback);
+        const offHost = platform.onCommand(callback);
+        return () => { offImage(); offHost(); };
+      },
       waitForReady: async () => {
         await notes().catch(() => undefined);
       },
@@ -1298,34 +1304,14 @@ function sessionStorageOrNull(): Storage | null {
 }
 
 function windowBrowser(): BrowserHooks {
+  const { address, files } = platform;
   return {
-    origin: window.location.origin,
-    open: (url) => {
-      window.open(url, '_blank', 'noopener');
-    },
-    openWindow: (url) => window.open(url, '_blank') !== null,
+    origin: address.publicOrigin(),
+    open: (url) => platform.openExternal(url),
+    openWindow: (url) => window.open(address.page(url), '_blank') !== null,
     framed: window.self !== window.top,
-    printInPlace: (url) => {
-      document.querySelector(`iframe[${PDF_EXPORT_FRAME_ATTR}]`)?.remove();
-      const frame = Object.assign(document.createElement('iframe'), { src: url, title: 'Save as PDF', tabIndex: -1 });
-      frame.setAttribute(PDF_EXPORT_FRAME_ATTR, '');
-      frame.setAttribute('aria-hidden', 'true');
-      // Laid out at a page's width inside the viewport, under the app and transparent: a browser throttles an off-screen
-      // frame's animation frames, which PdfExportApp waits on. It goes once printing ends.
-      frame.style.cssText = 'position:fixed;left:0;top:0;width:1024px;height:768px;border:0;opacity:0;pointer-events:none;z-index:-1;';
-      frame.addEventListener('load', () => frame.contentWindow?.addEventListener('afterprint', () => frame.remove(), { once: true }));
-      document.body.appendChild(frame);
-      return true;
-    },
-    download: (filename, body) => {
-      const href = URL.createObjectURL(body);
-      const link = Object.assign(document.createElement('a'), { href, download: filename });
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 60_000);
-    },
+    printInPlace: (url) => files.printInPlace(address.page(url)),
+    download: (filename, body) => files.download(filename, body),
     session: sessionStorageOrNull(),
     openerSession: () => {
       try {
@@ -1337,8 +1323,8 @@ function windowBrowser(): BrowserHooks {
     },
     // Moss keeps its own back and forward (A§9 navigation), so the address changes without the router: TanStack wraps
     // window.history.replaceState, and the route change it reports would remount moss's whole App.
-    replacePath: (path) => History.prototype.replaceState.call(window.history, window.history.state, '', path),
-    pushPath: (path) => History.prototype.pushState.call(window.history, window.history.state, '', path),
+    replacePath: (path) => History.prototype.replaceState.call(window.history, window.history.state, '', address.page(path)),
+    pushPath: (path) => History.prototype.pushState.call(window.history, window.history.state, '', address.page(path)),
     // Back or Forward between two notes is moss's to handle; the router never hears it (host/note-popstate.ts).
     onPopState: onNotePopState,
     copy: async (text, html) => {
@@ -1347,7 +1333,7 @@ function windowBrowser(): BrowserHooks {
         new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) }),
       ]);
     },
-    chooseFiles: chooseFilesInBrowser,
+    chooseFiles: (accept) => files.choose(accept),
   };
 }
 
@@ -1359,17 +1345,17 @@ export function installBridge(
   reopenDocs?: (docIds: string[]) => void,
   liveAgain?: (docIds: string[]) => void,
 ): Bridge {
-  const bridge = createBridge({ pathname: () => window.location.pathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs, liveAgain,
+  const bridge = createBridge({ pathname: appPathname, storage: localStorageOrNull(), browser: windowBrowser(), trashGuard, reopenDocs, liveAgain,
     // A 401 that means the session ended ends the tab in place, and the call never settles (auth-state.ts).
     fetch: authStore.sessionAware(fetch.bind(globalThis)),
     sessionEnded: whenSessionEnded,
-    share: () => new URLSearchParams(window.location.search).get('share'),
+    share: appShareToken,
     leaving: installLeaving(),
     subscribeWorkspace: (receive, pause, connecting) => subscribeWorkspace({
       onPause: pause,
       onConnecting: connecting,
       auth: authStore,
-      socket: () => new WebSocket(`${window.location.origin.replace(/^http/, 'ws')}/api/workspace/ws`),
+      socket: () => openSocket('/api/workspace/ws'),
       visible: () => document.visibilityState === 'visible',
       onVisible: (callback) => {
         const visible = () => { if (document.visibilityState === 'visible') callback(); };
