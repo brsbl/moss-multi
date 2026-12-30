@@ -132,6 +132,11 @@ export class AgentWrites {
     return blocks;
   }
 
+  /** Temporary: what the rows hold. */
+  debug(): string {
+    return JSON.stringify(this.#rows.map((row) => ({ seq: row.seq, deleted: row.deleted, inserted: row.inserted })));
+  }
+
   get newest(): number {
     return this.#rows.length ? this.#rows[this.#rows.length - 1]!.seq : 0;
   }

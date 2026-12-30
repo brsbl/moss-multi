@@ -48,6 +48,8 @@ type SkeletonRow = {
   window: string | null;
   /** The position of the release sent to its deleter's window, or null before one. */
   released: number | null;
+  /** 1 once a take-back under the limit asked its open deleter's window to let it go. */
+  asked: number;
 };
 
 const key = (id: Y.ID) => `${id.client}:${id.clock}`;
@@ -58,7 +60,7 @@ export class KeepRoom {
   constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
     this.#sql = sql;
     sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, open INTEGER NOT NULL, dropped_at INTEGER)');
-    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, released INTEGER, PRIMARY KEY (client, clock))');
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, released INTEGER, asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client, clock))');
   }
 
   #windows(): WindowRow[] {
@@ -66,7 +68,7 @@ export class KeepRoom {
   }
 
   #skeletons(): SkeletonRow[] {
-    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window, released FROM keep_skeletons ORDER BY at').toArray();
+    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window, released, asked FROM keep_skeletons ORDER BY at').toArray();
   }
 
   /** The structs inside listed blocks, which published Yjs would have collected; recounted after any change. */
@@ -172,7 +174,7 @@ export class KeepRoom {
     this.#held = null;
     for (const home of homes) {
       this.#sql.exec(
-        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window, released) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window, released = NULL',
+        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window, released, asked) VALUES (?, ?, ?, ?, ?, ?, NULL, 0) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window, released = NULL, asked = 0',
         home.id.client, home.id.clock, n, now, deleter, window,
       );
     }
@@ -201,7 +203,8 @@ export class KeepRoom {
     for (const row of this.#skeletons()) {
       const home = this.#home(row);
       // Every other window has seen it die, and its deleter's window has answered its release (or is gone).
-      const done = !home || windows.every((w) => (w.id === row.window ? row.released !== null && w.seen >= row.released : w.seen >= row.died));
+      // A block a take-back asked for waits on its deleter's answer alone.
+      const done = !home || windows.every((w) => (w.id === row.window ? row.released !== null && w.seen >= row.released : row.asked === 1 || w.seen >= row.died));
       if (!done) continue;
       if (home) stable.push(home);
       this.#held = null;
@@ -219,13 +222,17 @@ export class KeepRoom {
     const homes: Y.Item[] = [];
     const windows = this.#windows();
     const live = (w: WindowRow) => w.open || (w.dropped_at !== null && now - w.dropped_at < KEEP_CUTOFF_MS);
-    // An open deleter's window not yet answered its release may be putting the block back in place right now: never
-    // taken back (that answer is a round trip away). Otherwise not before the floor while another window could type.
-    const pending = (row: SkeletonRow) => windows.some((w) => w.id === row.window && w.open && (row.released === null || w.seen < row.released));
+    // An open deleter's window may be putting the block back in place right now: it is asked to let it go (a release),
+    // and the block goes once it answers. The limits leave kept blocks out, so nothing waits on that round trip.
+    const open = (row: SkeletonRow) => windows.some((w) => w.id === row.window && w.open);
     const unseen = (row: SkeletonRow) => windows.some((w) => w.id !== row.window && w.seen < row.died && live(w));
     for (const row of this.#skeletons()) {
       if (freed >= want) break;
-      if (pending(row) || (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row))) continue;
+      if (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
+      if (open(row)) {
+        if (!row.asked) this.#sql.exec('UPDATE keep_skeletons SET asked = 1 WHERE client = ? AND clock = ?', row.client, row.clock);
+        continue;
+      }
       const home = this.#home(row);
       this.#held = null;
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
@@ -248,7 +255,7 @@ export class KeepRoom {
     for (const row of this.#skeletons()) {
       const deleter = row.window === null ? undefined : byId.get(row.window);
       if (!deleter?.open || (row.released !== null && deleter.seen >= row.released)) continue;
-      if (!windows.every((w) => w.id === row.window || w.seen >= row.died)) continue;
+      if (!row.asked && !windows.every((w) => w.id === row.window || w.seen >= row.died)) continue;
       if (!this.#home(row)) continue;
       this.#sql.exec('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', n, row.client, row.clock);
       const homes = due.get(deleter.id) ?? [];

@@ -930,10 +930,25 @@ export class DocSession {
     if (connection !== this.#state.connection) this.#set({ connection });
   }
 
+  #watchingPeers = false;
+
+  /**
+   * An undo puts a block this window removed back in place only while its socket is live and someone else is in the
+   * note (T9.57): only then can words typed there unseen arrive. Otherwise it puts a copy back, as published Yjs does.
+   */
+  #redoFlag(): void {
+    const peers = [...this.provider.awareness.getStates().keys()].some((client) => client !== this.doc.clientID);
+    redoInPlace(this.doc, this.#socketOpen && peers);
+  }
+
   #opened(): void {
     this.#socketOpen = true;
     forgetOwnDeaths(this.doc);
-    redoInPlace(this.doc, true);
+    if (!this.#watchingPeers) {
+      this.#watchingPeers = true;
+      this.provider.awareness.on('change', () => this.#redoFlag());
+    }
+    this.#redoFlag();
     // The provider sends a step 1 on open; each held payload sends its own, and its unacked writes.
     this.#lastResync = Date.now();
     this.#resyncOwed = true;

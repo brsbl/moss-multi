@@ -40,7 +40,7 @@ export class WayBackDocDO extends DocDO {
       };
       const structs = wrote.structs.map((struct) => (struct.content ? struct.content.constructor.name : struct.constructor.name) + ' ' + parentOf(struct) + (struct.parentSub ? ' key ' + struct.parentSub : '') + (struct.content?.str !== undefined ? ' ' + JSON.stringify(struct.content.str) : struct.content?.arr ? ' ' + JSON.stringify(struct.content.arr) : ''));
       const deletes = [...wrote.ds.clients].map(([client, ranges]) => client + ':' + ranges.map((r) => r.clock + '+' + r.len).join(','));
-      throw new Error(String(error) + '; it wrote ' + JSON.stringify(structs.slice(0, 40)) + ' and deleted ' + JSON.stringify(deletes.slice(0, 20)));
+      throw new Error(String(error) + '; it wrote ' + JSON.stringify(structs.slice(0, 40)) + ' and deleted ' + JSON.stringify(deletes.slice(0, 20)), { cause: error });
     }
     const listed = await this.listComments({ reviewer: OWNER });
     const map = this.document.getMap('comments');

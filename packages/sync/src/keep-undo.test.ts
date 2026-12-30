@@ -183,6 +183,8 @@ function collectedServerTakes(state: Uint8Array, updates: Uint8Array[], writer: 
 describe('the deleter undoes her new line and redoes it before the other person\'s words in it arrive', () => {
   it('puts it back in place, so one line holds her words and his, on both copies', () => {
     const { deleter, typist } = note();
+    // Her window is live with a co-editor in the note: it lets her undo put a block back in place.
+    (deleter as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = true;
     const undo = undoOf(deleter);
     addBlock(Y, rootOf(Y, deleter), 1, 'paragraph', 'Alpha');
     syncPair(Y, deleter, typist);

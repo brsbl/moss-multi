@@ -498,7 +498,7 @@ const KEPT = [
   { what: 'a table row', type: 'tablerow', block: 'zeta row', word: 'benkeptcell' },
   { what: 'a heading', type: 'heading', block: 'Heading Ada', word: 'benkeptheading' },
   { what: 'a quote', type: 'quote', block: 'Quote line', word: 'benkeptquote' },
-  { what: 'a code block', type: 'code', block: 'code line', word: 'benkeptcode' },
+  { what: 'a code block', type: /^code/, block: 'code line', word: 'benkeptcode' },
   { what: 'a checklist item', type: 'listitem', block: 'Check item Ada', word: 'benkeptcheck' },
   { what: 'a nested list item', type: 'listitem', block: 'Nested item', word: 'benkeptnested' },
   { what: 'a callout', type: /callout/, block: 'Callout words', word: 'benkeptcallout' },

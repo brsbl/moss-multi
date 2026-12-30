@@ -745,7 +745,7 @@ export class DocDO extends YServer<SyncEnv> {
       // Blocks whose text may have lost its text node's map (T9.57 bare text): looked at once the turn is over.
       if (txn.origin !== SERVER_BARE) {
         const root = this.document.share.get('root');
-        for (const type of txn.changed.keys()) if (type instanceof Y.XmlText && type !== root) this.#bareCheck.add(type);
+        for (const type of txn.changed.keys()) if (type instanceof Y.XmlText && (type as unknown) !== root) this.#bareCheck.add(type);
       }
     });
     // Bare text gets its map before anything reads the note (bare-text.ts): published @lexical/yjs would delete it.
@@ -1372,6 +1372,7 @@ export class DocDO extends YServer<SyncEnv> {
       // A window per socket cannot come back: its close ends it whatever the code.
       this.#keep?.closed(window, window.startsWith('s-') ? 1000 : (code ?? 1006), Date.now());
       this.#keep?.collectStable(Date.now());
+      this.#markSoon();
     }
     if (nonce) this.#ingest?.expireConnection(nonce);
     leavePresence(this.document.awareness, connection, this.getConnections());
@@ -2958,7 +2959,9 @@ export class DocDO extends YServer<SyncEnv> {
         }
       } else if (writer && writer.kind !== 'agent' && this.#agentWrites) {
         // A person typed against words an agent rewrote at the same time: theirs stay, the agent's change goes.
-        for (const [row, blocks] of this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0)) {
+        const found = this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0);
+        console.warn('KEEPDBG person frame', writer.window, keep.seenOf(writer.window ?? ''), this.#agentWrites.debug(), 'clashes', found.size);
+        for (const [row, blocks] of found) {
           for (const block of blocks) clashes.push([row, block]);
         }
       }
@@ -2973,7 +2976,11 @@ export class DocDO extends YServer<SyncEnv> {
       const died = diedIn(txn).filter((home) => isHome(home));
       if (died.length && keep.died(died, seq, now, deleter ? JSON.stringify(deleter) : null, writer?.window ?? null)) marks = true;
     }
-    for (const [row, block] of clashes) this.#agentWrites?.rollBack(row, block, now);
+    for (const [row, block] of clashes) {
+      const before = block.toString();
+      this.#agentWrites?.rollBack(row, block, now);
+      console.warn('KEEPDBG rollBack', JSON.stringify(before), '->', JSON.stringify(block.toString()));
+    }
     if (marks) this.#markSoon();
     if (events.length) {
       for (const event of events) for (const connection of this.getConnections()) this.sendCustomMessage(connection, JSON.stringify(event));
@@ -3308,7 +3315,11 @@ export class DocDO extends YServer<SyncEnv> {
     // The limits leave kept blocks out (#size); what they hold is bounded here: past the structure cap in all, the
     // oldest that may go are taken back (keep-room.ts takeBack).
     const keep = this.#keep;
-    if (keep?.skeletonCount && structCount(this.document) + (this.#payloads?.namedSize().structs ?? 0) > this.#limits.structCap) keep.takeBack(Date.now());
+    if (keep?.skeletonCount && structCount(this.document) + (this.#payloads?.namedSize().structs ?? 0) > this.#limits.structCap) {
+      keep.takeBack(Date.now());
+      // Blocks an open deleter's window holds go once it answers its release.
+      this.#markSoon();
+    }
     return this.#noteLimit(store, update);
   }
 

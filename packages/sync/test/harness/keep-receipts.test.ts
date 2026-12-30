@@ -6,7 +6,7 @@
 import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
-import { CLOSE } from '@moss-multi/protocol/sync';
+import { CLOSE, CUSTOM_PREFIX } from '@moss-multi/protocol/sync';
 import { DocDO, type DocLimits } from '../../src/doc-do.ts';
 import { KEEP_CUTOFF_MS, KeepRoom, TAKE_BACK_FLOOR_MS } from '../../src/doc/keep-room.ts';
 import { skeletonsOf } from '../../src/keep-rule.ts';
@@ -77,7 +77,11 @@ describe('receipts', () => {
     await cy.seen(n! + 1_000);
     expect(skeletonRows(opened.backing), 'a receipt past the newest write confirms nothing').toHaveLength(1);
     await cy.seen(n);
-    expect(skeletonRows(opened.backing), 'every other window answered').toEqual([]);
+    expect(skeletonRows(opened.backing), 'every other window answered; her own has not answered its release').toHaveLength(1);
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'every other window answered, and hers its release').toEqual([]);
     expect(skeletons(opened), 'collected').toBe(held);
     expect(windowRows(opened.backing).find((w) => w.id === 'ben-window-01')?.seen).toBe(n);
   });
@@ -152,7 +156,9 @@ describe('receipts', () => {
     expect(skeletonRows(opened.backing), 'a minute before the cutoff it is still kept').toHaveLength(1);
     vi.setSystemTime(droppedAt + KEEP_CUTOFF_MS + 1);
     await opened.dobj.alarm();
-    expect(skeletonRows(opened.backing), 'past the cutoff it goes').toEqual([]);
+    await ada.down();
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'past the cutoff it goes, once her window has answered its release').toEqual([]);
     expect(skeletons(opened)).toBe(held);
     expect(windowRows(opened.backing).map((w) => w.id), 'Ben\'s window is given up').not.toContain('ben-window-01');
     await ben.attach();
@@ -223,13 +229,18 @@ describe('take-back under the structure limit', () => {
       $getRoot().getLastChildOrThrow().insertAfter($createParagraphNode().append($createTextNode('A new line past the limit.')));
     });
     await ada.sync();
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
     expect(skeletonRows(opened.backing).map(idOf), 'only the one younger than the floor is left').toEqual([idOf(young)]);
     expect(heldIds(opened), 'and it keeps its insides').toContain(idOf(young));
   });
 
   it('takes the oldest first, as many as asked for, and none younger than TAKE_BACK_FLOOR_MS', async () => {
     const opened = await note(OLD);
-    const { t0 } = await deaths(opened, [['Old one', 0], ['Old two', MINUTE], ['Young three', 2 * MINUTE]]);
+    const { ada, t0 } = await deaths(opened, [['Old one', 0], ['Old two', MINUTE], ['Young three', 2 * MINUTE]]);
+    // Her window ends, so only the floor and Ben, who never answers, hold the blocks.
+    await ada.socket.drop(1000);
     const [first, second, third] = skeletonRows(opened.backing).map(idOf);
     const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
     expect(room.takeBack(t0 + 4 * MINUTE), 'every one younger than the floor: none goes').toBe(0);
@@ -276,6 +287,11 @@ describe('at the note limits', () => {
     vi.setSystemTime(Date.now() + KEEP_CUTOFF_MS + 1);
     started = process.hrtime.bigint();
     await opened.dobj.alarm();
+    // Her window answers the release the alarm sent it, as a window does.
+    await ada.pump();
+    const release = ada.events.filter((event) => event.t === 'release').at(-1);
+    expect(release, 'her window is told the lines may go').toBeDefined();
+    await ada.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: (release as { n: number }).n }));
     const collectMs = ms(started);
     const structs2 = structsOf(doc);
     const heap2 = process.memoryUsage().heapUsed;
@@ -302,19 +318,24 @@ describe('at the note limits', () => {
 });
 
 // Undo is never worse than m9 (T9.57): a person alone near the structure cap who removes a large part and presses
-// Cmd+Z gets it back, whether the server still holds what she removed (it comes back in place) or has let it go
-// (it comes back as a copy, as published Yjs puts it back). Kept blocks are left out of the limits, as m9 never has them.
+// Cmd+Z gets it back, whether the server still holds what she removed or has let it go; alone, it comes back as a
+// copy, as published Yjs puts it back. Kept blocks are left out of the limits, as m9 never has them.
 describe('undo near the structure limit, alone', () => {
   const PASSAGE = Array.from({ length: 120 }, (_, i) => 'Passage line ' + i + ' with a few words.').join('\n\n');
   const NOTE = 'Keep this first.\n\n' + PASSAGE + '\n\nKeep this last.\n';
 
-  async function nearTheCap(): Promise<{ opened: Opened; ada: Pane; before: string; limits: DocLimits }> {
+  /** Her Cmd+Z: the body's undo of the binding's writes. */
+  const undoOf = (pane: Pane) => new Y.UndoManager(pane.doc.get('root', Y.XmlText), { trackedOrigins: new Set([pane.lexical.binding]), captureTimeout: 0 });
+
+  async function nearTheCap(): Promise<{ opened: Opened; ada: Pane; before: string; limits: DocLimits; undo: Y.UndoManager }> {
     const limits = { ...DocDO.limits } as DocLimits;
     class Capped extends DocDO {
       static override limits = limits;
     }
     const opened = await note(NOTE, new Backing(), Capped);
     const ada = await pane(opened, ADA, 'ada-window-01');
+    const undo = undoOf(ada);
+    onTestFinished(() => undo.destroy());
     const before = await opened.dobj.exportMarkdown();
     // A handful of structs of room: putting the passage back as new text would not fit beside a held copy of it.
     limits.structCap = structsOf(opened.dobj.document) + 8;
@@ -324,16 +345,16 @@ describe('undo near the structure limit, alone', () => {
     });
     await ada.sync();
     expect(await opened.dobj.exportMarkdown()).not.toContain('Passage line');
-    return { opened, ada, before, limits };
+    return { opened, ada, before, limits, undo };
   }
 
   it('let go early (her window answered its release), her Cmd+Z puts the passage back as a copy, refused nothing', async () => {
-    const { opened, ada, before } = await nearTheCap();
+    const { opened, ada, before, undo } = await nearTheCap();
     vi.advanceTimersByTime(1_000);
     await ada.down();
     await ada.release();
     expect(skeletonRows(opened.backing), 'the server has let the passage go').toEqual([]);
-    ada.lexical.undo.undo();
+    undo.undo();
     await ada.sync();
     expect(refusals(ada.socket)).toEqual([]);
     expect(ada.socket.closed).toBeNull();
@@ -341,21 +362,20 @@ describe('undo near the structure limit, alone', () => {
     expect(ada.markdown()).toBe(before);
   });
 
-  it('still held (Cmd+Z before the release arrives), her Cmd+Z puts the passage back in place, refused nothing', async () => {
-    const { opened, ada, before } = await nearTheCap();
+  it('still held (Cmd+Z before the release arrives), her Cmd+Z puts the passage back, refused nothing', async () => {
+    const { opened, ada, before, undo } = await nearTheCap();
     expect(skeletonRows(opened.backing).length, 'held for her undo').toBeGreaterThan(0);
-    ada.lexical.undo.undo();
+    undo.undo();
     await ada.sync();
     expect(refusals(ada.socket)).toEqual([]);
     expect(ada.socket.closed).toBeNull();
     expect(await opened.dobj.exportMarkdown()).toBe(before);
-    expect(skeletonRows(opened.backing), 'nothing left held').toEqual([]);
   });
 
   it('a release that crosses her Cmd+Z in flight is harmless: the undo lands in place before her answer', async () => {
-    const { opened, ada, before } = await nearTheCap();
+    const { opened, ada, before, undo } = await nearTheCap();
     vi.advanceTimersByTime(1_000);
-    ada.lexical.undo.undo();
+    undo.undo();
     ada.lexical.flush();
     await ada.socket.push();
     await ada.down();
