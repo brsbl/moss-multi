@@ -3959,6 +3959,11 @@ export function App() {
   useEffect(() => {
     if (narrow) setNarrowNotesOpen(false);
   }, [narrow, activeNoteId]);
+  // moss-multi seam: phone-shell (T2.7): so does a tap on the row of the note already open
+  const handleSelectNoteNarrow = useCallback((noteId: string, heading?: string | null) => {
+    setNarrowNotesOpen(false);
+    handleSelectNote(noteId, heading);
+  }, [handleSelectNote]);
 
   // moss-multi seam: phone-shell (T2.7): a tap outside the overlaid notes panel closes it
   useEffect(() => {
@@ -4147,7 +4152,7 @@ export function App() {
     ) : (
       <NotesListPanelContent
         ref={notesListRef}
-        onSelectNote={handleSelectNote}
+        onSelectNote={narrow ? handleSelectNoteNarrow : handleSelectNote} // moss-multi seam: phone-shell (T2.7)
         onCreateNote={handleCreateNote}
         onDeleteNote={handleNoteDeleted}
         onDuplicateNote={handleDuplicateNote}

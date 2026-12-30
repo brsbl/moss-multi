@@ -19,7 +19,7 @@ import { inbox } from './inbox.ts';
 import { installBackspaceGuard, installCoveredNoteGuard } from './opening-guard.ts';
 import { printWhenReady } from './pdf-print.ts';
 import { askTrashConfirmation, createTrashGuard } from './trash-guard.ts';
-import { installPhoneViewport } from './viewport.ts';
+import { installPhoneViewport, installSidewaysRows } from './viewport.ts';
 
 /** The `/f/$folderId` landing (A§4.2): once the listing names the folder, select it and expand its ancestors. */
 async function revealLandingFolder(bridge: Bridge): Promise<void> {
@@ -102,6 +102,7 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
     useEffect(() => installBackspaceGuard(), []);
     useEffect(() => installCoveredNoteGuard(), []);
     useEffect(() => installPhoneViewport(), []);
+    useEffect(() => installSidewaysRows(), []);
     useEffect(() => { void revealLandingFolder(bridge); }, []);
     useEffect(() => { void inbox.refresh(); }, []);
     useEffect(() => {
