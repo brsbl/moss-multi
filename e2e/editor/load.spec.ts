@@ -119,6 +119,7 @@ test('the entry script is at most 350 KB gzip, the static critical path at most 
   for (const file of built.preload ?? []) expect(built.chunks).toContain(file);
   expect(sizes[built.entry].gzip, `the entry ${built.entry} is ${kb(sizes[built.entry].gzip)} gzip`).toBeLessThanOrEqual(ENTRY_GZIP_BUDGET);
   const critical = [built.entry, ...(built.preload ?? [])].reduce((total, file) => total + sizes[file].gzip, 0);
+  console.log('editor critical path: ' + kb(critical) + ' gzip (entry ' + kb(sizes[built.entry].gzip) + ')');
   expect(critical, `the static critical path is ${kb(critical)} gzip`).toBeLessThanOrEqual(CRITICAL_GZIP_BUDGET);
 });
 
