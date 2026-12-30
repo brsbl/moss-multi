@@ -3,6 +3,7 @@
 // (DEVICE_KEY_PATH), held in memory only and never extractable, so what is kept is unreadable without that account's
 // session: another person on the same browser, or anyone reading its files, sees only sealed bytes.
 import { DEVICE_KEY_PATH } from '@moss-multi/protocol/unsent';
+import { heldRead } from '../../leave.ts';
 import { base64ToBytes } from '@moss-multi/protocol/sync';
 import { useSyncExternalStore } from 'react';
 import { openEditStore, type EditStore, type Sealed } from './store.ts';
@@ -90,10 +91,13 @@ function crossOriginFrame(): boolean {
 
 async function deviceKey(): Promise<CryptoKey | null> {
   try {
-    const response = await fetch(DEVICE_KEY_PATH, { credentials: 'same-origin', cache: 'no-store' });
-    if (!response.ok) return null;
-    const { key } = (await response.json()) as { key?: unknown };
-    if (typeof key !== 'string') return null;
+    // Held while the page leaves, as the tab's other reads are (leave.ts), so a navigation never cuts it off mid-flight.
+    const key = await heldRead((signal) => fetch(DEVICE_KEY_PATH, { credentials: 'same-origin', cache: 'no-store', signal }), async (response) => {
+      if (!response.ok) return null;
+      const body = (await response.json()) as { key?: unknown };
+      return typeof body.key === 'string' ? body.key : null;
+    });
+    if (key === null) return null;
     return await crypto.subtle.importKey('raw', new Uint8Array(base64ToBytes(key)), 'AES-GCM', false, ['encrypt', 'decrypt']);
   } catch {
     return null;

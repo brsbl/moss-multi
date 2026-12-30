@@ -4,6 +4,7 @@
 // until it is dismissed there, whatever the pane shows meanwhile.
 import { BOTTOM_REGION_ATTR, KEEPS_THREAD_ATTR, NOTICE_BAND_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { RestoreNoticeBand } from '../history/HistoryView.tsx';
 import { arrangeNotices, classifyConnectionNotice, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
 import { useHeld } from '../comments/held.ts';
@@ -97,20 +98,20 @@ export function NoticeBand({ docId, refusals = docId === null, trashed = null }:
   // With no note bound, words of notes no pane holds still show here (A§10.6).
   const orphans = useShownHandBacks(null).length > 0 && docId === null && !trashed;
   return <div {...{ [NOTICE_BAND_ATTR]: '' }} className="shrink-0">
-    {floating || refusals || trashed || orphans ? (
-      <div
-        {...{ [BOTTOM_REGION_ATTR]: '' }}
-        ref={(el) => standAboveTrashNotice(el)}
-        className={BOTTOM_REGION}
-        // With no note open, words offered back stand where Moss's own bottom toast does, above a notes panel that
-        // overlays the canvas on a phone.
-        style={orphans ? { position: 'fixed', zIndex: 50 } : undefined}
-      >
+    {floating || refusals || trashed ? (
+      <div {...{ [BOTTOM_REGION_ATTR]: '' }} ref={(el) => standAboveTrashNotice(el)} className={BOTTOM_REGION}>
         {refusals ? <RefusalAnnouncer /> : null}
         {trashed ? <NoticeStack docId={trashed} trashNotice /> : null}
         {floating ? <NoticeCard docId={null} notice={notice} /> : null}
-        {orphans ? <UnsavedCard docId="" /> : null}
       </div>
+    ) : null}
+    {/* With no note open, words offered back stand where Moss's own bottom toast does: fixed at the window's bottom
+        centre, above a notes panel that overlays the canvas on a phone. */}
+    {orphans ? createPortal(
+      <div {...{ [BOTTOM_REGION_ATTR]: '' }} ref={(el) => standAboveTrashNotice(el)} className={BOTTOM_REGION} style={{ position: 'fixed', zIndex: 50 }}>
+        <UnsavedCard docId="" />
+      </div>,
+      document.body,
     ) : null}
   </div>;
 }

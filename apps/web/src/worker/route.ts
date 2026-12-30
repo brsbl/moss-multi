@@ -55,6 +55,7 @@ export function forwardPartyRequest(request: Request, trusted: Record<string, st
 
 const PARTY_STATUS = {
   4401: [401, 'unauthorized'],
+  4402: [401, 'session-ended'],
   4404: [404, 'not-found'],
   4410: [410, 'gone'],
 } as const;
