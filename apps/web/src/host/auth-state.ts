@@ -67,6 +67,26 @@ export const SIGN_IN_PATH = '/api/auth/sign-in/email';
 export const SIGN_UP_PATH = '/api/auth/sign-up/email';
 export const SIGN_OUT_PATH = '/api/auth/sign-out';
 export const LOGIN_PATH = '/login';
+/** Marks a sign-in, sign-up or sign-out from a page framed by another site (auth/frame.ts). */
+export const FRAME_HEADER = 'moss-frame';
+export const FRAME_CHECK_PATH = '/api/frame-check';
+
+/**
+ * Whether this browser keeps the framed session's partitioned cookie here (auth/frame.ts). Only a definite "no"
+ * answers false: a failed check leaves the card to say what is wrong when the person signs in.
+ */
+export async function frameKeepsCookies(fetcher: typeof fetch): Promise<boolean> {
+  try {
+    const ask = async () => {
+      const response = await fetcher(FRAME_CHECK_PATH, { credentials: 'same-origin', cache: 'no-store' });
+      return response.ok ? ((await response.json()) as { kept?: unknown }).kept : undefined;
+    };
+    if ((await ask()) === true) return true;
+    return (await ask()) !== false;
+  } catch {
+    return true;
+  }
+}
 
 const isUser = (value: unknown): value is SessionUser => {
   const user = value as Partial<SessionUser> | null;

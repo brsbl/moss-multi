@@ -23,6 +23,16 @@ describe('the page CSP', () => {
     expect(contentSecurityPolicy('abc', 'https://moss.example/d/1').split('; ')).toContain("frame-ancestors 'self'");
   });
 
+  it('adds exactly the configured sites to frame-ancestors, and with none is the same policy', () => {
+    const today = contentSecurityPolicy('abc', 'https://moss.example/d/1');
+    expect(contentSecurityPolicy('abc', 'https://moss.example/d/1', [])).toBe(today);
+    const framed = contentSecurityPolicy('abc', 'https://moss.example/d/1', ['https://notes.example.com', 'https://b.example.com:8443']);
+    expect(framed.split('; ')).toContain("frame-ancestors 'self' https://notes.example.com https://b.example.com:8443");
+    expect(framed.replace(/frame-ancestors [^;]*/, "frame-ancestors 'self'")).toBe(today);
+    const page = withCsp(new Response('<html></html>', { headers: { 'content-type': 'text/html' } }), 'n0', 'http://127.0.0.1/x', ['https://notes.example.com']);
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'self' https://notes.example.com");
+  });
+
   it('sets the header on HTML documents only, keeping status and headers', async () => {
     const page = withCsp(new Response('<html></html>', { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'x-kept': '1' } }), 'n0', 'http://127.0.0.1/x');
     expect(page.status).toBe(404);

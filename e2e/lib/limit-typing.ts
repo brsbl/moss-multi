@@ -248,6 +248,8 @@ export interface LimitNote {
   peer?: Principal;
   /** Her line first in the note and the note at its top, its title in sight; else half way down, scrolled to. */
   top?: boolean;
+  /** Her window's doc sockets run through a sever proxy (S-test §3.6). */
+  severable?: boolean;
 }
 
 /**
@@ -255,7 +257,7 @@ export interface LimitNote {
  * which sits half way down a long note: imported a little under the limit, then padded by typing into that line.
  */
 export async function noteAtTextLimit(actors: Actors, stack: Stack, room: number, note: LimitNote = {}): Promise<AtLimit> {
-  const ada = await actors.session(await actors.principal('ada'), note.viewport ? { viewport: note.viewport } : {});
+  const ada = await actors.session(await actors.principal('ada'), { ...(note.viewport ? { viewport: note.viewport } : {}), ...(note.severable ? { severable: true } : {}) });
   const wire = watchWire(ada);
   const paragraphs = filler(TEXT_CHAR_CAP - 6_000 - (note.spare ?? 0));
   const half = Math.floor(paragraphs.length / 2);

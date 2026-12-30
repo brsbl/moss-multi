@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FRAMING_ORIGIN } from './framing.mjs';
 import { judgeGroup, parseArgs, parseEtime, parsePs, persistDirFor, removeSecretEnv, secretEnvPath, wranglerArgs } from './stack.mjs';
 
 const RUN = '/repo/.local-stack/runs/r1';
@@ -89,9 +90,9 @@ describe('judgeGroup storage', () => {
 
 describe('parseArgs', () => {
   it('reads flags with values, inline values and booleans', () => {
-    expect(parseArgs(['start', '--run-id', 'r1', '--port=8851', '--hooks', '--json'])).toEqual({
+    expect(parseArgs(['start', '--run-id', 'r1', '--port=8851', '--hooks', '--framing', '--json'])).toEqual({
       command: 'start',
-      opts: { 'run-id': 'r1', port: '8851', hooks: true, json: true },
+      opts: { 'run-id': 'r1', port: '8851', hooks: true, framing: true, json: true },
     });
   });
 });
@@ -142,6 +143,9 @@ describe('wrangler secrets', () => {
     expect(readFileSync(file, 'utf8')).toBe(`BETTER_AUTH_SECRET=${AUTH}\nMOSS_TEST_HOOKS_SECRET=${HOOKS}\n`);
     expect(argv).toContain('BETTER_AUTH_URL:http://127.0.0.1:8850');
     expect(argv).toContain('MOSS_TEST_HOOKS:1');
+    // Only a --framing stack lets j07-frame's other site frame it; every other stack keeps the default, no list.
+    expect(argv.some((arg) => arg.startsWith('MOSS_FRAME_ANCESTORS:')), 'a hooks stack is framed by no other site').toBe(false);
+    expect(wranglerArgs({ ...state, framing: true }, { betterAuthSecret: AUTH, testHooksSecret: HOOKS })).toContain(`MOSS_FRAME_ANCESTORS:${FRAMING_ORIGIN}`);
   });
 
   it('rewrites the file on each launch, leaves out the hook secret without hooks, and deletes it with the run', () => {
@@ -150,6 +154,7 @@ describe('wrangler secrets', () => {
     const argv = wranglerArgs({ ...state, hooks: false }, { betterAuthSecret: 'second', testHooksSecret: HOOKS });
     expect(readFileSync(secretEnvPath(state), 'utf8')).toBe('BETTER_AUTH_SECRET=second\n');
     expect(argv).not.toContain('MOSS_TEST_HOOKS:1');
+    expect(argv.some((arg) => arg.startsWith('MOSS_FRAME_ANCESTORS:')), 'a stack without hooks is framed by no other site').toBe(false);
     removeSecretEnv(state);
     expect(existsSync(secretEnvPath(state))).toBe(false);
   });

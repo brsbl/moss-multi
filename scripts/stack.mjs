@@ -2,7 +2,7 @@
 // The one stack launcher, for local work and CI (A§20, S-test §4.1–4.2): `wrangler dev --local` on built bytes,
 // in its own process group, at most MAX_STACKS (5; MOSS_MAX_STACKS overrides) live stacks per machine, orphans reaped. Every run records host state
 // (load, a bb dev stack or Nightly running) so a local death can be classed as infrastructure (L§5.1).
-//   start      [--run-id ID] [--port P] [--prebuilt DIST] [--hooks] [--expect-commit SHA] [--expect-bundle HASH] [--state-dir DIR] [--json]
+//   start      [--run-id ID] [--port P] [--prebuilt DIST] [--hooks] [--framing] [--expect-commit SHA] [--expect-bundle HASH] [--state-dir DIR] [--json]
 //   restart    --run-id ID                same bytes, storage, secrets and port
 //   stop       --run-id ID [--purge]      --purge deletes state/ but never shots/
 //   pause|resume --run-id ID              SIGSTOP / SIGCONT the group
@@ -20,6 +20,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FRAMING_ORIGIN } from './framing.mjs';
 import { readProvenance } from './provenance.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -317,6 +318,8 @@ export function wranglerArgs(state, secrets) {
   const vars = {
     BETTER_AUTH_URL: state.baseUrl,
     ...(state.hooks ? { MOSS_TEST_HOOKS: '1' } : {}),
+    // Only j07-frame's stacks list its other site; every other stack keeps the default, framed by no other site.
+    ...(state.framing ? { MOSS_FRAME_ANCESTORS: FRAMING_ORIGIN } : {}),
     ...Object.fromEntries(BLANK_VARS.map((name) => [name, ''])),
   };
   return [
@@ -392,7 +395,7 @@ async function start(opts) {
     writePrivate(secretsPath, { betterAuthSecret: randomBytes(32).toString('hex'), testHooksSecret: randomBytes(24).toString('hex') });
   }
   run.state = {
-    runId, repo: REPO, status: 'new', port, baseUrl: `http://127.0.0.1:${port}`, buildDir, hooks: Boolean(opts.hooks),
+    runId, repo: REPO, status: 'new', port, baseUrl: `http://127.0.0.1:${port}`, buildDir, hooks: Boolean(opts.hooks), framing: Boolean(opts.framing),
     expected: provenance, persistDir, logPath: join(run.dir, 'wrangler.log'), secretsPath,
     statePath: run.statePath,
   };

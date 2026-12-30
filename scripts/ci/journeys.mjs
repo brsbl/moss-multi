@@ -18,6 +18,8 @@ export const ALL = 'all';
 export const GROUPS = {
   // Chrome, auth and invites.
   shell: ['j00-shell', 'j07', 'j10', 'j19'],
+  // The owner's own note loop by touch on a phone, and Moss in a narrow desktop panel (shell's WebKit shard is full).
+  phoneLoop: ['j10-phone-loop', 'j10-narrow-panel'],
   // Sharing.
   share: ['j08'],
   // A share link to a note opened by someone with notes of their own (T9.54).
@@ -70,8 +72,14 @@ export const GROUPS = {
   title: ['j02'],
   // A doc's connection: drops, stalls, limits.
   session: ['j03'],
+  // Unsent edits kept on the device: sent once when Moss opens again, after a closed, reloaded or killed tab.
+  unsent: ['j03-unsent'],
+  // Kept edits that cannot be sent, offered back: access, Trash, the size limit, the protocol, another account.
+  unsentRefused: ['j03-unsent-refused'],
   // Hibernation and wake, including the staging canary's owner-route leg (T8.D).
   hibernation: ['j04'],
+  // The app framed by another site: a listed one signed in, an unlisted one refused (the shell shard was full).
+  frame: ['j07-frame'],
   // Trash, folders, vaults, export.
   workspace: ['j05', 'j06', 'j13', 'export'],
   // The notes panel's Shared section (T9.97).
@@ -90,6 +98,8 @@ export const GROUPS = {
   replica: ['j18-replica'],
   // Version history: the History view, restore under a peer.
   history: ['j17'],
+  // Deletions in Version history: who deleted what, the dot, and Restore (history's shard is full).
+  deletions: ['j17-deletions'],
   // The quiet note shell: its cues, More actions entries and the footer's app menu (shell's WebKit shard is full).
   quietShell: ['j21'],
   // The quiet shell's composed states (quietShell's WebKit shard is full).

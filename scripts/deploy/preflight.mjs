@@ -13,6 +13,8 @@ const TARGETS = {
 };
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '0.0.0.0']);
 const EMAIL = /^[^\s@,;]+@[^\s@,;.]+(?:\.[^\s@,;.]+)+$/;
+/** As the Worker's own check (apps/web/src/auth/config.ts) reads MOSS_FRAME_ANCESTORS, minus loopback: at most 10 exact origins. */
+const MAX_FRAME_ANCESTORS = 10;
 
 const parseUrl = (value) => {
   try {
@@ -38,6 +40,15 @@ export function preflightProblems(env, target = 'staging') {
     }
     if (url?.hostname.startsWith('moss-multi-staging.')) {
       problems.push('secret PILOT_URL must not be the staging Worker');
+    }
+    // Optional. A value the Worker would refuse would take the pilot down, so it fails here first.
+    const ancestors = (env.PILOT_FRAME_ANCESTORS ?? '').split(/[\s,]+/).filter(Boolean);
+    const exact = (entry) => {
+      const parsed = parseUrl(entry);
+      return parsed !== null && /^https:\/\/[a-z0-9.\-[\]:]+$/.test(entry) && parsed.origin === entry && !LOOPBACK.has(parsed.hostname);
+    };
+    if (ancestors.length > MAX_FRAME_ANCESTORS || !ancestors.every(exact)) {
+      problems.push(`secret PILOT_FRAME_ANCESTORS must list at most ${MAX_FRAME_ANCESTORS} exact https origins, such as https://notes.example.com`);
     }
   }
   return problems;

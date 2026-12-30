@@ -15,6 +15,8 @@ export interface AppEnv {
   MOSS_SIGN_UP?: string;
   /** Emails separated by commas, semicolons or whitespace; a Worker secret. */
   MOSS_ALLOWED_EMAILS?: string;
+  /** The exact origins that may show the app in a frame (A§18), separated by commas or whitespace; a Worker secret. */
+  MOSS_FRAME_ANCESTORS?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;

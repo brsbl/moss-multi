@@ -29,6 +29,9 @@ on:
         required: false
       PILOT_ALLOWED_EMAILS:
         required: false
+      # Optional: the exact origins that may frame the pilot (docs/DEPLOY.md); unset, only the pilot frames itself.
+      PILOT_FRAME_ANCESTORS:
+        required: false
 
 permissions:
   contents: read
@@ -82,6 +85,7 @@ jobs:
           PILOT_URL: ${{ secrets.PILOT_URL }}
           PILOT_BETTER_AUTH_SECRET: ${{ secrets.PILOT_BETTER_AUTH_SECRET }}
           PILOT_ALLOWED_EMAILS: ${{ secrets.PILOT_ALLOWED_EMAILS }}
+          PILOT_FRAME_ANCESTORS: ${{ secrets.PILOT_FRAME_ANCESTORS }}
         run: node scripts/deploy/preflight.mjs pilot
 
   deploy:
@@ -193,12 +197,15 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PILOT_BETTER_AUTH_SECRET: ${{ secrets.PILOT_BETTER_AUTH_SECRET }}
           PILOT_ALLOWED_EMAILS: ${{ secrets.PILOT_ALLOWED_EMAILS }}
+          PILOT_FRAME_ANCESTORS: ${{ secrets.PILOT_FRAME_ANCESTORS }}
           COMMIT: ${{ steps.provenance.outputs.commit }}
+        # MOSS_FRAME_ANCESTORS is always sent, so removing the secret stops the framing: unset, it is a lone space, which
+        # lists no origin and is never an empty secret value (Cloudflare documents none).
         run: |
           umask 077
           secrets="$RUNNER_TEMP/pilot-secrets.json"
           trap 'rm -f "$secrets"' EXIT
-          node -e 'const e = process.env; process.stdout.write(JSON.stringify({ BETTER_AUTH_SECRET: e.PILOT_BETTER_AUTH_SECRET, MOSS_ALLOWED_EMAILS: e.PILOT_ALLOWED_EMAILS }))' > "$secrets"
+          node -e 'const e = process.env; process.stdout.write(JSON.stringify({ BETTER_AUTH_SECRET: e.PILOT_BETTER_AUTH_SECRET, MOSS_ALLOWED_EMAILS: e.PILOT_ALLOWED_EMAILS, MOSS_FRAME_ANCESTORS: e.PILOT_FRAME_ANCESTORS || " " }))' > "$secrets"
           node "$WRANGLER" deploy --config apps/web/dist/server/wrangler.json --secrets-file "$secrets" --message "ci run $RUN_ID, commit $COMMIT"
       # Read-only, and it can create no account: /, /api/version and the hook 404s, then /api/me signed out is 401 and a
       # stranger's sign-up (an @example.invalid address, a one-character password) is refused SIGN_UP_NOT_ALLOWED.

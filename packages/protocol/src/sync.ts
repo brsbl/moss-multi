@@ -141,7 +141,19 @@ export type ServerEvent =
   | { t: 'restored'; by: string; point: string | null }
   /** Words kept in a block someone removed without having seen them (T9.57, kept-words.ts). Older clients ignore it. */
   | KeptWordsEvent
+  | RemovalBroadcast
+  /** On connect, to a signed-in socket: someone else changed the note since this person last saw it (A§14). */
+  | { t: 'history-dot'; unseen: boolean }
   | SuggestReply;
+
+/**
+ * A removal of words someone was typing just now (A§14): every socket hears it as it starts, and only the people in
+ * `typing` are told who removed them; `removal-settled` says whether it became a deletion event in History (none
+ * when the words came back within the run, as an undo does). Older clients ignore both.
+ */
+export type RemovalBroadcast =
+  | { t: 'removal'; id: string; by: string; name: string; kind: 'user' | 'agent'; typing: string[]; whole: boolean; lines?: number }
+  | { t: 'removal-settled'; id: string; kept: boolean };
 
 /** The same coverage for one payload doc (A§10.10), keyed by its block id in the ack's `p`. */
 export interface PayloadAck {

@@ -23,6 +23,8 @@ export interface StackState {
   logPath: string;
   statePath: string;
   hooks: boolean;
+  /** Started with --framing: j07-frame's other site may frame it (MOSS_FRAME_ANCESTORS). */
+  framing?: boolean;
   canary?: CanaryState;
 }
 
