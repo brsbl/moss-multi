@@ -127,7 +127,11 @@ export class WayBackDocDO extends DocDO {
     if (!listed.ok) return { newest: null, result: listed };
     const newest = listed.versions[0];
     if (!newest) return { newest: null, result: { ok: false, reason: 'the note has no versions' } };
-    const base = { note: toBase64(Y.encodeStateVector(this.document)), payloads: {}, age: 0 };
+    // Every payload the note holds is named in the base, as a client's Restore names each payload it holds; an empty
+    // state for each (seen as nothing yet), so what each holds now merges in and none is removed.
+    const payloads = {};
+    for (const { reg_id: id } of this.ctx.storage.sql.exec('SELECT reg_id FROM payload_meta').toArray()) payloads[id] = toBase64(Y.encodeStateVector(new Y.Doc()));
+    const base = { note: toBase64(Y.encodeStateVector(this.document)), payloads, age: 0 };
     return { newest, result: await this.restoreVersion({ id: newest.id, base, reviewer: OWNER, by: 'ada' }) };
   }
 

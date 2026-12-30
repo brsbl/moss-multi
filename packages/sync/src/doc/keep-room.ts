@@ -83,7 +83,9 @@ export class KeepRoom {
       let held = 0;
       for (const row of this.#skeletons()) {
         const home = this.#home(row);
-        if (home) held += structsUnder(home);
+        // Everything inside: m9 turns it into GC structs that merge with their neighbours, often into none of their own
+        // (612 structs to 252 for 120 removed lines in the near-limit undo tests), so a kept block counts as nothing.
+        if (home) held += structsUnder(home) + 1;
       }
       this.#held = held;
     }
