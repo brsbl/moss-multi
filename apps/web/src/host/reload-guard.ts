@@ -1,6 +1,7 @@
 // The outdated banner's Reload (A§10.6): an outdated session can never sync, so while the tab holds unacked edits or
 // offered-back text the shell asks before the reload discards them, and Cancel leaves the window and its edits as they are.
 import { releaseKept, unsavedHere } from './collab/unacked.ts';
+import { discardThisWindow } from './collab/unsent/keeper.ts';
 import { reloadDocument } from './navigation.ts';
 
 let asking = false;
@@ -31,5 +32,6 @@ export function answerReload(discard: boolean): void {
   // "Reload anyway" covers the text kept now: the reload does not ask about it again, but does about any later.
   releaseKept(discard);
   publish();
-  if (discard) reloadDocument();
+  // The edits this window keeps on the device go too, as the dialog says (A§10.6).
+  if (discard) void discardThisWindow().finally(reloadDocument);
 }

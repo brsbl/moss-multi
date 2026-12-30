@@ -48,6 +48,22 @@ const titleOf = (doc: Y.Doc): string => {
   }
 };
 
+/** This tab's live keepers, for a reload the person chose to discard their edits with (reload-guard.ts). */
+const live = new Set<UnsentKeeper>();
+let windowDiscarded = false;
+
+/**
+ * "Reload anyway": what this window keeps goes, as the dialog says, and nothing more is stored before the reload.
+ * What other tabs, or closed ones, left on the device stays.
+ */
+export async function discardThisWindow(): Promise<void> {
+  windowDiscarded = true;
+  await Promise.all([...live].map((keeper) => {
+    keeper.discard();
+    return keeper.flushed();
+  }));
+}
+
 export class UnsentKeeper {
   readonly owner = crypto.randomUUID();
   #device: Device | null = null;
@@ -70,6 +86,7 @@ export class UnsentKeeper {
   readonly restored = new Promise<void>((resolve) => { this.#restoreDone = resolve; });
 
   constructor(readonly docId: string, readonly doc: Y.Doc, readonly payloads: PayloadDocs, device: Promise<Device | null> = deviceReady()) {
+    live.add(this);
     this.#chain = device.then(async (found) => {
       if (!found || this.#disposed) return;
       this.#release = await found.locks.hold(ownerLock(this.owner));
@@ -165,7 +182,7 @@ export class UnsentKeeper {
     this.#scheduled = false;
     const batch = this.#queue.splice(0).filter((kept) => !kept.settled || kept.handedBack);
     const device = this.#device;
-    if (!device || this.#broken || isDiscarded() || batch.length === 0) return;
+    if (!device || this.#broken || isDiscarded() || windowDiscarded || batch.length === 0) return;
     const edits = await Promise.all(batch.map(async (kept) => ({
       account: device.account,
       doc: this.docId,
@@ -334,6 +351,7 @@ export class UnsentKeeper {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    live.delete(this);
     this.#adopting = null;
     this.#restoreDone();
     publishKept(this.docId, this, null);
