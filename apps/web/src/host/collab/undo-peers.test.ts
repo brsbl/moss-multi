@@ -396,3 +396,33 @@ describe('a large undo of peer-authored lines keeps its authorship bookkeeping O
     expect(spent.get(2_000)! / spent.get(500)!, 'growth from 500 to 2,000 lines').toBeLessThan(6);
   }, 120_000);
 });
+
+describe('with a co-editor in the note, her redo puts her line back in place (T9.57) @p:col-3', () => {
+  const live = (...peers: Peer[]) => { for (const at of peers) (at.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = true; };
+  for (const separate of [false, true]) {
+    it('her undo and redo of her new line before his words in it arrive: one line holds both' + (separate ? ', Enter and typing two steps' : ''), async () => {
+      const { ada, ben, dispose } = await pair(() => $getRoot().append($createParagraphNode().append($createTextNode('Intro.'))));
+      try {
+        live(ada, ben);
+        if (separate) {
+          ada.step(() => $getRoot().append($createParagraphNode()));
+          ada.step(() => paragraph(1).append($createTextNode('Alpha')));
+        } else {
+          ada.step(() => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+        }
+        await exchange(ada, ben);
+        ben.step(typeAt(1, 5, ' BEN'));
+        const steps = ada.undo.undoStack.length;
+        for (let i = 0; i < steps; i++) ada.undo.undo();
+        await settle();
+        expect(ada.text(), 'her undo takes her line').toBe('Intro.');
+        for (let i = 0; i < steps; i++) ada.undo.redo();
+        await settle();
+        expect(ada.text(), 'her redo brings it back').toBe('Intro.\n\nAlpha');
+        await expectBoth(ada, ben, text => expect(text, 'his words join her line').toBe('Intro.\n\nAlpha BEN'));
+        for (let i = 0; i < steps; i++) ada.undo.undo();
+        await expectBoth(ada, ben, text => expect(text, 'her undo again takes only her own words').toBe('Intro.\n\n BEN'));
+      } finally { dispose(); }
+    });
+  }
+});
