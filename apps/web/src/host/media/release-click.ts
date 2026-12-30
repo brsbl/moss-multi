@@ -1,4 +1,5 @@
-// The click a long press's release sends (host/media/picture-touch.tsx, deviation 48).
+// The click a press's release sends: a long press's (host/media/picture-touch.tsx, deviation 48), or a picture pick's
+// (host/comments/PictureAreas.tsx).
 
 /** How soon after a long press's release its click comes, at most. */
 const CLICK_AFTER_UP = 400;
