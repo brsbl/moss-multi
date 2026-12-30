@@ -53,7 +53,7 @@ function tableIdentity(doc: Y.Doc): string {
   for (const op of doc.get('root', Y.XmlText).toDelta() as { insert: unknown }[]) {
     if (!(op.insert instanceof Y.XmlText) || op.insert.getAttribute('__type') !== 'table') continue;
     const row = (op.insert.toDelta() as { insert: unknown }[]).find((part) => part.insert instanceof Y.XmlText)?.insert as Y.XmlText | undefined;
-    const id = (type: Y.AbstractType<unknown> | undefined) => (type?._item ? `${type._item.id.client}:${type._item.id.clock}` : 'none');
+    const id = (type: { _item: Y.Item | null } | undefined) => (type?._item ? `${type._item.id.client}:${type._item.id.clock}` : 'none');
     return `${id(op.insert)}/${id(row)}`;
   }
   return 'no table';
