@@ -356,26 +356,33 @@ export class RemovalLog {
     const had = event.restored.find((entry) => entry.passage === restore.passage);
     // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
     if (had && stands(had, doc, restore.at)) return 'already';
-    // The words are back another way: the deleter undid it. Not when each copy of them in the note is another
-    // passage's standing restore (two people each deleted one of two identical lines, and one was restored).
-    if (markdown !== undefined && isBack(passage, markdown) && occurrences(passage.markdown, markdown) > this.#restoredCopies(id, restore.passage, passage.markdown, doc, restore.at)) return 'already';
+    // The words are back another way: the deleter undid it.
+    if (markdown !== undefined && alreadyBack(this.#copies(event, restore.passage, markdown, doc, restore.at))) return 'already';
     const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
     this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
     return 'ok';
   }
 
-  /** Standing restores of other passages with the same words as words, spacing aside. */
-  #restoredCopies(id: string, passage: number, words: string, doc: Y.Doc, now: number): number {
-    const same = spaced(words).trim();
-    let count = 0;
-    for (const event of this.list()) {
-      for (const entry of this.standing(event, doc, now)) {
-        if (event.id === id && entry.passage === passage) continue;
-        const other = event.passages[entry.passage];
-        if (other && spaced(other.markdown).trim() === same) count += 1;
-      }
-    }
-    return count;
+  /** The copies of a passage's words in markdown, and what other deletions of the same words account for. */
+  #copies(event: RemovalEvent, index: number, markdown: string, doc: Y.Doc, now: number): Copies {
+    const passage = event.passages[index]!;
+    const same = spaced(passage.markdown).trim();
+    const copies: Copies = { back: isBack(passage, markdown), now: occurrences(passage.markdown, markdown), before: 0, restored: 0, elsewhere: 0, takenLater: 0 };
+    const events = this.list();
+    const at = events.findIndex((other) => other.id === event.id);
+    events.forEach((other, n) => {
+      const standing = this.standing(other, doc, now);
+      other.passages.forEach((words, i) => {
+        if (spaced(words.markdown).trim() !== same || (other.id === event.id && i === index)) return;
+        // Newest first: one listed before this event came after it, and took a copy the note held before this one.
+        if (other.id !== event.id && n < at) copies.takenLater += 1;
+        if (standing.some((entry) => entry.passage === i)) copies.restored += 1;
+        // One before it is not in before, so a copy past that may be its undo even when its own neighbours have gone.
+        else if (other.id !== event.id && (n > at || isBack(words, markdown))) copies.elsewhere += 1;
+      });
+    });
+    copies.before = event.before !== null ? occurrences(passage.markdown, event.before) : copies.takenLater + 1;
+    return copies;
   }
 
   /** What the restore of passage by principal put in, told once it is in: the restore stands while that does. */
@@ -465,6 +472,29 @@ function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
  * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
  * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
  */
+/** A passage's words in the note at a Restore click, counted spacing aside. */
+export interface Copies {
+  /** They stand where they were, by their context (isBack). */
+  back: boolean;
+  /** Copies in the note now. */
+  now: number;
+  /** Copies just before this deletion, its own included. */
+  before: number;
+  /** Copies other passages' standing restores put back. */
+  restored: number;
+  /** Other deletions of the same words, not restored, whose undo may be what is back: each earlier one, and each later one standing where it was. */
+  elsewhere: number;
+  /** Deletions of the same words after this one. */
+  takenLater: number;
+}
+
+/**
+ * Whether a passage is back already, so Restore is refused: its words stand where they were, and the copies left
+ * once others' restores and undos are taken out are as many as before it went, less the copies taken since. When
+ * the copies cannot tell whose words are back, it restores: an extra copy can be deleted, a refused Restore is lost words.
+ */
+export const alreadyBack = (c: Copies): boolean => c.back && c.now - c.restored - c.elsewhere >= c.before - c.takenLater;
+
 /** Spacing aside: a table row comes back padded as the export pads it. */
 const spaced = (text: string) => text.replace(/\s+/g, ' ');
 
