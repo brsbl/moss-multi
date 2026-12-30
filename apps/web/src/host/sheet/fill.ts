@@ -97,7 +97,10 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
           return;
         }
         last = { key: cell.getKey(), index: place(cell) };
-        if (node) cell.append(node);
+        if (!node) return;
+        // An empty cell's empty lines give way, so it holds the picture alone, as the file reads back.
+        if ($isEmptyCell(cell)) for (const child of cell.getChildren()) child.remove();
+        cell.append(node);
       }, { discrete: true });
     },
   };
