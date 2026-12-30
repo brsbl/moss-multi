@@ -14,14 +14,13 @@ import { reshapeArea } from './api.ts';
 import { cancelPick, draftOn, finishPick, pickBegins, pickingOn, setAsidePart, shownPicture, subscribeAreas } from './areas.ts';
 import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
 import { myPrincipalId } from './people.ts';
+import { swallowNextClick } from '../media/release-click.ts';
 
 /** moss's block gap line (block-node-primitives.tsx BLOCK_GAP_CURSOR_LINE_CLASSNAME), without its gap hover. */
 const LINE = 'editor-block-gap-cursor-line moss-picture-area-line rounded-full opacity-0 transition-opacity';
 /** A pointer that moves less than this is a click: the whole picture. */
 const DRAG_SLOP = { mouse: 4, pen: 6, touch: 10 } as Record<string, number>;
 /** Arrow keys move or size an area by a twentieth of the picture, Alt for a hundredth. */
-/** How soon after a press's pointerup its own click comes, at most. */
-const CLICK_AFTER_UP = 100;
 /** How far a finger may move and still tap an edge to choose it. */
 const TAP_SLOP = 10;
 const STEP = 0.05;
@@ -277,24 +276,6 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
         : null}
     </div>
   );
-}
-
-/** Stops the click that follows a press, if one comes soon, before any listener of the page sees it. */
-function swallowNextClick(): void {
-  // Only the press's own click, which the browser sends right after its pointerup: a later click is someone's next.
-  const at = performance.now();
-  const stop = (event: MouseEvent) => {
-    done();
-    if (event.timeStamp - at > CLICK_AFTER_UP) return;
-    event.stopPropagation();
-    event.preventDefault();
-  };
-  const done = () => {
-    window.removeEventListener('click', stop, true);
-    clearTimeout(timer);
-  };
-  window.addEventListener('click', stop, true);
-  const timer = setTimeout(done, CLICK_AFTER_UP);
 }
 
 /** Waits on the picture after Add comment: a click is the whole picture, a drag an area; Escape or a press elsewhere stops. */
