@@ -89,6 +89,24 @@ async function probeCopy(label: string, opened: Opened, ada: Pane, ben: Pane, se
   const events = ada.socket.events.slice(seen).filter((event) => event.t !== 'mark');
   console.log('KEEPDBG probe ' + label + ' ' + JSON.stringify({ copies, rootLive: root.length, collabChildren: binding.root._children.length, lexical, events, closed: ada.socket.closed, server: await opened.dobj.exportMarkdown() }));
 }
+
+/** KEEPDBG: every deleted block's attribute entries, oldest value first. */
+function attrsOf(label: string, at: Pane): void {
+  const root = at.doc.get('root', Y.XmlText);
+  const out: unknown[] = [];
+  for (let item = root._start; item; item = item.right) {
+    if (!(item.content instanceof Y.ContentType)) continue;
+    const type = item.content.type as Y.XmlText;
+    const keys: unknown[] = [];
+    type._map.forEach((entry, key) => {
+      const chain: unknown[] = [];
+      for (let at2: Y.Item | null = entry; at2; at2 = at2.left) chain.push([at2.id.client % 1000, at2.id.clock, at2.content.constructor.name.replace('Content', ''), at2.deleted ? 'D' : 'L', at2.info]);
+      keys.push([key, chain]);
+    });
+    out.push({ id: [item.id.client % 1000, item.id.clock], d: item.deleted, info: item.info, keys });
+  }
+  console.log('KEEPDBG attrs ' + label + ' ' + JSON.stringify(out));
+}
 const block = (index: number) => $getRoot().getChildAtIndex(index) as ElementNode;
 
 describe('the deleter\'s undo with a co-editor in the note, over the server', () => {
@@ -188,6 +206,7 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
     edit(ada.at.editor, () => block(1).remove());
     await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    attrsOf('after delete', ada.at);
     dump('late release, after delete', ada.at, ada.undo);
     expect.soft(ada.undo.undoStack.length, 'one step').toBe(1);
     ada.undo.stopCapturing();
@@ -195,6 +214,7 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     dump('late release, after undo, local', ada.at, ada.undo);
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
     dump('late release, after undo, synced', ada.at, ada.undo);
+    attrsOf('after undo', ada.at);
     ada.press('redo');
     dump('late release, after redo, local', ada.at, ada.undo);
     await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
@@ -207,10 +227,13 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     }
     console.log('KEEPDBG released after redo ' + JSON.stringify(ada.at.socket.events.filter((event) => event.t === 'release')));
     dump('late release, after redo, synced', ada.at, ada.undo);
+    attrsOf('after redo', ada.at);
+    attrsOf('after release', ada.at);
     const seenEvents = ada.at.socket.events.length;
     ada.press('undo');
     dump('late release, after second undo, local', ada.at, ada.undo);
     await probeCopy('before sync', opened, ada.at, ben.at, seenEvents);
+    attrsOf('after second undo', ada.at);
     await ada.at.up();
     await probeCopy('after her push', opened, ada.at, ben.at, seenEvents);
     await ben.at.down();
