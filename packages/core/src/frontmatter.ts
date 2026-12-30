@@ -73,6 +73,9 @@ function loadFrontmatter(yaml: string): Frontmatter {
   return normalizeDates(parsed) as Frontmatter;
 }
 
+/** A Sheet (docs/design/sheet-page.md) is a note whose frontmatter says `page: sheet`. */
+export const isSheetPage = (data: Frontmatter): boolean => data?.page === 'sheet';
+
 export function parseFrontmatter(yaml: string): Frontmatter {
   try { return loadFrontmatter(yaml); } catch { return null; }
 }

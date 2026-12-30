@@ -7,10 +7,10 @@
 import type { SerializedEditorState } from 'lexical';
 import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
-import { importFrontmatter } from '@moss-multi/core/frontmatter';
+import { importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
 import { align, fullOf, type SerializedNode } from '@moss-multi/core/reconcile';
-import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
+import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown, withSheetWidths } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
 
@@ -226,10 +226,16 @@ function mismatch(expected: string, actual: string, current: string): string {
 
 const OVER_BUDGET = 'the push changes too many places in a note that changed since it was pulled to merge them safely, so nothing changed; pull and push again';
 
+/** Whether the pushed file is a Sheet's (docs/design/sheet-page.md): by its frontmatter block, or the note's own without one. */
+function pushesSheet(live: Y.Doc, file: string): boolean {
+  const parts = partsOf(normalizeEol(file));
+  return isSheetPage(parts.fenced ? parseFrontmatter(parts.frontmatter) : readFrontmatter(live));
+}
+
 /** A merge past its budget lands nothing: it is refused (409) before anything is written. */
 export function landPush(live: Y.Doc, noteId: string, input: PushInput, origin: unknown, admit?: Admit): PushOutcome {
   try {
-    return landMerged(live, noteId, input, origin, input.budget ?? mergeBudget(), admit);
+    return withSheetWidths(pushesSheet(live, input.newText), () => landMerged(live, noteId, input, origin, input.budget ?? mergeBudget(), admit));
   } catch (error) {
     if (error instanceof MergeBudgetExceeded) throw new ReconcileRefused('unverified', OVER_BUDGET);
     throw error;

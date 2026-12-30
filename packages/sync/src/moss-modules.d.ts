@@ -19,6 +19,14 @@ declare module '@moss-desktop/renderer/editor/markdown/transformers' {
   export const MARKDOWN_EDITOR_NODES: Klass<LexicalNode>[];
 }
 
+declare module '@moss-desktop/renderer/editor/markdown/fixes' {
+  import type { StateConfig } from 'lexical';
+  /** A Sheet's shared column widths on its table (docs/design/sheet-page.md). */
+  export const sheetWidthsState: StateConfig<'mossSheetWidths', number[] | null>;
+  /** Runs a conversion of a Sheet's body: its tables' width comments are their shared widths, read and written back. */
+  export function withSheetWidths<T>(sheet: boolean, run: () => T): T;
+}
+
 declare module '@moss-desktop/common/markdown-layers' {
   export const FRONTMATTER_EXPANSION_ERROR: string;
   export function splitFrontmatter(raw: string): { body: string; hasFrontmatter: boolean; error?: string };
