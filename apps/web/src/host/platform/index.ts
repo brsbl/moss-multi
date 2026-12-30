@@ -1,10 +1,13 @@
 // The host this build carries (types.ts), and the reads of the app's own address that host code shares.
+import { bbPluginPlatform } from './bb-plugin.ts';
 import type { HostPlatform } from './types.ts';
 import { webPlatform } from './web.ts';
 
 export type { HostPlatform } from './types.ts';
 
-export const platform: HostPlatform = webPlatform;
+/** Chosen when the client is built (vite.config.ts, MOSS_HOST): each app's bundle carries only its own host. */
+// Builds without Vite (the Worker under the workerd memory harness) have no import.meta.env, and are the web's.
+export const platform: HostPlatform = typeof import.meta.env !== 'undefined' && import.meta.env.MOSS_HOST === 'bb-plugin' ? bbPluginPlatform : webPlatform;
 
 /** The app's own path ('/d/<id>'); '/' where there is no page (SSR, tests without a window). */
 export const appPathname = (): string => (typeof window === 'undefined' ? '/' : platform.address.current().pathname);

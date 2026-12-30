@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./bb-plugin": "./src/bb-plugin.ts",
     "./client-protocol": "./src/client-protocol.ts",
     "./dom-contract": "./src/dom-contract.ts",
     "./html-frame": "./src/html-frame.ts",
