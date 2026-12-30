@@ -6,7 +6,7 @@ import { useAtom } from 'jotai';
 import type { LexicalEditor } from 'lexical';
 import { StickyNote } from 'lucide-react';
 import type { JSX } from 'react';
-import { OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/commands';
+import { OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
 import { lightboxSrcAtom } from '@moss-desktop/renderer/editor/components/ImageLightbox';
 import { useBlockCanComment } from '../comments/adapter.ts';
 
