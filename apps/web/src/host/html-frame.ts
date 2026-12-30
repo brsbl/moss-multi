@@ -3,12 +3,13 @@
 // is sandboxed to `allow-scripts` alone (an opaque origin), and posts the HTML in once the frame says it is ready.
 // Hosts that serve no frame document leave it unset and keep moss's behavior; the viewer resolves one per viewer.
 import { HTML_FRAME_CONTENT, HTML_FRAME_PATH, HTML_FRAME_READY, HTML_FRAME_RUN, HTML_FRAME_SANDBOX } from '@moss-multi/protocol/html-frame';
+import { platform } from './platform/index.ts';
 
 let frameSrc: string | null = null;
 
 /** apps/web's boot turns live frames on. */
 export function enableFrameDocument(src: string | null = HTML_FRAME_PATH): void {
-  frameSrc = src;
+  frameSrc = src === null ? null : platform.address.resource(src);
 }
 
 type FrameResolver = (noteId: string) => string | null | undefined;

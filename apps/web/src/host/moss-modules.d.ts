@@ -370,6 +370,16 @@ declare module '@moss/shared/primitives' {
   };
 }
 
+declare module '@moss-desktop/renderer/editor/utils/comment-import' {
+  /** comments.json's entries as moss's thread view holds them, a part and its picture's name kept (comments.md §15). */
+  export function hydrateComments(map: Record<string, Record<string, unknown>>, storedColors?: Record<string, number>): Record<string, Record<string, unknown> & { text: string; createdAt: number; updatedAt: number }>;
+}
+
+declare module '@moss-desktop/renderer/editor/utils/comment-export' {
+  /** moss's comments back to comments.json's entries, a part and its picture's name kept (comments.md §15). */
+  export function buildCommentMetadata(commentsMap: Record<string, { text: string; createdAt: number; updatedAt: number }>): Record<string, Record<string, unknown>>;
+}
+
 declare module '@moss-desktop/renderer/editor/utils/comment-mentions' {
   /** A comment's stored text in plain runs and mentions, each mention's `value` as a person reads it. */
   export const splitCommentMentionSegments: (text: string) => (

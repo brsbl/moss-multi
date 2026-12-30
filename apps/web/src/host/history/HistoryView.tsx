@@ -36,6 +36,7 @@ import { plainText, struckMarkdown, struckPassages } from './struck.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
+import { appShareToken } from '../platform/index.ts';
 
 type VersionKind = 'auto' | 'named' | 'restore-point';
 
@@ -136,7 +137,7 @@ function useWantedVersion(docId: string): string | null {
 
 async function call(url: string, body?: unknown): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
   // A role that comes from a share link travels with every call, as the comment API's does.
-  const share = new URLSearchParams(window.location.search).get('share');
+  const share = appShareToken();
   const headers: Record<string, string> = { accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) };
   const response = await sessionFetch(url, body === undefined
     ? { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers }
