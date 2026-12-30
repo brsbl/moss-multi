@@ -652,6 +652,32 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(await claim(), 'back already, padding aside').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
   });
 
+  // Known gap: words already back are found by their neighbours, so once both neighbours of an undone deletion change,
+  // Restore is offered again and would add a second copy. Green once that is fixed: then make this an ordinary it.
+  it.fails('takes words the deleter undid as back even after both their neighbours changed', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ada, () => $importNoteBody(['Intro.', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', 'Pears line copy.', '', 'End.'].join('\n')));
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    const cell = (words: string) => $getRoot().getAllTextNodes().find((text) => text.getTextContent() === words)!;
+    update(ben, () => {
+      let node: LexicalNode | null = cell('Pears');
+      while (node && node.getType() !== 'tablerow') node = node.getParent();
+      node!.remove();
+    });
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const [event] = await removals(opened);
+    update(ada, () => cell('Apples').setTextContent('Apples, the green ones'));
+    await syncAll(ada, ben);
+    ben.undo.undo();
+    await syncAll(ben, ada);
+    await syncAll(ben, ada);
+    update(ada, () => $getRoot().getChildren().find((n) => n.getTextContent() === 'Pears line copy.')!.remove());
+    await syncAll(ada, ben);
+    expect(await opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA })).toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+  });
+
   it('a copy of the line deleted elsewhere does not unblock a restore the deleter already undid', async () => {
     const { opened, ada, ben } = await shared();
     const carol = await LiveClient.open(opened, CAROL);
