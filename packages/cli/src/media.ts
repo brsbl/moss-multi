@@ -182,7 +182,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       // A file the scope does not send is never read; only a missing one may come down.
       if (local && ctx.sends && !ctx.sends(name)) continue;
       // A name whose picture was replaced and moved on no longer stands for the doc's bytes under it.
-      const known = record[name]?.movedTo ? undefined : record[name];
+      const prior = record[name];
+      const known = prior?.movedTo ? undefined : prior;
       if (local && known && known.size === local.size && known.mtimeMs === local.mtimeMs) continue;
       const bytes = local ? readConfined(root, rel) : null;
       const hash = bytes ? sha256Hex(bytes) : null;
@@ -200,7 +201,9 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         }
         // Replaced here: this note's file under a name the doc already holds, last synced as the doc's bytes. A name on
         // the server keeps its bytes, so the new ones go up under a free name and the note follows it.
-        const replaced = remote !== null && known?.hash === remote;
+        // A moved name referenced again whose file changed since the move was replaced once more (the note may have
+        // gone back to the name before its new one landed); unchanged, it is a later reference to the doc's own file.
+        const replaced = remote !== null && (known?.hash === remote || (prior?.movedTo !== undefined && prior.hash !== hash));
         if (remote !== null && !replaced) {
           // Another file holds the name here (one the doc never had from this folder): the doc's comes down beside it.
           if (!ctx.download || !ctx.upload) {
@@ -236,7 +239,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           continue;
         }
         // A replaced file goes up under a name free here and in the doc, so the note can follow it.
-        const target = replaced ? await freeName(ctx, docId, dir, name, text, hash) : name;
+        const target = replaced ? await freeName(ctx, docId, dir, firstName(record, prior?.movedTo ?? name), text, hash) : name;
         if (target === null) {
           failed(`${rel} was replaced, but no free name was found beside it to upload it under; it was left as it is`);
           continue;
@@ -314,7 +317,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           results.push({ docId, file: rel, action: 'failed', message: capMessage(type.kind) });
           continue;
         }
-        const target = await freeName(ctx, docId, dir, current, text, hash);
+        const target = await freeName(ctx, docId, dir, firstName(record, current), text, hash);
         if (target === null) {
           results.push({ docId, file: rel, action: 'failed', message: `${rel} was replaced, but no free name was found beside it to upload it under; it was left as it is` });
           continue;
@@ -324,8 +327,14 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         const copy = join(dir, stored);
         // Either picture changed meanwhile: the note waits, and the next pass takes the newer one.
         const shown = record[current];
-        if (!sameFile(root, rel, hash) || (shown && !sameFile(root, join(dir, current), shown.hash))) {
+        if (!sameFile(root, rel, hash)) {
           results.push({ docId, file: rel, action: 'failed', message: `${rel} changed while it was uploaded; the newer picture goes up on the next sync` });
+          continue;
+        }
+        if (shown && !sameFile(root, join(dir, current), shown.hash)) {
+          // The picture the note shows was replaced after this one: it is the newer, and this one is not sent again.
+          record[name] = state;
+          results.push({ docId, file: rel, action: 'failed', message: `${join(dir, current)} changed while ${rel} was uploaded; the newer picture goes up on the next sync` });
           continue;
         }
         if (stored === current || ctx.denies?.(copy) || (localFile(root, copy) && !sameFile(root, copy, hash))) {
@@ -353,11 +362,12 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       // The names the server gave are the server's: recorded before the note references them.
       if (tracked) taintNames(root, note, renames.values());
       writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
-      for (const [name, moved] of moves) {
-        // Every older name that led to the picture moved on leads to the new one.
-        for (const entry of Object.values(record)) if (entry.movedTo === name) entry.movedTo = moved.movedTo;
-        record[name] = moved;
+      // Every older name that led to a picture moved on leads to its new name.
+      for (const entry of Object.values(record)) {
+        const to = entry.movedTo && renames.get(entry.movedTo);
+        if (to) entry.movedTo = to;
       }
+      for (const [name, moved] of moves) record[name] = moved;
       save();
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
@@ -398,12 +408,11 @@ async function downloadBeside(ctx: MediaContext, docId: string, dir: string, nam
 
 /**
  * The first `-n` name beside `name` that this note does not reference, whose file here is missing or holds the bytes
- * `hash` names (a copy an earlier pass made), and that the doc binds to nothing or to those bytes. Null past FREE_NAMES.
+ * `hash` names (a copy an earlier pass made), and that the doc binds to nothing or to those bytes. Null past FREE_NAMES above the highest such name here.
  */
 async function freeName(ctx: MediaContext, docId: string, dir: string, name: string, text: string, hash: string): Promise<string | null> {
   const named = new Set(mediaRefs(text).map((ref) => ref.name));
-  // Beside the first name, so a picture replaced many times goes photo-2, photo-3 and not photo-2-2.
-  const base = name.replace(/-\d+(?=\.[^.]+$)/, '');
+  const base = name;
   // Past the highest suffix here, so a picture replaced many times always finds one.
   const stem = base.slice(0, base.lastIndexOf('.'));
   const ext = base.slice(base.lastIndexOf('.'));
@@ -426,6 +435,15 @@ async function freeName(ctx: MediaContext, docId: string, dir: string, name: str
     if (held === null || held === hash) return candidate;
   }
   return null;
+}
+
+/**
+ * The name a replaced picture had first, when `name` is where it moved: new names go beside it, so a picture replaced
+ * many times goes photo-2, photo-3 and not photo-2-2.
+ */
+function firstName(record: Record<string, MediaState>, name: string): string {
+  const before = Object.keys(record).filter((key) => record[key]!.movedTo === name);
+  return before.sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? name;
 }
 
 /** Whether the regular file at `rel` holds the bytes `hash` names. */

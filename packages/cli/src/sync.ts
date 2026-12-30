@@ -60,6 +60,9 @@ const beforeWrite = (signal: AbortSignal | undefined) => {
 };
 
 /** A pass stopped by the server's rate limit; `watch` waits this long before the next one. */
+/** The seconds a refusal says to wait (`rate limited: try again in 60 s`), or 60. */
+const retryAfterOf = (message: string): number => Number(/try again in (\d+) s/.exec(message)?.[1] ?? 60) || 60;
+
 export class RateLimited extends CliError {
   constructor(readonly retryAfterSec: number) {
     super(1, `rate limited: try again in ${retryAfterSec} s`, 429);
@@ -499,7 +502,14 @@ async function syncMedia(ctx: SyncContext, docId: string, settle: boolean): Prom
   if (!meta || !exists(ctx.root, meta.file)) return [];
   const scope = ctx.scope;
   const scoped = scope ? { denies: scope.denies, reads: scope.admits, sends: (name: string) => scope.sendsAsset(meta.file, join(dirname(meta.file), ASSET_DIR, name)) } : {};
-  const step = await noteMedia({ root: ctx.root, client: ctx.client, signal: ctx.signal, folds: ctx.folds, upload: !ctx.downloadOnly, download: true, ...scoped }, docId, meta.file);
+  let step: Awaited<ReturnType<typeof noteMedia>>;
+  try {
+    step = await noteMedia({ root: ctx.root, client: ctx.client, signal: ctx.signal, folds: ctx.folds, upload: !ctx.downloadOnly, download: true, ...scoped }, docId, meta.file);
+  } catch (error) {
+    // Too many uploads: what went up is recorded, and the whole pass waits out the limit before it goes on.
+    if (error instanceof CliError && error.status === 429 && !(error instanceof RateLimited)) throw new RateLimited(retryAfterOf(error.message));
+    throw error;
+  }
   if (settle && step.renames.size > 0) step.results.push(await reconcile(ctx, readMeta(ctx.root, docId) ?? meta, undefined));
   return step.results;
 }

@@ -47,6 +47,7 @@ export interface CommentRow {
   /** A root on a picture, from a server with comments on part of a picture: its source and the part it covers. */
   picture?: { src: string; alt: string };
   area?: { x: number; y: number; w: number; h: number };
+  pictureLabel?: string;
 }
 
 /** The doc's comments with the sha256 of the export they go with, and with `markers`, that export with moss's markers. */

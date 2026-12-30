@@ -128,13 +128,14 @@ function entryFor(row: CommentRow): Entry {
 }
 
 /**
- * The fields only the server sets, which today's Moss ignores: the part of a picture a thread covers and the picture's
- * file, and for a thread whose words are gone `detached` with the words it was on. True when the entry changed.
+ * The fields only the server sets, which today's Moss ignores: the part of a picture a thread covers, the picture's
+ * label and its file, and for a thread whose words are gone `detached` with the words it was on. True when the entry changed.
  */
 function placeOf(entry: Entry, row: CommentRow): boolean {
   if (row.parentId !== null) return false;
-  const before = JSON.stringify([entry.area, entry.picture, entry.detached, entry.quote]);
+  const before = JSON.stringify([entry.area, entry.pictureLabel, entry.picture, entry.detached, entry.quote]);
   if (row.area) entry.area = { x: row.area.x, y: row.area.y, w: row.area.w, h: row.area.h };
+  if (typeof row.pictureLabel === 'string') entry.pictureLabel = row.pictureLabel;
   if (row.picture?.src) entry.picture = row.picture.src;
   if (row.status === 'orphaned') {
     entry.detached = true;
@@ -142,7 +143,7 @@ function placeOf(entry: Entry, row: CommentRow): boolean {
   } else if (row.status === 'anchored') {
     delete entry.detached;
   }
-  return JSON.stringify([entry.area, entry.picture, entry.detached, entry.quote]) !== before;
+  return JSON.stringify([entry.area, entry.pictureLabel, entry.picture, entry.detached, entry.quote]) !== before;
 }
 
 /** The thread a comment is in: its root's id (itself for a root), following parentId through the map. */

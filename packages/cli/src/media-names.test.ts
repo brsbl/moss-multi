@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Api } from './api.ts';
+import { CliError } from './errors.ts';
 import { noteMedia } from './media.ts';
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -15,10 +16,14 @@ const png = (tag: string) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex
 /** A doc's media as the server binds them: a name keeps its bytes, and a taken name gets the first free -n. */
 function fakeAssets() {
   const held = new Map<string, Uint8Array>();
+  // Uploads left in the server's window; Infinity is no limit.
+  const limit = { left: Infinity };
   const client = {
     assetHash: async (_id: string, name: string) => (held.has(name) ? hash(held.get(name)!) : null),
     asset: async (_id: string, name: string) => held.get(name)!,
     uploadAsset: async (_id: string, name: string, bytes: Uint8Array) => {
+      if (limit.left <= 0) throw new CliError(1, 'Too many uploads. Wait a minute and try again.', 429);
+      limit.left -= 1;
       const dot = name.lastIndexOf('.');
       for (let n = 1; ; n += 1) {
         const candidate = n === 1 ? name : name.slice(0, dot) + '-' + n + name.slice(dot);
@@ -30,7 +35,7 @@ function fakeAssets() {
       }
     },
   };
-  return { held, client: client as unknown as Api };
+  return { held, limit, client: client as unknown as Api };
 }
 
 let dir: string;
@@ -140,5 +145,51 @@ describe('pictures both ways keep every file @p:agt-2', () => {
     await step();
     expect(read('Coat/assets/' + shown()).equals(png('dddd'))).toBe(true);
     expect(hash(server.held.get(shown())!)).toBe(hash(png('dddd')));
+  });
+  it('takes every picture of a first sync up across the passes the upload limit refuses, and the last replacement shows', async () => {
+    const names = Array.from({ length: 200 }, (_, i) => 'shot-' + i + '.png');
+    const text = '# Coat\n\n' + names.map((name) => '![Shot](assets/' + name + ')\n').join('\n');
+    writeFileSync(join(root, FILE), text);
+    for (const name of names) writeFileSync(join(root, 'Coat/assets/' + name), png(name));
+    // The sync's loop: a refused pass waits out the window, then the next one goes on where it stopped.
+    const untilDone = async () => {
+      for (let pass = 0; pass < 10; pass += 1) {
+        server.limit.left = 60;
+        try {
+          return await step();
+        } catch (error) {
+          expect((error as CliError).status).toBe(429);
+        }
+      }
+      throw new Error('never done');
+    };
+    await untilDone();
+    for (const name of names) expect(hash(server.held.get(name)!)).toBe(hash(png(name)));
+    expect(read(FILE).toString()).toBe(text);
+    // A sprite replaced faster than the limit allows: the last one shows once the window opens again.
+    server.limit.left = 0;
+    writeFileSync(join(root, 'Coat/assets/shot-0.png'), png('second'));
+    await expect(step()).rejects.toMatchObject({ status: 429 });
+    writeFileSync(join(root, 'Coat/assets/shot-0.png'), png('third'));
+    await untilDone();
+    const shown = /assets\/(shot-0[^)]*)\)/.exec(read(FILE).toString())![1]!;
+    expect(read('Coat/assets/' + shown).equals(png('third'))).toBe(true);
+    expect(hash(server.held.get(shown)!)).toBe(hash(png('third')));
+    server.limit.left = 60;
+    expect((await step()).results).toEqual([]);
+  });
+  it('takes a newer picture under its old name when the note went back to that name', async () => {
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('a'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('bb'));
+    await step();
+    // The note's rewrite was undone (a pull put the doc's text back) while an agent wrote the picture again.
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('ccc'));
+    await step();
+    const shown = /assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
+    expect(read('Coat/assets/' + shown).equals(png('ccc'))).toBe(true);
+    expect(hash(server.held.get(shown)!)).toBe(hash(png('ccc')));
   });
 });

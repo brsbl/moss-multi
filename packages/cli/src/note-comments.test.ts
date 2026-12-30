@@ -195,4 +195,14 @@ describe('a note\'s comments both ways @p:agt-2', () => {
     expect(sidecar().r1).toMatchObject({ resolvedAt: T + 3, resolvedBy: 'user' });
     expect(sidecar().r2).toMatchObject({ parentId: 'r1', resolvedAt: T + 3, resolvedBy: 'user' });
   });
+  it('keeps the part of a picture a thread is on and the picture\'s label as the server lists them, and sends neither back', async () => {
+    server.add('p1', 'This sleeve.', { quote: 'heel', status: 'anchored', area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, pictureLabel: 'Coat photo' });
+    await pass();
+    expect(sidecar().p1).toMatchObject({ area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, pictureLabel: 'Coat photo' });
+    const json = readFileSync(join(root, 'Coat/comments.json'), 'utf8');
+    server.calls.length = 0;
+    await pass();
+    expect(server.calls).toEqual(['list']);
+    expect(readFileSync(join(root, 'Coat/comments.json'), 'utf8')).toBe(json);
+  });
 });
