@@ -1,5 +1,5 @@
-// j23-sheet (docs/design/sheet-page.md): a Sheet is an ordinary note with `page: sheet` and a table that fills the
-// page. "+ Note" offers it; several pictures dropped or pasted at once go one per cell in the order given, each as its
+// j23-sheet (docs/design/sheet-page.md): a Sheet is an ordinary note with `page: sheet` whose tables fill the page,
+// with headings and words between them. "+ Note" offers it, with an empty line above its table for an intro; several pictures dropped or pasted at once go one per cell in the order given, each as its
 // upload ends, a failed upload keeping its cell, each loaded as the page loads it and drawn at its cell's width; where
 // they go is held from the drop, by the cell, so words typed meanwhile are never covered, two people dropping at once
 // lose nothing, and a picture that uploaded lands where she can see it when the table or its last column is deleted
@@ -9,11 +9,13 @@
 // of fifty-seven distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
 // rows stack, each cell under its column title, the titles still editable and no column edges to drag; an agent's
 // pull and push get the file back as written; and with the person's Sheet experiment off a Sheet is an ordinary note
-// with a table that edits as one, a Sheet again in every window of theirs once they turn it on in Settings.
+// with a table that edits as one, a Sheet again in every window of theirs once they turn it on in Settings. Every
+// table on a Sheet is a grid: pictures dropped on one go one per cell of that one, each shares its own widths, and
+// each stacks on a phone.
 //
 // Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
 // and typing are the browser's own.
-// journey-legs: 12
+// journey-legs: 13
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Route } from '@playwright/test';
@@ -52,6 +54,7 @@ const PLAIN = ['| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif 
 const FOUR = ['---', 'page: sheet', '---', '| A | B | C | D |', '| --- | --- | --- | --- |', '| a | b | c | d |', ''].join('\n');
 const WITH_WORDS = ['---', 'page: sheet', '---', 'Words above the table.', '', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif |  |', ''].join('\n');
 const WIDE = ['---', 'page: sheet', '---', '<!-- moss-table-column-widths: 300, 200, 400 -->', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
+const SECTIONS = ['---', 'page: sheet', '---', 'Clothes for the second act.', '', '## Tops', '', '| Shapes | Fabrics |', '| --- | --- |', '| Wool | Linen |', '', '## Shoes', '', 'Low and quiet.', '', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  |  |  |', ''].join('\n');
 const FULL = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '| x | x | x |', '| x | x | x |', '| x | x | x |', '| x | x |  |', ''].join('\n');
 
 const SHEETS_ON = { 'sheet-page': true };
@@ -80,8 +83,8 @@ async function content(actor: Actor, docId: string): Promise<string> {
 
 const table = (actor: Actor, docId: string) => ui.body(actor, docId).locator(`table[${SHEET_TABLE_ATTR}]`);
 
-/** Each row's cells: an image cell as its file name, else its text. */
-const cells = (actor: Actor, docId: string) => table(actor, docId).evaluate((element) => [...(element as HTMLTableElement).rows].map((row) =>
+/** Each row's cells of the Sheet's table `index`: an image cell as its file name, else its text. */
+const cells = (actor: Actor, docId: string, index = 0) => table(actor, docId).nth(index).evaluate((element) => [...(element as HTMLTableElement).rows].map((row) =>
   [...row.cells].map((cell) => {
     const media = cell.querySelector('img, video');
     const src = media?.getAttribute('src') ?? media?.querySelector('source')?.getAttribute('src') ?? '';
@@ -127,8 +130,8 @@ async function caretInCell(actor: Actor, docId: string, row: number, column: num
  * A file drag onto the cell at `target`: the pointer moves over the cell, and dragenter, dragover and drop reach the
  * element under it, carrying `files`, as a drag from the desktop does. Whether the editor took the drop.
  */
-async function drop(actor: Actor, docId: string, files: Media[], target: { row: number; column: number }): Promise<boolean> {
-  const cell = table(actor, docId).locator('tr').nth(target.row).locator('td, th').nth(target.column);
+async function drop(actor: Actor, docId: string, files: Media[], target: { row: number; column: number; table?: number }): Promise<boolean> {
+  const cell = table(actor, docId).nth(target.table ?? 0).locator('tr').nth(target.row).locator('td, th').nth(target.column);
   const box = await cell.boundingBox();
   if (!box) throw new Error(`${actor.label}: the cell has no box`);
   const x = box.x + Math.min(24, box.width / 2);
@@ -258,16 +261,16 @@ async function paste(actor: Actor, docId: string, files: Fixture[]): Promise<boo
   }, payload(files));
 }
 
-/** The widths the Sheet's table shows, as shares of the whole: its columns' set widths (WebKit gives a col no box). */
-const shares = (actor: Actor, docId: string) => table(actor, docId).evaluate((element) => {
+/** The widths the Sheet's table `index` shows, as shares of the whole: its columns' set widths (WebKit gives a col no box). */
+const shares = (actor: Actor, docId: string, index = 0) => table(actor, docId).nth(index).evaluate((element) => {
   const widths = [...element.querySelectorAll('col')].map((col) => parseFloat((col as HTMLElement).style.width) || 0);
   const total = widths.reduce((a, b) => a + b, 0);
   return widths.map((width) => Math.round((width / total) * 100));
 });
 
-/** Shows moss's edge between columns `column` and `column + 1` of the first table and puts the mouse on it. */
-async function edgeAt(actor: Actor, docId: string, column: number): Promise<{ x: number; y: number }> {
-  await ui.body(actor, docId).locator('table').first().locator('th').nth(column).click();
+/** Shows moss's edge between columns `column` and `column + 1` of table `index` and puts the mouse on it. */
+async function edgeAt(actor: Actor, docId: string, column: number, index = 0): Promise<{ x: number; y: number }> {
+  await ui.body(actor, docId).locator('table').nth(index).locator('th').nth(column).click();
   const handle = actor.page.getByRole('separator', { name: `Resize table columns ${column + 1} and ${column + 2}`, exact: true });
   await expect(handle, `${actor.label}: the column edge shows`).toBeVisible({ timeout: PEER_TIMEOUT });
   const box = (await handle.boundingBox())!;
@@ -276,9 +279,9 @@ async function edgeAt(actor: Actor, docId: string, column: number): Promise<{ x:
   return at;
 }
 
-/** A drag with the mouse of moss's edge between columns `column` and `column + 1` of the first table, by `by` px. */
-async function dragEdge(actor: Actor, docId: string, column: number, by: number): Promise<void> {
-  const { x, y } = await edgeAt(actor, docId, column);
+/** A drag with the mouse of moss's edge between columns `column` and `column + 1` of table `index`, by `by` px. */
+async function dragEdge(actor: Actor, docId: string, column: number, by: number, index = 0): Promise<void> {
+  const { x, y } = await edgeAt(actor, docId, column, index);
   await actor.page.mouse.down();
   await actor.page.mouse.move(x + by / 2, y, { steps: 4 });
   await actor.page.mouse.move(x + by, y, { steps: 4 });
@@ -313,6 +316,12 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   const file = await content(ada, made);
   expect(file.startsWith('---\npage: sheet\n---\n'), 'the file says page: sheet').toBe(true);
   expect(file, 'and holds a table').toContain('| --- | --- | --- |');
+  // An empty line above the table takes an intro.
+  const intro = ui.body(ada, made).locator(':scope > p').first();
+  expect(await ui.body(ada, made).evaluate((root) => root.firstElementChild?.tagName), 'the Sheet opens with a line above its table').toBe('P');
+  await intro.click();
+  await ada.page.keyboard.type('What this board is for.');
+  await expect.poll(() => content(ada, made), { message: 'the intro is in the file, above the table', timeout: PEER_TIMEOUT }).toMatch(/^---\npage: sheet\n---\nWhat this board is for\.\n\n\| /);
 
   // The table fills the page and has no borders.
   const docId = await noteFrom(ada, 'Mood board', BOARD);
@@ -821,6 +830,52 @@ test('j23-sheet: with the Sheet experiment off a Sheet is an ordinary note with 
   }
   await expect(second.page.getByRole('button', { name: 'More kinds of note', exact: true }), '"+ Note" offers a Sheet in her other window').toHaveCount(1);
   expect(widthsOf(await content(ada, docId)), 'the widths are still the shared ones').toBe(before);
+});
+
+test('j23-sheet: every table on a Sheet is a grid, with headings and words between them; pictures dropped on one go one per cell of that one, each shares its own widths, and each stacks on a phone @p:note-8 @p:col-1', async ({ actors }) => {
+  const ada = await openShell(actors, 'ada');
+  const docId = await noteFrom(ada, 'Clothes', SECTIONS);
+  await ui.openNote(ada, docId);
+  await ui.waitBodyLive(ada, docId);
+  await expect(table(ada, docId), 'both tables are grids').toHaveCount(2);
+  await expect(ui.body(ada, docId).getByRole('heading', { name: 'Shoes', exact: true }), 'with a heading between them').toBeVisible();
+  const widths = await table(ada, docId).evaluateAll((tables) => tables.map((element) => Math.round(element.getBoundingClientRect().width)));
+  expect(Math.abs(widths[0]! - widths[1]!), 'each fills the page').toBeLessThanOrEqual(2);
+
+  // Pictures dropped on the second table go one per cell of that table; the first is left as it is.
+  expect(await drop(ada, docId, [PNG, JPG], { row: 1, column: 0, table: 1 }), 'the editor takes the drop').toBe(true);
+  await expect.poll(() => cells(ada, docId, 1), { message: 'one picture per cell of the second table', timeout: UPLOAD_TIMEOUT }).toEqual([TITLES, [PNG.name, JPG.name, '']]);
+  expect(await cells(ada, docId, 0), 'the first table is as it was').toEqual([['Shapes', 'Fabrics'], ['Wool', 'Linen']]);
+
+  // Each table shares its own widths: Ben sees the ones Ada drags, and the file keeps them before that table only.
+  const benPrincipal = await actors.principal('ben');
+  await grantDoc(ada, docId, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, experiments: SHEETS_ON });
+  await ui.waitBodyLive(ben, docId);
+  const firstBefore = await shares(ada, docId, 0);
+  await dragEdge(ada, docId, 0, 150, 1);
+  await expect.poll(async () => { const [first, second] = await shares(ada, docId, 1); return first! - second!; }, { message: 'Ada drags the second table\'s first column wider', timeout: PEER_TIMEOUT }).toBeGreaterThan(5);
+  const dragged = await shares(ada, docId, 1);
+  await expect.poll(() => shares(ben, docId, 1), { message: 'Ben sees the widths Ada dragged', timeout: PEER_TIMEOUT }).toEqual(dragged);
+  expect(await shares(ben, docId, 0), 'and the first table\'s as they were').toEqual(firstBefore);
+  await ui.waitAcked(ada, docId);
+  const saved = await content(ada, docId);
+  expect(saved.match(/moss-table-column-widths/g), 'one table has widths').toHaveLength(1);
+  expect(saved.indexOf('moss-table-column-widths'), 'the second').toBeGreaterThan(saved.indexOf('## Shoes'));
+  expect(sharesIn(saved), 'as she dragged them').toEqual(dragged);
+  await dragEdge(ben, docId, 0, -120, 0);
+  await expect.poll(async () => { const [first, second] = await shares(ada, docId, 0); return second! - first!; }, { message: 'Ada sees Ben narrow the first table\'s first column', timeout: PEER_TIMEOUT }).toBeGreaterThan(5);
+  expect(await shares(ada, docId, 1), 'the second table keeps its widths').toEqual(dragged);
+  await ui.waitAcked(ben, docId);
+  await expect.poll(async () => (await content(ada, docId)).match(/moss-table-column-widths/g)?.length ?? 0, { message: 'each table\'s widths are in the file', timeout: PEER_TIMEOUT }).toBe(2);
+
+  // On her phone each table stacks, each cell under its column's title.
+  const phone = await actors.sameAs(ada, { path: `/d/${docId}`, viewport: PHONE });
+  await ui.waitBodyLive(phone, docId);
+  await expect(table(phone, docId)).toHaveCount(2);
+  const stacked = await table(phone, docId).evaluateAll((tables) => tables.map((element) => [...element.querySelectorAll('td')].map((cell) => getComputedStyle(cell).display)));
+  expect(stacked, 'every cell of each table is a row of its own').toEqual([['block', 'block'], ['block', 'block', 'block']]);
+  await actors.checkpoint('sheet-sections');
 });
 
 for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {

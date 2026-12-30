@@ -1,11 +1,12 @@
 // A Sheet's column widths are the note's own (docs/design/sheet-page.md). A table's `__colWidths` never rides the wire
-// (per-viewer layout, A§10.9), so a Sheet's are shared beside the body (@moss-multi/sync/sheet-widths): a resize here
-// writes the columns it changed, and the table takes the shared widths whenever they or its columns change, through a
-// peer, an undo or a redo, or this viewer's own saved layout. With none shared, its widths are cleared and the columns
-// are equal. Elsewhere this does nothing.
+// (per-viewer layout, A§10.9), so a Sheet's are shared beside the body (@moss-multi/sync/sheet-widths), for each of its
+// tables: a resize here writes the columns it changed, and each table takes the shared widths whenever they or its
+// columns change, through a
+// peer, an undo or a redo, or this viewer's own saved layout. With none shared, a table's widths are cleared and its
+// columns are equal. Elsewhere this does nothing.
 import type { Binding } from '@lexical/yjs';
 import { COLLABORATION_TAG, type EditorState, type LexicalEditor } from 'lexical';
-import { $columnIds, $sharedWidthsOf, $sheetTable, sheetWidthsMap, writeWidths } from '@moss-multi/sync/sheet-widths';
+import { $columnIds, $sharedWidthsOf, $sheetTables, sheetWidthsMap, writeWidths } from '@moss-multi/sync/sheet-widths';
 import { readIn, rendered } from './table.ts';
 
 /** moss's column resize, which measures the columns when a drag begins and writes every column's width at its end. */
@@ -13,55 +14,60 @@ const RESIZE_TAG = 'table-column-resize';
 const RESIZE_HANDLE = '[data-moss-table-resize-visible-handle]';
 /** layout-local's restore of this viewer's widths. */
 const LOCAL_LAYOUT_TAG = 'moss-local-layout';
-/** A note that became a Sheet, or stopped being one, or took shared widths: its table takes the shared widths. */
+/** A note that became a Sheet, or stopped being one, or took shared widths: its tables take the shared widths. */
 export const SHEET_REFRESH_TAG = 'moss-sheet-refresh';
 
 const same = (a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): boolean =>
   (a ?? null) === (b ?? null) || (!!a && !!b && a.length === b.length && a.every((width, index) => width === b[index]));
 
-/** Shares a Sheet's widths; `refresh` makes the table take them now, as when the note becomes a Sheet. */
+/** Shares a Sheet's widths; `refresh` makes its tables take them now, as when the note becomes a Sheet. */
 export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isSheet: () => boolean): { refresh: () => void; stop: () => void } {
   const map = sheetWidthsMap(binding.doc);
-  /** A table's widths by column, as `state` had them; null when it had none. */
-  const widthsIn = (state: EditorState): Map<string, number> | null => state.read(() => {
-    const table = $sheetTable();
-    const widths = table?.getColWidths();
-    if (!table || !widths) return null;
-    const ids = $columnIds(binding, table);
-    return new Map(ids.flatMap((id, index) => (id === null || widths[index] === undefined ? [] : [[id, widths[index]!] as const])));
+  /** Each table's widths by column, as `state` had them, by the table's key; a table with none is left out. */
+  const widthsIn = (state: EditorState): Map<string, Map<string, number>> => state.read(() => {
+    const tables = new Map<string, Map<string, number>>();
+    for (const table of $sheetTables()) {
+      const widths = table.getColWidths();
+      if (!widths) continue;
+      const ids = $columnIds(binding, table);
+      tables.set(table.getKey(), new Map(ids.flatMap((id, index) => (id === null || widths[index] === undefined ? [] : [[id, widths[index]!] as const]))));
+    }
+    return tables;
   }, { editor });
 
-  /** Whether the table shows other widths than the shared ones. */
-  const stale = (): boolean => readIn(editor, () => {
-    const table = $sheetTable();
-    return !!table && !same($sharedWidthsOf(binding, table), table.getColWidths());
-  });
+  /** Whether a table shows other widths than the shared ones. */
+  const stale = (): boolean => readIn(editor, () =>
+    $sheetTables().some((table) => !same($sharedWidthsOf(binding, table), table.getColWidths())));
   // Not before the editor has a DOM (Lexical's table plugin reads each updated table's element): its first update does it.
   const refresh = () => {
     if (!isSheet() || !rendered(editor) || !stale()) return;
     editor.update(() => {
-      const table = $sheetTable();
-      if (table) table.setColWidths($sharedWidthsOf(binding, table) ?? undefined);
+      for (const table of $sheetTables()) {
+        const shared = $sharedWidthsOf(binding, table);
+        if (!same(shared, table.getColWidths())) table.setColWidths(shared ?? undefined);
+      }
     }, { tag: SHEET_REFRESH_TAG });
   };
 
-  // The widths the table showed when a drag of one of moss's column edges began (or a key on one was pressed), measured
-  // as moss's resize measures them: its first row's cells.
+  // The widths the tables showed when a drag of one of moss's column edges began (or a key on one was pressed), by
+  // column of any table, measured as moss's resize measures them: each table's first row's cells.
   let shownAtDrag: Map<string, number> | null = null;
   const measure = (event: Event) => {
     if (!(event.target instanceof Element) || !event.target.closest(RESIZE_HANDLE)) return;
     shownAtDrag = null;
     if (!isSheet()) return;
     shownAtDrag = readIn(editor, () => {
-      const table = $sheetTable();
-      // moss wraps its tables: the node's element holds the table.
-      const host = table ? editor.getElementByKey(table.getKey()) : null;
-      const element = host instanceof HTMLTableElement ? host : host?.querySelector('table');
-      const row = element instanceof HTMLTableElement ? Array.from(element.rows).find((tr) => tr.cells.length > 0) : null;
-      if (!table || !row) return null;
-      const ids = $columnIds(binding, table);
-      const widths = Array.from(row.cells).map((cell) => Math.round(cell.getBoundingClientRect().width));
-      return new Map(ids.flatMap((id, index) => (id === null || widths[index] === undefined ? [] : [[id, widths[index]!] as const])));
+      const shown = new Map<string, number>();
+      for (const table of $sheetTables()) {
+        // moss wraps its tables: the node's element holds the table.
+        const host = editor.getElementByKey(table.getKey());
+        const element = host instanceof HTMLTableElement ? host : host?.querySelector('table');
+        const row = element instanceof HTMLTableElement ? Array.from(element.rows).find((tr) => tr.cells.length > 0) : null;
+        if (!row) continue;
+        const widths = Array.from(row.cells).map((cell) => Math.round(cell.getBoundingClientRect().width));
+        $columnIds(binding, table).forEach((id, index) => { if (id !== null && widths[index] !== undefined) shown.set(id, widths[index]!); });
+      }
+      return shown.size ? shown : null;
     });
   };
   const root = typeof document === 'undefined' ? null : document;
@@ -71,23 +77,24 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
   const stopListener = editor.registerUpdateListener(({ prevEditorState, editorState, tags }) => {
     if (!isSheet() || !rendered(editor) || tags.has(SHEET_REFRESH_TAG)) return;
     if (!tags.has(COLLABORATION_TAG) && !tags.has(LOCAL_LAYOUT_TAG)) {
-      // This person's own change: a resize writes the columns it changed.
-      const plan = editorState.read(() => {
-        const table = $sheetTable();
-        if (!table) return null;
+      // This person's own change: a resize writes the columns it changed, in the table it changed.
+      const plans = editorState.read(() => $sheetTables().map((table) => {
         const widths = table.getColWidths();
-        return { ids: $columnIds(binding, table), widths: widths && [...widths] };
-      }, { editor });
-      const had = widthsIn(prevEditorState);
-      // What the table showed: a drag's measured start; else its widths before, or with none, equal shares.
-      const start = (tags.has(RESIZE_TAG) && shownAtDrag) || had;
+        return { key: table.getKey(), ids: $columnIds(binding, table), widths: widths && [...widths] };
+      }), { editor });
+      const before = widthsIn(prevEditorState);
+      const dragged = tags.has(RESIZE_TAG) ? shownAtDrag : null;
       if (tags.has(RESIZE_TAG)) shownAtDrag = null;
-      const own = plan?.widths ?? null;
-      const changed = plan && !same(own, had && plan.ids.map((id) => (id === null ? -1 : had.get(id) ?? -1)));
-      if (plan && changed && (own || had)) {
+      for (const plan of plans) {
+        const had = before.get(plan.key) ?? null;
+        // What the table showed: a drag's measured start; else its widths before, or with none, equal shares.
+        const start = dragged || had;
+        const own = plan.widths ?? null;
+        const changed = !same(own, had && plan.ids.map((id) => (id === null ? -1 : had.get(id) ?? -1)));
+        if (!changed || !(own || had)) continue;
         const share = own ? own.reduce((sum, width) => sum + width, 0) / own.length : undefined;
-        const before = plan.ids.map((id) => (start ? (id === null ? undefined : start.get(id)) : share));
-        binding.doc.transact(() => writeWidths(map, plan.ids, before, own && own.length === plan.ids.length ? own : null), binding);
+        const shown = plan.ids.map((id) => (start ? (id === null ? undefined : start.get(id)) : share));
+        binding.doc.transact(() => writeWidths(map, plan.ids, shown, own && own.length === plan.ids.length ? own : null), binding);
       }
     }
     refresh();

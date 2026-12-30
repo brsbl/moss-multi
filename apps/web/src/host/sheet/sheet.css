@@ -1,5 +1,5 @@
-/* A Sheet (docs/design/sheet-page.md): an ordinary note with `page: sheet` whose first table fills the page with no
-   cell borders. Each picture and its notes read as one reference: the space inside a reference is much smaller than
+/* A Sheet (docs/design/sheet-page.md): an ordinary note with `page: sheet` whose top-level tables each fill the page
+   with no cell borders. Each picture and its notes read as one reference: the space inside a reference is much smaller than
    the space to the next one, and each column title sits over a thin line. In a pane 600 px wide or less (a narrow
    panel, a phone) the rows stack into one column, each cell under its column's title.
 

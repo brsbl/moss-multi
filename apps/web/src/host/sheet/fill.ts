@@ -1,9 +1,10 @@
-// Pictures dropped, pasted or chosen on a Sheet's table go one per cell (docs/design/sheet-page.md). Where they go is
+// Pictures dropped, pasted or chosen on one of a Sheet's tables go one per cell of that table (docs/design/sheet-page.md). Where they go is
 // held when she drops, pastes or opens the picker: the cell, by its node, never the selection. Each lands as its own
 // upload finishes: the first in that cell while it holds what it held then, each next one in the next empty cell after
 // the last one's, in the order given, with rows added as needed. A cell someone has written in or put a picture in
 // meanwhile, or one that is gone with its row or column, is passed over for the next empty cell from the place it had;
-// with no table left, a picture goes on a new line at the end of the note. So nothing lands over words, and a picture
+// a table replaced meanwhile is followed to the table in its place; with none, a picture goes on a new line at the end
+// of the note. So nothing lands over words, and a picture
 // that uploaded always lands where she can see it. A failed upload keeps its cell. Until the last one lands, leaving
 // the page or the note's pane asks first (landing.ts).
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
@@ -13,7 +14,7 @@ import { DOC_ID_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract
 import { AnnouncedRefusal } from '../refusal.ts';
 import { onPicked } from '../media/pick-slots.ts';
 import { trackSheetFill } from './landing.ts';
-import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor, readIn } from './table.ts';
+import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTables, isSheetEditor, readIn } from './table.ts';
 
 const headless = (editor: LexicalEditor): boolean => (editor as unknown as { _headless?: boolean })._headless === true;
 
@@ -64,7 +65,10 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     const cell = $cellOf(anchorKey);
     const table = cell ? $findTableNode(cell) : null;
     if (!cell || !table || !$isSheetTable(table)) return null;
-    return { key: cell.getKey(), index: $bodyCells(table).findIndex((body) => body.is(cell)), contents: $contentsOf(cell) };
+    return {
+      key: cell.getKey(), index: $bodyCells(table).findIndex((body) => body.is(cell)), contents: $contentsOf(cell),
+      table: table.getKey(), tableIndex: $sheetTables().findIndex((sheet) => sheet.is(table)),
+    };
   });
   if (!held) return null;
   const fill = {};
@@ -87,7 +91,9 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
       if (done) return;
       editor.update(() => {
         const node = make ? make() : null;
-        const table = $sheetTable();
+        // The table held, or the one in its place now.
+        const tables = $sheetTables();
+        const table = tables.find((sheet) => sheet.getKey() === held.table) ?? tables[held.tableIndex] ?? null;
         const there = table ? $cellIn(table, last ? last.key : held.key) : null;
         const place = (cell: TableCellNode) => $bodyCells(table!).findIndex((body) => body.is(cell));
         const cell = !table

@@ -286,6 +286,19 @@ export function seedEmptyParagraph(live: Y.Doc): boolean {
   });
 }
 
+/**
+ * A new Sheet's room for an intro (docs/design/sheet-page.md): an empty paragraph above a table that opens its body, so
+ * Enter from the title lands there and not in the first column's title. Markdown cannot hold an empty paragraph, so the
+ * file stays as written.
+ */
+export function seedSheetIntro(live: Y.Doc, admit?: Admit): boolean {
+  if (!isSheetPage(readFrontmatter(live))) return false;
+  return serverWrite(live, SERVER_IMPORT, () => {
+    const first = $getRoot().getFirstChild();
+    if (first?.getType() === 'table') first.insertBefore($createParagraphNode());
+  }, admit);
+}
+
 /** Where one imported comment's markers sat: its first and last unit (text-mode ordinals), and whether a decorator held it. */
 export interface MarkRange {
   first: number;

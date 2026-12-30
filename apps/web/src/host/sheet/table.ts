@@ -1,11 +1,12 @@
-// A Sheet's table (docs/design/sheet-page.md): the note's first top-level table, which fills the page, takes several
-// pictures one per cell, and shares its column widths. Every other table, on a Sheet or not, is an ordinary table.
+// A Sheet's tables (docs/design/sheet-page.md): each top-level table of the note fills the page, takes several pictures
+// one per cell, and shares its column widths, with headings and text between them. A table inside another block, or on
+// an ordinary note, is an ordinary table.
 import {
   $createTableCellNode, $createTableRowNode, $isTableCellNode, $isTableNode, $isTableRowNode, TableCellHeaderStates,
   type TableCellNode, type TableNode, type TableRowNode,
 } from '@lexical/table';
-import { $createParagraphNode, $isParagraphNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
-import { $sheetTable as $firstTable } from '@moss-multi/sync/sheet-widths';
+import { $createParagraphNode, $isParagraphNode, $isRootNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { $sheetTables as $topTables } from '@moss-multi/sync/sheet-widths';
 
 const sheets = new WeakMap<LexicalEditor, boolean>();
 
@@ -20,14 +21,11 @@ export const rendered = (editor: LexicalEditor): boolean =>
 export const isSheetEditor = (editor: LexicalEditor): boolean => sheets.get(editor) === true;
 export const markSheetEditor = (editor: LexicalEditor, sheet: boolean): void => void sheets.set(editor, sheet);
 
-/** The Sheet's table: the first table at the top level of the note. */
-export function $sheetTable(): TableNode | null {
-  const table = $firstTable();
-  return $isTableNode(table) ? table : null;
-}
+/** The Sheet's tables: every table at the top level of the note, in order. */
+export const $sheetTables = (): TableNode[] => $topTables().flatMap((table) => ($isTableNode(table) ? [table] : []));
 
 export const $isSheetTable = (node: LexicalNode | null | undefined): node is TableNode =>
-  $isTableNode(node) && node.is($sheetTable());
+  $isTableNode(node) && $isRootNode(node.getParent());
 
 const $isHeaderRow = (row: TableRowNode): boolean =>
   row.getChildren().some((cell) => $isTableCellNode(cell) && cell.hasHeaderState(TableCellHeaderStates.ROW));

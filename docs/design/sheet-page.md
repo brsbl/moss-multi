@@ -1,19 +1,23 @@
 # Sheet page
 
-A Sheet is an ordinary note whose frontmatter says `page: sheet` and whose first top-level table is the page: it
-fills the window's width with no cell borders, column titles sit over a thin line, and each picture and its notes read as
-one reference. A client without this knows nothing of `page: sheet` and shows a note with a table; so does plain
+A Sheet is an ordinary note whose frontmatter says `page: sheet`. Each of its top-level tables is a grid: it fills the
+window's width with no cell borders, column titles sit over a thin line, and each picture and its notes read as one
+reference. Headings and text between the tables split the page into sections; a table inside another block stays an
+ordinary table. A client without this knows nothing of `page: sheet` and shows a note with a table; so does plain
 Markdown.
 
 ## Making one
 
 "+ Note" has a menu (the chevron at its right end) with Note and Sheet. Sheet creates a note whose Markdown is the
-frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`).
+frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`). When a new Sheet's body opens with a
+table, the server puts an empty line above it (`seedSheetIntro` in `packages/sync/src/server-doc.ts`), so Enter from
+the title lands there for an intro and not in the first column's title. Markdown has no empty line, so the file stays
+as written.
 
 ## Pictures
 
 Moss places several dropped, pasted or chosen media where one goes. On a Sheet's table (`host/sheet/fill.ts`) they go
-one per cell. Where they go is held when she drops, pastes or opens the picker: the cell, by its node, never the
+one per cell of that table. Where they go is held when she drops, pastes or opens the picker: the cell, by its node, never the
 selection. Each lands as its own upload finishes: the first in the cell she chose while it holds what it held then,
 each next one in the next empty body cell after the last one's, in reading order and in the order given, with rows
 added at the end as needed. A cell that someone has written in or put a picture in meanwhile, or that is gone with its
@@ -47,7 +51,7 @@ column widths, so a cell's width never depends on its pictures.
 
 A table's `__colWidths` never rides the wire: on an ordinary note each person keeps their own widths, as before. A
 Sheet's widths live beside the body, in the doc's `sheetWidths` map (`packages/sync/src/sheet-widths.ts`): one entry
-per column, keyed by the Yjs identity of the column's title cell. A drag writes only the columns it changed
+per column of each table, keyed by the Yjs identity of the column's title cell, so each table keeps its own. A drag writes only the columns it changed
 (`host/sheet/widths.ts`), the two beside the edge dragged, measured against the widths the table showed when the drag
 began, and written in proportion with what the map holds (the first widths written add up to 960). So two people
 dragging different edges at once, in windows of any size, both keep theirs. The table takes the shared
@@ -84,7 +88,7 @@ column someone deletes behaves as on any table: the words go with the column, an
 
 ## Narrow panes
 
-At a canvas width of 600 px or less (a side panel, bb's panel, a phone) the rows stack into one column. The column
+At a canvas width of 600 px or less (a side panel, bb's panel, a phone) each table's rows stack into one column. The column
 titles stay the header row's own cells, so they are edited where they are: each sits over its column's cell in the
 first row, and every later cell shows its column's title above it (`host/sheet/paint.ts` writes the title onto each
 cell; `sheet.css` shows it and orders the cells). Stacked, the table has one column and no column edges to drag

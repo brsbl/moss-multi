@@ -13,7 +13,7 @@ import { createImagesApi } from '../media/uploads.ts';
 import { picked } from '../media/pick-slots.ts';
 import { holdSheetFill, holdSheetPick } from './fill.ts';
 import { leaveSheetNotes, trackSheetFill } from './landing.ts';
-import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
+import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
 
 /** A medium, as a labelled paragraph: the fill places nodes, whatever they are. */
 const medium = (name: string): LexicalNode => $createParagraphNode().append($createTextNode(`[${name}]`));
@@ -34,7 +34,7 @@ function sheet(rows: string[][]) {
 }
 
 const rowsOf = (editor: ReturnType<typeof createConverterEditor>): string[][] => editor.getEditorState().read(() =>
-  $sheetTable()!.getChildren().map((row) => ($isElementNode(row) ? row.getChildren() : []).map((cell) => ($isElementNode(cell) ? cell.getChildren().map((block) => block.getTextContent()).filter(Boolean).join('/') : ''))));
+  $sheetTables()[0]!.getChildren().map((row) => ($isElementNode(row) ? row.getChildren() : []).map((cell) => ($isElementNode(cell) ? cell.getChildren().map((block) => block.getTextContent()).filter(Boolean).join('/') : ''))));
 
 const TITLES = ['Picture', 'Type', 'Notes'];
 
@@ -55,7 +55,7 @@ describe('several pictures go one per cell @p:note-8', () => {
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
     editor.update(() => {
-      const [first, second] = $bodyCells($sheetTable()!);
+      const [first, second] = $bodyCells($sheetTables()[0]!);
       first!.getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().append($createTextNode('Ben'));
       second!.getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().append($createTextNode('Cy'));
     }, { discrete: true });
@@ -68,7 +68,7 @@ describe('several pictures go one per cell @p:note-8', () => {
     const editor = sheet([TITLES, ['', 'Serif', ''], ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 1))!;
-    editor.update(() => { $bodyCells($sheetTable()!)[1]!.remove(); }, { discrete: true });
+    editor.update(() => { $bodyCells($sheetTables()[0]!)[1]!.remove(); }, { discrete: true });
     fill.place(() => medium('a'));
     fill.release();
     expect(rowsOf(editor)).toEqual([TITLES, ['', '[a]'], ['', '', '']]);
@@ -79,7 +79,7 @@ describe('several pictures go one per cell @p:note-8', () => {
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 11))!;
     editor.update(() => {
-      for (const row of $sheetTable()!.getChildren()) if ($isElementNode(row)) row.getLastChild()?.remove();
+      for (const row of $sheetTables()[0]!.getChildren()) if ($isElementNode(row)) row.getLastChild()?.remove();
     }, { discrete: true });
     for (const name of ['a', 'b', 'c']) fill.place(() => medium(name));
     fill.release();
@@ -91,7 +91,7 @@ describe('several pictures go one per cell @p:note-8', () => {
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
     editor.update(() => {
-      $sheetTable()!.remove();
+      $sheetTables()[0]!.remove();
       $getRoot().getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().select(0, 5);
     }, { discrete: true });
     for (const name of ['a', 'b']) fill.place(() => medium(name));
@@ -135,7 +135,7 @@ describe('several pictures go one per cell @p:note-8', () => {
 
 /** The key of the body cell at `index`, in reading order. */
 const cellKey = (editor: ReturnType<typeof createConverterEditor>, index: number): string =>
-  editor.getEditorState().read(() => $bodyCells($sheetTable()!)[index]!.getKey());
+  editor.getEditorState().read(() => $bodyCells($sheetTables()[0]!)[index]!.getKey());
 
 describe('leaving a note while its pictures upload @p:note-8', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -169,7 +169,7 @@ describe('several files chosen at once @p:note-8', () => {
   it('each lands as it uploads, and a refused or cut-off one keeps its cell without holding back the others', () => {
     const editor = sheet([TITLES, ['', '', '']]);
     markSheetEditor(editor, true);
-    editor.update(() => $bodyCells($sheetTable()!)[0]!.selectStart(), { discrete: true });
+    editor.update(() => $bodyCells($sheetTables()[0]!)[0]!.selectStart(), { discrete: true });
     const pick = holdSheetPick<{ name: string }>(editor, (result) => medium(result.name))!;
     picked({ name: 'a' });
     expect(rowsOf(editor), 'the first is in before the next uploads').toEqual([TITLES, ['[a]', '', '']]);

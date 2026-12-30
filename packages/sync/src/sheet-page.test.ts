@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { landPush } from './push.ts';
 import { bodyState, reconcileBody } from './reconcile.ts';
-import { exportDocMarkdown, importBody } from './server-doc.ts';
+import { exportDocMarkdown, importBody, seedSheetIntro } from './server-doc.ts';
 import { sheetWidthsMap } from './sheet-widths.ts';
 
 const NOTE = 'note-1';
@@ -71,6 +71,18 @@ describe('Sheet page round trip @p:col-1 @p:agt-1', () => {
     const next = `${SHEET}${WIDTHS}\n${TABLE}`;
     expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live)).toBe(next);
+  });
+
+  it('keeps each table\'s widths on a Sheet of several tables, and a push that changes one leaves the other', () => {
+    const shoes = ['## Shoes', '', '<!-- moss-table-column-widths: 100, 300 -->', '| Shape | Fabric |', '| --- | --- |', '| Low | Suede |'].join('\n');
+    const file = `${SHEET}${WIDTHS}\n${TABLE}\n\n${shoes}`;
+    const live = docOf(file);
+    expect(exported(live)).toBe(file);
+    expect([...sheetWidthsMap(live).values()].sort((a, b) => a - b), 'one per column of each table').toEqual([100, 200, 300, 300, 400]);
+    const next = exported(live).replace('100, 300', () => '200, 200');
+    expect(landPush(live, NOTE, { base: exported(live), newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live)).toBe(next);
+    expect([...sheetWidthsMap(live).values()].sort((a, b) => a - b), 'the first table keeps its widths').toEqual([200, 200, 200, 300, 400]);
   });
 
   it('a widths comment pushed to an ordinary note is not kept', () => {
@@ -159,5 +171,24 @@ describe('an agent changing one Sheet width @p:agt-1 @p:tech-5', () => {
     expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live), 'the third keeps its width').toBe(next);
     expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(next);
+  });
+});
+
+describe('a new Sheet @p:note-8', () => {
+  const firstBlock = (doc: Y.Doc) => (doc.get('root', Y.XmlText).toDelta() as { insert: Y.XmlText }[])[0]?.insert.getAttribute('__type');
+
+  it('opens with an empty line above its table, for an intro; its file stays as written', () => {
+    const live = docOf(`${SHEET}${TABLE}`);
+    expect(seedSheetIntro(live)).toBe(true);
+    expect(firstBlock(live)).toBe('paragraph');
+    expect(exported(live)).toBe(`${SHEET}${TABLE}`);
+  });
+
+  it('adds nothing to a Sheet that opens with words, or to an ordinary note', () => {
+    const words = docOf(`${SHEET}Words first.\n\n${TABLE}`);
+    expect(seedSheetIntro(words)).toBe(false);
+    const plain = docOf(TABLE);
+    expect(seedSheetIntro(plain)).toBe(false);
+    expect(firstBlock(plain)).toBe('table');
   });
 });

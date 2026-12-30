@@ -1,6 +1,6 @@
-// A Sheet's table fills the page (docs/design/sheet-page.md). Moss lays a table with resized columns out at their pixel
-// widths; a Sheet's widths are shared by everyone, at every window size, so its table keeps their proportions at the
-// page's width instead, and with none stored its columns are equal. Paint only: the stored widths stay as the resize
+// A Sheet's tables fill the page (docs/design/sheet-page.md). Moss lays a table with resized columns out at their pixel
+// widths; a Sheet's widths are shared by everyone, at every window size, so each of its tables keeps their proportions
+// at the page's width instead, and with none stored its columns are equal. Paint only: the stored widths stay as the resize
 // measured them.
 import { $getNearestNodeFromDOMNode, type LexicalEditor } from 'lexical';
 import { TABLE_MIN_COLUMN_WIDTH_PX } from '@moss-desktop/renderer/editor/plugins/TableColumnLayoutPlugin';

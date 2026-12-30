@@ -18,7 +18,7 @@ import { isOwnOrigin, syncUnderOrigin } from '../collab/origins.ts';
 import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { createBindingUndoManager } from '../collab/undo.ts';
 import { holdSheetFill } from './fill.ts';
-import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
+import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
 import { registerSheetWidths } from './widths.ts';
 
 const noop = () => {};
@@ -213,7 +213,7 @@ describe('two people dropping pictures on a Sheet at once @p:note-8 @p:col-1', (
     const { ada, ben, dispose } = await pair([TITLES, ['', '', ''], ['', '', '']]);
     try {
       for (const [person, names] of [[ada, ['a1', 'a2']], [ben, ['b1', 'b2']]] as const) {
-        const first = person.read(() => $bodyCells($sheetTable()!)[0]!.getKey());
+        const first = person.read(() => $bodyCells($sheetTables()[0]!)[0]!.getKey());
         const fill = holdSheetFill(person.editor, first)!;
         for (const name of names) fill.place(() => $createParagraphNode().append($createTextNode(`[${name}]`)));
         fill.release();

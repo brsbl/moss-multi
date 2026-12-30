@@ -1,9 +1,9 @@
-// A Sheet's look is paint (docs/design/sheet-page.md): attributes on its table's DOM, never the synced tree. The table
+// A Sheet's look is paint (docs/design/sheet-page.md): attributes on its tables' DOM, never the synced tree. Each table
 // is marked for sheet.css, and each cell below the column titles carries its column's title, which the stacked
 // layout of a narrow pane shows above the cell.
 import type { LexicalEditor } from 'lexical';
 import { SHEET_TABLE_ATTR, SHEET_TITLE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { $sheetTable, readIn } from './table.ts';
+import { $sheetTables, readIn } from './table.ts';
 
 const isHeaderCell = (cell: HTMLTableCellElement): boolean => cell.tagName === 'TH' || cell.classList.contains('moss-table-cell-header');
 
@@ -36,16 +36,21 @@ function paintTable(table: HTMLTableElement, painted: Painted): void {
 
 /** Paints after every update; `paint` repaints at once, as after the note becomes a Sheet. */
 export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean): { paint: () => void; stop: () => void } {
-  let painted: HTMLTableElement | null = null;
-  let rows: Painted = new WeakMap();
+  /** Each painted table and its rows. */
+  let painted = new Map<HTMLTableElement, Painted>();
   const paint = () => {
-    const key = isSheet() ? readIn(editor, () => $sheetTable()?.getKey() ?? null) : null;
-    const element = key ? editor.getElementByKey(key) : null;
-    const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
-    if (painted !== table) rows = new WeakMap();
-    if (painted && painted !== table && painted.isConnected && editor.getRootElement()?.contains(painted)) unpaint(painted);
-    painted = table;
-    if (table) paintTable(table, rows);
+    const keys = isSheet() ? readIn(editor, () => $sheetTables().map((table) => table.getKey())) : [];
+    const next = new Map<HTMLTableElement, Painted>();
+    for (const key of keys) {
+      const element = editor.getElementByKey(key);
+      const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
+      if (table) next.set(table, painted.get(table) ?? new WeakMap());
+    }
+    for (const table of painted.keys()) {
+      if (!next.has(table) && table.isConnected && editor.getRootElement()?.contains(table)) unpaint(table);
+    }
+    painted = next;
+    for (const [table, rows] of painted) paintTable(table, rows);
   };
   const stopListening = editor.registerUpdateListener(paint);
   paint();
@@ -53,7 +58,7 @@ export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean
   // which looks the table up in an editor that no longer renders it.
   const stop = () => {
     stopListening();
-    painted = null;
+    painted = new Map();
   };
   return { paint, stop };
 }

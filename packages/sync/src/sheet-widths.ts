@@ -1,6 +1,6 @@
 // A Sheet's shared column widths (docs/design/sheet-page.md). A table's `__colWidths` never rides the wire (per-viewer
 // layout, A§10.9); a Sheet's widths are the note's own, so they live beside the body in a map of their own, one entry per
-// column, keyed by the Yjs identity of the column's title cell. Two people resizing different columns write different
+// column of each of its tables, keyed by the Yjs identity of the column's title cell. Two people resizing different columns write different
 // entries and both keep theirs; a column added or removed takes its entry with it; an entry that is missing or not a
 // width falls back to the others' average, and with none the columns are equal. Being outside the body, the map is
 // never part of a block a push or a restore compares, so a server that does not know it leaves the table alone.
@@ -22,11 +22,8 @@ type TableLike = ElementNode & Widths;
 
 const isTable = (node: LexicalNode | null | undefined): node is TableLike => !!node && node.getType() === 'table' && $isElementNode(node);
 
-/** The Sheet's table: the first table at the top level of the note. */
-export function $sheetTable(): TableLike | null {
-  for (const child of $getRoot().getChildren()) if (isTable(child)) return child;
-  return null;
-}
+/** A Sheet's tables: every table at the top level of the note, in order. */
+export const $sheetTables = (): TableLike[] => $getRoot().getChildren().filter(isTable);
 
 const isWidth = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
@@ -96,48 +93,51 @@ export function writeWidths(
   }
 }
 
-/** The shared widths a server editor took when it read the doc, by column; null when it took none. */
+/** The shared widths a server editor took when it read the doc, by column of any table; null when it took none. */
 const taken = new WeakMap<LexicalEditor, ReadonlyMap<string, number> | null>();
 
 /**
- * A server editor bound to `binding` takes a Sheet's shared widths into its table, as a browser's does, so an export
- * writes them, a version keeps them and a push or a restore compares the table with them.
+ * A server editor bound to `binding` takes a Sheet's shared widths into its tables, as a browser's does, so an export
+ * writes them, a version keeps them and a push or a restore compares the tables with them.
  */
 export function hydrateSheetWidths(editor: LexicalEditor, binding: Binding): void {
   taken.set(editor, null);
   if (!isSheetPage(readFrontmatter(binding.doc))) return;
   editor.update(() => {
-    const table = $sheetTable();
-    if (!table) return;
-    const ids = $columnIds(binding, table);
-    const widths = sharedWidths(sheetWidthsMap(binding.doc), ids);
-    if (widths) taken.set(editor, new Map(ids.flatMap((id, index) => (id === null ? [] : [[id, widths[index]!] as const]))));
-    table.setColWidths(widths ?? undefined);
+    const took = new Map<string, number>();
+    for (const table of $sheetTables()) {
+      const ids = $columnIds(binding, table);
+      const widths = sharedWidths(sheetWidthsMap(binding.doc), ids);
+      if (widths) ids.forEach((id, index) => { if (id !== null) took.set(id, widths[index]!); });
+      table.setColWidths(widths ?? undefined);
+    }
+    if (took.size) taken.set(editor, took);
   }, { discrete: true, skipTransforms: true });
 }
 
-/** After a server write: the widths it gave a Sheet's table (a pushed file's, a restored version's) become the shared ones. */
+/** After a server write: the widths it gave a Sheet's tables (a pushed file's, a restored version's) become the shared ones. */
 export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
   if (!isSheetPage(readFrontmatter(binding.doc))) return;
-  const plan = editor.getEditorState().read(() => {
-    const table = $sheetTable();
-    return table ? { ids: $columnIds(binding, table), after: table.getColWidths() ?? null } : null;
-  });
-  if (!plan) return;
+  const plans = editor.getEditorState().read(() =>
+    $sheetTables().map((table) => ({ ids: $columnIds(binding, table), after: table.getColWidths() ?? null })));
+  if (!plans.length) return;
   const before = taken.get(editor) ?? null;
   const map = sheetWidthsMap(binding.doc);
-  const after = plan.after && plan.after.length === plan.ids.length ? plan.after : null;
   binding.doc.transact(() => {
-    // A column whose width was only inferred keeps the width it showed when the write changes another's.
-    if (after?.some((width, index) => plan.ids[index] !== null && before?.get(plan.ids[index]!) !== width)) {
-      plan.ids.forEach((id, index) => {
-        const shown = id === null ? undefined : before?.get(id);
-        if (id !== null && !map.has(id) && isWidth(shown)) map.set(id, Math.round(shown));
-      });
+    for (const plan of plans) {
+      const after = plan.after && plan.after.length === plan.ids.length ? plan.after : null;
+      // A column whose width was only inferred keeps the width it showed when the write changes another's.
+      if (after?.some((width, index) => plan.ids[index] !== null && before?.get(plan.ids[index]!) !== width)) {
+        plan.ids.forEach((id, index) => {
+          const shown = id === null ? undefined : before?.get(id);
+          if (id !== null && !map.has(id) && isWidth(shown)) map.set(id, Math.round(shown));
+        });
+      }
+      // The file's widths are the map's own: as written, against what was taken (none taken: every one written).
+      writeWidths(map, plan.ids, plan.ids.map((id) => (id === null ? undefined : before?.get(id))), after);
     }
-    // The file's widths are the map's own: as written, against what was taken (none taken: every one written).
-    writeWidths(map, plan.ids, plan.ids.map((id) => (id === null ? undefined : before?.get(id))), after);
     // A column the write removed takes its width with it.
-    for (const id of before?.keys() ?? []) if (!plan.ids.includes(id) && map.has(id)) map.delete(id);
+    const kept = new Set(plans.flatMap((plan) => plan.ids));
+    for (const id of before?.keys() ?? []) if (!kept.has(id) && map.has(id)) map.delete(id);
   });
 }
