@@ -153,9 +153,10 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
     return true;
   }, [image, setLightbox]);
 
-  // One of the bar's buttons was pressed: it does its work and the bar goes.
+  // One of the bar's buttons was pressed: it does its work and the bar goes, after the click. Put away in this capture
+  // phase, the bar would leave with the button before the click reached it.
   const onClickCapture = useCallback((event: ReactMouseEvent) => {
-    if (bar && (event.target as Element).closest?.('[data-media-node-header] button')) setBar(false);
+    if (bar && (event.target as Element).closest?.('[data-media-node-header] button')) setTimeout(() => setBar(false));
   }, [bar]);
 
   return {
