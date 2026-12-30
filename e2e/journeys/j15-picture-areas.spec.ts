@@ -19,11 +19,21 @@ const SEED = ['A mood board.', '![The pattern](assets/pattern.png)', 'Words unde
 /** Long enough to scroll on a phone. */
 const LONG = [SEED, ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} under the board.`)].join('\n\n');
 
-interface Row { id: string; text: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string }; pictureChanged?: boolean }
+interface Row {
+  id: string; text: string; status?: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string };
+  pictureChanged?: boolean; pictureLabel?: string;
+}
+
+/** Sets this person's picture-areas switch (packages/protocol/src/experiments.ts) on the server. */
+async function areasSwitch(actor: Actor, baseUrl: string, on: boolean): Promise<void> {
+  const set = await actor.context.request.put('/api/experiments/picture-areas', { headers: { origin: baseUrl }, data: { on } });
+  expect(set.status(), `${actor.label}: the switch is ${on ? 'on' : 'off'}`).toBe(200);
+}
 
 async function board(actors: Actors, baseUrl: string, viewport?: { width: number; height: number; mobile?: boolean }, markdown = SEED): Promise<{ id: string; ada: Actor }> {
   const adaPrincipal = await actors.principal('ada');
   const ada = await actors.session(adaPrincipal, viewport ? { viewport } : {});
+  await areasSwitch(ada, baseUrl, true);
   const created = await ada.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown } });
   expect(created.status()).toBe(201);
   const { doc: { id } } = await created.json() as { doc: { id: string } };
@@ -40,7 +50,9 @@ async function board(actors: Actors, baseUrl: string, viewport?: { width: number
 async function peer(actors: Actors, owner: Actor, id: string, label: string, role: GrantRole): Promise<Actor> {
   const principal = await actors.principal(label);
   await grantDoc(owner, id, principal, role);
-  const actor = await actors.open(principal, { path: `/d/${id}` });
+  const actor = await actors.session(principal);
+  await areasSwitch(actor, new URL(owner.page.url()).origin, true);
+  await actor.goto(`/d/${id}`);
   await expect(actor.page.locator(paneSelector(id)), `${label}: the pane goes live`).toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
   await expect(ui.body(actor, id)).toHaveAttribute(BODY_BINDING_ATTR, role === 'editor' ? 'live' : 'readonly', { timeout: BIND_TIMEOUT });
   await actor.observeEditor(id);
@@ -357,10 +369,54 @@ test("j15-picture-areas: an agent's rename keeps a comment on its picture; a rem
 
   await push(ada, id, stack.baseUrl, (text) => text.replace(/!\[The tile pattern\]\(assets\/pattern\.png\)\n*/, ''));
   await expect.poll(async () => (await rows(ada, id))[0]?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
+  expect((await rows(ada, id))[0], 'an agent still reads which picture and which part').toMatchObject({ pictureLabel: 'The pattern', area: made!.area });
   const listed = ada.page.getByRole('button', { name: /On the pattern/ });
   await expect(async () => {
     if (await listed.count() === 0) await ui.pane(ada, id).getByRole('button', { name: /^Comments/ }).click();
     await expect(listed).toBeVisible({ timeout: 2_000 });
   }, 'the list opens with the thread').toPass({ timeout: PEER_TIMEOUT });
   await expect(listed.locator('[data-comment-detached]'), 'it names the picture it was on').toHaveText(/Detached · “The pattern”/);
+});
+
+test('j15-picture-areas: with the switch off a part shows as a comment on the whole picture and keeps its part; on again, it shows the part @p:mean-1', async ({ actors, stack }) => {
+  actors.solo('one person turns her own switch off and on; the switch is per person');
+  const { id, ada } = await board(actors, stack.baseUrl);
+  await drag(ada, await addComment(ada, id), [0.1, 0.2, 0.5, 0.6]);
+  await send(ada, 'The cuff.');
+  await expect.poll(async () => (await rows(ada, id)).length, { timeout: PEER_TIMEOUT }).toBe(1);
+  const [made] = await rows(ada, id);
+  const area = picture(ada, id).locator(`[data-comment-area="${made!.id}"]`);
+  await expect(area).toHaveCount(1, { timeout: PEER_TIMEOUT });
+
+  // Off: the part is not drawn, the icon stands at the picture's top, its card opens with the picture's lines, and
+  // Add comment opens moss's box at once.
+  await areasSwitch(ada, stack.baseUrl, false);
+  await expect(area, 'off: no part on the picture').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  const icon = ada.page.locator(`[data-comment-gutter-id="${made!.id}"]`);
+  await expect(icon, 'off: still an ordinary comment').toBeVisible();
+  const [blockBox, iconBox] = [(await picture(ada, id).locator('img').first().boundingBox())!, (await icon.boundingBox())!];
+  expect(Math.abs(blockBox.y - iconBox.y), 'off: the icon stands at the picture\'s top').toBeLessThan(40);
+  const card = ada.page.locator('.moss-comment-popover');
+  await expect(async () => {
+    if (await card.count() === 0) await icon.click();
+    await expect(card).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: PEER_TIMEOUT });
+  await expect(card).toContainText('The cuff.');
+  await expect(picture(ada, id), 'off: the open lines are on the whole picture').toHaveClass(/comment-highlight-active/);
+  await ada.page.keyboard.press('Escape');
+  const block = picture(ada, id);
+  await block.hover();
+  await block.locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])').click({ force: true });
+  await expect(composerOf(ada), 'off: Add comment opens the box at once').toBeVisible();
+  await expect(block.locator('[data-picture-area-pick]')).toHaveCount(0);
+  await ada.page.keyboard.press('Escape');
+
+  // Edited while off, as an app without the switch edits it: the words change, the part stays.
+  const edited = await ada.context.request.patch(`/api/docs/${id}/comments/${made!.id}`, { headers: { origin: stack.baseUrl }, data: { text: 'The left cuff.' } });
+  expect(edited.status()).toBe(200);
+  await expect.poll(async () => (await rows(ada, id))[0], { timeout: PEER_TIMEOUT }).toMatchObject({ text: 'The left cuff.', area: made!.area, status: 'anchored' });
+
+  // On again: the same part, drawn where it was.
+  await areasSwitch(ada, stack.baseUrl, true);
+  await expect(area, 'on: the part is back').toHaveCount(1, { timeout: PEER_TIMEOUT });
 });

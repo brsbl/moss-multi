@@ -45,6 +45,8 @@ export interface CommentRow {
   area?: { x: number; y: number; w: number; h: number };
   /** The picture was replaced after the area was drawn. */
   pictureChanged?: boolean;
+  /** A root on a picture: its name when it was commented on, kept once the comment is detached. */
+  pictureLabel?: string;
 }
 
 export interface SuggestionRow {

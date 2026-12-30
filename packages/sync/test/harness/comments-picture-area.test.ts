@@ -151,7 +151,8 @@ describe('T4.B3 comments on part of a picture @p:mean-1', () => {
     expect(await push((text) => text.replace('(assets/site.png)', '(assets/site-2.png)'))).toMatchObject({ ok: true });
     expect(row(opened, 'part'), 'new source: kept, marked').toMatchObject({ status: 'anchored', picture: { src: 'assets/site-2.png' }, area: AREA, pictureChanged: true });
     expect(await push((text) => text.replace('![The studio site](assets/site-2.png)', '![Another shot](assets/other.png)'))).toMatchObject({ ok: true });
-    expect(row(opened, 'part'), 'both changed: another picture').toMatchObject({ status: 'orphaned' });
+    expect(row(opened, 'part'), 'both changed: another picture, still named with its part').toMatchObject({ status: 'orphaned', pictureLabel: 'The site', area: AREA });
+    expect(row(opened, 'part')).not.toHaveProperty('picture');
     expect(row(opened, 'tiles'), 'the other picture keeps only its own').toMatchObject({ status: 'anchored', picture: { src: 'assets/tiles.png' } });
   });
 });

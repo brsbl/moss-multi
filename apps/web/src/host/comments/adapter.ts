@@ -15,6 +15,7 @@ import {
 import { handBack as hold, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
 import { areaRect, draftArea, pictureElement, startPick, subscribeAreas } from './areas.ts';
+import { pictureAreasOn } from './areas-switch.ts';
 import {
   commentsAtPoint, isShared, noteBound, painterOf, pictureChangedFor, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint,
   trackCommentHover,
@@ -91,7 +92,7 @@ export function usePictureChanged(noteId: string, id: string | undefined): boole
  * editor, or the pick's own reopen).
  */
 export function pickPictureArea(editor: LexicalEditor, payload: { nodeKey: string; picked?: boolean }, reopen: () => void): boolean {
-  if (payload.picked || !isShared(editor) || !painterOf(editor)) return false;
+  if (payload.picked || !pictureAreasOn() || !isShared(editor) || !painterOf(editor)) return false;
   const block = editor.getRootElement()?.querySelector<HTMLElement>(`[data-block-decorator-key="${CSS.escape(payload.nodeKey)}"]`);
   if (!block || !block.querySelector('[data-picture-areas]') || !pictureElement(block)) return false;
   startPick(editor, payload.nodeKey, reopen);

@@ -704,6 +704,10 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
           const area = comment.area ? ` area ${[comment.area.x, comment.area.y, comment.area.w, comment.area.h].join(',')}` : '';
           const alt = comment.picture.alt ? ` "${f(comment.picture.alt)}"` : '';
           line(`    on picture ${f(comment.picture.src)}${alt}${area}${comment.pictureChanged ? '  (picture changed)' : ''}`);
+        } else if (!comment.parentId && comment.pictureLabel !== undefined) {
+          // Detached from its picture (cut, moved or deleted): the picture's name and the part, never an empty quote.
+          const area = comment.area ? ` area ${[comment.area.x, comment.area.y, comment.area.w, comment.area.h].join(',')}` : '';
+          line(`    was on picture "${f(comment.pictureLabel)}"${area}`);
         } else if (!comment.parentId && comment.quote) line(`    on "${f(comment.quote)}"`);
       }
     },

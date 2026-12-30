@@ -21,7 +21,15 @@ export interface Experiment {
   wayBack: string;
 }
 
-export const EXPERIMENTS: readonly Experiment[] = [];
+export const EXPERIMENTS: readonly Experiment[] = [
+  {
+    id: 'picture-areas',
+    name: 'Comments on part of a picture',
+    milestone: 1,
+    off: 'A comment on part of a picture shows on the whole picture, and its part is kept.',
+    wayBack: 'packages/sync/src/picture-areas-way-back.test.ts',
+  },
+];
 
 export const EXPERIMENT_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const EXPERIMENT_ID_MAX = 40;

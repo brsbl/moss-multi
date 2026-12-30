@@ -729,6 +729,8 @@ export interface CommentListing {
   area?: PictureArea;
   /** The picture was replaced after the area was drawn on it. */
   pictureChanged?: boolean;
+  /** A root on a picture: the picture's name when it was commented on, which still names it once it is detached. */
+  pictureLabel?: string;
 }
 
 /** Every comment in the doc, threads ordered by when they started, each root followed by its replies. */
@@ -759,6 +761,7 @@ export function listComments(doc: Y.Doc): CommentListing[] {
       ...(picture ? { picture } : {}),
       ...(area ? { area: { x: area.x, y: area.y, w: area.w, h: area.h } } : {}),
       ...(area && picture ? { pictureChanged: pictureKey(picture.src) !== area.picture } : {}),
+      ...(root && typeof record.pictureLabel === 'string' ? { pictureLabel: record.pictureLabel } : {}),
     };
   };
   const replies = new Map<string, [string, CommentRecord][]>();

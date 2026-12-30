@@ -15,6 +15,7 @@ import { $getNodeByKey, $isDecoratorNode, $isElementNode, $isTextNode, type Lexi
 import * as Y from 'yjs';
 import { scopeHighlights } from '../highlight-scope.ts';
 import { areaRect, notifyAreas, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
+import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
 
@@ -109,6 +110,7 @@ class Painter {
     const next = new Map<string, Painted>();
     const records = this.model.records();
     const filter = getDefaultStore().get(commentThreadFilterAtom(this.docId));
+    const areas = pictureAreasOn();
     const root = this.editor.getRootElement();
     if (root) {
       this.editor.getEditorState().read(() => {
@@ -121,8 +123,9 @@ class Painter {
           const painted = this.#resolve(anchor, root);
           if (!painted) continue;
           const entry: Painted = { ...painted, color: colorOf(record), author: record.author, resolved };
-          // A comment on part of a picture paints its part, not the whole block (comments.md §15).
-          const stored = anchor.kind === 'block' ? storedArea(record.area) : null;
+          // A comment on part of a picture paints its part, not the whole block (comments.md §15); with its switch off,
+          // the whole picture, as any comment on it.
+          const stored = anchor.kind === 'block' && areas ? storedArea(record.area) : null;
           const picture = stored ? pictureOn(this.binding.doc, anchor) : null;
           if (stored && picture) {
             const held = pendingShape(id);
@@ -462,6 +465,9 @@ export function areasOn(editor: LexicalEditor, nodeKey: string): AreaView[] {
 export function repaintAll(): void {
   for (const painter of painters.values()) painter.schedule();
 }
+
+// Turning the picture-areas switch on or off repaints every pane: its parts show, or their pictures' whole comments.
+subscribePictureAreas(repaintAll);
 
 /** Whether root `id` of `docId`, as some pane paints it, covers part of a picture replaced since (comments.md §15). */
 export function pictureChangedFor(docId: string, id: string): boolean {
