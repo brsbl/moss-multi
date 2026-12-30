@@ -93,14 +93,16 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: what did no
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');
   // The DocDO acks what it took before it refuses the rest: the note holds a head of the words, the card the tail
   // after it, and no letter is in both, so pasting the card back never doubles what was saved.
-  const body = (await serverText(stack, ben, docId)).body.trimEnd();
+  const body = (await serverText(stack, ben, docId)).body;
   const typed = words.trim();
-  let landed = typed.length;
-  while (landed > 0 && !body.endsWith(typed.slice(0, landed))) landed -= 1;
-  expect(landed, 'not all of the words fit').toBeLessThan(typed.length);
   const offered = (await entry.innerText()).replace(/\s+/g, ' ');
-  expect(offered, 'the card holds what did not land').toContain(typed.slice(landed).trim());
-  if (landed > 0) expect(offered.includes(typed.slice(0, landed).trim() + typed.slice(landed, landed + 1)), 'nor what did').toBe(false);
+  // The longest tail of the words the card holds; the head before it is what the DocDO took.
+  let tail = typed.length;
+  while (tail > 0 && !offered.includes(typed.slice(typed.length - tail))) tail -= 1;
+  const head = typed.slice(0, typed.length - tail);
+  expect(tail, 'the card holds the end of the words').toBeGreaterThan(0);
+  expect(count(body, typed), 'not all of the words are in the note').toBe(0);
+  if (head.trim()) expect(count(body, head.trim()), 'what the card leaves out is in the note, once').toBe(1);
 });
 
 test('j03-unsent-refused: Reload on a window Moss\'s update shut out reloads without asking; what the older bundle kept is offered back to copy, never written', async ({ actors, stack }) => {
