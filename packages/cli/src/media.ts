@@ -299,8 +299,9 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       const rel = join(dir, name);
       try {
         if (ctx.denies?.(rel) || (ctx.sends && !ctx.sends(name))) continue;
+        // Hashed every pass: two quick replacements can share a size and a time.
         const local = localFile(root, rel);
-        if (!local || (local.size === moved.size && local.mtimeMs === moved.mtimeMs)) continue;
+        if (!local) continue;
         const bytes = readConfined(root, rel);
         const hash = sha256Hex(bytes);
         const state: MediaState = { hash, size: local.size, mtimeMs: local.mtimeMs, movedTo: current };
@@ -321,7 +322,9 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
         const stored = await client.uploadAsset(docId, target, bytes, type.contentType);
         const copy = join(dir, stored);
-        if (!sameFile(root, rel, hash)) {
+        // Either picture changed meanwhile: the note waits, and the next pass takes the newer one.
+        const shown = record[current];
+        if (!sameFile(root, rel, hash) || (shown && !sameFile(root, join(dir, current), shown.hash))) {
           results.push({ docId, file: rel, action: 'failed', message: `${rel} changed while it was uploaded; the newer picture goes up on the next sync` });
           continue;
         }
@@ -350,7 +353,11 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       // The names the server gave are the server's: recorded before the note references them.
       if (tracked) taintNames(root, note, renames.values());
       writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
-      for (const [name, moved] of moves) record[name] = moved;
+      for (const [name, moved] of moves) {
+        // Every older name that led to the picture moved on leads to the new one.
+        for (const entry of Object.values(record)) if (entry.movedTo === name) entry.movedTo = moved.movedTo;
+        record[name] = moved;
+      }
       save();
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
@@ -397,7 +404,20 @@ async function freeName(ctx: MediaContext, docId: string, dir: string, name: str
   const named = new Set(mediaRefs(text).map((ref) => ref.name));
   // Beside the first name, so a picture replaced many times goes photo-2, photo-3 and not photo-2-2.
   const base = name.replace(/-\d+(?=\.[^.]+$)/, '');
-  for (let n = 2; n <= FREE_NAMES + 1; n += 1) {
+  // Past the highest suffix here, so a picture replaced many times always finds one.
+  const stem = base.slice(0, base.lastIndexOf('.'));
+  const ext = base.slice(base.lastIndexOf('.'));
+  let highest = 1;
+  try {
+    for (const entry of readdirSync(join(ctx.root, dir))) {
+      if (!entry.startsWith(stem + '-') || !entry.endsWith(ext)) continue;
+      const n = Number(entry.slice(stem.length + 1, entry.length - ext.length));
+      if (Number.isInteger(n) && n > highest) highest = n;
+    }
+  } catch {
+    // No assets folder yet.
+  }
+  for (let n = 2; n <= highest + FREE_NAMES; n += 1) {
     const candidate = suffixedFilename(base, n);
     const rel = join(dir, candidate);
     if (named.has(candidate) || ctx.denies?.(rel)) continue;

@@ -127,4 +127,18 @@ describe('pictures both ways keep every file @p:agt-2', () => {
     expect(read('Coat/assets/coat-2.png').equals(png('new'))).toBe(true);
     expect(read('Coat/assets/coat.png').equals(png('new'))).toBe(true);
   });
+  it('takes a replacement under any name the picture had, after it was replaced under another', async () => {
+    const shown = () => /assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('a'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('bb'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/' + shown()), png('ccc'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('dddd'));
+    await step();
+    expect(read('Coat/assets/' + shown()).equals(png('dddd'))).toBe(true);
+    expect(hash(server.held.get(shown())!)).toBe(hash(png('dddd')));
+  });
 });
