@@ -21,12 +21,17 @@ const BOOT_TIMEOUT = 30_000;
 /** The engines whose frame keeps the partitioned session cookie on this loopback stack (the others offer a tab). */
 const KEEPS_FRAME_SESSION: Record<string, boolean> = { chromium: true, webkit: false };
 
+/** The frame as a desktop page holds it, and as a phone's page does: the whole screen. */
+const DESKTOP_FRAME = 'style="width:1400px;height:940px;border:0"';
+const PHONE_FRAME = 'style="display:block;width:100%;height:100%;border:0"';
+
 /** The other site: a page that is nothing but a frame of its `?src=`. */
-async function servePage(origin: string): Promise<Server> {
+async function servePage(origin: string, frame: 'desktop' | 'phone' = 'desktop'): Promise<Server> {
+  const head = frame === 'phone' ? '<meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;height:100%}</style>' : '';
   const server = createServer((request, response) => {
     const src = new URL(request.url ?? '/', origin).searchParams.get('src') ?? '';
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    response.end(`<!doctype html><title>Another site</title><iframe title="Moss" src="${src.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)}" style="width:1400px;height:940px;border:0"></iframe>`);
+    response.end(`<!doctype html>${head}<title>Another site</title><iframe title="Moss" src="${src.replace(/[&"<>]/g, (c) => `&#${c.charCodeAt(0)};`)}" ${frame === 'phone' ? PHONE_FRAME : DESKTOP_FRAME}></iframe>`);
   });
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(Number(new URL(origin).port), resolve));
   return server;
@@ -264,6 +269,82 @@ test('j07-frame: Save as PDF and Save as Markdown inside the frame work on its s
     const file = await download;
     expect(file.suggestedFilename()).toBe('Printed in a frame.md');
     expect(readFileSync(await file.path(), 'utf8'), 'the export arrives').toContain('Above the image.');
+  } finally {
+    await context.close();
+    await closeServer(server);
+  }
+});
+
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
+// Emulated, not a phone: the touch screen is Playwright's, and the selection a long press makes is a DOM range.
+test('j07-frame: on a 390 px phone, inside a frame on a listed site, sign in, type, select text and comment, all by touch @local-only @p:ppl-1', async ({ actors, browser, browserName, stack }) => {
+  actors.solo('one person uses the app on a phone, inside another site; nobody else is in the note');
+  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the first leg shows its tab)');
+  const person = await actors.principal('ada');
+  const docId = await noteOf(stack.baseUrl, person);
+  const server = await servePage(FRAMING_ORIGIN, 'phone');
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  try {
+    const page = await context.newPage();
+    await page.goto(embedderUrl(FRAMING_ORIGIN, `${stack.baseUrl}/d/${docId}`));
+    const frame = page.frameLocator('iframe[title="Moss"]');
+    const html = frame.locator('html');
+    expect(await html.evaluate(() => window.innerWidth), 'the frame is the phone screen wide').toBe(390);
+
+    // Sign in on the card, by touch.
+    const form = signInForm(frame);
+    await expect(form.getByLabel('Email', { exact: true }), 'the card opens in the frame').toBeEnabled({ timeout: BOOT_TIMEOUT });
+    await form.getByLabel('Email', { exact: true }).tap();
+    await form.getByLabel('Email', { exact: true }).fill(person.email);
+    await form.getByLabel('Password', { exact: true }).tap();
+    await form.getByLabel('Password', { exact: true }).fill(person.password);
+    await authHeadroom('sign-in');
+    await form.getByRole('button', { name: 'Sign in', exact: true }).tap();
+
+    // Type into the note.
+    const pane = frame.locator(paneSelector(docId));
+    const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
+    await expect(pane, 'the note goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    await expect(body, 'its body binds').toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    await expect(async () => {
+      await body.tap();
+      expect(await body.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+    }).toPass({ timeout: 10_000 });
+    const text = 'The quick brown fox writes under a picture.';
+    await page.keyboard.type(text);
+    await expect(body, 'the typing is in the note').toContainText(text);
+    await expect.poll(() => pane.getAttribute(SYNC_UNACKED_ATTR), { message: 'the DocDO acks the typing', timeout: 15_000 }).toBe('0');
+    expect(await html.evaluate((root) => root.scrollWidth - window.innerWidth), 'nothing pushes the frame sideways').toBeLessThanOrEqual(0);
+
+    // Select words, as a long press does, and comment on them from Moss's selection toolbar.
+    await body.evaluate((editor, needle) => {
+      const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = (node as Text).data.indexOf(needle);
+        if (at < 0) continue;
+        (editor as HTMLElement).focus();
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+        getSelection()?.removeAllRanges();
+        getSelection()?.addRange(range);
+        return;
+      }
+      throw new Error('no text holds ' + needle);
+    }, 'quick brown');
+    expect(await body.evaluate(() => getSelection()?.toString()), 'the words are selected').toBe('quick brown');
+    const selectionBar = frame.locator('[data-floating-selection-toolbar]:not(.fixed)');
+    await expect(selectionBar, 'the selection toolbar opens').toBeVisible();
+    await selectionBar.getByRole('button', { name: 'Add comment', exact: true }).tap();
+    const composer = frame.getByRole('dialog', { name: 'Add comment' });
+    await expect(composer, 'the comment composer opens').toBeVisible();
+    await page.keyboard.type('Is this the right picture?');
+    await composer.getByRole('button', { name: 'Submit comment', exact: true }).tap();
+    await expect(composer).toBeHidden();
+    const gutter = frame.getByRole('button', { name: 'View comment', exact: true }).first();
+    await expect(gutter, 'the comment icon is in the frame').toBeInViewport({ ratio: 1 });
+    await gutter.tap();
+    await expect(frame.getByText('Is this the right picture?').last(), 'the comment opens').toBeVisible();
   } finally {
     await context.close();
     await closeServer(server);
