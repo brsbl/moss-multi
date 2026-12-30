@@ -75,7 +75,12 @@ function $indexByContext(passage: RestorablePassage): number | null {
 const OPEN = '\uE000';
 const CLOSE = '\uE001';
 const TABLE_LINE = /^\s*\|/;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{3,}/;
+/** A table's divider row (`| --- | --- |`). */
+export function isTableDivider(line: string): boolean {
+  const trimmed = line.trim();
+  const body = trimmed.startsWith('|') ? trimmed.slice(1).trimStart() : trimmed;
+  return /^:?-{3}/.test(body);
+}
 
 /** Characters of a line's own markdown before its words: a list or task marker, a heading's hashes, a quote, a cell's pipe. */
 export function linePrefix(line: string): number {
@@ -84,7 +89,12 @@ export function linePrefix(line: string): number {
 }
 
 /** Characters after a line's words: a table row's closing pipe. */
-const lineSuffix = (line: string) => (TABLE_LINE.test(line) ? /\s*\|\s*$/.exec(line)?.[0].length ?? 0 : 0);
+function lineSuffix(line: string): number {
+  if (!TABLE_LINE.test(line)) return 0;
+  let words = line.trimEnd();
+  if (words.endsWith('|')) words = words.slice(0, -1).trimEnd();
+  return line.length - words.length;
+}
 
 function marked(source: string, start: number, end: number): string {
   const firstEnd = source.indexOf('\n', start);
@@ -123,7 +133,7 @@ export function structureOf(passage: RestorablePassage, before: string | null): 
   const inBefore = before !== null && passage.end > passage.start && before.slice(passage.start, passage.end) === passage.markdown;
   const source = inBefore ? before : passage.markdown;
   let text = marked(source, inBefore ? passage.start : 0, inBefore ? passage.end : source.length);
-  const alone = !inBefore && TABLE_LINE.test(passage.markdown) && !passage.markdown.split('\n').some((line) => TABLE_DIVIDER.test(line));
+  const alone = !inBefore && TABLE_LINE.test(passage.markdown) && !passage.markdown.split('\n').some(isTableDivider);
   if (alone) {
     // A row on its own is no table to the import: a divider after it makes one, its cells read as the row's.
     const nl = text.indexOf('\n');
@@ -163,7 +173,8 @@ export function structureOf(passage: RestorablePassage, before: string | null): 
       for (const node of range) {
         if (!node.isAttached()) continue;
         let top: LexicalNode = node;
-        for (let parent = top.getParent(); parent && !$isRootNode(parent) && covered(parent); parent = top.getParent()) top = parent;
+        // A row restored on its own stays a row: the table made around it for the import is not part of it.
+        for (let parent = top.getParent(); parent && !$isRootNode(parent) && covered(parent) && !(alone && top.getType() === 'tablerow'); parent = top.getParent()) top = parent;
         if (!tops.includes(top)) tops.push(top);
       }
       const parent = tops[0]?.getParent();

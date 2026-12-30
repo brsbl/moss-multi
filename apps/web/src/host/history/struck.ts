@@ -2,7 +2,7 @@
 // through where they were, line by line inside each line's own markdown (a list item's marker, a heading's hashes, a
 // table row's cells), so the view is the note as it looked, not its markdown. Code cannot be struck through: a removed
 // line of code shows as it was.
-import { linePrefix } from './restore-passage.ts';
+import { isTableDivider, linePrefix } from './restore-passage.ts';
 
 /** Where a passage was in the note as it was. */
 export interface StruckPassage {
@@ -13,16 +13,19 @@ export interface StruckPassage {
 
 const FENCE = /^\s*(```|~~~)/;
 const TABLE_LINE = /^\s*\|/;
-const TABLE_DIVIDER = /^\s*\|?\s*:?-{3,}/;
 
 /** Words struck through, the spaces around them left outside the marks. */
-const strike = (text: string) => text.replace(/^(\s*)([\s\S]*?)(\s*)$/, (all, head: string, words: string, tail: string) => (words ? head + '~~' + words + '~~' + tail : all));
+function strike(text: string): string {
+  const words = text.trim();
+  if (!words) return text;
+  return text.slice(0, text.length - text.trimStart().length) + '~~' + words + '~~' + text.slice(text.trimEnd().length);
+}
 
 /** One whole line struck through inside its own markdown. */
 export function strikeLine(line: string): string {
   if (!line.trim() || FENCE.test(line)) return line;
   if (TABLE_LINE.test(line)) {
-    if (TABLE_DIVIDER.test(line)) return line;
+    if (isTableDivider(line)) return line;
     const cells = line.split('|');
     return cells.map((cell, index) => (index === 0 || index === cells.length - 1 ? cell : strike(cell))).join('|');
   }
