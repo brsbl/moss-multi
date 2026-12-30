@@ -211,6 +211,7 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   await ada.page.keyboard.press('Shift+ArrowUp');
   await ada.page.reload();
   await ui.waitLive(ada, id);
+  await ada.declareRemount(id);
   await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the nudge reloaded away from is stored', timeout: PEER_TIMEOUT }).toBeLessThan(left - 0.03);
 
   // Someone else is not offered the edges, and the server refuses their reshape.
