@@ -48,19 +48,23 @@ let keyboardInset = 0;
 const insetListeners = new Set<() => void>();
 
 /**
- * What the keyboard covers of the screen's bottom. A pinch zoom also shrinks the visual viewport, without any
- * keyboard, and does not move one: while zoomed the inset stays what it was (`held`).
+ * What the keyboard covers of the screen's bottom, from the layout viewport's height and the visual viewport. A pinch
+ * zoom also shrinks the visual viewport, by its scale, so while zoomed the keyboard is what the screen no longer shows
+ * at that scale; a pan then moves nothing, and a pixel or two of rounding is no keyboard. Worked out afresh on every
+ * reading, so it clears when the keyboard closes or the phone turns, zoomed or not.
  */
-export function coveredByKeyboard(view: { innerHeight: number; height: number; offsetTop: number; scale: number }, held = 0): number {
-  if (Math.abs(view.scale - 1) > 0.01) return held;
-  return Math.max(0, Math.round(view.innerHeight - view.height - view.offsetTop));
+export function coveredByKeyboard(view: { layoutHeight: number; height: number; offsetTop: number; scale: number }): number {
+  const scale = view.scale > 0 ? view.scale : 1;
+  if (Math.abs(scale - 1) <= 0.01) return Math.max(0, Math.round(view.layoutHeight - view.height - view.offsetTop));
+  const covered = Math.round(view.layoutHeight - view.height * scale);
+  return covered > ZOOM_TOLERANCE ? covered : 0;
 }
 
-/** Whether the focus is where the on-screen keyboard types: a text field or an editable note. */
-const typing = (): boolean => {
-  const active = document.activeElement as HTMLElement | null;
-  return !!active && (active.isContentEditable || active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && !/^(button|checkbox|radio|submit|reset|file|image|range|color)$/.test((active as HTMLInputElement).type)));
-};
+/** CSS px a zoomed reading may be off by with no keyboard up. */
+const ZOOM_TOLERANCE = 2;
+
+/** The layout viewport's height. iOS reports a pinch zoom in innerHeight, never in the root's clientHeight. */
+const layoutHeight = (): number => document.documentElement.clientHeight || window.innerHeight;
 
 /**
  * The viewport tag's phone settings, set in the document's head before the first paint so every page has them, the
@@ -93,16 +97,18 @@ export function installPhoneViewport(): () => void {
   };
   const update = () => {
     if (!view) return;
-    // A keyboard dismissed while zoomed in leaves no field focused: nothing is held then.
-    publish(coveredByKeyboard({ innerHeight: window.innerHeight, height: view.height, offsetTop: view.offsetTop, scale: view.scale }, typing() ? keyboardInset : 0));
+    publish(coveredByKeyboard({ layoutHeight: layoutHeight(), height: view.height, offsetTop: view.offsetTop, scale: view.scale }));
   };
   view?.addEventListener('resize', update);
   view?.addEventListener('scroll', update);
+  // A turn of the phone, in a browser whose visual viewport doesn't report it.
+  window.addEventListener('resize', update);
   document.addEventListener('focusout', update);
   update();
   return () => {
     view?.removeEventListener('resize', update);
     view?.removeEventListener('scroll', update);
+    window.removeEventListener('resize', update);
     document.removeEventListener('focusout', update);
     publish(0);
   };

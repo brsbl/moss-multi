@@ -74,7 +74,8 @@ test('j10-narrow-panel 280x700 with a mouse: every control of the top bar and th
   await expect(last, "the top bar's last control takes the focus").toBeFocused();
   await expect.poll(() => lastInside(top), { message: 'the focus brings it into the panel' }).toBe(true);
 
-  // Moss's docked toolbar, shown while typing; its controls stay out of the Tab order, as Moss keeps them at every width.
+  // Moss's docked toolbar, shown while typing: reached here by scrolling and the wheel. Its buttons keep the Tab order
+  // Moss gives them, unchanged.
   await ui.body(ada, docId).click();
   await page.keyboard.press('End');
   const docked = page.locator(DOCKED_BAR);

@@ -5,19 +5,23 @@ import { coveredByKeyboard, installPhoneViewport, installSidewaysRows, KEYBOARD_
 
 describe('coveredByKeyboard', () => {
   it('is the layout viewport the visual one no longer shows, below it (iOS Safari with the keyboard up)', () => {
-    expect(coveredByKeyboard({ innerHeight: 844, height: 508, offsetTop: 0, scale: 1 })).toBe(336);
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 508, offsetTop: 0, scale: 1 })).toBe(336);
     // Safari pans the visual viewport down to keep the caret in view: only what lies below it is covered.
-    expect(coveredByKeyboard({ innerHeight: 844, height: 508, offsetTop: 120, scale: 1 })).toBe(216);
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 508, offsetTop: 120, scale: 1 })).toBe(216);
   });
 
   it('is 0 with no keyboard, and when Android has resized the layout viewport itself', () => {
-    expect(coveredByKeyboard({ innerHeight: 844, height: 844, offsetTop: 0, scale: 1 })).toBe(0);
-    expect(coveredByKeyboard({ innerHeight: 508, height: 508, offsetTop: 0, scale: 1 })).toBe(0);
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 844, offsetTop: 0, scale: 1 })).toBe(0);
+    expect(coveredByKeyboard({ layoutHeight: 508, height: 508, offsetTop: 0, scale: 1 })).toBe(0);
   });
 
-  it('keeps what it held through a pinch zoom, which shrinks the visual viewport without moving any keyboard', () => {
-    expect(coveredByKeyboard({ innerHeight: 844, height: 254, offsetTop: 100, scale: 2 }, 336)).toBe(336);
-    expect(coveredByKeyboard({ innerHeight: 844, height: 422, offsetTop: 100, scale: 2 })).toBe(0);
+  it('reads the keyboard at the zoom: the screen shows height x scale of the page', () => {
+    // Zoomed to 2 with the keyboard up: 254 CSS px on screen is 508 at 1:1, wherever the zoom is panned.
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 254, offsetTop: 100, scale: 2 })).toBe(336);
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 254, offsetTop: 400, scale: 2 })).toBe(336);
+    // Zoomed with no keyboard, and a pixel of rounding: nothing.
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 422, offsetTop: 100, scale: 2 })).toBe(0);
+    expect(coveredByKeyboard({ layoutHeight: 844, height: 421.5, offsetTop: 100, scale: 2 })).toBe(0);
   });
 });
 
@@ -76,15 +80,38 @@ describe('installPhoneViewport', () => {
     expect(inset()).toBe('336px');
   });
 
-  it('holds the inset through a pinch zoom while typing, and drops it when the field lets go of the focus', () => {
+  it('keeps the keyboard through a pinch zoom, and never an old one: opened, closed and turned while zoomed', () => {
     const field = document.body.appendChild(document.createElement('textarea'));
     field.focus();
     uninstall = installPhoneViewport();
     view.set({ height: 508 });
     view.set({ height: 254, scale: 2 });
     expect(inset()).toBe('336px');
+    // Closed while zoomed, the field still focused.
+    view.set({ height: 422 });
+    expect(inset()).toBe('');
+    // Opened while zoomed.
+    view.set({ height: 254 });
+    expect(inset()).toBe('336px');
+    // Turned while zoomed: 390 tall, 95 CSS px on screen at 2 is 190, so the keyboard is 200.
+    setInnerHeight(390);
+    view.set({ height: 95 });
+    expect(inset()).toBe('200px');
+    // Turned back with the keyboard gone, still zoomed.
+    setInnerHeight(844);
+    view.set({ height: 422 });
+    expect(inset()).toBe('');
     field.blur();
     expect(inset()).toBe('');
+  });
+
+  it('follows a turn of the phone from the window resizing, when the visual viewport says nothing', () => {
+    uninstall = installPhoneViewport();
+    view.set({ height: 508 });
+    setInnerHeight(390);
+    view.height = 190;
+    window.dispatchEvent(new Event('resize'));
+    expect(inset()).toBe('200px');
   });
 
   it('clears everything on uninstall, and does nothing without a touch screen', () => {
