@@ -617,6 +617,60 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(await claim(events[1]!), 'a second click').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
   });
 
+  it('takes a table row back with its padding changed as already back, and a copy deleted elsewhere does not change that', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ada, () => $importNoteBody(['Intro.', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', 'Pears line copy.', '', 'End.'].join('\n')));
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    const cell = (words: string) => $getRoot().getAllTextNodes().find((text) => text.getTextContent() === words)!;
+    update(ben, () => {
+      let node: LexicalNode | null = cell('Pears');
+      while (node && node.getType() !== 'tablerow') node = node.getParent();
+      node!.remove();
+    });
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const [event] = await removals(opened);
+    expect(event!.passages[0]!.markdown).toContain('Pears');
+    // Another cell grows, so the export pads the column differently; then Ben undoes his deletion.
+    update(ada, () => cell('Apples').setTextContent('Apples, the green ones'));
+    await syncAll(ada, ben);
+    ben.undo.undo();
+    await syncAll(ben, ada);
+    await syncAll(ben, ada);
+    const now = await opened.dobj.exportMarkdown();
+    expect(now, 'declared setup: the row is back, padded anew').toContain('Pears');
+    expect(now).not.toContain(event!.passages[0]!.markdown);
+    const claim = () => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA });
+    expect(await claim(), 'back already, padding aside').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+    // A line elsewhere is deleted meanwhile: the row is still back, once.
+    update(ada, () => $getRoot().getChildren().find((n) => n.getTextContent() === 'Pears line copy.')!.remove());
+    await syncAll(ada, ben);
+    expect(await claim()).toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+  });
+
+  it('a copy of the line deleted elsewhere does not unblock a restore the deleter already undid', async () => {
+    const { opened, ada, ben } = await shared();
+    const carol = await LiveClient.open(opened, CAROL);
+    onTestFinished(() => carol.dispose());
+    update(ada, () => $lines('Copied words here.', 'Between them.', 'Copied words here.', 'End.'));
+    await syncAll(ada, ben, carol);
+    await syncAll(ada, ben, carol);
+    const copies = () => $getRoot().getChildren().filter((n) => n.getTextContent() === 'Copied words here.');
+    update(ben, () => copies()[0]!.remove());
+    await syncAll(ben, ada, carol);
+    await settled(ada, ben, carol);
+    const [event] = await removals(opened);
+    // Ben undoes his; Carol deletes the other copy.
+    ben.undo.undo();
+    await syncAll(ben, ada, carol);
+    update(carol, () => copies()[1]!.remove());
+    await syncAll(carol, ada, ben);
+    await settled(ada, ben, carol);
+    const claim = () => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA });
+    expect(await claim(), 'his line is back: restoring it would make it twice').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+  });
+
   const NESTED = ['Intro.', '', '- item one', '- item two', '- item three', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', ':::tabs', '=== One', 'Line A in a tab.', '', 'Line B in a tab.', '', '=== Two', 'Line C.', ':::', '', 'End.'].join('\n');
   for (const [kind, words, holder, container, markdown] of [
     ['a list item', 'item three', 'listitem', 'list', '- item three'],
