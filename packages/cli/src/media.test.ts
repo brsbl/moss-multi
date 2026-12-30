@@ -20,7 +20,8 @@ interface Row { id: string; title: string; filename: string; folderId: string; v
  * A fake server: create, list, content, rename, push and per-doc media, as the CLI calls them. With `folds`, media is
  * stored and found under its folded name, as the real server does (mediaFilename).
  */
-function fakeServer(folds = false) {
+/** `taken`: folded names another note's file holds in the folder, so an upload under one gets the next free name. */
+function fakeServer(folds = false, taken: ReadonlySet<string> = new Set()) {
   const stored = (name: string) => (folds ? mediaFilename(name) ?? name : name);
   const docs: Row[] = [];
   const content = new Map<string, string>();
@@ -62,7 +63,8 @@ function fakeServer(folds = false) {
       return reply(200, { ok: true, mode: 'edit', applied: 1, failedHunks: [] });
     }
     if (sub === 'assets' && method === 'POST') {
-      const name = stored(url.searchParams.get('filename')!);
+      const asked = stored(url.searchParams.get('filename')!);
+      const name = taken.has(asked) ? asked.replace(/(\.[^.]+)$/, '-2$1') : asked;
       assets.set(`${id}/${name}`, new Uint8Array(init.body as Uint8Array));
       return reply(201, { filename: name });
     }
@@ -175,6 +177,36 @@ describe('note media provenance and ownership', () => {
     expect(readdirSync(join(dir, 'assets'))).toEqual([name]);
     const again = await syncJson();
     expect(again.results.filter((result) => result.action === 'failed' || result.action === 'uploaded'), JSON.stringify(again.results)).toEqual([]);
+  });
+
+  it('a screenshot named with brackets, "Screenshot (1).png", uploads and the note keeps that name', async () => {
+    server = fakeServer(true);
+    const name = 'Screenshot (1).png';
+    write('devlog.md', `The devlog.\n\n![shot](assets/${name})\n`);
+    write(join('assets', name), png('shot'));
+    expect((await cli(['init'])).code).toBe(0);
+    const first = await syncJson();
+    expect(first.code, first.err).toBe(0);
+    const devlog = createdId(first.results, 'devlog.md')!;
+    expect([...server.assets.keys()], JSON.stringify(first.results)).toEqual([`${devlog}/Screenshot-1.png`]);
+    expect(readFileSync(join(dir, 'devlog.md'), 'utf8')).toContain(`](assets/${name})`);
+  });
+
+  it('a spaced name whose folded form another file holds is reported, and the note keeps its name', async () => {
+    server = fakeServer(true, new Set(['board-shot.png']));
+    const name = 'board shot.png';
+    const note = `The board.\n\n![shot](assets/${name})\n`;
+    write('board.md', note);
+    write(join('assets', name), png('board'));
+    expect((await cli(['init'])).code).toBe(0);
+    const first = await syncJson();
+    const failed = first.results.filter((result) => result.action === 'failed');
+    expect(failed.map((result) => result.message), JSON.stringify(first.results)).toEqual([expect.stringContaining('The note still references board shot.png')]);
+    expect(readFileSync(join(dir, 'board.md'), 'utf8')).toBe(note);
+    expect(readdirSync(join(dir, 'assets'))).toEqual([name]);
+    const again = await syncJson();
+    expect(again.results.filter((result) => result.action === 'failed' || result.action === 'uploaded'), JSON.stringify(again.results)).toEqual([]);
+    expect(readFileSync(join(dir, 'board.md'), 'utf8')).toBe(note);
   });
 
   it('notes sharing one assets/ folder keep separate ownership across add, pull, push and sync, and after a rename', async () => {

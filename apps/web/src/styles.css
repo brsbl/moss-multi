@@ -89,6 +89,8 @@
 [data-picture-touch] [data-media-node-header] {
   opacity: 0 !important;
   pointer-events: none !important;
+  /* Out of reach of a keyboard and a screen reader too while hidden. */
+  visibility: hidden !important;
 }
 [data-picture-bar-layer] [data-media-node-header] {
   position: static;

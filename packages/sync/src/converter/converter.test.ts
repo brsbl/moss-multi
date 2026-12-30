@@ -207,6 +207,16 @@ describe('whole-document import keeps no selection @p:tech-4', () => {
     expect(editor.getEditorState().read(() => $getSelection())).toBeNull();
   });
 
+  it("keeps a code block's first line's leading spaces through the note import and through Lexical's own", () => {
+    const markdown = '```python\n    indented = True\nflush = 1\n```';
+    const code = (editor: ReturnType<typeof createConverterEditor>) => editor.getEditorState().read(() => $getRoot().getTextContent());
+    expect(code(importMarkdown(markdown))).toBe('    indented = True\nflush = 1');
+    expect(exportMarkdown(importMarkdown(markdown))).toBe(markdown);
+    const editor = createConverterEditor();
+    editor.update(() => $convertFromMarkdownString(markdown, MARKDOWN_EDITOR_TRANSFORMERS), { discrete: true });
+    expect(code(editor)).toBe('    indented = True\nflush = 1');
+  });
+
   // moss's paste (convertMarkdownPasteToNodes) and its typing shortcuts run the same transformers outside the pipeline.
   // A complete GFM table takes the multiline transformer; the fixture's other tables reach TABLE_TRANSFORMER.
   it("leaves moss's own conversion as it was: TABLE_TRANSFORMER still takes the caret", () => {

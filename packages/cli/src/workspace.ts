@@ -107,17 +107,19 @@ const NAME_END = new Set([' ', '\t', '\n', '\r', ')', '>', '"', "'"]);
 
 /**
  * Where a name with a space ends: moss writes a pasted screenshot's name unbracketed ("Screenshot 2026-11-20 at
- * 8.15.24 PM.png"), so a name runs on past its spaces to the destination's close when all of it is a media name.
+ * 8.15.24 PM.png", "Screenshot (1).png"), so a name runs on past its spaces to a close of the destination on its line
+ * where all of it is a media name; a ")" inside the name ("(1)") is passed over to the next.
  */
 function spacedEnd(text: string, start: number, end: number, bracketed: boolean): number {
   const close = bracketed ? '>' : ')';
-  let at = end;
-  while (at < text.length && text[at] !== close && text[at] !== '\n' && text[at] !== '\r') at += 1;
-  if (text[at] !== close) return end;
-  let last = at;
-  while (last > end && text[last - 1] === ' ') last -= 1;
-  const run = text.slice(start, last);
-  return mediaTypeOf(run) && isAllowedName(run) ? last : end;
+  for (let at = end; at < text.length && text[at] !== '\n' && text[at] !== '\r'; at += 1) {
+    if (text[at] !== close) continue;
+    let last = at;
+    while (last > end && text[last - 1] === ' ') last -= 1;
+    const run = text.slice(start, last);
+    if (mediaTypeOf(run) && isAllowedName(run)) return last;
+  }
+  return end;
 }
 
 /** Every `](assets/<file>)` (or `](./assets/…`, `](<assets/…`) reference to a moss media file in `text`, in order. */

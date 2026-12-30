@@ -47,7 +47,10 @@ async function touch(cdp: CDPSession, steps: { x: number; y: number }[][], holdM
 /** The picture's bar as a finger finds it: hidden in its block, and shown after a long press in a layer beside it. */
 const BAR = '[data-picture-bar-layer] [data-media-node-header]';
 const barHidden = (block: Locator) =>
-  block.locator('[data-media-node-header]').evaluate((bar) => getComputedStyle(bar).opacity === '0' && getComputedStyle(bar).pointerEvents === 'none');
+  block.locator('[data-media-node-header]').evaluate((bar) => {
+    const style = getComputedStyle(bar);
+    return style.opacity === '0' && style.pointerEvents === 'none' && style.visibility === 'hidden';
+  });
 
 async function board(actors: Actors, baseUrl: string): Promise<{ id: string; ada: Actor }> {
   const ada = await actors.session(await actors.principal('ada'), { viewport: PHONE });
@@ -115,6 +118,10 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   await expect(lightbox).toHaveCount(0);
   expect(await barHidden(block('front')), 'closed, the picture is uncovered').toBe(true);
   await expect(page.locator(BAR)).toHaveCount(0);
+  // The hidden bar's buttons are out of a keyboard's reach: focus passes them by.
+  const hiddenDelete = block('front').getByRole('button', { name: 'Delete', includeHidden: true });
+  await hiddenDelete.evaluate((button) => (button as HTMLButtonElement).focus());
+  expect(await hiddenDelete.evaluate((button) => document.activeElement === button), 'the hidden Delete takes no focus').toBe(false);
 
   if (browserName === 'chromium') {
     // A long press: the bar, whose Delete removes the picture; no full view opens.
