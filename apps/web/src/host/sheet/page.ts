@@ -36,7 +36,8 @@ export function bindSheet(editor: LexicalEditor, binding: Binding): () => void {
     sheet = next;
     mark();
     painter.paint();
-    editor.update(() => $sheetTable()?.markDirty(), { tag: SHEET_REFRESH_TAG });
+    // Before the editor has a DOM, the widths listener refreshes the table on its first update instead.
+    if (editor.getRootElement() !== null) editor.update(() => $sheetTable()?.markDirty(), { tag: SHEET_REFRESH_TAG });
   });
   const stopForwarding = bindColumnForwarding(editor, binding);
   return () => {

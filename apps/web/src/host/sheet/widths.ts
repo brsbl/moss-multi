@@ -28,7 +28,8 @@ export function registerSheetWidths(editor: LexicalEditor, isSheet: () => boolea
   // A peer's update and an undo skip transforms: once one lands, the table takes the widths it brought. A local resize
   // has already written them to the state, so only those leave the table behind.
   const stopListener = editor.registerUpdateListener(({ tags }) => {
-    if (!isSheet() || tags.has(SHEET_REFRESH_TAG)) return;
+    // Not before the editor has a DOM: Lexical's table plugin reads each updated table's element.
+    if (!isSheet() || tags.has(SHEET_REFRESH_TAG) || editor.getRootElement() === null) return;
     const stale = readIn(editor, () => {
       const table = $sheetTable();
       const shared = table ? $getState(table, sheetWidthsState) : null;

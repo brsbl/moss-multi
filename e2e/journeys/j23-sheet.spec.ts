@@ -167,8 +167,10 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   const border = await table(ada, docId).locator('td').first().evaluate((cell) => getComputedStyle(cell).borderTopWidth + ' ' + getComputedStyle(cell).borderLeftWidth);
   expect(border, 'cells have no borders').toBe('0px 0px');
 
-  // Four pictures dropped on the first picture cell; the gif's upload fails and keeps its cell.
-  await ada.page.route(/\/api\/docs\/[^/]+\/assets\?filename=pattern\.gif/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+  // Four pictures dropped on the first picture cell; the gif's upload is refused and keeps its cell.
+  // The gif's upload is refused (a 4xx: a 5xx is always a finding), as a file the server will not take is.
+  ada.expectHttp(415, /\/api\/docs\/[^/]+\/assets/);
+  await ada.page.route(/\/api\/docs\/[^/]+\/assets\?filename=pattern\.gif/, (route) => route.fulfill({ status: 415, contentType: 'application/json', body: '{"error":"unsupported-media"}' }));
   expect(await drop(ada, docId, [PNG, GIF, JPG, WEBP], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
   await expect.poll(() => cells(ada, docId), { message: 'one picture per cell, in order', timeout: UPLOAD_TIMEOUT }).toEqual([
     TITLES,

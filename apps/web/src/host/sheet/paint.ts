@@ -33,15 +33,16 @@ export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean
     const key = isSheet() ? readIn(editor, () => $sheetTable()?.getKey() ?? null) : null;
     const element = key ? editor.getElementByKey(key) : null;
     const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
-    if (painted && painted !== table) unpaint(painted);
+    if (painted && painted !== table && painted.isConnected && editor.getRootElement()?.contains(painted)) unpaint(painted);
     painted = table;
     if (table) paintTable(table);
   };
   const stopListening = editor.registerUpdateListener(paint);
   paint();
+  // On stop the editor is going away: its tables leave with it. Touching one now would wake Lexical's table observer,
+  // which looks the table up in an editor that no longer renders it.
   const stop = () => {
     stopListening();
-    if (painted) unpaint(painted);
     painted = null;
   };
   return { paint, stop };
