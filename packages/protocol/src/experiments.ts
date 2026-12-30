@@ -27,7 +27,7 @@ export const EXPERIMENTS: readonly Experiment[] = [
     name: 'Comments on part of a picture',
     milestone: 1,
     off: 'A comment on part of a picture shows on the whole picture, and its part is kept.',
-    wayBack: 'packages/sync/src/picture-areas-way-back.test.ts',
+    wayBack: 'apps/web/src/host/comments/picture-areas-way-back.test.ts',
   },
 ];
 
