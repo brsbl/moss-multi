@@ -59,10 +59,10 @@ const beforeWrite = (signal: AbortSignal | undefined) => {
   if (signal?.aborted) throw new Stopped('stopped');
 };
 
-/** A pass stopped by the server's rate limit; `watch` waits this long before the next one. */
 /** The seconds a refusal says to wait (`rate limited: try again in 60 s`), or 60. */
 const retryAfterOf = (message: string): number => Number(/try again in (\d+) s/.exec(message)?.[1] ?? 60) || 60;
 
+/** A pass stopped by the server's rate limit; `watch` waits this long before the next one. */
 export class RateLimited extends CliError {
   constructor(readonly retryAfterSec: number) {
     super(1, `rate limited: try again in ${retryAfterSec} s`, 429);

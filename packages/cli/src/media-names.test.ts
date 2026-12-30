@@ -219,19 +219,40 @@ describe('pictures both ways keep every file @p:agt-2', () => {
       expect(hash(server.held.get(shown)!)).toBe(hash(png('new ' + name)));
     }
   });
-  it('keeps a spaced picture name and moves a replaced picture in the same note', async () => {
+  it('keeps a spaced picture name that went up, and moves it when it is replaced, in the same note', async () => {
     writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n\n![Shot](assets/Screen shot.png)\n');
     writeFileSync(join(root, 'Coat/assets/coat.png'), png('old'));
     writeFileSync(join(root, 'Coat/assets/Screen shot.png'), png('shot'));
     await step();
     expect(hash(server.held.get('Screen-shot.png')!)).toBe(hash(png('shot')));
-    expect(read(FILE).toString()).toContain('Screen shot.png');
-    writeFileSync(join(root, 'Coat/assets/coat.png'), png('new'));
-    await step();
-    const text = read(FILE).toString();
-    expect(text).toContain('![Coat](assets/coat-2.png)');
-    expect(text).toContain('Screen shot.png');
-    expect(hash(server.held.get('coat-2.png')!)).toBe(hash(png('new')));
+    expect(read(FILE).toString()).toContain('](assets/Screen shot.png)');
+    writeFileSync(join(root, 'Coat/assets/Screen shot.png'), png('shot 2'));
+    const replaced = await step();
+    const moved = replaced.renames.get('Screen shot.png')!;
+    expect(moved, JSON.stringify(replaced.results)).toBeDefined();
+    expect(read(FILE).toString()).toContain('](assets/' + moved + ')');
+    expect(read(FILE).toString()).toContain('](assets/coat.png)');
+    expect(hash(server.held.get(mediaFilename(moved)!)!)).toBe(hash(png('shot 2')));
     expect((await step()).results).toEqual([]);
+  });
+
+  it('leaves the note alone when the picture changes again while it goes up, and the newest one shows', async () => {
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('old'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('new'));
+    const upload = server.client.uploadAsset;
+    server.client.uploadAsset = async (...args: Parameters<Api['uploadAsset']>) => {
+      const stored = await upload(...args);
+      writeFileSync(join(root, 'Coat/assets/coat.png'), png('newest'));
+      return stored;
+    };
+    await step();
+    expect(read(FILE).toString()).toBe('# Coat\n\n![Coat](assets/coat.png)\n');
+    server.client.uploadAsset = upload;
+    await step();
+    const name = /assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
+    expect(hash(server.held.get(name)!)).toBe(hash(png('newest')));
+    expect(read('Coat/assets/' + name).equals(png('newest'))).toBe(true);
   });
 });

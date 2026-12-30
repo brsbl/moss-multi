@@ -8,7 +8,7 @@ import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/c
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, type TextQuote } from '@moss-multi/core/tree-anchor';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
-import type { ImportedMarks } from '../server-doc.ts';
+import type { ImportedMarks, MarkSpan } from '../server-doc.ts';
 import type { RestoredSpans } from './version-content.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
 import type { DocLimit } from '@moss-multi/protocol/sync';
@@ -629,16 +629,8 @@ function toRecord(entry: SidecarEntry, author: string, seq: number): CommentReco
   };
 }
 
-/** Where an anchored thread sits: its first and last unit in the doc's text-mode order, and whether it is on one decorator. */
-export interface CommentSpan {
-  id: string;
-  first: number;
-  last: number;
-  block: boolean;
-}
-
 /** Every anchored thread's span, for the moss interchange export that puts its markers back (comments.md §13). */
-export function commentSpans(doc: Y.Doc): CommentSpan[] {
+export function commentSpans(doc: Y.Doc): MarkSpan[] {
   const map = doc.getMap<unknown>('comments');
   const ends: [string, Y.ID, Y.ID, boolean][] = [];
   for (const [key, value] of map) {

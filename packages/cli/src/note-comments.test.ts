@@ -274,6 +274,26 @@ describe('a note\'s comments both ways @p:agt-2', () => {
     }
   });
 
+  it('keeps an agent edit beside words another writer changed after the listing, never over them', async () => {
+    writeFileSync(join(root, FILE), NOTE.replace('the heel is high', 'the %%m:a1:start%%heel is high%%m:a1:end%%'));
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({
+      c1: { text: 'Too wide?', createdAt: T, updatedAt: T, source: 'user' },
+      a1: { text: 'Lower it.', createdAt: T + 1, updatedAt: T + 1, source: 'agent' },
+    }));
+    await pass();
+    const now = sidecar();
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ ...now, a1: { ...now.a1, text: 'Lower it a little.', updatedAt: T + 3 } }));
+    const edit = server.client.editComment;
+    const client = { ...server.client, editComment: async (...args: Parameters<Api['editComment']>) => {
+      server.rows.get('a1')!.text = 'Lower it by an inch.';
+      return edit(...args);
+    } } as Api;
+    await noteComments({ root, client, stateDir: join(dir, 'state'), writeNote }, 'doc-1', FILE);
+    await pass();
+    expect(server.rows.get('a1')?.text).toBe('Lower it by an inch.');
+    expect([...server.rows.values()].filter((row) => row.parentId === 'a1').map((row) => row.text)).toEqual(['Lower it a little.']);
+  });
+
   it('loses nothing when either side changes something at any point inside a pass', async () => {
     const points = ['commentsView', 'importComments', 'resolveComment', 'editComment', 'writeNote'] as const;
     for (const point of points) {

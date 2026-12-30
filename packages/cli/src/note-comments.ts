@@ -428,7 +428,6 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
     const id = row.id;
     if (!ID.test(id) || held.has(id)) continue;
     const entry = next[id];
-    const agreed = state.agreed[id];
     const theirs = serverAgreed(row);
     if (!usable(entry)) {
       if (entry !== undefined) continue;
@@ -451,10 +450,7 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       continue;
     }
     const mine = localAgreed(entry);
-    if (!agreed) {
-      state.agreed[id] = theirs;
-    }
-    const base = state.agreed[id]!;
+    const base = (state.agreed[id] ??= theirs);
     // Field by field: what the server changed since the agreement comes down; what only this file changed stays.
     if (theirs.text !== base.text && mine.text !== theirs.text) {
       entry.text = theirs.text;

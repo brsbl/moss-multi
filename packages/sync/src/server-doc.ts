@@ -376,7 +376,7 @@ export function readMarks(markdown: string, comments: Record<string, unknown>): 
   return marks;
 }
 
-/** An anchored thread's units in the doc's text-mode order (doc/comments.ts `commentSpans`). */
+/** Where an anchored thread sits: its first and last unit in the doc's text-mode order, and whether it is on one decorator. */
 export interface MarkSpan {
   id: string;
   first: number;
