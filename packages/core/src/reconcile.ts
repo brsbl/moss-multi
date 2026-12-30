@@ -37,9 +37,8 @@ export interface ReconcileOptions {
   payloads?: Readonly<Record<string, PayloadReconciler>>;
   /** Set by $reconcileRoot: the picture files found once in the note before the edit and once after it. */
   singleFiles?: ReadonlySet<string>;
-  /** Set by $reconcileRoot: the picture files found once in the note before the edit, and once after it. */
-  onceBefore?: ReadonlySet<string>;
-  onceAfter?: ReadonlySet<string>;
+  /** Set while reconciling a table's rows: how its columns pair, target cell index to live cell index. */
+  columns?: { live: number; target: number; map: ReadonlyMap<number, number> };
 }
 
 /** One replaced run of a text node, in the node's original offsets. */
@@ -141,7 +140,8 @@ function $fullOfNode(node: LexicalNode): string {
 }
 
 /** Shared prefix plus suffix over the longer length: how alike two texts are, in [0, 1]. */
-function likeness(a: string, b: string): number {
+/** How alike two texts are, 0 to 1: the share of the longer one their common start and end cover. */
+export function likeness(a: string, b: string): number {
   const max = Math.max(a.length, b.length);
   if (max === 0) return 1;
   const limit = Math.min(a.length, b.length);
@@ -665,21 +665,62 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   const liveFull = unsure.live;
   const targetFull = unsure.target;
   const isUnsure = (full: string) => full.startsWith('\u0000unsure-');
+  const liveOwn = live.map($ownOfNode);
+  const rowColumns = parent.getType() === 'tablerow' ? options.columns : undefined;
+  if (rowColumns && rowColumns.live === live.length && rowColumns.target === targets.length) {
+    // A row's cells follow the table's columns, as its first row's cells pair: a column added or removed takes its
+    // cell in every row, and no cell, empty ones too, slides into the next column.
+    const match = new Map<number, { li: number; exact: boolean }>();
+    const paired = new Set<number>();
+    for (const [ti, li] of rowColumns.map) {
+      match.set(ti, { li, exact: liveFull[li] === targetFull[ti] });
+      paired.add(li);
+    }
+    $placeChildren(parent, live, liveOwn, targets, match, paired, { ...options, columns: undefined }, pending);
+    return;
+  }
   const exact = align(liveFull, targetFull);
   if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
 
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
   // pairs whose text is most alike so an edited block keeps its own items.
-  const liveOwn = live.map($ownOfNode);
-  // A table row holding a picture is known by it (sameFiles): it is never paired with a row holding none of its
-  // pictures, so words typed in a row whose pictures went never land in a row added beside it.
-  const { onceBefore, onceAfter } = options;
-  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!)
-    ? liveFull[i]!
-    : liveOwn[i]!.type === 'tablerow' && onceBefore?.size && $filesUnder(node, onceBefore).length ? `\u0000row-live-${i}` : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
-  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!)
-    ? targetFull[i]!
-    : json.type === 'tablerow' && onceAfter?.size && filesUnder(json, onceAfter).length ? `\u0000row-target-${i}` : identityOf(ownOf(json), kindOf(json), options)));
+  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!) ? liveFull[i]! : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
+  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!) ? targetFull[i]! : identityOf(ownOf(json), kindOf(json), options)));
+  // A table row is known by its pictures first (sameFiles, held below), then by its unchanged cells, then by its place
+  // between matched rows: one that lost or changed its picture is still the same row, its cells changed in place.
+  const cellsOf = (fulls: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const full of fulls) counts.set(full, (counts.get(full) ?? 0) + 1);
+    return counts;
+  };
+  const liveRowCells = live.map((node) => (node.getType() === 'tablerow' && $isElementNode(node) ? node.getChildren().map($fullOfNode) : null));
+  const liveRowSummaries = live.map((node) => (node.getType() === 'tablerow' && $isElementNode(node) ? node.getChildren().map((cell) => $cellSummary(cell)) : null));
+  const liveCells = liveRowCells.map((cells) => cells && cellsOf(cells));
+  // Under the table's columns, as its first rows pair, when the rows hold as many cells as they do.
+  const columnsOf = parent.getType() === 'table' ? tableColumns(live, targets) : undefined;
+  const sharedCells = (li: number, json: SerializedNode): number => {
+    const own = liveCells[li];
+    if (!own || json.type !== 'tablerow') return 0;
+    const cells = liveRowCells[li]!;
+    const to = childrenOf(json);
+    if (columnsOf && cells.length === columnsOf.live && to.length === columnsOf.target) {
+      let score = 0;
+      for (const [t, l] of columnsOf.map) score += cellLikeness(liveRowSummaries[li]![l]!, cellSummary(to[t]!), cells[l] === fullOf(to[t]!));
+      return score;
+    }
+    const left = new Map(own);
+    let shared = 0;
+    for (const cell of childrenOf(json)) {
+      const full = fullOf(cell);
+      const n = left.get(full) ?? 0;
+      if (n > 0) {
+        const summary = cellSummary(cell);
+        shared += cellLikeness(summary, summary, true);
+        left.set(full, n - 1);
+      }
+    }
+    return shared;
+  };
   const liveText = live.map((node, i) => payloadTextOf(liveOwn[i]!, options) ?? node.getTextContent());
   const textOfTarget = (json: SerializedNode): string =>
     payloadTextOf(json, options) ?? (typeof json.text === 'string' ? json.text : childrenOf(json).map(textOfTarget).join(''));
@@ -713,7 +754,10 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
     for (let k = prevT + 1; k < ti; k++) gapT.push(k);
     if (gapL.length && gapT.length) {
       const gapText = gapT.map((k) => textOfTarget(targets[k]!));
-      const weight = (i: number, j: number) => 1 + likeness(liveText[gapL[i]!]!, gapText[j]!);
+      // A row by the cells it kept, then by place; other children by their text.
+      const weight = (i: number, j: number) => (liveCells[gapL[i]!] && targets[gapT[j]!]!.type === 'tablerow'
+        ? 1 + sharedCells(gapL[i]!, targets[gapT[j]!]!) + 0.1 * likeness(liveText[gapL[i]!]!, gapText[j]!)
+        : 1 + likeness(liveText[gapL[i]!]!, gapText[j]!));
       const pairs: [number, number][] = [];
       for (const [gl, gt] of align(gapL.map((k) => liveId[k]!), gapT.map((k) => targetId[k]!), weight)) {
         match.set(gapT[gt]!, { li: gapL[gl]!, exact: false });
@@ -739,13 +783,132 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   // Within a gap too: a live subtree left unpaired that equals a target subtree left unmatched would be recreated.
   const created = new Set(targetFull.filter((_, ti) => !match.has(ti)));
   if (created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) throw new CrossingMove();
+  // A table row the push moved and edited: a row left unpaired that keeps a cell with something in it of a row created
+  // elsewhere would be recreated without what others typed in it.
+  if (parent.getType() === 'table') {
+    const filled = (cells: readonly string[]) => new Set(cells.filter((full) => /"type":"image"|"text":"[^"]/.test(full)));
+    const kept = live.map((node, li) => (!paired.has(li) && $isElementNode(node) ? filled(node.getChildren().map($fullOfNode)) : null));
+    const single = options.singleFiles ?? new Set<string>();
+    const rowOfFile = new Map<string, number>();
+    live.forEach((node, li) => {
+      for (const file of $filesUnder(node, single)) rowOfFile.set(file, li);
+    });
+    targets.forEach((json, ti) => {
+      if (json.type !== 'tablerow') return;
+      // A photo that would end up in another row than its own: its row moved.
+      const hit = match.get(ti);
+      for (const file of filesUnder(json, single)) {
+        const from = rowOfFile.get(file);
+        if (from !== undefined && from !== hit?.li) throw new CrossingMove();
+      }
+      if (hit) return;
+      const to = childrenOf(json);
+      const cells = filled(to.map(fullOf));
+      if (kept.some((own) => own && [...own].some((full) => cells.has(full)))) throw new CrossingMove();
+      // Or half its cells or more, empty ones too, are those of a row left unpaired, or paired with a row sharing fewer.
+      if (columnsOf && to.length === columnsOf.target) {
+        const same = (li: number, cells: readonly SerializedNode[]) => {
+          const own = liveRowCells[li];
+          if (!own || own.length !== columnsOf.live || cells.length !== columnsOf.target) return -1;
+          return [...columnsOf.map].filter(([t, l]) => own[l] === fullOf(cells[t]!)).length;
+        };
+        const pairedWith = new Map([...match].map(([t, m]) => [m.li, t]));
+        live.forEach((_, li) => {
+          const shared = same(li, to);
+          if (shared < 1 || shared * 2 < to.length) return;
+          const t = pairedWith.get(li);
+          if (t === undefined || same(li, childrenOf(targets[t]!)) < shared) throw new CrossingMove();
+        });
+      }
+    });
+  }
 
-  // Place the target's children in order: paired ones stay where they are (pairs never cross), new ones are created.
+  const columns = columnsOf && match.get(0)?.li === 0 ? columnsOf : undefined;
+  $placeChildren(parent, live, liveOwn, targets, match, paired, columns ? { ...options, columns } : options, pending);
+}
+
+/**
+ * How much a cell says its row is the same row: one kept with something in it 10, a photo for a photo or text much like
+ * its text up to 5, an empty one kept a little, as empty cells tell rows apart by place only.
+ */
+export function cellLikeness(was: { text: string; picture: boolean }, now: { text: string; picture: boolean }, same: boolean): number {
+  const empty = (cell: { text: string; picture: boolean }) => !cell.picture && cell.text.trim() === '';
+  if (same) return empty(was) ? 0.1 : 10;
+  if (was.picture && now.picture) return 5;
+  if (was.picture || now.picture || empty(was) || empty(now)) return 0;
+  return 5 * likeness(was.text, now.text);
+}
+
+/** A cell's text without its pictures, and whether it holds one. */
+export
+function cellSummary(json: SerializedNode, out = { text: '', picture: false }): { text: string; picture: boolean } {
+  if (json.type === 'image') out.picture = true;
+  else if (typeof json.text === 'string') out.text += json.text;
+  for (const child of childrenOf(json)) cellSummary(child, out);
+  return out;
+}
+
+function $cellSummary(node: LexicalNode, out = { text: '', picture: false }): { text: string; picture: boolean } {
+  if (node.getType() === 'image') out.picture = true;
+  else if ($isTextNode(node)) out.text += node.getTextContent();
+  if ($isElementNode(node)) for (const child of node.getChildren()) $cellSummary(child, out);
+  return out;
+}
+
+/**
+ * How a table's columns pair, as its first rows' cells do: those kept whole, then in each gap between them by place
+ * when the gap holds as many on each side, else by likeness of their text.
+ */
+function tableColumns(live: readonly LexicalNode[], targets: readonly SerializedNode[]): ReconcileOptions['columns'] {
+  const row = live[0];
+  if (!row || !$isElementNode(row) || row.getType() !== 'tablerow' || targets[0]?.type !== 'tablerow') return undefined;
+  const liveCells = row.getChildren();
+  const targetCells = childrenOf(targets[0]!);
+  const liveFull = liveCells.map($fullOfNode);
+  const targetFull = targetCells.map(fullOf);
+  const liveText = liveCells.map((cell) => cell.getTextContent());
+  const targetText = targetCells.map(function text(json: SerializedNode): string {
+    return typeof json.text === 'string' ? json.text : childrenOf(json).map(text).join('');
+  });
+  const map = new Map<number, number>();
+  const exact = align(liveFull, targetFull);
+  let prevL = -1;
+  let prevT = -1;
+  for (const [li, ti] of [...exact, [liveCells.length, targetCells.length] as [number, number]]) {
+    const gapL: number[] = [];
+    for (let k = prevL + 1; k < li; k++) gapL.push(k);
+    const gapT: number[] = [];
+    for (let k = prevT + 1; k < ti; k++) gapT.push(k);
+    if (gapL.length === gapT.length) gapL.forEach((l, k) => map.set(gapT[k]!, l));
+    else if (gapL.length && gapT.length) {
+      for (const [gl, gt] of align(gapL.map(() => ''), gapT.map(() => ''), (i, j) => 1 + likeness(liveText[gapL[i]!]!, targetText[gapT[j]!]!))) {
+        map.set(gapT[gt]!, gapL[gl]!);
+      }
+    }
+    if (li < liveCells.length) map.set(ti, li);
+    prevL = li;
+    prevT = ti;
+  }
+  return { live: liveCells.length, target: targetCells.length, map };
+}
+
+/**
+ * Places the target's children in order: paired ones stay where they are (pairs never cross), new ones are created,
+ * then what the target lacks is removed. A paragraph whose text the target clears is created anew, not emptied: text
+ * typed into it elsewhere meanwhile would be left with no text node to hold it.
+ */
+function $placeChildren(
+  parent: ElementNode, live: readonly LexicalNode[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
+  match: ReadonlyMap<number, { li: number; exact: boolean }>, paired: Set<number>, options: ReconcileOptions, pending: PendingText,
+): void {
   let prev: LexicalNode | null = null;
   for (let ti = 0; ti < targets.length; ti++) {
     const json = targets[ti]!;
     const hit = match.get(ti);
-    if (hit) {
+    const emptied = hit && !hit.exact && json.type === 'paragraph' && childrenOf(json).length === 0
+      && $isElementNode(live[hit.li]!) && (live[hit.li] as ElementNode).getChildren().some($isTextNode);
+    if (hit && emptied) paired.delete(hit.li);
+    else if (hit) {
       const node = live[hit.li]!;
       if (!hit.exact) $reconcileNode(node, json, liveOwn[hit.li]!, options, pending);
       prev = node;
@@ -793,11 +956,8 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
  * Reconciles the current tree onto `rootJson` (a serialized editor state's `root`), inside an editor update. Returns
  * the rest to run in later updates (see $ReconcileRest), or null when the tree is already the target's.
  */
-/**
- * The picture files found exactly once in the live tree and exactly once in the target (sameFiles), and those found
- * once in each.
- */
-function singleFiles(root: ElementNode, rootJson: SerializedNode): { single: Set<string>; onceBefore: Set<string>; onceAfter: Set<string> } {
+/** The picture files found exactly once in the live tree and exactly once in the target (sameFiles). */
+function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
   const count = (counts: Map<string, number>, own: SerializedNode) => {
     if (own.type === 'image' && typeof own.src === 'string') counts.set(own.src, (counts.get(own.src) ?? 0) + 1);
   };
@@ -813,10 +973,7 @@ function singleFiles(root: ElementNode, rootJson: SerializedNode): { single: Set
     for (const child of childrenOf(json)) walkTarget(child);
   };
   walkTarget(rootJson);
-  const once = (counts: Map<string, number>) => new Set([...counts].filter(([, n]) => n === 1).map(([src]) => src));
-  const onceBefore = once(inLive);
-  const onceAfter = once(inTarget);
-  return { single: new Set([...onceBefore].filter((src) => onceAfter.has(src))), onceBefore, onceAfter };
+  return new Set([...inLive].filter(([src, n]) => n === 1 && inTarget.get(src) === 1).map(([src]) => src));
 }
 
 export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptions = {}): $ReconcileRest | null {
@@ -824,8 +981,7 @@ export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptio
   const own = $ownOfNode(root);
   if (stableStringify(own) !== stableStringify(ownOf(rootJson))) root.updateFromJSON(rootJson as never);
   const pending: PendingText = [];
-  const files = singleFiles(root, rootJson);
-  $reconcileChildren(root, childrenOf(rootJson), { ...options, singleFiles: files.single, onceBefore: files.onceBefore, onceAfter: files.onceAfter }, pending);
+  $reconcileChildren(root, childrenOf(rootJson), { ...options, singleFiles: singleFiles(root, rootJson) }, pending);
   if (!pending.length) return null;
   return () => {
     for (let k = pending.length - 1; k >= 0; k--) {

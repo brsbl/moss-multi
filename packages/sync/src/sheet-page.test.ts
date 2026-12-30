@@ -356,13 +356,211 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`);
       if (kept) tally.typedKept++;
       else {
-        expect(landed && removedTyped, `${where}: her words go only with a row the agent removed`).toBe(true);
-        expect(merged, `${where}: and never land elsewhere`).not.toContain(`Typed ${typedId}`);
+        expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed`).toBe(true);
+        // A row put where hers was takes her row's place, and so what she typed in it.
+        expect(merged.split(`Typed ${typedId}`).length - 1, `${where}: and land at most once`).toBeLessThanOrEqual(1);
         tally.typedGoneWithItsRow++;
       }
     }
     expect(tally.landed + tally.refused).toBe(CASES);
     expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CASES / 2);
+  }, 120_000);
+
+  // A row is known by its photos, then by the cells it kept, then by its place between known rows: one that loses or
+  // changes its photo stays the same row, and only its changed cells change.
+  const typedInto = (live: Y.Doc, row: number, column: number, text: string): { ben: Y.Doc; kind: 'photo' | 'text' | 'empty' } => {
+    const ben = copyOf(live);
+    const typed = bodyState(ben);
+    const cell = tableOf(typed).children![row]!.children![column]!;
+    const line = cell.children![0]!;
+    const leaf = line.children?.[0] as (Json & { text?: string }) | undefined;
+    const kind = JSON.stringify(cell).includes('"image"') ? 'photo' : leaf && typeof leaf.text === 'string' ? 'text' : 'empty';
+    // A word of its own after the cell's text, as typing at its end makes it.
+    if (kind === 'text') leaf!.text += ` ${text}`;
+    else line.children = [{ type: 'text', text, detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+    reconcileBody(ben, typed, 'typing');
+    return { ben, kind };
+  };
+  /** A Sheet of `rows`, each cell's picture after the empty line moss's drop leaves before it. */
+  function sheetOf(rows: readonly string[][]): Y.Doc {
+    const head = ['Coats', 'Shoes', 'Bags'].slice(0, rows[0]!.length);
+    const live = docOf(`${SHEET}| ${head.join(' | ')} |\n| ${head.map(() => '---').join(' | ')} |\n${rows.map((row) => `| ${row.join(' | ')} |`).join('\n')}\n`);
+    const state = bodyState(live);
+    for (const row of tableOf(state).children!.slice(1)) {
+      for (const cell of row.children!) if (JSON.stringify(cell).includes('"image"')) cell.children!.unshift({ ...EMPTY });
+    }
+    reconcileBody(live, state, 'drop');
+    return live;
+  }
+
+  it('words typed offline in a row\'s empty cell stay when the agent clears only its photo', () => {
+    const live = sheetOf([[PHOTO('01'), 'Coats', ''], ['Belt', 'Linen', '']]);
+    const base = exported(live);
+    const { ben } = typedInto(live, 1, 2, 'Warm wool');
+    const next = base.replace(`\\n${PHOTO('01')}`, '');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live)).toBe(next);
+    exchange(live, ben);
+    expect(exported(live), 'the row stays, with her words').toBe(next.replace('| Coats |  |', '| Coats | Warm wool |'));
+    expect(exported(ben)).toBe(exported(live));
+  });
+
+  it('words typed offline in a cell stay in their column when the agent adds a column before it', () => {
+    const live = sheetOf([[PHOTO('01'), '', ''], ['', '', 'Linen']]);
+    const base = exported(live);
+    const { ben } = typedInto(live, 1, 1, 'Warm wool');
+    const next = base.replace('| Coats | Shoes | Bags |\n| --- | --- | --- |', '| Coats | New | Shoes | Bags |\n| --- | --- | --- | --- |')
+      .split('\n').map((line) => (line.startsWith('| \\n') || line.startsWith('|  |') ? line.replace(/^\| ([^|]*) \|/, (_all, cell: string) => `| ${cell} |  |`) : line)).join('\n');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live)).toBe(next);
+    exchange(live, ben);
+    expect(exported(live), 'her words are in Shoes, not in the new column').toContain(`| \\n${PHOTO('01')} |  | Warm wool |  |`);
+    expect(exported(ben)).toBe(exported(live));
+  });
+
+  const MARK = 'Typed offline';
+  const cellsOfLine = (line: string) => line.split('|').slice(1, -1).map((cell) => cell.trim());
+  const lineOf = (cells: readonly string[]) => `| ${cells.join(' | ')} |`;
+  const CELL_CASES = 150;
+  it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into`, () => {
+    const tally = { landed: 0, refused: 0, kept: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
+    for (let seed = 1; seed <= CELL_CASES; seed++) {
+      const rand = random(seed);
+      const below = (n: number) => Math.floor(rand() * n);
+      let photo = 0;
+      let words = 0;
+      const fresh = () => {
+        const kind = rand();
+        return kind < 0.4 ? PHOTO(String(++photo).padStart(2, '0')) : kind < 0.75 ? `Coats${++words}` : '';
+      };
+      const start = Array.from({ length: 4 }, () => [fresh(), fresh(), fresh()]);
+      const live = sheetOf(start);
+      const base = exported(live);
+      const herRow = below(4);
+      const herColumn = below(3);
+      const { ben, kind: herKind } = typedInto(live, herRow + 1, herColumn, MARK);
+      const lines = base.split('\n');
+      const first = lines.findIndex((line) => line.startsWith('| ---'));
+      const head = cellsOfLine(lines[first - 1]!);
+      const rows = lines.slice(first + 1).map((line, id) => ({ id, cells: cellsOfLine(line) }));
+      let column = herColumn;
+      let gone: string | null = null;
+      let emptyRowRemoved = false;
+      const ops: string[] = [];
+      const isPhoto = (value: string) => /!\[p/.test(value);
+      const isText = (value: string) => value !== '' && !isPhoto(value);
+      for (let n = 1 + below(5); n > 0; n--) {
+        const all = rows.flatMap((row, r) => row.cells.map((value, c) => ({ r, c, value })));
+        const pick = (test: (value: string) => boolean) => {
+          const found = all.filter((cell) => test(cell.value));
+          return found.length ? found[below(found.length)]! : null;
+        };
+        const at = (cell: { r: number; c: number } | null, value: (old: string) => string, op: string) => {
+          if (!cell) return;
+          rows[cell.r]!.cells[cell.c] = value(rows[cell.r]!.cells[cell.c]!);
+          ops.push(`${op}${cell.r},${cell.c}`);
+        };
+        const ofHers = (cell: { r: number; c: number } | null) => cell && rows[cell.r]!.id === herRow && cell.c === column;
+        switch ((['clearPhoto', 'swapPhoto', 'caption', 'clearText', 'changeText', 'fill', 'insertRow', 'removeRow', 'moveRow', 'addColumn', 'removeColumn'] as const)[below(11)]) {
+          case 'clearPhoto': at(pick(isPhoto), () => '', 'clearPhoto'); break;
+          case 'swapPhoto': at(pick(isPhoto), (old) => old.replace(/!\[p\d+\.png\]\(assets\/p\d+\.png\)/, () => PHOTO(`s${++photo}`)), 'swap'); break;
+          case 'caption': at(pick((value) => isPhoto(value) && !value.includes('Under')), (old) => `${old}\\n\\nUnder`, 'caption'); break;
+          case 'clearText': {
+            const cell = pick(isText);
+            if (ofHers(cell) && herKind === 'text') gone ??= 'cleared';
+            at(cell, () => '', 'clearText');
+            break;
+          }
+          case 'changeText': at(pick(isText), () => `Wool${++words}`, 'changeText'); break;
+          case 'fill': at(pick((value) => value === ''), () => `Filled${++words}`, 'fill'); break;
+          case 'insertRow': {
+            const to = below(rows.length + 1);
+            rows.splice(to, 0, { id: 100 + n, cells: head.map(() => `Belt${++words}`) });
+            ops.push(`insertRow${to}`);
+            break;
+          }
+          case 'removeRow': {
+            if (rows.length < 2) break;
+            const from = below(rows.length);
+            if (rows[from]!.id === herRow) gone ??= 'row';
+            else if (rows[from]!.cells.every((value) => value === '') || rows[from - 1]?.id === herRow || rows[from + 1]?.id === herRow) emptyRowRemoved = true;
+            rows.splice(from, 1);
+            ops.push(`removeRow${from}`);
+            break;
+          }
+          case 'moveRow': {
+            if (rows.length < 2) break;
+            const from = below(rows.length);
+            const [row] = rows.splice(from, 1);
+            const to = below(rows.length + 1);
+            rows.splice(to, 0, row!);
+            ops.push(`moveRow${from}>${to}`);
+            break;
+          }
+          case 'addColumn': {
+            const to = below(head.length + 1);
+            head.splice(to, 0, `New${++words}`);
+            for (const row of rows) row.cells.splice(to, 0, '');
+            if (to <= column) column++;
+            ops.push(`addColumn${to}`);
+            break;
+          }
+          case 'removeColumn': {
+            // A table of one column the converter reads its own way; two stay.
+            if (head.length < 3) break;
+            const from = below(head.length);
+            head.splice(from, 1);
+            for (const row of rows) row.cells.splice(from, 1);
+            if (from === column) gone ??= 'column';
+            else if (from < column) column--;
+            ops.push(`removeColumn${from}`);
+            break;
+          }
+        }
+      }
+      // Her row emptied whole while an empty row, or one beside it, went: which of the two went, no file can say.
+      const hers = rows.find((row) => row.id === herRow);
+      if (!gone && emptyRowRemoved && hers?.cells.every((value) => value === '')) gone = 'twin';
+      const next = [...lines.slice(0, first - 1), lineOf(head), lineOf(head.map(() => '---')), ...rows.map((row) => lineOf(row.cells))].join('\n');
+      const where = `seed ${seed} (she types in a ${herKind} cell): ${ops.join(' ')}`;
+      let landed = false;
+      let refusal = '';
+      try {
+        const outcome = landPush(live, NOTE, { base, newText: next, force: false }, PUSH);
+        landed = outcome.ok;
+        if (!outcome.ok) refusal = outcome.reason;
+      } catch (error) {
+        expect(error, where).toBeInstanceOf(ReconcileRefused);
+        refusal = String(error);
+      }
+      expect(exported(live), `${where}: the push lands as written, or nothing lands`).toBe(landed ? next : base);
+      if (landed) tally.landed++;
+      else {
+        tally.refused++;
+        // Refused only for a row moved, which a push never does (it lists it), or for most of the note deleted.
+        expect(ops.some((op) => op.startsWith('moveRow')) || refusal === 'degenerate', `${where}: refused for a move (${refusal})`).toBe(true);
+      }
+      exchange(live, ben);
+      const merged = exported(live);
+      expect(exported(ben), `${where}: both see the same`).toBe(merged);
+      const marks = merged.split(MARK).length - 1;
+      expect(marks, `${where}: her words at most once`).toBeLessThanOrEqual(1);
+      expect(merged.replace(/(?<=[^\s|]) Typed offline/g, '').split(`${MARK}\\n\\n`).join('\\n').split(MARK).join(''), `${where}: the rest is the push's`).toBe(landed ? next : base);
+      const mLines = merged.split('\n');
+      const body = mLines.slice(mLines.findIndex((line) => line.startsWith('| ---')) + 1).map(cellsOfLine);
+      const found = body.flatMap((cells, r) => cells.flatMap((value, c) => (value.includes(MARK) ? [[r, c]] : [])));
+      const herCell = !landed ? [herRow, herColumn] : hers && gone !== 'column' ? [rows.indexOf(hers), column] : null;
+      if (!landed || !gone) {
+        expect(found, `${where}: her words in her cell`).toEqual([herCell]);
+        tally.kept++;
+      } else if (found.length && herCell && found[0]![0] === herCell[0] && found[0]![1] === herCell[1]) tally.kept++;
+      else if (found.length) {
+        expect(['row', 'column'], `${where}: her words left her cell only with its row or column, into the one in its place`).toContain(gone);
+        tally.inItsRowsPlace++;
+      } else tally.goneWithItsRowOrColumn++;
+    }
+    expect(tally.landed + tally.refused).toBe(CELL_CASES);
+    expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CELL_CASES / 2);
   }, 120_000);
 
   it('still refuses a push that writes a cell the way moss would not store it', () => {

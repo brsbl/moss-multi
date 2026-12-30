@@ -48,11 +48,17 @@ a pane). Moss's upload code is unchanged.
 An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
 is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`),
 also when it adds or removes rows beside them, and keeps the empty lines moss leaves before and between pictures and
-above the table, which the file cannot say back. A row is known by its photos: a photo whose file is in the note once
-before a push and once after marks its row as the same row, whatever the push added, removed or captioned around it,
-in the push (`packages/sync/src/push.ts`) and when the doc takes it (`sameFiles` in `packages/core/src/reconcile.ts`).
-A row holding such a photo is never taken for a row without it, so words someone typed offline in a row stay with its
-photos, and go only if the push removed that row. A note added under every picture of a large board changes every row's
+above the table, which the file cannot say back. A row is known by its photos first: a photo whose file is in the note
+once before a push and once after marks its row as the same row, whatever the push added, removed or captioned around
+it. Then by the cells it kept, a cell with something in it counting most, and then by its place between rows already
+known; a row the push left nowhere is replaced only when nothing in it matches and no row sits in its place. A row's
+cells follow the table's columns, as the cells of its first row pair, so a column added or removed takes its cell in
+every row and no cell, an empty one too, slides into the next column. Only the cells a push changed change: a row that
+loses or swaps its photo stays the same row, so words someone typed offline in another of its cells stay. The push
+(`packages/sync/src/push.ts`) and the doc taking it (`packages/core/src/reconcile.ts`) pair rows and cells the same way.
+A row the push moved is refused, as any moved block is, also when the push edited it. Words typed offline go with
+their row or column when the push removes it, and with text the push cleared that they were typed into: a paragraph
+the push empties is made anew, as text typed into a removed text node has nowhere to go. A note added under every picture of a large board changes every row's
 line by long insertions; the merge compares those lines one by one, by word when they are too changed for a character
 diff (`packages/core/src/merge.ts`), so the push lands instead of reading as a deletion of the board.
 

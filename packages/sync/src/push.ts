@@ -9,7 +9,7 @@ import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
-import { align, fullOf, type SerializedNode } from '@moss-multi/core/reconcile';
+import { align, cellLikeness, cellSummary, fullOf, likeness, type SerializedNode } from '@moss-multi/core/reconcile';
 import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown, withSheetWidths } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
@@ -73,6 +73,7 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
  * Returns null when the runs cannot be placed.
  */
 function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[], cells = false): SerializedNode[] | null {
+  if (cells && live.length === reimported.length) return keepCells(live, reimported, target);
   const reimportedSigs = reimported.map(fullOf);
   const kept = new Map(align(reimportedSigs, target.map(fullOf)));
   const anchors = align(reimportedSigs, live.map(fullOf));
@@ -166,6 +167,14 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent. Empty paragraphs (moss's
       // line between two pictures in a cell) stay right after the node before them, also when the push wrote new
       // nodes there (a caption under the first picture).
+      if (before !== undefined && after === undefined && live.slice(l, li).every(isEmptyParagraph)) {
+        // The node after them was edited or removed: they stay before a picture that took its place (a swapped photo),
+        // and otherwise go with it, the target's own lines taking their place (a cleared cell).
+        if (target[before + 1]?.type === 'image') swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
+        r = ri + 1;
+        l = li + 1;
+        continue;
+      }
       if (before === undefined || after === undefined) return null;
       if (after === before + 1) swaps.set(after, { end: after, blocks: live.slice(l, li) });
       else if (after > before + 1 && live.slice(l, li).every(isEmptyParagraph)) swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
@@ -187,6 +196,94 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
     t++;
   }
   return out;
+}
+
+/**
+ * A table's rows or a row's cells, each target one matched with the live one it came from the way the doc matches them
+ * (docs/design/sheet-page.md): an untouched one first, then by its pictures' files, then by the children it keeps, then
+ * by its place between matched ones. An untouched one is swapped back, an edited one keeps its untouched children, a
+ * target one left over is new.
+ */
+function keepCells(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[]): SerializedNode[] {
+  const reimportedSigs = reimported.map(fullOf);
+  const targetSigs = target.map(fullOf);
+  const pictures = reimported.map((node) => picturesOf(node));
+  const targetPictures = target.map((node) => picturesOf(node));
+  const children = (node: SerializedNode) => (childrenOf(node) ?? []).map(fullOf);
+  const reimportedChildren = reimported.map(children);
+  const targetChildren = target.map(children);
+  const text = (node: SerializedNode): string => (typeof node.text === 'string' ? node.text : (childrenOf(node) ?? []).map(text).join(''));
+  // A row's cells follow the table's columns, as its first row's cells pair (a column added or removed takes its cell
+  // in every row), as the doc pairs them.
+  const columns = reimported[0]?.type === 'tablerow' && target[0]?.type === 'tablerow' ? columnsOf(reimported[0], target[0]) : null;
+  const shared = (i: number, j: number): number => {
+    const own = reimportedChildren[i]!;
+    const to = targetChildren[j]!;
+    const was = childrenOf(reimported[i]!)!;
+    const now = childrenOf(target[j]!)!;
+    let score = 0;
+    if (columns && own.length === columns.live && to.length === columns.target) {
+      for (const [t, l] of columns.map) score += cellLikeness(cellSummary(was[l]!), cellSummary(now[t]!), own[l] === to[t]);
+      return score;
+    }
+    const left = [...own];
+    to.forEach((child, t) => {
+      const at = left.indexOf(child);
+      if (at < 0) return;
+      left.splice(at, 1);
+      const summary = cellSummary(now[t]!);
+      score += cellLikeness(summary, summary, true);
+    });
+    return score;
+  };
+  const weight = (i: number, j: number): number => {
+    // Kept whole first, then by its pictures, then by the cells it kept, then by place (as the doc pairs them).
+    if (reimportedSigs[i] === targetSigs[j]) return 1e9;
+    let w = 1 + shared(i, j) + 0.1 * likeness(text(reimported[i]!), text(target[j]!));
+    for (const file of pictures[i]!) if (targetPictures[j]!.has(file)) w += 1e6;
+    return w;
+  };
+  const pairs = align(reimported.map((node) => String(node.type)), target.map((node) => String(node.type)), weight);
+  const from = new Map(pairs.map(([i, j]) => [j, i]));
+  return target.map((node, j) => {
+    const i = from.get(j);
+    if (i === undefined) return node;
+    if (reimportedSigs[i] === targetSigs[j]) return live[i]!;
+    const liveCells = childrenOf(live[i]!);
+    const reimportedCells = childrenOf(reimported[i]!);
+    const targetCells = childrenOf(node);
+    if (!columns || from.get(0) !== 0 || !liveCells || !reimportedCells || !targetCells || liveCells.length !== columns.live
+      || reimportedCells.length !== columns.live || targetCells.length !== columns.target) {
+      return reuseBlock(live[i]!, reimported[i]!, node);
+    }
+    return {
+      ...node,
+      children: targetCells.map((cell, t) => {
+        const l = columns.map.get(t);
+        if (l === undefined) return cell;
+        return fullOf(reimportedCells[l]!) === fullOf(cell) ? liveCells[l]! : reuseBlock(liveCells[l]!, reimportedCells[l]!, cell);
+      }),
+    };
+  });
+}
+
+/** How a table's columns pair, as the cells of its first row do: those kept whole, then by place between them. */
+function columnsOf(reimported: SerializedNode, target: SerializedNode): { live: number; target: number; map: Map<number, number> } | null {
+  const from = childrenOf(reimported);
+  const to = childrenOf(target);
+  if (!from || !to) return null;
+  const map = new Map<number, number>();
+  let prevL = -1;
+  let prevT = -1;
+  for (const [li, ti] of [...align(from.map(fullOf), to.map(fullOf)), [from.length, to.length] as [number, number]]) {
+    const gapL = li - prevL - 1;
+    const gapT = ti - prevT - 1;
+    if (gapL === gapT) for (let k = 1; k <= gapL; k++) map.set(prevT + k, prevL + k);
+    if (li < from.length) map.set(ti, li);
+    prevL = li;
+    prevT = ti;
+  }
+  return { live: from.length, target: to.length, map };
 }
 
 const blocksOf = (state: SerializedEditorState): SerializedNode[] => state.root.children as unknown as SerializedNode[];
