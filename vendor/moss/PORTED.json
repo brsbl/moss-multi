@@ -251,7 +251,7 @@
     {"path":"packages/desktop/src/renderer/error-analytics.ts","pin":"762abb777","upstreamSha256":"c0edd1eb1af7730d82e6ab949bbfb1b5d281c9095737698f6f6baa10a3491ecc","mode":"verbatim"},
     {"path":"packages/desktop/src/renderer/hooks/useAgentStream.ts","pin":"762abb777","upstreamSha256":"d9d90a6fd9301867287a7841be2e551cc451bb4f8cb8f743e44950842fe55ce2","mode":"verbatim"},
     {"path":"packages/desktop/src/renderer/hooks/useFloatingBarWidth.ts","pin":"762abb777","upstreamSha256":"00eebffa5565181b64b7589da899812a5e15c68785a92616244a4cc2e058250f","mode":"verbatim"},
-    {"path":"packages/desktop/src/renderer/hooks/useNavigationHistory.ts","pin":"762abb777","upstreamSha256":"faab6a5b7593788e80986435678f37bc01504631655b6bb66c1e9d7bcd751fe2","mode":"verbatim"},
+    {"path":"packages/desktop/src/renderer/hooks/useNavigationHistory.ts","pin":"762abb777","upstreamSha256":"faab6a5b7593788e80986435678f37bc01504631655b6bb66c1e9d7bcd751fe2","mode":"patched","patch":"patches/moss/packages/desktop/src/renderer/hooks/useNavigationHistory.ts.patch"},
     {"path":"packages/desktop/src/renderer/index.html","pin":"762abb777","upstreamSha256":"efb696c129c1a8f6a43e11a664d6127130c5515988b0899239d695a0bc43897e","mode":"verbatim"},
     {"path":"packages/desktop/src/renderer/main.tsx","pin":"762abb777","upstreamSha256":"5810f1fa1fae4d38af92ccc183601bd4bca3e9578031ca5375e87ede934e757d","mode":"verbatim"},
     {"path":"packages/desktop/src/renderer/panels/BrowserSelectionToolbar.tsx","pin":"762abb777","upstreamSha256":"8b93f13a41fce97ae0eca4975353e3f4c4bc102feaf8a147e1c22a9af09fa36f","mode":"verbatim"},

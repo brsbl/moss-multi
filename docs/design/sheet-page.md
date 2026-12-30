@@ -24,11 +24,21 @@ the same instant, before either has arrived at the other, both land in that cell
 and nothing moves afterwards. A failed upload keeps its cell empty, so the others neither shift nor drop. Each picture
 is its own edit, as moss's single-file drop is.
 
-Until the last one lands, leaving the page asks first, as for edits not yet saved, and moss's note switch waits for it
-(`host/sheet/landing.ts`, called from `flushBeforeNoteSwitch`); past 15 s the note stays open and says why, as for a
-save that failed. Seams: `MediaDropPlugin` (drop), `VideoPastePlugin` (paste), the slash menu's "From computer"
-(`registry.ts`, which holds the place before the picker opens, with `host/media/pick-slots.ts` keeping a failed
-pick's slot) and moss's `App` (the switch). Moss's upload code is unchanged.
+Several files chosen in the picker go the same way: each lands as its own answer arrives, and one that fails, or
+whose answer is cut off, keeps its cell without holding back the others. A picture is placed as moss's own drop
+places it: added to the cell, after what is there, never in place of a paragraph, even an empty one, so words someone
+types in that paragraph meanwhile stay.
+
+Until the last one lands, leaving the page asks first, as for edits not yet saved. Leaving the note in a pane asks
+too, with a prompt like the window's, only for uploads into that pane's note (`host/sheet/landing.ts`): switching
+notes, going back or forward, closing a split or its right side. Cancel keeps the note open; leaving anyway stops its
+uploads from landing anywhere. An unrelated note is never held up. Seams: `MediaDropPlugin` (drop), `VideoPastePlugin`
+(paste), the slash menu's "From computer" (`registry.ts`, which holds the place before the picker opens and places
+each file through `host/media/pick-slots.ts` as it uploads), moss's `App` and `useNavigationHistory` (the ways out of
+a pane). Moss's upload code is unchanged.
+
+An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
+is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`).
 
 A picture is drawn as moss draws it, at most its cell's width and moss's picture height. The table lays out at fixed
 column widths, so a cell's width never depends on its pictures.
@@ -43,7 +53,8 @@ began, and written in proportion with what the map holds (the first widths writt
 dragging different edges at once, in windows of any size, both keep theirs. The table takes the shared
 widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
 or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
-the table has no widths and its columns are equal.
+the table has no widths and its columns are equal. When a file write changes any width, a column it leaves out keeps
+the width it showed.
 
 In the file, a Sheet's widths are moss's own comment line before the table:
 
