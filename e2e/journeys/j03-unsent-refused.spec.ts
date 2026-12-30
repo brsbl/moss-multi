@@ -9,7 +9,7 @@ import { signIn } from '../lib/principals.ts';
 import { openIn } from '../lib/suggest.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import {
-  count, expectKept, expectStored, handedBackEntry, makeNote, ownNote, reopen, SEND_TIMEOUT, serverCopy, serverText, typeUnrecorded,
+  count, expectKept, expectKeptOn, expectStored, handedBackEntry, makeNote, ownNote, reopen, SEND_TIMEOUT, serverCopy, serverText, typeUnrecorded,
 } from '../lib/unsent.ts';
 import { DOC_SOCKET_PATH } from '../lib/contract.ts';
 import { PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
@@ -104,7 +104,7 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: the words a
   expect(count((await serverText(stack, ben, docId)).body, 'these words no longer fit'), 'never part of the note').toBe(0);
 });
 
-test('j03-unsent-refused: a bundle the server no longer admits offers the words back instead of writing them', async ({ actors, stack }) => {
+test('j03-unsent-refused: a bundle the server no longer admits never writes the words; they wait on the device for one it does', async ({ actors, stack }) => {
   actors.solo('one person, one device');
   const { ada, docId } = await ownNote(actors, stack);
   ada.sever!.hold(docId);
@@ -116,8 +116,9 @@ test('j03-unsent-refused: a bundle the server no longer admits offers the words 
 
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   await expect(ui.pane(back, docId), 'the older bundle is refused').toHaveAttribute(TERMINAL_REASON_ATTR, 'outdated', { timeout: SEND_TIMEOUT });
-  const entry = await handedBackEntry(back, 'outdated');
-  await expect(entry).toContainText('typed in the old bundle');
+  // Its Reload loads the bundle the server admits, which sends them; until then they wait, and nothing says they are lost.
+  await expectStored(back, { pending: 'some', handedBack: 0 }, 'the words wait on the device');
+  await expect(back.page.locator(`[${UNSENT_HANDBACK_ATTR}]`), 'nothing is offered back as lost').toHaveCount(0);
   expect(count((await serverText(stack, ada.principal!, docId)).body, 'typed in the old bundle'), 'never written').toBe(0);
 });
 
@@ -170,7 +171,7 @@ test('j03-unsent-refused: a tab whose session became someone else\'s sends nothi
   await expectStored(ada, { pending: 'some', handedBack: 0 }, 'her words wait for her on the device');
 });
 
-test('j03-unsent-refused: a suggestion typed offline is offered back when the note opens again', async ({ actors, stack }) => {
+test('j03-unsent-refused: suggesting offline, Moss says the words are kept in this window, not on the device', async ({ actors, stack }) => {
   const ben = await actors.principal('ben');
   const owner = await actors.open(ben);
   const docId = await makeNote(owner, stack, 'Ben\'s line.');
@@ -181,11 +182,8 @@ test('j03-unsent-refused: a suggestion typed offline is offered back when the no
   await openIn(ada, docId, 'suggest');
   ada.sever!.hold(docId);
   await typeUnrecorded(ada, docId, ' suggested offline');
-  await expectKept(ada, 'kept on the device');
-  await ada.page.close();
-  ada.sever!.dropHeld();
-
-  const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
-  const entry = await handedBackEntry(back, 'suggestion');
-  await expect(entry).toContainText('suggested offline');
+  // A suggestion's ops belong to this window's Suggest fork, which resends them itself: the device does not keep them.
+  await expectKeptOn(ada, docId, 'window');
+  await expectStored(ada, { pending: 0, handedBack: 0 }, 'nothing of the suggestion is on the device');
+  ada.sever!.deliverHeld();
 });

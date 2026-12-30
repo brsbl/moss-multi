@@ -7,7 +7,6 @@
 // is offered back (`handBack›, handback.ts).
 import * as Y from 'yjs';
 import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
-import type { SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
@@ -54,14 +53,15 @@ export class UnsentKeeper {
   #device: Device | null = null;
   #ready = false;
   #release: (() => void) | null = null;
-  /** Kept writes not settled yet, by the bytes the ledger holds (or the suggest request). */
-  readonly #kept = new Map<Uint8Array | SuggestRequest, Kept>();
+  /** Kept writes not settled yet, by the bytes the ledger holds. */
+  readonly #kept = new Map<Uint8Array, Kept>();
   /** Not stored yet. */
   #queue: Kept[] = [];
   #scheduled = false;
   #seq = 0;
   #chain: Promise<void>;
   #broken = false;
+  #suggesting = false;
   #disposed = false;
   /** The claimed edit whose write the doc is about to emit (`restore›). */
   #adopting: Kept | null = null;
@@ -87,7 +87,7 @@ export class UnsentKeeper {
 
   /** The note's unacked edits are kept on the device, where they outlive this tab. */
   get onDevice(): boolean {
-    return this.#device !== null && !this.#broken && !this.#device.framed && !isDiscarded();
+    return this.#device !== null && !this.#broken && !this.#device.framed && !isDiscarded() && !this.#suggesting;
   }
 
   #publish(): void {
@@ -131,19 +131,24 @@ export class UnsentKeeper {
     this.#keep(update, body);
   }
 
-  /** A suggestion's request, sent or held: only an op carries words. */
-  suggested(request: SuggestRequest): void {
-    if (request.t !== 'suggest-ops' || this.#kept.has(request) || this.#disposed) return;
-    this.#keep(request, { kind: 'suggest', request, parts: [], title: titleOf(this.doc) });
+  /**
+   * This session suggests. A suggestion's ops are not kept: their leases belong to this window's fork, which resends
+   * what it still owes after a reconnect, and no reply tells this session when one has landed. So while it suggests,
+   * its notice says what is true: the edits are kept in this window.
+   */
+  suggesting(): void {
+    if (this.#suggesting) return;
+    this.#suggesting = true;
+    this.#publish();
   }
 
-  /** The DocDO answered `request›: stored or refused, either way the suggestion flow owns it now. */
-  suggestSettled(request: SuggestRequest): void {
-    const kept = this.#kept.get(request);
-    if (kept) this.#settle([kept]);
+  /** What this session keeps goes, unsent and not offered back: a cut paste is rolled back instead (T3.B32). */
+  discard(): void {
+    const all = [...new Set(this.#kept.values())];
+    if (all.length) this.#settle(all);
   }
 
-  #keep(id: Uint8Array | SuggestRequest, body: EditBody): void {
+  #keep(id: Uint8Array, body: EditBody): void {
     const kept: Kept = { body, seq: this.#seq++, at: Date.now(), key: null, settled: false, handedBack: null };
     this.#kept.set(id, kept);
     this.#queue.push(kept);
@@ -195,7 +200,7 @@ export class UnsentKeeper {
     const live = new Set<Uint8Array>(ledger.pending());
     for (const id of ledger.pendingPayloads()) for (const update of ledger.pending(id)) live.add(update);
     const acked: Kept[] = [];
-    for (const [id, kept] of this.#kept) if (id instanceof Uint8Array && !live.has(id)) acked.push(kept);
+    for (const [id, kept] of this.#kept) if (!live.has(id)) acked.push(kept);
     if (acked.length) this.#settle(acked);
   }
 
@@ -302,12 +307,7 @@ export class UnsentKeeper {
    * on this device for the note, are offered back and kept, as offered back, until dismissed.
    */
   async handBack(reason: HandBackReason): Promise<void> {
-    const all = [...new Set(this.#kept.values())];
-    // This window's own suggestions are offered back by the suggestion flow, in this window (suggest/mode.ts): the
-    // device lets them go, so nothing is offered twice.
-    const ownSuggestions = all.filter((entry) => entry.body.kind === 'suggest');
-    if (ownSuggestions.length) this.#settle(ownSuggestions);
-    const mine = all.filter((entry) => entry.body.kind !== 'suggest');
+    const mine = [...new Set(this.#kept.values())];
     this.#kept.clear();
     for (const kept of mine) kept.handedBack = reason;
     this.#restoreDone();

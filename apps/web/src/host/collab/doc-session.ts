@@ -750,7 +750,7 @@ export class DocSession {
     } else {
       this.#suggest.held(request);
     }
-    this.#unsent.suggested(request);
+    this.#unsent.suggesting();
     if (!this.#state.unacked) this.#set({ unacked: true });
   }
 
@@ -796,7 +796,8 @@ export class DocSession {
     this.#pagePresence = null;
     this.provider.shouldConnect = false;
     setTerminal(this.docId, reason);
-    const lost: Partial<Record<TerminalReason, HandBackReason>> = { deleted: 'deleted', revoked: 'revoked', unavailable: 'revoked', outdated: 'outdated' };
+    // An outdated bundle keeps its edits on the device: the reload it asks for sends them (A§10.6).
+    const lost: Partial<Record<TerminalReason, HandBackReason>> = { deleted: 'deleted', revoked: 'revoked', unavailable: 'revoked' };
     const handBack = lost[reason];
     if (handBack) void this.#unsent.handBack(handBack);
     // A demotion's notice no longer holds once the note has ended (its banner says why).
@@ -1103,7 +1104,8 @@ export class DocSession {
       case 'refused': {
         const refusal = this.#refusal;
         // A large paste cut short is rolled back instead (T3.B32); anything else that cannot land is offered back.
-        if (!refusal?.paste) void this.#unsent.handBack(refusal?.reason === 'doc-cap' ? 'full' : refusal?.reason === 'role' ? 'revoked' : 'unresolved');
+        if (refusal?.paste) this.#unsent.discard();
+        else void this.#unsent.handBack(refusal?.reason === 'doc-cap' ? 'full' : refusal?.reason === 'role' ? 'revoked' : 'unresolved');
         this.#ended = true;
         this.provider.shouldConnect = false;
         refuseInput(this.#refusedMessage);
@@ -1299,8 +1301,7 @@ export class DocSession {
       if (performance.now() - started > 50) performance.measure('moss-sync-ack', { start: started });
     } else if (isSuggestReply(event)) {
       // A reply to a frame this window never sent settles nothing; each fork checks it against its own requests.
-      const settled = this.#suggest.replied(event);
-      if (settled) this.#unsent.suggestSettled(settled);
+      this.#suggest.replied(event);
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
