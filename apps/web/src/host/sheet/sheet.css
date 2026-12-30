@@ -39,8 +39,10 @@
   --sheet-divider-color: var(--border-subtle);
   --sheet-divider-to-content: 16px;
 
-  /* Stacked rows: the space under each cell, and a column title's gaps to its line and from it to the cell. */
-  --sheet-stack-cell-gap: 40px;
+  /* Stacked rows: the space under each cell of a row, the larger space under a row's last cell, so a row's cells read as
+     one group, and a column title's gaps to its line and from it to the cell. */
+  --sheet-stack-cell-gap: 20px;
+  --sheet-stack-row-gap: 56px;
   --sheet-stack-title-to-divider: 8px;
   --sheet-stack-divider-to-content: 12px;
 }
@@ -179,9 +181,12 @@
   [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(12) { order: 23; }
   [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(12) { order: 24; }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell,
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:last-child {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell {
     padding: 0 0 var(--sheet-stack-cell-gap);
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:last-child {
+    padding: 0 0 var(--sheet-stack-row-gap);
   }
 
   [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell-header,

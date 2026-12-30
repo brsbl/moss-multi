@@ -112,7 +112,8 @@ Every Sheet spacing, column-title and divider value is a custom property at the 
 | `--sheet-title-to-divider` | 12px | from a title to its line |
 | `--sheet-divider-width`, `-color` | 1px, `--border-subtle` | the line under each title; 0 hides it |
 | `--sheet-divider-to-content` | 16px | from the line to the cell's content |
-| `--sheet-stack-cell-gap` | 40px | below each cell when rows stack |
+| `--sheet-stack-cell-gap` | 20px | below each cell of a row when rows stack |
+| `--sheet-stack-row-gap` | 56px | below a row's last cell when rows stack, so a row reads as one group |
 | `--sheet-stack-title-to-divider`, `--sheet-stack-divider-to-content` | 8px, 12px | a title's line gaps when rows stack |
 
 ## Blocks inside a cell
