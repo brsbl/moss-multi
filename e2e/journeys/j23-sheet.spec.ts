@@ -202,8 +202,12 @@ function firstEmpty(rows: string[][]): { row: number; column: number } {
 /** Holds every upload of `actor`'s until the returned release runs: the slow upload a drop waits on. */
 async function holdUploads(actor: Actor): Promise<() => Promise<void>> {
   const held: (() => Promise<void>)[] = [];
-  const pattern = /\/api\/docs\/[^/]+\/assets/;
-  const handler = (route: Route) => { held.push(() => route.continue()); };
+  const pattern = /\/api\/docs\/[^/]+\/assets\?/;
+  // Only the uploads: the pictures' own loads go on, as do uploads the page has given up on since.
+  const handler = (route: Route) => {
+    if (route.request().method() !== 'POST') return void route.fallback();
+    held.push(() => route.continue().catch(() => {}));
+  };
   await actor.page.route(pattern, handler);
   return async () => {
     await actor.page.unroute(pattern, handler);
