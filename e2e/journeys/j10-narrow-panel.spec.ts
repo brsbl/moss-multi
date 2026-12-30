@@ -17,16 +17,25 @@ async function expectReachable(actor: Actor, what: string, scope: string): Promi
   await expect.poll(() => actor.page.evaluate(unreachableControls, { scope }), { message: what + ': every control is reachable', timeout: 5_000 }).toEqual([]);
 }
 
+/** Whether the row's last control lies inside the row and the panel, to within a pixel (WebKit lays out on fractions). */
+const lastInside = (row: Locator): Promise<boolean> =>
+  row.evaluate((element) => {
+    const last = [...element.querySelectorAll('button')].pop();
+    if (!last) return false;
+    const box = last.getBoundingClientRect();
+    const frame = element.getBoundingClientRect();
+    return box.left >= frame.left - 1 && box.right <= Math.min(frame.right, window.innerWidth) + 1;
+  });
+
 /** From the row's start, a wheel turned over it brings its last control fully into the panel. */
 async function expectWheelReaches(actor: Actor, row: Locator, what: string): Promise<void> {
   await row.evaluate((el) => { el.scrollLeft = 0; });
-  const last = row.locator('button').last();
-  await expect(last, what + ': the last control starts past the edge').not.toBeInViewport({ ratio: 1 });
+  expect(await lastInside(row), what + ': the last control starts past the edge').toBe(false);
   const box = await row.boundingBox();
   if (!box) throw new Error(what + ' has no box');
   await actor.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await actor.page.mouse.wheel(0, 400);
-  await expect(last, what + ': a wheel brings the last control into the panel').toBeInViewport({ ratio: 1 });
+  await expect.poll(() => lastInside(row), { message: what + ': a wheel brings the last control into the panel' }).toBe(true);
 }
 
 test('j10-narrow-panel 280x700 with a mouse: every control of the top bar and the docked toolbar comes into reach by wheel, and the top bar\'s by keyboard focus', async ({ actors }) => {
@@ -63,7 +72,7 @@ test('j10-narrow-panel 280x700 with a mouse: every control of the top bar and th
   await top.locator('button').first().focus();
   for (let step = 0; step < 20 && (await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null)) !== lastName; step += 1) await page.keyboard.press('Tab');
   await expect(last, "the top bar's last control takes the focus").toBeFocused();
-  await expect(last, 'the focus brings it into the panel').toBeInViewport({ ratio: 1 });
+  await expect.poll(() => lastInside(top), { message: 'the focus brings it into the panel' }).toBe(true);
 
   // Moss's docked toolbar, shown while typing; its controls stay out of the Tab order, as Moss keeps them at every width.
   await ui.body(ada, docId).click();
