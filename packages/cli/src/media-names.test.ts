@@ -8,20 +8,22 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Api } from './api.ts';
 import { CliError } from './errors.ts';
+import { mediaFilename } from '@moss-multi/protocol/media';
 import { noteMedia } from './media.ts';
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const png = (tag: string) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(tag)]);
 
-/** A doc's media as the server binds them: a name keeps its bytes, and a taken name gets the first free -n. */
+/** A doc's media as the server binds them: under its folded name, a name keeps its bytes, and a taken name gets the first free -n. */
 function fakeAssets() {
   const held = new Map<string, Uint8Array>();
   // Uploads left in the server's window; Infinity is no limit.
   const limit = { left: Infinity, uploads: 0 };
   const client = {
-    assetHash: async (_id: string, name: string) => (held.has(name) ? hash(held.get(name)!) : null),
-    asset: async (_id: string, name: string) => held.get(name)!,
-    uploadAsset: async (_id: string, name: string, bytes: Uint8Array) => {
+    assetHash: async (_id: string, name: string) => (held.has(mediaFilename(name)!) ? hash(held.get(mediaFilename(name)!)!) : null),
+    asset: async (_id: string, name: string) => held.get(mediaFilename(name)!)!,
+    uploadAsset: async (_id: string, raw: string, bytes: Uint8Array) => {
+      const name = mediaFilename(raw)!;
       if (limit.left <= 0) throw new CliError(1, 'Too many uploads. Wait a minute and try again.', 429);
       limit.left -= 1;
       limit.uploads += 1;
@@ -216,5 +218,20 @@ describe('pictures both ways keep every file @p:agt-2', () => {
       expect(shown).not.toBe(name);
       expect(hash(server.held.get(shown)!)).toBe(hash(png('new ' + name)));
     }
+  });
+  it('keeps a spaced picture name and moves a replaced picture in the same note', async () => {
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n\n![Shot](assets/Screen shot.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('old'));
+    writeFileSync(join(root, 'Coat/assets/Screen shot.png'), png('shot'));
+    await step();
+    expect(hash(server.held.get('Screen-shot.png')!)).toBe(hash(png('shot')));
+    expect(read(FILE).toString()).toContain('Screen shot.png');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('new'));
+    await step();
+    const text = read(FILE).toString();
+    expect(text).toContain('![Coat](assets/coat-2.png)');
+    expect(text).toContain('Screen shot.png');
+    expect(hash(server.held.get('coat-2.png')!)).toBe(hash(png('new')));
+    expect((await step()).results).toEqual([]);
   });
 });

@@ -105,19 +105,38 @@ export interface MediaRef {
 
 const NAME_END = new Set([' ', '\t', '\n', '\r', ')', '>', '"', "'"]);
 
+/**
+ * Where a name with a space ends: moss writes a pasted screenshot's name unbracketed ("Screenshot 2026-11-20 at
+ * 8.15.24 PM.png", "Screenshot (1).png"), so a name runs on past its spaces to a close of the destination on its line
+ * where all of it is a media name; a ")" inside the name ("(1)") is passed over to the next.
+ */
+function spacedEnd(text: string, start: number, end: number, bracketed: boolean): number {
+  const close = bracketed ? '>' : ')';
+  for (let at = end; at < text.length && text[at] !== '\n' && text[at] !== '\r'; at += 1) {
+    if (text[at] !== close) continue;
+    let last = at;
+    while (last > end && text[last - 1] === ' ') last -= 1;
+    const run = text.slice(start, last);
+    if (mediaTypeOf(run) && isAllowedName(run)) return last;
+  }
+  return end;
+}
+
 /** Every `](assets/<file>)` (or `](./assets/…`, `](<assets/…`) reference to a moss media file in `text`, in order. */
 export function mediaRefs(text: string): MediaRef[] {
   const refs: MediaRef[] = [];
   let at = text.indexOf('](');
   while (at >= 0) {
     let i = at + 2;
-    if (text[i] === '<') i += 1;
+    const bracketed = text[i] === '<';
+    if (bracketed) i += 1;
     if (text.startsWith('./', i)) i += 2;
     let next = at + 2;
     if (text.startsWith(ASSET_DIR, i)) {
       const start = i + ASSET_DIR.length;
       let end = start;
       while (end < text.length && !NAME_END.has(text[end]!)) end += 1;
+      if (text[end] === ' ') end = spacedEnd(text, start, end, bracketed);
       next = Math.max(next, end);
       let name = text.slice(start, end);
       try {
