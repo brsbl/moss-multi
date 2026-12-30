@@ -342,6 +342,7 @@ for (const PHONE of PHONES) {
     await openPanel(ada);
     await page.locator(PANEL).getByRole('button', { name: 'Folder actions', exact: true }).tap();
     await page.getByRole('menuitem', { name: 'New Folder', exact: true }).tap();
+    await expect(page.getByPlaceholder('Folder name...'), 'the folder name field takes the focus').toBeFocused();
     await page.keyboard.type('References');
     await page.keyboard.press('Enter');
     const folder = page.locator(PANEL).getByRole('button', { name: /^References folder/ });
@@ -349,6 +350,7 @@ for (const PHONE of PHONES) {
     const subfolder = page.locator(PANEL).locator('[aria-label="Create subfolder"]').first();
     await expect.poll(() => subfolder.evaluate((el) => getComputedStyle(el).opacity), { message: 'the new-subfolder button shows on a touch screen' }).toBe('1');
     await subfolder.tap();
+    await expect(page.getByPlaceholder('Subfolder name...'), 'the subfolder name field takes the focus').toBeFocused();
     await page.keyboard.type('Pictures');
     await page.keyboard.press('Enter');
     await expect(page.locator(PANEL).getByRole('button', { name: /^Pictures folder/ }), 'the subfolder is in the panel').toBeVisible({ timeout: BIND_TIMEOUT });
