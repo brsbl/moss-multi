@@ -19,6 +19,7 @@ import {
   backToLabel, frameKeepsCookies, INVITED_TAGLINE, looksLikeEmail, NOT_AN_EMAIL, refusalMessage, UNREACHABLE, type SocialProviderId,
 } from '../auth-state.ts';
 import { leaveTo } from '../navigation.ts';
+import { platform } from '../platform/index.ts';
 
 const PROVIDER_LABELS: Record<SocialProviderId, string> = { github: 'Continue with GitHub', google: 'Continue with Google' };
 const PROVIDER_NAMES: Record<SocialProviderId, string> = { github: 'GitHub', google: 'Google' };
@@ -59,7 +60,10 @@ export interface LoginCardProps {
   minPasswordLength?: number | null;
 }
 
-export function LoginCard({ next, providers, minPasswordLength = null }: LoginCardProps): ReactNode {
+export function LoginCard({ next, providers: offered, minPasswordLength = null }: LoginCardProps): ReactNode {
+  // A host whose page is not on the site's address can't finish a redirect sign-in there; until it signs in with a
+  // device code (platform socialSignIn 'device'), its card offers email only.
+  const providers = platform.socialSignIn === 'redirect' ? offered : [];
   const hydrated = useHydrated();
   const [mode, setMode] = useState<Mode>('sign-in');
   const [name, setName] = useState('');
@@ -80,7 +84,8 @@ export function LoginCard({ next, providers, minPasswordLength = null }: LoginCa
   useEffect(() => setAppState('ready'), []);
 
   useEffect(() => {
-    if (!inFrame()) return;
+    // A session the host holds (the bb plugin) needs no cookie in this frame.
+    if (!inFrame() || platform.session === 'host') return;
     setFrameCookies('checking');
     void frameKeepsCookies((input, init) => fetch(input, init)).then((kept) => setFrameCookies(kept ? 'kept' : 'blocked'));
   }, []);

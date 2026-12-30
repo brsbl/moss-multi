@@ -24,7 +24,8 @@ import { installBackspaceGuard, installCoveredNoteGuard } from './opening-guard.
 import { printWhenReady } from './pdf-print.ts';
 import { askTrashConfirmation, createTrashGuard } from './trash-guard.ts';
 import { installPhoneViewport, installSidewaysRows } from './viewport.ts';
-import { appPathname, appSearch } from './platform/index.ts';
+import { appPathname, appSearch, platform } from './platform/index.ts';
+import { installOutsidePlayer } from './embeds/outside-player.ts';
 
 /** The app's query on the page's own address, where the host keeps it elsewhere (the print page reads it there). */
 function exposeAppQuery(): void {
@@ -118,6 +119,7 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
   );
   // HTML blocks run live in the Worker's sandboxed frame document (A§16).
   enableFrameDocument();
+  if (!platform.inlineEmbeds) installOutsidePlayer((url) => platform.openExternal(url));
   // A share link's note is read beside the imports below; it is in moss's store before moss mounts (T9.54).
   const linked = openLinkedNote(bridge).catch(() => undefined);
   const analytics = await import('@moss-desktop/renderer/error-analytics');

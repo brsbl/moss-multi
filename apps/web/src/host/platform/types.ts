@@ -17,6 +17,8 @@ export interface HostAddress {
   appPath(url: string): string | null;
   /** The origin of links meant for people (share links, Copy link): the Moss site. */
   publicOrigin(): string;
+  /** The address that opens the app path `path` in a new window or tab of this app. */
+  window(path: string): string;
 }
 
 export interface HostSockets {
@@ -71,6 +73,9 @@ export interface HostPlatform {
   /** Who guards leaving with words not yet saved: 'browser', the page's own prompt on reload or close; 'host', the host,
    * which asks `HostApp.mayLeave` before it closes the window or quits. */
   leave: 'browser' | 'host';
+  /** Where the signed-in session lives: 'browser', the site's cookies in this browser; 'host', the host's server
+   * (the bb plugin), so the page has no cookie to check. */
+  session: 'browser' | 'host';
   /** A server that has moved past this client: 'reload' loads the newer one; 'update-app' says this app needs updating,
    * since reloading would load the same client again. */
   outdated: 'reload' | 'update-app';
