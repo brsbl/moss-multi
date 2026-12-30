@@ -2,7 +2,7 @@
 // (per-viewer layout, A§10.9), so on a Sheet's table they are mirrored into a state that does: a resize writes the
 // state, and a peer's resize, an undo or this viewer's restored local layout reads it back. Elsewhere this does nothing.
 import { TableNode } from '@lexical/table';
-import { $getState, $hasUpdateTag, $setState, COLLABORATION_TAG, HISTORIC_TAG, type LexicalEditor } from 'lexical';
+import { $getState, $hasUpdateTag, $setState, COLLABORATION_TAG, type LexicalEditor } from 'lexical';
 import { sheetWidthsState } from '@moss-multi/sync/converter';
 import { $isSheetTable, $sheetTable, readIn } from './table.ts';
 
@@ -25,9 +25,10 @@ export function registerSheetWidths(editor: LexicalEditor, isSheet: () => boolea
     }
     if (own && own.length > 0 && !same(own, shared)) $setState(table, sheetWidthsState, [...own]);
   });
-  // A peer's update and an undo skip transforms: once one lands, the table takes the widths it brought.
+  // A peer's update and an undo skip transforms: once one lands, the table takes the widths it brought. A local resize
+  // has already written them to the state, so only those leave the table behind.
   const stopListener = editor.registerUpdateListener(({ tags }) => {
-    if (!isSheet() || !(tags.has(COLLABORATION_TAG) || tags.has(HISTORIC_TAG))) return;
+    if (!isSheet() || tags.has(SHEET_REFRESH_TAG)) return;
     const stale = readIn(editor, () => {
       const table = $sheetTable();
       const shared = table ? $getState(table, sheetWidthsState) : null;
