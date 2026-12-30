@@ -2,6 +2,7 @@
 // told who, with Restore; History shows a dot when someone else changed the note since you last saw it, lists the
 // deletion with who made it, shows the note just before it with the removed words struck through, and Restore puts
 // them back as an ordinary edit that Cmd+Z undoes. The same at phone width with touch.
+import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import type { LexicalEditor } from 'lexical';
 import type { Actor, Actors, Viewport } from '../lib/actors.ts';
@@ -187,4 +188,41 @@ test('j17-deletions: a list item, a table row and a line in a tab go back into t
   const view = historyView(ada, id);
   await view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]').filter({ hasText: 'item three' }).click();
   await expect(view.getByRole('button', { name: 'Restore', exact: true })).toBeDisabled();
+});
+
+const BLOCKS = ['Intro.', '', 'Text above the picture.', '', '![First picture](assets/one.png)', '', 'Text above the code.', '', '~~~javascript', 'const a = 1;', '~~~', '',
+  '![Pair one](assets/two.png)', '', '![Pair two](assets/three.png)', '', 'End.'].join('\n');
+
+test('j17-deletions: a paragraph with a picture or a code block below it, and two pictures, come back whole, once @p:mean-3', async ({ actors, stack }) => {
+  const { id, ada, ben } = await sharedNote(actors, stack.baseUrl, undefined, BLOCKS);
+  const png = readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url));
+  for (const name of ['one.png', 'two.png', 'three.png']) {
+    const uploaded = await ben.context.request.post('/api/docs/' + id + '/assets?filename=' + name, { headers: { origin: stack.baseUrl, 'content-type': 'image/png' }, data: png });
+    expect(uploaded.status(), 'declared setup: the picture is uploaded').toBe(201);
+  }
+  const start = await contentOf(ben, id);
+  expect(start, 'declared setup: the code is in the note').toContain('const a = 1;');
+  // Each act removes top-level blocks: from the one at index, count of them.
+  for (const [index, count] of [[1, 2], [1, 2], [1, 2]] as const) {
+    await ui.body(ben, id).evaluate((element, [index, count]) => {
+      const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+      editor.update(() => {
+        const root = editor.getEditorState()._nodeMap.get('root') as unknown as { getChildren(): { getLatest(): { remove(): void } }[] };
+        for (const node of root.getChildren().slice(index, index + count)) node.getLatest().remove();
+      }, { discrete: true });
+    }, [index, count] as const);
+    await ui.waitAcked(ben, id);
+    await ben.page.waitForTimeout(SETTLE_MS);
+  }
+  await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).not.toContain('const a = 1;');
+  for (const words of ['Pair one', 'Text above the code', 'Text above the picture']) {
+    await (await ui.openNoteMenu(ada, id)).locator('[' + HISTORY_BUTTON_ATTR + ']').click();
+    const view = historyView(ada, id);
+    await expect(view).not.toHaveAttribute(HISTORY_VIEW_ATTR, 'loading', { timeout: BIND_TIMEOUT });
+    await view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]').filter({ hasText: words }).click();
+    await view.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(view).toHaveCount(0);
+    await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).toContain(words);
+  }
+  await expect.poll(() => contentOf(ben, id), { message: 'paragraphs, pictures and code back, each at its own spot, once', timeout: PEER_TIMEOUT }).toBe(start);
 });
