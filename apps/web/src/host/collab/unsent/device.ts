@@ -208,7 +208,8 @@ export function onDiscard(listener: () => Promise<void> | void): () => void {
 async function discardHere(): Promise<void> {
   discarded = true;
   await Promise.all([...discardListeners].map(async (listener) => { await listener(); })).catch(() => undefined);
-  const device = current ?? await ready;
+  // Not known yet: this tab has stored nothing, and the discard flag stops it storing anything later.
+  const device = current;
   if (!device) return;
   try {
     await device.store.clear(device.account);

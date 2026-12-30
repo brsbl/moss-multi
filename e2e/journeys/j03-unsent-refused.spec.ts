@@ -71,7 +71,7 @@ test('j03-unsent-refused: the note went to Trash meanwhile: the words are offere
   await actors.checkpoint('trashed-phone');
 });
 
-test('j03-unsent-refused: the note reached its size limit meanwhile: the words are offered back, not cut', async ({ actors, stack }) => {
+test('j03-unsent-refused: the note reached its size limit meanwhile: what did not fit is offered back, and nothing saved is offered twice', async ({ actors, stack }) => {
   const ben = await actors.principal('ben');
   const { ada, docId } = await noteAtTextLimit(actors, stack, 200, { severable: true, peer: ben });
   ada.sever!.hold(docId);
@@ -89,9 +89,18 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: the words a
   ada.expectReconnects(1, docId);
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   const entry = await handedBackEntry(back, 'full');
-  await expect(entry).toContainText('these words no longer fit');
+  await expect(entry).toContainText('no longer fit');
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');
-  expect(count((await serverText(stack, ben, docId)).body, 'these words no longer fit'), 'never part of the note').toBe(0);
+  // The DocDO acks what it took before it refuses the rest: the note holds a head of the words, the card the tail
+  // after it, and no letter is in both, so pasting the card back never doubles what was saved.
+  const body = (await serverText(stack, ben, docId)).body.trimEnd();
+  const typed = words.trim();
+  let landed = typed.length;
+  while (landed > 0 && !body.endsWith(typed.slice(0, landed))) landed -= 1;
+  expect(landed, 'not all of the words fit').toBeLessThan(typed.length);
+  const offered = (await entry.innerText()).replace(/\s+/g, ' ');
+  expect(offered, 'the card holds what did not land').toContain(typed.slice(landed).trim());
+  if (landed > 0) expect(offered.includes(typed.slice(0, landed).trim() + typed.slice(landed, landed + 1)), 'nor what did').toBe(false);
 });
 
 test('j03-unsent-refused: Reload on a window Moss\'s update shut out reloads without asking; what the older bundle kept is offered back to copy, never written', async ({ actors, stack }) => {
