@@ -1160,9 +1160,10 @@ export class DocDO extends YServer<SyncEnv> {
     const attachment = attachmentOf(connection);
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
-    // The person left the note: their edits, already in, are announced now. It writes only a touch still due.
+    // The person left the note: their edits, already in, are announced now. It writes only a touch still due, and only
+    // for someone who can edit, so a reader coming and going never hurries the touch.
     if (message === LEFT_FRAME) {
-      this.#projections?.settle();
+      if (roleAtLeast(attachment.role, 'editor')) this.#projections?.settle();
       return;
     }
     // A socket its fork has left: what arrives late on it was replayed on the new one. O(1), no reply, not counted.
@@ -1262,7 +1263,7 @@ export class DocDO extends YServer<SyncEnv> {
     }
     leavePresence(this.document.awareness, connection, this.getConnections());
     // A closed note, tab or app announces what was typed now (LEFT_FRAME covers a socket that stays open).
-    this.#projections?.settle();
+    if (leaving && roleAtLeast(leaving.role, 'editor')) this.#projections?.settle();
     this.#dropWaiting(connection);
     this.#rate.forget(connection);
     this.#acks.cancel(connection);
@@ -2145,7 +2146,7 @@ export class DocDO extends YServer<SyncEnv> {
     const held: { record: string; author: string }[] = [];
     this.#heldNotices.set(who.connection, held);
     try {
-      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: [] as Spot[] };
+      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: {} as Record<string, Spot[]> };
       const outcome = landPush(this.document, this.name, { ...push, fork }, CLI_PUSH);
       if (!outcome.ok) {
         if (outcome.reason === 'degenerate') return { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio };
@@ -2164,7 +2165,8 @@ export class DocDO extends YServer<SyncEnv> {
         created = true;
       }
       // Past MAX_SPOTS (a rewrite of the whole note) the record goes without them, as a live suggester's does.
-      const spots = fork.spots.length > 0 && fork.spots.length <= MAX_SPOTS ? { spots: fork.spots } : {};
+      const count = Object.values(fork.spots).reduce((sum, list) => sum + list.length, 0);
+      const spots = count > 0 && count <= MAX_SPOTS ? { spots: fork.spots } : {};
       writeSuggestions(this.document, () => patchMeta(this.document, record, { source: 'cli', ...spots }));
       this.#heldNotices.delete(who.connection);
       for (const notice of held) this.#noticeSuggestion(notice.record, notice.author);

@@ -108,6 +108,6 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
 export interface ForkTarget {
   client: number;
   ops: { doc: string; update: Uint8Array }[];
-  /** Where the fork changes the note (fork-ops.ts), when the caller records them. */
-  spots?: Spot[];
+  /** Where the fork changes each doc (fork-ops.ts), when the caller records them. */
+  spots?: Record<string, Spot[]>;
 }

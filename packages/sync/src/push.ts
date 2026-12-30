@@ -228,13 +228,17 @@ function mismatch(expected: string, actual: string, current: string): string {
 /** Blocks are split at blank lines; a run of them (a push's extra blank lines) holds no words and is one break. */
 const textBlocks = (text: string): string[] => text.split(/\n(?:[ \t]*\n)+/).filter((block) => block.trim() !== '');
 
-/** The letters and digits of `text`, in order: what a reader sees once the Markdown's own marks are set aside. */
-const wordsOf = (text: string): string => (text.match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+/**
+ * `text` without ASCII spaces and punctuation, where Markdown's own marks live: its words, and every other character
+ * (a no-break space, an emoji) kept in order.
+ */
+const wordsOf = (text: string): string => text.replace(/[\t\n\r !-/:-@[-`{-~]+/g, ' ').trim();
 
 /**
  * Whether `actual` is `expected` with only blocks the push wrote itself stored as moss writes them (a table's cell
  * padding, `*` bullets, extra blank lines): block for block, each that differs is one the live note did not hold,
- * is moss's own export of that block's text, and keeps every word. A block the pull wrote must still land exactly.
+ * is moss's own export of that block's text, and keeps every character but ASCII spaces and punctuation. A block the
+ * pull wrote must still land exactly.
  */
 function storedAsMossWrites(expected: string, actual: string, current: string): boolean {
   const want = textBlocks(expected);

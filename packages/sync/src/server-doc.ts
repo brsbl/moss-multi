@@ -115,6 +115,8 @@ export interface Mirror {
   binding: Binding;
   /** Each payload the mutation wrote, as one update. */
   written: () => [string, Uint8Array][];
+  /** A payload's doc as the mirror holds it, once loaded. */
+  payload: (id: string) => Y.Doc | undefined;
   dispose: () => void;
 }
 
@@ -134,7 +136,9 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
   const source = payloadSourceOf(live);
   const payloads = new PayloadDocs((id) => (base ? base.payload(id) : source.read(id)), (id) => source.has(id));
   const writes = new Map<string, Uint8Array[]>();
+  const docs = new Map<string, Y.Doc>();
   payloads.onHold((id, held) => {
+    docs.set(id, held);
     if (client !== undefined) held.clientID = client;
     held.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === PAYLOAD_LOADED) return;
@@ -165,6 +169,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
     editor,
     binding,
     written: () => [...writes].map(([id, updates]) => [id, Y.mergeUpdates(updates)]),
+    payload: (id) => docs.get(id),
     dispose: () => {
       stopRegisters();
       stopUpdates();
@@ -221,19 +226,21 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
  * accept would read as outdated). The note's removals are split into one op per unbroken run, and the places it
  * changes go into `spots` (fork-ops.ts). `live` is not written.
  */
-export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Spot[]): { doc: string; update: Uint8Array }[] {
+export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Record<string, Spot[]>): { doc: string; update: Uint8Array }[] {
   const mirror = mirrorOf(live, undefined, client);
   try {
     const updates: Uint8Array[] = [];
     mirror.doc.on('update', (update: Uint8Array) => updates.push(update));
     runMutation(mirror, mutate);
     const ops: { doc: string; update: Uint8Array }[] = [];
-    if (updates.length) {
-      const body = forkBodyOps(mirror.doc, client, Y.mergeUpdates(updates));
-      for (const update of body.updates) ops.push({ doc: 'body', update });
-      spots?.push(...body.spots);
-    }
-    for (const [id, update] of mirror.written()) ops.push({ doc: id, update });
+    const add = (id: string, doc: Y.Doc | undefined, before: Y.Doc | undefined, update: Uint8Array) => {
+      const split = doc && before ? forkBodyOps(doc, before, client, update) : { updates: [update], spots: [] };
+      for (const one of split.updates) ops.push({ doc: id, update: one });
+      if (spots && split.spots.length) spots[id] = split.spots;
+    };
+    if (updates.length) add('body', mirror.doc, live, Y.mergeUpdates(updates));
+    // A payload's removed blocks are not read in a live copy: its contents are text runs, never nested blocks.
+    for (const [id, update] of mirror.written()) add(id, mirror.payload(id), mirror.payload(id), update);
     verify?.(mirror);
     return ops;
   } finally {

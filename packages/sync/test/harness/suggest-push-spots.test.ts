@@ -1,6 +1,6 @@
 // A `push --suggest` as the notes sync makes one: a suggestion that changes several separate places of one paragraph
 // can be previewed and accepted, and typing at a place it changes since makes it outdated instead of landing mixed with
-// its words (G5 d), while typing elsewhere on the line leaves it valid.
+// its words (G5 d), while typing elsewhere on the line leaves it valid. A removed paragraph and a code block too.
 import { expect, it } from 'vitest';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { openDoc, start, type Opened } from './do-harness.ts';
@@ -47,10 +47,16 @@ it('a suggestion that changes two separate places of one paragraph previews and 
 });
 
 it('typing inside or against the words a suggestion replaces makes it outdated; her words stay as typed', async () => {
-  for (const [typed, result] of [['at 6:15 with', 'Dinner at 6:15 with Ana.'], ['at 46 with', 'Dinner at 46 with Ana.']] as const) {
-    const opened = await seeded('Dinner at 6 with Ana.');
-    const id = await suggest(opened, (text) => text.replace('at 6 with', 'at 5:30 with'));
-    await edit(opened, (text) => text.replace('at 6 with', typed));
+  for (const [seed, from, to, typed] of [
+    ['Dinner at 6 with Ana.', 'at 6 with', 'at 5:30 with', 'at 6:15 with'],
+    ['Dinner at 6 with Ana.', 'at 6 with', 'at 5:30 with', 'at 46 with'],
+    // The change is one added digit; the word it lands in is what she typed into.
+    ['Total 100 kg.', '100', '1000', '2100'],
+  ] as const) {
+    const opened = await seeded(seed);
+    const id = await suggest(opened, (text) => text.replace(from, to));
+    await edit(opened, (text) => text.replace(from, typed));
+    const result = seed.replace(from, typed);
     expect(await opened.dobj.previewSuggestion({ id, reviewer: ADA }), typed).toMatchObject({ ok: false, reason: 'outdated' });
     expect(await accept(opened, id)).toMatchObject({ ok: false });
     expect(await opened.dobj.exportMarkdown()).toBe(`${result}\n`);
@@ -63,4 +69,22 @@ it('typing elsewhere on the same line leaves the suggestion valid, and accepting
   await edit(opened, (text) => text.replace('tonight.', 'tonight, maybe.'));
   expect(await accept(opened, id)).toMatchObject({ ok: true });
   expect(await opened.dobj.exportMarkdown()).toBe('Dinner at 5:30 with Ana tonight, maybe.\n');
+});
+
+it('a suggestion that removes a paragraph is outdated once someone adds to it; her sentence stays', async () => {
+  const opened = await seeded('Keep this.\n\nDrop this line.\n\nTail.');
+  const id = await suggest(opened, (text) => text.replace('Drop this line.\n\n', ''));
+  await edit(opened, (text) => text.replace('Drop this line.', 'Drop this line. I added this.'));
+  expect(await opened.dobj.previewSuggestion({ id, reviewer: ADA })).toMatchObject({ ok: false, reason: 'outdated' });
+  expect(await accept(opened, id)).toMatchObject({ ok: false });
+  expect(await opened.dobj.exportMarkdown()).toBe('Keep this.\n\nDrop this line. I added this.\n\nTail.\n');
+});
+
+it('a suggestion that changes two separate words of one code block previews and accepts', async () => {
+  const opened = await seeded('Intro.\n\n```javascript\nconst alpha = 1;\nconst beta = 2;\n```');
+  const edited = (text: string) => text.replace('alpha', 'gamma').replace('beta', 'delta');
+  const expected = edited(await opened.dobj.pullMarkdown());
+  const id = await suggest(opened, edited);
+  expect(await accept(opened, id)).toMatchObject({ ok: true });
+  expect((await opened.dobj.exportMarkdown()).trimEnd()).toBe(expected.trimEnd());
 });

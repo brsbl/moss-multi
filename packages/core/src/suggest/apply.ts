@@ -22,8 +22,12 @@ export interface DeletePart {
 
 export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
 
-/** The old characters on either side of one place a record changes, as `client:clock`; null at a parent's edge. */
-export type Spot = [left: string | null, right: string | null];
+/**
+ * One place a push record changes, ids as `client:clock`. `[left, right, held]`: the old characters on either side
+ * (null at a parent's edge) and the old text between them as `client:clock:len` runs, the changed words whole.
+ * `[block]`: a block the record removes whole.
+ */
+export type Spot = [left: string | null, right: string | null, held: string] | [block: string];
 
 export type GateReason =
   | 'not-open'
@@ -57,10 +61,11 @@ export interface RecordMeta {
   outdated?: GateReason[];
   broken?: GateReason;
   /**
-   * A push's spots: G5 (d) holds that the note between the two sides of each is still only what the record removes,
-   * so text typed against its words since makes it outdated rather than landing mixed with them.
+   * A push's spots, by doc: G5 (d) holds that the text at each is still exactly what it was when the record was made,
+   * and that a block it removes holds nothing new, so text typed into its words since makes it outdated rather than
+   * landing mixed with them.
    */
-  spots?: Spot[];
+  spots?: Record<string, Spot[]>;
   /**
    * Set at accept when it kept a block or payload the record changed only in item identity (`landing`): the author's
    * fork, which holds the record's copies there, no longer reads as the body and rebuilds.
@@ -500,7 +505,7 @@ export function applyRecord(mirror: Y.Doc, record: SuggestionRecord, options: Ap
 
   // G5 (a) and (b) read each doc as it was before the record, so they run first and report after G1–G4.
   const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state))
-    || (record.meta.spots !== undefined && !spotsUntouched(mirror.store, record.meta.spots, new SpanIndex(body.groups.flatMap((group) => group.spans))));
+    || (record.meta.spots !== undefined && !spotsUntouched(targets, record.meta.spots));
 
   // Applied as a remote update, as accept lands it on the live doc, so Yjs's follow-on transactions (a Y.Text's
   // formatting cleanup) run here too; every transaction's deletes are collected, the follow-ons' included.
@@ -836,7 +841,7 @@ function removesLiveRuns(store: Y.Doc['store'], groups: readonly { spans: IdSpan
   return true;
 }
 
-/** One spot side: the struct holding that character and its offset; null for a parent's edge; undefined when unknown. */
+/** The struct holding the character `key` names and its offset; null for no key; undefined when it is not there. */
 function charAt(store: Y.Doc['store'], key: string | null): { item: Y.Item; offset: number } | null | undefined {
   if (key === null) return null;
   const match = /^(\d+):(\d+)$/.exec(typeof key === 'string' ? key : '');
@@ -849,28 +854,64 @@ function charAt(store: Y.Doc['store'], key: string | null): { item: Y.Item; offs
   return struct instanceof Y.Item && struct.parentSub === null ? { item: struct, offset: clock - struct.id.clock } : undefined;
 }
 
-/**
- * G5 (d): between the two sides of each spot, every live character is one the record removes. Typing at a place a
- * push changes, inside or against the words it replaces, puts a new live character there.
- */
-function spotsUntouched(store: Y.Doc['store'], spots: readonly Spot[], removed: SpanIndex): boolean {
-  if (!Array.isArray(spots)) return false;
-  for (const spot of spots) {
-    if (!Array.isArray(spot) || spot.length !== 2) return false;
-    const left = charAt(store, spot[0]);
-    const right = charAt(store, spot[1]);
-    if (left === undefined || right === undefined) return false;
-    if (!left && !right) continue;
-    const parent = (left ?? right)!.item.parent as Y.AbstractType<unknown>;
-    if (left && right && left.item.parent !== right.item.parent) return false;
-    let item: Y.Item | null = left ? left.item : parent._start;
-    let from = left ? left.offset + 1 : 0;
-    for (; item; item = item.right, from = 0) {
-      const to = right && item === right.item ? right.offset : item.length;
-      if (!item.deleted && from < to && !removed.covers(item.id.client, item.id.clock + from, item.id.clock + to)) return false;
-      if (right && item === right.item) break;
+/** Whether every live item inside `type`, at any depth, is one `removed` covers. */
+function allRemoved(type: Y.AbstractType<unknown>, removed: SpanIndex): boolean {
+  for (let item = type._start; item; item = item.right) {
+    if (item.deleted) continue;
+    if (!removed.covers(item.id.client, item.id.clock, item.id.clock + item.length)) return false;
+    if (item.content instanceof Y.ContentType && !allRemoved(item.content.type, removed)) return false;
+  }
+  return true;
+}
+
+/** The live text between `left` and `right` in their parent, as `client:clock:len` runs; null when they do not frame one. */
+function heldBetween(left: { item: Y.Item; offset: number } | null, right: { item: Y.Item; offset: number } | null, parent: Y.AbstractType<unknown>): string | null {
+  const runs: [number, number, number][] = [];
+  let item: Y.Item | null = left ? left.item : parent._start;
+  let from = left ? left.offset + 1 : 0;
+  for (; item; item = item.right, from = 0) {
+    const to = right && item === right.item ? right.offset : item.length;
+    if (!item.deleted && from < to) {
+      const last = runs.at(-1);
+      const clock = item.id.clock + from;
+      if (last && last[0] === item.id.client && last[1] + last[2] === clock) last[2] += to - from;
+      else runs.push([item.id.client, clock, to - from]);
     }
-    if (right && !item) return false;
+    if (right && item === right.item) return runs.map((run) => run.join(':')).join(' ');
+  }
+  return right ? null : runs.map((run) => run.join(':')).join(' ');
+}
+
+/**
+ * G5 (d): the text at each spot is still the old text it held, so nothing was typed into, deleted from or replaced in
+ * the words a push changes, and a block it removes whole holds nothing new.
+ */
+function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>): boolean {
+  if (!spots || typeof spots !== 'object') return false;
+  for (const [doc, list] of Object.entries(spots)) {
+    const t = targets.get(doc);
+    if (!t || !Array.isArray(list)) return false;
+    const store = t.doc.store;
+    for (const spot of list) {
+      if (!Array.isArray(spot)) return false;
+      if (spot.length === 1) {
+        const block = charAt(store, spot[0]);
+        if (!block || !(block.item.content instanceof Y.ContentType)) return false;
+        if (!allRemoved(block.item.content.type, new SpanIndex(t.groups.flatMap((group) => group.spans)))) return false;
+        continue;
+      }
+      const [l, r, held] = spot;
+      if (spot.length !== 3 || typeof held !== 'string') return false;
+      const left = charAt(store, l);
+      const right = charAt(store, r);
+      // With no side, the parent is the first old character's.
+      const first = left || right ? null : charAt(store, held.split(':').slice(0, 2).join(':'));
+      if (left === undefined || right === undefined || first === undefined) return false;
+      const anchor = left ?? right ?? first;
+      if (!anchor) continue;
+      if (left && right && left.item.parent !== right.item.parent) return false;
+      if (heldBetween(left, right, anchor.item.parent as Y.AbstractType<unknown>) !== held) return false;
+    }
   }
   return true;
 }
