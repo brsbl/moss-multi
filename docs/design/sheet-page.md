@@ -52,8 +52,11 @@ above the table, which the file cannot say back. A row is known by its photos fi
 once before a push and once after marks its row as the same row, whatever the push added, removed or captioned around
 it. Then by the cells it kept, a cell with something in it counting most, and then by its place between rows already
 known; a row the push left nowhere is replaced only when nothing in it matches and no row sits in its place. A row's
-cells follow the table's columns, as the cells of its first row pair, so a column added or removed takes its cell in
-every row and no cell, an empty one too, slides into the next column. Only the cells a push changed change: a row that
+cells follow the table's columns, so a column added or removed takes its cell in every row and no cell, an empty one
+too, slides into the next column. A column is known the same way (`pairColumns`): by a header with words in it found
+once, then by the photos and cells it holds, then by its place; a Sheet's columns are untitled at first.
+When two rows or two columns could each be the one meant, holding alike what the push holds, and one has something
+in it, the push is refused rather than guessed. Only the cells a push changed change: a row that
 loses or swaps its photo stays the same row, so words someone typed offline in another of its cells stay. The push
 (`packages/sync/src/push.ts`) and the doc taking it (`packages/core/src/reconcile.ts`) pair rows and cells the same way.
 A row the push moved is refused, as any moved block is, also when the push edited it. Words typed offline go with

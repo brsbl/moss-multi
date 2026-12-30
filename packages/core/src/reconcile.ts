@@ -14,8 +14,8 @@ export type SerializedNode = Record<string, unknown>;
  * losing its items, the anchors on them and a peer's insert into them. Thrown before anything is written.
  */
 export class CrossingMove extends Error {
-  constructor() {
-    super('an unchanged block moved past another; a move cannot keep its identity');
+  constructor(message = 'an unchanged block moved past another; a move cannot keep its identity') {
+    super(message);
     this.name = 'CrossingMove';
   }
 }
@@ -595,18 +595,18 @@ function unsureCopies(liveFull: readonly string[], targetFull: readonly string[]
   };
 }
 
-/** The files of the pictures under `json` (itself included) that are in `single`. */
-function filesUnder(json: SerializedNode, single: ReadonlySet<string>, out: string[] = []): string[] {
-  if (json.type === 'image' && typeof json.src === 'string' && single.has(json.src)) out.push(json.src);
+/** The files of the pictures under `json` (itself included) that are in `single`, or all of them. */
+function filesUnder(json: SerializedNode, single?: ReadonlySet<string>, out: string[] = []): string[] {
+  if (json.type === 'image' && typeof json.src === 'string' && (!single || single.has(json.src))) out.push(json.src);
   for (const child of childrenOf(json)) filesUnder(child, single, out);
   return out;
 }
 
-/** The files of the pictures under a live node (itself included) that are in `single`. */
-function $filesUnder(node: LexicalNode, single: ReadonlySet<string>, out: string[] = []): string[] {
+/** The files of the pictures under a live node (itself included) that are in `single`, or all of them. */
+function $filesUnder(node: LexicalNode, single?: ReadonlySet<string>, out: string[] = []): string[] {
   if (node.getType() === 'image') {
     const src = $ownOfNode(node).src;
-    if (typeof src === 'string' && single.has(src)) out.push(src);
+    if (typeof src === 'string' && (!single || single.has(src))) out.push(src);
   }
   if ($isElementNode(node)) for (const child of node.getChildren()) $filesUnder(child, single, out);
   return out;
@@ -662,8 +662,10 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   // Tier 1: children whose whole subtree already matches stay untouched; copies of a picture that cannot be told
   // apart stand for themselves only (unsureCopies).
   const unsure = unsureCopies(live.map($fullOfNode), targets.map(fullOf));
-  const liveFull = unsure.live;
-  const targetFull = unsure.target;
+  // A table's empty rows are all alike: none anchors the others, they pair by place (Tier 2).
+  const isTable = parent.getType() === 'table';
+  const liveFull = isTable ? unsure.live.map((full, i) => ($isEmptyRow(live[i]!) ? `\u0000empty-row-live-${i}` : full)) : unsure.live;
+  const targetFull = isTable ? unsure.target.map((full, i) => (isEmptyRow(targets[i]!) ? `\u0000empty-row-target-${i}` : full)) : unsure.target;
   const isUnsure = (full: string) => full.startsWith('\u0000unsure-');
   const liveOwn = live.map($ownOfNode);
   const rowColumns = parent.getType() === 'tablerow' ? options.columns : undefined;
@@ -698,14 +700,18 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   const liveCells = liveRowCells.map((cells) => cells && cellsOf(cells));
   // Under the table's columns, as its first rows pair, when the rows hold as many cells as they do.
   const columnsOf = parent.getType() === 'table' ? tableColumns(live, targets) : undefined;
-  const sharedCells = (li: number, json: SerializedNode): number => {
+  // `strong`: only what tells rows apart, the empty cells they hold aside.
+  const sharedCells = (li: number, json: SerializedNode, strong = false): number => {
     const own = liveCells[li];
     if (!own || json.type !== 'tablerow') return 0;
     const cells = liveRowCells[li]!;
     const to = childrenOf(json);
     if (columnsOf && cells.length === columnsOf.live && to.length === columnsOf.target) {
       let score = 0;
-      for (const [t, l] of columnsOf.map) score += cellLikeness(liveRowSummaries[li]![l]!, cellSummary(to[t]!), cells[l] === fullOf(to[t]!));
+      for (const [t, l] of columnsOf.map) {
+        const alike = cellLikeness(liveRowSummaries[li]![l]!, cellSummary(to[t]!), cells[l] === fullOf(to[t]!));
+        if (!strong || alike >= 1) score += alike;
+      }
       return score;
     }
     const left = new Map(own);
@@ -715,11 +721,39 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const n = left.get(full) ?? 0;
       if (n > 0) {
         const summary = cellSummary(cell);
-        shared += cellLikeness(summary, summary, true);
+        const alike = cellLikeness(summary, summary, true);
+        if (!strong || alike >= 1) shared += alike;
         left.set(full, n - 1);
       }
     }
     return shared;
+  };
+  // Another row between the same paired neighbours that shares as much with the same row: which is meant no file can
+  // say. Sharing nothing, neither is the row the push holds there (that one is new, the others went); sharing
+  // something, and one of them holding something, the push is refused rather than guessed. Returns the pairs dropped.
+  const holds = (li: number) => liveRowSummaries[li]?.some((cell) => cell.picture || cell.text.trim() !== '') ?? false;
+  const guessedRows = (pairs: readonly [number, number][], from: [number, number], to: [number, number]): [number, number][] => {
+    const dropped: [number, number][] = [];
+    pairs.forEach(([l, t], k) => {
+      if (!liveCells[l] || targets[t]!.type !== 'tablerow') return;
+      const [pl, pt] = k > 0 ? pairs[k - 1]! : from;
+      const [nl, nt] = k + 1 < pairs.length ? pairs[k + 1]! : to;
+      const shared = sharedCells(l, targets[t]!);
+      const strong = sharedCells(l, targets[t]!, true);
+      // As alike: sharing as much, or as much of what tells rows apart when that is something.
+      const asAlike = (a: number, b: number) => sharedCells(a, targets[b]!) >= shared - 1e-9 || (strong > 0 && sharedCells(a, targets[b]!, true) >= strong - 1e-9);
+      let alike = false;
+      for (let o = pl + 1; o < nl; o++) {
+        if (o !== l && !paired.has(o) && liveCells[o] && asAlike(o, t) && (holds(l) || holds(o))) alike = true;
+      }
+      for (let o = pt + 1; o < nt; o++) {
+        if (o !== t && !match.has(o) && targets[o]!.type === 'tablerow' && asAlike(l, o) && holds(l)) alike = true;
+      }
+      if (!alike) return;
+      if (shared > 0) throw new CrossingMove(AMBIGUOUS_ROWS);
+      dropped.push([l, t]);
+    });
+    return dropped;
   };
   const liveText = live.map((node, i) => payloadTextOf(liveOwn[i]!, options) ?? node.getTextContent());
   const textOfTarget = (json: SerializedNode): string =>
@@ -763,6 +797,13 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
         match.set(gapT[gt]!, { li: gapL[gl]!, exact: false });
         paired.add(gapL[gl]!);
         pairs.push([gapL[gl]!, gapT[gt]!]);
+      }
+      if (parent.getType() === 'table') {
+        for (const [l, t] of guessedRows(pairs, [prevL, prevT], [li, ti])) {
+          match.delete(t);
+          paired.delete(l);
+          pairs.splice(pairs.findIndex(([pl, pt]) => pl === l && pt === t), 1);
+        }
       }
       const picture = renamedPicture(
         gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs, [li, ti],
@@ -839,9 +880,14 @@ export function cellLikeness(was: { text: string; picture: boolean }, now: { tex
   return 5 * likeness(was.text, now.text);
 }
 
+const isEmptyRow = (json: SerializedNode): boolean => json.type === 'tablerow'
+  && childrenOf(json).every((cell) => { const summary = cellSummary(cell); return !summary.picture && summary.text.trim() === ''; });
+
+const $isEmptyRow = (node: LexicalNode): boolean => node.getType() === 'tablerow' && $isElementNode(node)
+  && node.getChildren().every((cell) => { const summary = $cellSummary(cell); return !summary.picture && summary.text.trim() === ''; });
+
 /** A cell's text without its pictures, and whether it holds one. */
-export
-function cellSummary(json: SerializedNode, out = { text: '', picture: false }): { text: string; picture: boolean } {
+export function cellSummary(json: SerializedNode, out = { text: '', picture: false }): { text: string; picture: boolean } {
   if (json.type === 'image') out.picture = true;
   else if (typeof json.text === 'string') out.text += json.text;
   for (const child of childrenOf(json)) cellSummary(child, out);
@@ -855,42 +901,124 @@ function $cellSummary(node: LexicalNode, out = { text: '', picture: false }): { 
   return out;
 }
 
-/**
- * How a table's columns pair, as its first rows' cells do: those kept whole, then in each gap between them by place
- * when the gap holds as many on each side, else by likeness of their text.
- */
-function tableColumns(live: readonly LexicalNode[], targets: readonly SerializedNode[]): ReconcileOptions['columns'] {
-  const row = live[0];
-  if (!row || !$isElementNode(row) || row.getType() !== 'tablerow' || targets[0]?.type !== 'tablerow') return undefined;
-  const liveCells = row.getChildren();
-  const targetCells = childrenOf(targets[0]!);
-  const liveFull = liveCells.map($fullOfNode);
-  const targetFull = targetCells.map(fullOf);
-  const liveText = liveCells.map((cell) => cell.getTextContent());
-  const targetText = targetCells.map(function text(json: SerializedNode): string {
-    return typeof json.text === 'string' ? json.text : childrenOf(json).map(text).join('');
-  });
-  const map = new Map<number, number>();
-  const exact = align(liveFull, targetFull);
-  let prevL = -1;
-  let prevT = -1;
-  for (const [li, ti] of [...exact, [liveCells.length, targetCells.length] as [number, number]]) {
-    const gapL: number[] = [];
-    for (let k = prevL + 1; k < li; k++) gapL.push(k);
-    const gapT: number[] = [];
-    for (let k = prevT + 1; k < ti; k++) gapT.push(k);
-    if (gapL.length === gapT.length) gapL.forEach((l, k) => map.set(gapT[k]!, l));
-    else if (gapL.length && gapT.length) {
-      for (const [gl, gt] of align(gapL.map(() => ''), gapT.map(() => ''), (i, j) => 1 + likeness(liveText[gapL[i]!]!, targetText[gapT[j]!]!))) {
-        map.set(gapT[gt]!, gapL[gl]!);
-      }
-    }
-    if (li < liveCells.length) map.set(ti, li);
-    prevL = li;
-    prevT = ti;
-  }
-  return { live: liveCells.length, target: targetCells.length, map };
+/** A table cell as column pairing reads it. */
+export interface CellInfo {
+  full: string;
+  text: string;
+  picture: boolean;
+  files: readonly string[];
 }
+
+export interface ColumnPairing {
+  live: number;
+  target: number;
+  /** Target cell index to live cell index. */
+  map: Map<number, number>;
+  /** A column with something in it could pair as well with another: which is meant, no file can say. */
+  ambiguous: boolean;
+}
+
+/**
+ * How a table's columns pair (docs/design/sheet-page.md), the same for a push and for the doc taking it: by a header
+ * with words in it found once on each side, then by the photos and the cells with something in them each column holds,
+ * then by its empty cells, then by place between paired ones. Rows of another width are left out. Null when a side has
+ * no rows.
+ */
+export function pairColumns(live: readonly (readonly CellInfo[])[], target: readonly (readonly CellInfo[])[]): ColumnPairing | null {
+  const n = live[0]?.length ?? 0;
+  const m = target[0]?.length ?? 0;
+  if (!n || !m) return null;
+  const header = (cell: CellInfo) => (cell.picture ? '' : cell.text.trim());
+  const once = (row: readonly CellInfo[]) => {
+    const counts = new Map<string, number>();
+    for (const cell of row) counts.set(header(cell), (counts.get(header(cell)) ?? 0) + 1);
+    return (cell: CellInfo) => header(cell) !== '' && counts.get(header(cell)) === 1;
+  };
+  const liveOnce = once(live[0]!);
+  const targetOnce = once(target[0]!);
+  const column = (rows: readonly (readonly CellInfo[])[], width: number, k: number) => {
+    const filled = new Map<string, number>();
+    const files = new Map<string, number>();
+    let empty = 0;
+    for (const row of rows) {
+      if (row.length !== width) continue;
+      const cell = row[k]!;
+      for (const file of cell.files) files.set(file, (files.get(file) ?? 0) + 1);
+      if (!cell.picture && cell.text.trim() === '') empty++;
+      else filled.set(cell.full, (filled.get(cell.full) ?? 0) + 1);
+    }
+    return { filled, files, empty };
+  };
+  const liveColumns = Array.from({ length: n }, (_, k) => column(live, n, k));
+  const targetColumns = Array.from({ length: m }, (_, k) => column(target, m, k));
+  const overlap = (a: Map<string, number>, b: Map<string, number>) => {
+    let shared = 0;
+    for (const [key, count] of a) shared += Math.min(count, b.get(key) ?? 0);
+    return shared;
+  };
+  // `shared`: what the two hold alike, without the place every pair gets.
+  const weight = (l: number, t: number, shared: boolean | 'strong' = false): number => {
+    const a = liveColumns[l]!;
+    const b = targetColumns[t]!;
+    const named = liveOnce(live[0]![l]!) && targetOnce(target[0]![t]!) && header(live[0]![l]!) === header(target[0]![t]!);
+    const evidence = (named ? 1e6 : 0) + 1e4 * overlap(a.files, b.files) + 10 * overlap(a.filled, b.filled);
+    const alike = evidence + 0.1 * Math.min(a.empty, b.empty);
+    return shared === 'strong' ? evidence : shared ? alike : 1 + alike;
+  };
+  const pairs = align(Array.from({ length: n }, () => ''), Array.from({ length: m }, () => ''), weight);
+  const map = new Map(pairs.map(([l, t]) => [t, l]));
+  // Another column between the same paired neighbours that holds as much alike, when one of them has something in it:
+  // which is meant no file can say.
+  const has = (side: 'live' | 'target', k: number) => {
+    const c = (side === 'live' ? liveColumns : targetColumns)[k]!;
+    return c.filled.size > 0 || c.files.size > 0;
+  };
+  let ambiguous = false;
+  const pairedL = new Set(pairs.map(([l]) => l));
+  const pairedT = new Set(pairs.map(([, t]) => t));
+  pairs.forEach(([l, t], k) => {
+    const [pl, pt] = k > 0 ? pairs[k - 1]! : [-1, -1];
+    const [nl, nt] = k + 1 < pairs.length ? pairs[k + 1]! : [n, m];
+    const shared = weight(l, t, true);
+    const strong = weight(l, t, 'strong');
+    // As alike: holding as much alike, or as much of what tells columns apart (a header, photos, words) when that is
+    // something, the empty cells they hold aside.
+    const asAlike = (a: number, b: number) => weight(a, b, true) >= shared - 1e-9 || (strong > 0 && weight(a, b, 'strong') >= strong - 1e-9);
+    let alike = false;
+    for (let o = pl + 1; o < nl; o++) if (o !== l && !pairedL.has(o) && asAlike(o, t) && (has('live', l) || has('live', o))) alike = true;
+    for (let o = pt + 1; o < nt; o++) if (o !== t && !pairedT.has(o) && asAlike(l, o) && has('live', l)) alike = true;
+    // Sharing nothing, neither is the column the push holds there; sharing something, it is a guess.
+    if (alike && shared > 0) ambiguous = true;
+    else if (alike) map.delete(t);
+  });
+  return { live: n, target: m, map, ambiguous };
+}
+
+/** A target table cell as column pairing reads it. */
+export function cellInfo(json: SerializedNode): CellInfo {
+  const summary = cellSummary(json);
+  return { full: fullOf(json), text: summary.text, picture: summary.picture, files: filesUnder(json) };
+}
+
+function $cellInfo(node: LexicalNode): CellInfo {
+  const summary = $cellSummary(node);
+  return { full: $fullOfNode(node), text: summary.text, picture: summary.picture, files: $filesUnder(node) };
+}
+
+/** How a table's columns pair (pairColumns); a guess is refused as a move is, before anything is written. */
+function tableColumns(live: readonly LexicalNode[], targets: readonly SerializedNode[]): ReconcileOptions['columns'] {
+  const liveRows = live.filter((row) => row.getType() === 'tablerow' && $isElementNode(row))
+    .map((row) => (row as ElementNode).getChildren().map($cellInfo));
+  const targetRows = targets.filter((row) => row.type === 'tablerow').map((row) => childrenOf(row).map(cellInfo));
+  const pairing = pairColumns(liveRows, targetRows);
+  if (!pairing) return undefined;
+  if (pairing.ambiguous) throw new CrossingMove(AMBIGUOUS_COLUMNS);
+  return pairing;
+}
+
+export const AMBIGUOUS_ROWS = 'a row with something in it could be either of two rows the push holds alike; change one row at a time, and push again';
+
+export const AMBIGUOUS_COLUMNS = 'a column with words in it could be either of two columns the push holds alike; give the new column a header, or add it at the end, and push again';
 
 /**
  * Places the target's children in order: paired ones stay where they are (pairs never cross), new ones are created,

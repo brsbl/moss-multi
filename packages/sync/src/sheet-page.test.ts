@@ -381,10 +381,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     reconcileBody(ben, typed, 'typing');
     return { ben, kind };
   };
-  /** A Sheet of `rows`, each cell's picture after the empty line moss's drop leaves before it. */
-  function sheetOf(rows: readonly string[][]): Y.Doc {
-    const head = ['Coats', 'Shoes', 'Bags'].slice(0, rows[0]!.length);
-    const live = docOf(`${SHEET}| ${head.join(' | ')} |\n| ${head.map(() => '---').join(' | ')} |\n${rows.map((row) => `| ${row.join(' | ')} |`).join('\n')}\n`);
+  const cellsOfLine = (line: string) => line.split('|').slice(1, -1).map((cell) => cell.trim());
+  const lineOf = (cells: readonly string[]) => `| ${cells.join(' | ')} |`;
+  /** A Sheet of `rows` under `head`, each cell's picture after the empty line moss's drop leaves before it. */
+  function sheetOf(rows: readonly string[][], head = ['Coats', 'Shoes', 'Bags'].slice(0, rows[0]!.length)): Y.Doc {
+    const live = docOf(`${SHEET}${lineOf(head)}\n${lineOf(head.map(() => '---'))}\n${rows.map(lineOf).join('\n')}\n`);
     const state = bodyState(live);
     for (const row of tableOf(state).children!.slice(1)) {
       for (const cell of row.children!) if (JSON.stringify(cell).includes('"image"')) cell.children!.unshift({ ...EMPTY });
@@ -418,12 +419,60 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     expect(exported(ben)).toBe(exported(live));
   });
 
+  // A Sheet's columns are untitled at first: a column is known by its header only when it has words found once, then
+  // by the photos and cells it holds, then by its place.
+  const BLANK = ['', '', ''];
+  /** The file with a column put at `at`: its header `title`, `body` in each row below. */
+  const withColumn = (file: string, at: number, title: string, body: string) => {
+    let row = -1;
+    return file.split('\n').map((line) => {
+      if (!line.startsWith('|')) return line;
+      row++;
+      const cells = cellsOfLine(line);
+      cells.splice(at, 0, row === 0 ? title : row === 1 ? '---' : body);
+      return lineOf(cells);
+    }).join('\n');
+  };
+
+  it('words typed offline in an untitled column stay in it when the agent adds an untitled price column before it', () => {
+    const live = sheetOf([[PHOTO('01'), '', 'Wool'], ['Belt', '', '']], BLANK);
+    const base = exported(live);
+    const { ben } = typedInto(live, 1, 1, 'Warm wool');
+    const next = withColumn(base, 1, '', '$29');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live)).toBe(next);
+    exchange(live, ben);
+    expect(exported(live), 'her words are in column two, the price cell has only its price').toContain(`| $29 | Warm wool | Wool |`);
+    expect(exported(ben)).toBe(exported(live));
+  });
+
+  it('an empty untitled column added after the first of a Sheet of six photos lands, and words typed meanwhile above a photo stay', () => {
+    const ids = ['01', '02', '03', '04', '05', '06'];
+    const live = sheetOf([ids.slice(0, 3).map(PHOTO), ids.slice(3).map(PHOTO)], BLANK);
+    const base = exported(live);
+    const { ben } = typedInto(live, 1, 1, 'Warm wool');
+    const next = withColumn(base, 1, '', '');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live)).toBe(next);
+    exchange(live, ben);
+    expect(exported(live), 'her words stay above photo two').toContain(`|  | Warm wool\\n\\n${PHOTO('02')} |`);
+    expect(exported(ben)).toBe(exported(live));
+  });
+
+  it('refuses a push whose new untitled column could be either of two that hold words', () => {
+    const live = sheetOf([['Wool', 'Lined', ''], ['Silk', '', 'Short']], BLANK);
+    const base = exported(live);
+    // Columns two and three go and one empty column comes: it could be either.
+    const next = base.split('\n').map((line) => (line.startsWith('|') ? lineOf(cellsOfLine(line).slice(0, 2).map((cell, k) => (k === 1 && cell !== '---' ? '' : cell))) : line)).join('\n');
+    expect(next).toContain('| Silk |  |');
+    expect(() => landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toThrow(/could be either of two columns/);
+    expect(exported(live)).toBe(base);
+  });
+
   const MARK = 'Typed offline';
-  const cellsOfLine = (line: string) => line.split('|').slice(1, -1).map((cell) => cell.trim());
-  const lineOf = (cells: readonly string[]) => `| ${cells.join(' | ')} |`;
   const CELL_CASES = 150;
-  it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into`, () => {
-    const tally = { landed: 0, refused: 0, kept: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
+  it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into, or no file can say which cell was hers`, () => {
+    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
     for (let seed = 1; seed <= CELL_CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -433,8 +482,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
         const kind = rand();
         return kind < 0.4 ? PHOTO(String(++photo).padStart(2, '0')) : kind < 0.75 ? `Coats${++words}` : '';
       };
+      // Half the Sheets keep their untitled columns, some have two titled alike.
+      const titles = rand();
+      const blank = titles < 0.5;
       const start = Array.from({ length: 4 }, () => [fresh(), fresh(), fresh()]);
-      const live = sheetOf(start);
+      const live = sheetOf(start, blank ? BLANK : titles < 0.7 ? ['Coats', 'Coats', 'Bags'] : undefined);
       const base = exported(live);
       const herRow = below(4);
       const herColumn = below(3);
@@ -446,6 +498,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       let column = herColumn;
       let gone: string | null = null;
       let emptyRowRemoved = false;
+      // Where each column came from (-1: added), and whether an untitled empty column came or went beside her empty one.
+      const origin = head.map((_, k) => k);
+      let twinColumn = false;
+      const emptyColumn = (k: number) => (blank || head[k] === '') && rows.every((row) => row.cells[k] === '');
       const ops: string[] = [];
       const isPhoto = (value: string) => /!\[p/.test(value);
       const isText = (value: string) => value !== '' && !isPhoto(value);
@@ -499,8 +555,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           }
           case 'addColumn': {
             const to = below(head.length + 1);
-            head.splice(to, 0, `New${++words}`);
+            if ((to === column || to === column + 1) && emptyColumn(column)) twinColumn = true;
+            head.splice(to, 0, blank ? '' : `New${++words}`);
             for (const row of rows) row.cells.splice(to, 0, '');
+            origin.splice(to, 0, -1);
             if (to <= column) column++;
             ops.push(`addColumn${to}`);
             break;
@@ -509,8 +567,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
             // A table of one column the converter reads its own way; two stay.
             if (head.length < 3) break;
             const from = below(head.length);
+            if (Math.abs(from - column) === 1 && emptyColumn(from) && emptyColumn(column)) twinColumn = true;
             head.splice(from, 1);
             for (const row of rows) row.cells.splice(from, 1);
+            origin.splice(from, 1);
             if (from === column) gone ??= 'column';
             else if (from < column) column--;
             ops.push(`removeColumn${from}`);
@@ -521,6 +581,22 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       // Her row emptied whole while an empty row, or one beside it, went: which of the two went, no file can say.
       const hers = rows.find((row) => row.id === herRow);
       if (!gone && emptyRowRemoved && hers?.cells.every((value) => value === '')) gone = 'twin';
+      // Or moved past a row that ends as empty as hers.
+      if (!gone && hers && ops.some((op) => op.startsWith('moveRow')) && hers.cells.every((value) => value === '')) {
+        const at = rows.indexOf(hers);
+        if ([rows[at - 1], rows[at + 1]].some((row) => row?.cells.every((value) => value === ''))) gone = 'twin';
+      }
+      // An untitled empty column came or went beside hers while hers was empty: which is hers, no file can say.
+      if (!gone && twinColumn) gone = 'twinColumn';
+      // Her row kept nothing of what it held while rows came, went or moved: no file tells that from a row removed and
+      // another added.
+      if (!gone && hers && ops.some((op) => /^(moveRow|insertRow|removeRow)/.test(op))) {
+        const was = cellsOfLine(lines[first + 1 + herRow]!);
+        const files = (value: string) => [...value.matchAll(/p(s?\d+)\.png/g)].map((match) => match[1]);
+        const keptFilled = hers.cells.some((value) => value !== '' && (was.includes(value) || files(value).some((file) => was.some((old) => files(old).includes(file)))));
+        const same = hers.cells.filter((value, k) => origin[k]! >= 0 && value === was[origin[k]!]).length;
+        if (!keptFilled && same * 2 < hers.cells.length) gone = 'rewritten';
+      }
       const next = [...lines.slice(0, first - 1), lineOf(head), lineOf(head.map(() => '---')), ...rows.map((row) => lineOf(row.cells))].join('\n');
       const where = `seed ${seed} (she types in a ${herKind} cell): ${ops.join(' ')}`;
       let landed = false;
@@ -537,8 +613,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       if (landed) tally.landed++;
       else {
         tally.refused++;
-        // Refused only for a row moved, which a push never does (it lists it), or for most of the note deleted.
-        expect(ops.some((op) => op.startsWith('moveRow')) || refusal === 'degenerate', `${where}: refused for a move (${refusal})`).toBe(true);
+        // Refused only for a row moved, which a push never does (it lists it), for a row or column that could be either
+        // of two, or for most of the note deleted.
+        const guessed = /could be either of two (rows|columns)/.test(refusal);
+        if (guessed) tally.guessRefused++;
+        expect(ops.some((op) => op.startsWith('moveRow')) || guessed || refusal === 'degenerate', `${where}: refused for a move (${refusal})`).toBe(true);
       }
       exchange(live, ben);
       const merged = exported(live);
@@ -555,12 +634,13 @@ describe('an agent edits a table of dropped pictures while someone types beside 
         tally.kept++;
       } else if (found.length && herCell && found[0]![0] === herCell[0] && found[0]![1] === herCell[1]) tally.kept++;
       else if (found.length) {
-        expect(['row', 'column'], `${where}: her words left her cell only with its row or column, into the one in its place`).toContain(gone);
+        expect(['row', 'column', 'twinColumn'], `${where}: her words left her cell only with its row or column, into the one in its place`).toContain(gone);
         tally.inItsRowsPlace++;
       } else tally.goneWithItsRowOrColumn++;
     }
     expect(tally.landed + tally.refused).toBe(CELL_CASES);
     expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CELL_CASES / 2);
+    expect(tally.guessRefused, 'few are refused as a guess').toBeLessThan(CELL_CASES / 10);
   }, 120_000);
 
   it('still refuses a push that writes a cell the way moss would not store it', () => {

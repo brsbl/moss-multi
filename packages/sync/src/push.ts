@@ -9,7 +9,7 @@ import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
-import { align, cellLikeness, cellSummary, fullOf, likeness, type SerializedNode } from '@moss-multi/core/reconcile';
+import { align, cellInfo, cellLikeness, cellSummary, fullOf, likeness, pairColumns, type SerializedNode } from '@moss-multi/core/reconcile';
 import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown, withSheetWidths } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
@@ -60,7 +60,11 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
   const reimportedKids = childrenOf(reimported);
   const targetKids = childrenOf(target);
   if (!liveKids || !reimportedKids || !targetKids || live.type !== target.type || reimported.type !== target.type) return target;
-  const children = keepUntouched(liveKids, reimportedKids, targetKids, live.type === 'table' || live.type === 'tablerow');
+  // A table's rows and a row's cells each re-import as one (keepCells).
+  if ((live.type === 'table' || live.type === 'tablerow') && liveKids.length === reimportedKids.length) {
+    return { ...target, children: keepCells(liveKids, reimportedKids, targetKids) };
+  }
+  const children = keepUntouched(liveKids, reimportedKids, targetKids);
   return children ? { ...target, children } : target;
 }
 
@@ -68,12 +72,10 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
  * The converter does not re-import every export exactly (a fence inside a 4-backtick block, entity spaces), so a
  * target node the merge left as the export wrote it is swapped back for the live node it came from, and only edited
  * nodes are re-imported. Each run of nodes whose re-import differs from the live tree is swapped whole, when the
- * target keeps the whole run in place; a single such node the push edited keeps its untouched children the same way, and
- * in a table's rows or a row's cells (`cells`) so does each node of the run, the target holding as many or not.
+ * target keeps the whole run in place; a single such node the push edited keeps its untouched children the same way.
  * Returns null when the runs cannot be placed.
  */
-function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[], cells = false): SerializedNode[] | null {
-  if (cells && live.length === reimported.length) return keepCells(live, reimported, target);
+function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[]): SerializedNode[] | null {
   const reimportedSigs = reimported.map(fullOf);
   const kept = new Map(align(reimportedSigs, target.map(fullOf)));
   const anchors = align(reimportedSigs, live.map(fullOf));
@@ -94,91 +96,25 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       // they are, before it.
       let lead = 0;
       while (!whole && li - l - lead > ri - r && isEmptyParagraph(live[l + lead]!)) lead++;
-      const leading = live.slice(l, l + lead);
-      const from = l + lead;
       if (whole) {
         swaps.set(start!, { end: start! + (ri - r), blocks: live.slice(l, li) });
-      } else if (ri - r === li - from && before !== undefined && after !== undefined && (cells ? after > before : after === before + 2 && ri - r === 1)) {
-        // In place between their kept neighbours, some edited by the push: an untouched node is swapped back where the
-        // target kept it, an edited one keeps its untouched children. In a table's rows or a row's cells the target may
-        // hold more or fewer there (a row added or removed beside edited ones): each untouched node is matched by what
-        // it is, each edited one by its pictures, else with the target node between its matched neighbours that shares
-        // the most children with it (the first, on a tie); a target node left over stays new.
-        const placed: (number | undefined)[] = [];
-        const byFile = new Set<number>();
-        const taken = new Set<number>();
-        for (let k = 0, last = before; k < ri - r; k++) {
-          const at = kept.get(r + k);
-          if (at === undefined || at <= last || at >= after) continue;
-          placed[k] = at;
-          taken.add(at);
-          last = at;
-        }
-        // Then an edited row is known by its pictures: the target row between its placed neighbours that holds one of
-        // its pictures' files is the same row, whatever was added, removed or captioned around it.
-        const nextPlaced = (k: number) => {
-          for (let next = k + 1; next < ri - r; next++) if (placed[next] !== undefined) return placed[next]!;
-          return after;
-        };
-        for (let k = 0, last = before; k < ri - r; k++) {
-          if (placed[k] !== undefined) { last = placed[k]!; continue; }
-          const own = picturesOf(reimported[r + k]!);
-          if (!own.size) continue;
-          for (let at = last + 1, high = nextPlaced(k); at < high; at++) {
-            if (taken.has(at) || ![...picturesOf(target[at]!)].some((file) => own.has(file))) continue;
-            placed[k] = at;
-            byFile.add(k);
-            taken.add(at);
-            last = at;
-            break;
-          }
-        }
-        let low = before;
-        for (let k = 0; k < ri - r; k++) {
-          if (placed[k] !== undefined) {
-            low = placed[k]!;
-            swaps.set(low, { end: low + 1, blocks: [byFile.has(k) ? reuseBlock(live[from + k]!, reimported[r + k]!, target[low]!) : live[from + k]!] });
-            continue;
-          }
-          // Otherwise the one between its neighbours that shares the most children with it (the first, on a tie).
-          const high = nextPlaced(k);
-          const own = new Set((childrenOf(reimported[r + k]!) ?? []).map(fullOf));
-          let best = -1;
-          let bestShared = -1;
-          for (let at = low + 1; at < high; at++) {
-            if (taken.has(at)) continue;
-            const shared = (childrenOf(target[at]!) ?? []).filter((child) => own.has(fullOf(child))).length;
-            if (shared > bestShared) { best = at; bestShared = shared; }
-          }
-          if (best < 0) continue;
-          taken.add(best);
-          low = best;
-          swaps.set(best, { end: best + 1, blocks: [reuseBlock(live[from + k]!, reimported[r + k]!, target[best]!)] });
-        }
-        if (leading.length) {
-          const first = swaps.get(before + 1);
-          if (first && first.end > before + 1) first.blocks = [...leading, ...first.blocks];
-          else swaps.set(before + 1, { end: before + 1, blocks: leading });
-        }
+      } else if (ri - r === 1 && li - l - lead === 1 && before !== undefined && after === before + 2) {
+        // One node, edited by the push: it is the one target node between its kept neighbours.
+        swaps.set(before + 1, { end: before + 2, blocks: [...live.slice(l, l + lead), reuseBlock(live[l + lead]!, reimported[r]!, target[before + 1]!)] });
       } else {
         return null;
       }
     } else if (li > l) {
       // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent. Empty paragraphs (moss's
-      // line between two pictures in a cell) stay right after the node before them, also when the push wrote new
-      // nodes there (a caption under the first picture).
-      if (before !== undefined && after === undefined && live.slice(l, li).every(isEmptyParagraph)) {
-        // The node after them was edited or removed: they stay before a picture that took its place (a swapped photo),
-        // and otherwise go with it, the target's own lines taking their place (a cleared cell).
-        if (target[before + 1]?.type === 'image') swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
-        r = ri + 1;
-        l = li + 1;
-        continue;
-      }
-      if (before === undefined || after === undefined) return null;
+      // line before a picture in a cell) stay right after the node before them, also when the push wrote new nodes there
+      // (a caption under the first picture), and before what took the place of the node after them (a swapped photo, an
+      // edited table under a Sheet's intro line); when text took it (a cleared cell), they go.
+      const empties = live.slice(l, li).every(isEmptyParagraph);
+      if (before === undefined) return null;
       if (after === before + 1) swaps.set(after, { end: after, blocks: live.slice(l, li) });
-      else if (after > before + 1 && live.slice(l, li).every(isEmptyParagraph)) swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
-      else return null;
+      else if (empties && (after !== undefined ? after > before + 1 : target[before + 1] !== undefined && target[before + 1]!.type !== 'paragraph')) {
+        swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
+      } else if (!empties || after !== undefined) return null;
     }
     r = ri + 1;
     l = li + 1;
@@ -213,9 +149,10 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
   const reimportedChildren = reimported.map(children);
   const targetChildren = target.map(children);
   const text = (node: SerializedNode): string => (typeof node.text === 'string' ? node.text : (childrenOf(node) ?? []).map(text).join(''));
-  // A row's cells follow the table's columns, as its first row's cells pair (a column added or removed takes its cell
-  // in every row), as the doc pairs them.
-  const columns = reimported[0]?.type === 'tablerow' && target[0]?.type === 'tablerow' ? columnsOf(reimported[0], target[0]) : null;
+  // A row's cells follow the table's columns (a column added or removed takes its cell in every row), paired as the
+  // doc pairs them (pairColumns).
+  const rows = (nodes: SerializedNode[]) => nodes.filter((node) => node.type === 'tablerow').map((row) => (childrenOf(row) ?? []).map(cellInfo));
+  const columns = reimported[0]?.type === 'tablerow' && target[0]?.type === 'tablerow' ? pairColumns(rows(reimported), rows(target)) : null;
   const shared = (i: number, j: number): number => {
     const own = reimportedChildren[i]!;
     const to = targetChildren[j]!;
@@ -265,25 +202,6 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
       }),
     };
   });
-}
-
-/** How a table's columns pair, as the cells of its first row do: those kept whole, then by place between them. */
-function columnsOf(reimported: SerializedNode, target: SerializedNode): { live: number; target: number; map: Map<number, number> } | null {
-  const from = childrenOf(reimported);
-  const to = childrenOf(target);
-  if (!from || !to) return null;
-  const map = new Map<number, number>();
-  let prevL = -1;
-  let prevT = -1;
-  for (const [li, ti] of [...align(from.map(fullOf), to.map(fullOf)), [from.length, to.length] as [number, number]]) {
-    const gapL = li - prevL - 1;
-    const gapT = ti - prevT - 1;
-    if (gapL === gapT) for (let k = 1; k <= gapL; k++) map.set(prevT + k, prevL + k);
-    if (li < from.length) map.set(ti, li);
-    prevL = li;
-    prevT = ti;
-  }
-  return { live: from.length, target: to.length, map };
 }
 
 const blocksOf = (state: SerializedEditorState): SerializedNode[] => state.root.children as unknown as SerializedNode[];
@@ -460,8 +378,9 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
     }, undefined, input.fork);
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };
   } catch (error) {
-    if (error instanceof ReconcileRefused && error.reason !== 'unverified') {
-      // The reconcile's own check (its result against the composed tree) names no block: name the one that differs.
+    if (error instanceof ReconcileRefused && error.reason !== 'unverified' && error.reason !== 'moved') {
+      // The reconcile's own check (its result against the composed tree) names no block: name the one that differs. A
+      // move it refused says what moved.
       let composed = '';
       try {
         composed = withoutFinalEol(stateToMarkdown({ ...state, root }));
