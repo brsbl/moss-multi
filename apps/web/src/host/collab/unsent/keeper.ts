@@ -298,11 +298,16 @@ export class UnsentKeeper {
   }
 
   /**
-   * The note's edits can no longer land for `reason›: this session's unacked words, and any earlier session's left
+   * The note's edits can no longer land for `reason`: this session's unacked words, and any earlier session's left
    * on this device for the note, are offered back and kept, as offered back, until dismissed.
    */
   async handBack(reason: HandBackReason): Promise<void> {
-    const mine = [...new Set(this.#kept.values())];
+    const all = [...new Set(this.#kept.values())];
+    // This window's own suggestions are offered back by the suggestion flow, in this window (suggest/mode.ts): the
+    // device lets them go, so nothing is offered twice.
+    const ownSuggestions = all.filter((entry) => entry.body.kind === 'suggest');
+    if (ownSuggestions.length) this.#settle(ownSuggestions);
+    const mine = all.filter((entry) => entry.body.kind !== 'suggest');
     this.#kept.clear();
     for (const kept of mine) kept.handedBack = reason;
     this.#restoreDone();
