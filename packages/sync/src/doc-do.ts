@@ -3088,6 +3088,9 @@ export class DocDO extends YServer<SyncEnv> {
   #refuse(connection: Connection, reason: WriteRefusalReason, code: number, limit: DocLimit = 'state'): true {
     // `limit` is additive: a client from before it reads the bytes notice.
     const event: ServerEvent = limit === 'state' ? { t: 'write-refused', reason } : { t: 'write-refused', reason, limit };
+    // What the note already took from this socket is acked before the refusal, as before a delete (T9.58d): the window
+    // offers back only what was not saved, so pasting it back never doubles words that were.
+    this.#acks.flush(connection);
     this.sendCustomMessage(connection, JSON.stringify(event));
     connection.close(code, `write-refused: ${reason}`);
     return true;

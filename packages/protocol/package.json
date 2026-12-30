@@ -16,6 +16,7 @@
     "./suggest": "./src/suggest.ts",
     "./sync": "./src/sync.ts",
     "./title-line": "./src/title-line.ts",
+    "./unsent": "./src/unsent.ts",
     "./workspace": "./src/workspace.ts"
   }
 }

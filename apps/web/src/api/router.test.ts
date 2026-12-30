@@ -105,3 +105,25 @@ describe('the origin gate on /api mutations', () => {
     }
   });
 });
+
+describe('GET /api/me/device-key', () => {
+  const key = (headers: Record<string, string | undefined>) => handleApi(request('GET', '/api/me/device-key', headers), env);
+
+  it('gives a person her own key, the same every time and unlike anyone else\'s, never cached', async () => {
+    const first = await key({ cookie: ada.cookie });
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    const { key: hers } = (await first.json()) as { key: string };
+    expect(atob(hers)).toHaveLength(32);
+    expect(((await (await key({ cookie: ada.cookie })).json()) as { key: string }).key).toBe(hers);
+    expect(((await (await key({ cookie: ben.cookie })).json()) as { key: string }).key).not.toBe(hers);
+  });
+
+  it('gives nothing to a caller with no session, an agent, or another site', async () => {
+    expect((await key({})).status).toBe(401);
+    expect((await key({ authorization: `Bearer ${await agentKey(d1.db, ada)}` })).status).toBe(401);
+    expect((await key({ cookie: ada.cookie, origin: 'https://evil.example' })).status).toBe(403);
+    expect((await key({ cookie: ada.cookie, 'sec-fetch-site': 'same-site' })).status).toBe(403);
+    expect((await key({ cookie: ada.cookie, 'sec-fetch-site': 'same-origin', origin: BASE })).status).toBe(200);
+  });
+});
