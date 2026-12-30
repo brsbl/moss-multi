@@ -37,7 +37,7 @@ describe('fail closed', () => {
 
 describe('frame ancestors', () => {
   it('takes none, or a short list of exact origins: https, or http on loopback', () => {
-    for (const none of [undefined, '', ' , \n']) {
+    for (const none of [undefined, '', ' ', ' , \n']) {
       expect(frameAncestorsProblem(none)).toBeNull();
       expect(frameAncestors({ MOSS_FRAME_ANCESTORS: none })).toEqual([]);
     }

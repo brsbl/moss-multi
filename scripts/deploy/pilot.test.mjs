@@ -1,5 +1,6 @@
 // T8.P1: the pilot deployment for the owner's real notes, apart from staging. Its config, preflight, workflow shape,
 // read-only smoke, and the guards that keep every suite, canary, sweep and demo off it.
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +92,7 @@ describe('the pilot preflight', () => {
 
   it('takes no frame ancestors, or a short list of exact https origins, and refuses anything the Worker would refuse', () => {
     expect(preflightProblems({ ...ok, PILOT_FRAME_ANCESTORS: '' }, 'pilot')).toEqual([]);
+    expect(preflightProblems({ ...ok, PILOT_FRAME_ANCESTORS: ' ' }, 'pilot'), 'what the deploy sends when unset').toEqual([]);
     expect(preflightProblems({ ...ok, PILOT_FRAME_ANCESTORS: 'https://notes.example.com, https://b.example.com:8443' }, 'pilot')).toEqual([]);
     const ten = Array.from({ length: 11 }, (_, i) => `https://s${i}.example.com`).join(' ');
     for (const bad of ['https://*.example.com', 'http://notes.example.com', 'https://notes.example.com/', 'https://notes.example.com/app', 'https://Notes.example.com', 'notes.example.com', 'http://localhost:3000', "'self'", 'https://notes.example.com;script-src', ten]) {
@@ -173,8 +175,13 @@ describe('deploy-pilot.yml', () => {
     expect(env.PILOT_FRAME_ANCESTORS).toBe('${{ secrets.PILOT_FRAME_ANCESTORS }}');
     expect(runs[deploy]).toMatch(/BETTER_AUTH_SECRET/);
     expect(runs[deploy]).toMatch(/MOSS_ALLOWED_EMAILS/);
-    // Sent even when unset, so removing the secret clears the Worker's copy.
-    expect(runs[deploy]).toMatch(/MOSS_FRAME_ANCESTORS: e\.PILOT_FRAME_ANCESTORS \?\? ""/);
+    // Sent even when unset, so removing the secret replaces the Worker's copy; then as a lone space, which lists no
+    // origin, so the upload never carries an empty secret value (which Cloudflare does not document).
+    const script = /node -e '([^']+)'/.exec(runs[deploy])?.[1];
+    expect(script, 'the step writes the secrets file with node -e').toBeTruthy();
+    const written = (value) => JSON.parse(execFileSync(process.execPath, ['-e', script], { env: { PILOT_BETTER_AUTH_SECRET: 's', ...(value === undefined ? {} : { PILOT_FRAME_ANCESTORS: value }) } }).toString());
+    for (const unset of [undefined, '']) expect(written(unset).MOSS_FRAME_ANCESTORS, 'unset').toBe(' ');
+    expect(written('https://notes.example.com').MOSS_FRAME_ANCESTORS).toBe('https://notes.example.com');
   });
 
   it('ends with the read-only smoke: the tested bytes, no hook, signed out 401 and sign-up closed', () => {

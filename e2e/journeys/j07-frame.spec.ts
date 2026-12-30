@@ -4,7 +4,9 @@
 // rules refuse a loopback frame inside a page with no address, as a routed one would be.
 // Chromium keeps the frame's partitioned cookie: in the frame a person signs in on the card, opens a note, types,
 // reloads the embedding page and finds the text, then signs out. Linux WebKit keeps no cookie there, so the card offers
-// the app in its own tab instead, and the same steps run in that tab. A site off the list gets no app at all.
+// the app in its own tab instead, and the same steps run in that tab. A site off the list gets no app at all. Save as
+// PDF and Save as Markdown work inside the frame on its session alone. Only a --framing stack lists the other site.
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { FRAMING_ORIGIN, UNLISTED_FRAMING_ORIGIN } from '../../scripts/framing.mjs';
 import { authHeadroom } from '../lib/auth-pace.ts';
@@ -12,6 +14,7 @@ import { cookieHeader } from '../lib/doc-client.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import type { BrowserContext, FrameLocator, Page } from '@playwright/test';
 import { APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR } from '../lib/contract.ts';
+import { InfraBlocked } from '../lib/infra.ts';
 import { expect, test } from '../lib/test.ts';
 
 const BOOT_TIMEOUT = 30_000;
@@ -32,30 +35,43 @@ async function servePage(origin: string): Promise<Server> {
 const closeServer = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 const embedderUrl = (origin: string, src: string) => `${origin}/embed?src=${encodeURIComponent(src)}`;
 
-/** Declared setup: a note owned by the person who will sign in. */
-async function noteOf(baseUrl: string, person: Principal): Promise<string> {
+test.beforeEach(({ stack }) => {
+  if (!stack.state.framing) throw new InfraBlocked('j07-frame needs a stack that lets the other site frame it: start it with --framing');
+});
+
+/** Declared setup: a note owned by the person who will sign in, and that person's cookie for more setup. */
+async function noteWithCookie(baseUrl: string, person: Principal, doc: { title?: string; markdown?: string } = {}): Promise<{ docId: string; cookie: string }> {
+  const cookie = cookieHeader(await signIn(baseUrl, person));
   const response = await fetch(`${baseUrl}/api/docs`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: baseUrl, cookie: cookieHeader(await signIn(baseUrl, person)) },
-    body: '{}',
+    headers: { 'content-type': 'application/json', origin: baseUrl, cookie },
+    body: JSON.stringify(doc),
     signal: AbortSignal.timeout(15_000),
   });
   expect(response.status, 'declared setup: create the note').toBe(201);
-  return ((await response.json()) as { doc: { id: string } }).doc.id;
+  return { docId: ((await response.json()) as { doc: { id: string } }).doc.id, cookie };
 }
+
+const noteOf = async (baseUrl: string, person: Principal) => (await noteWithCookie(baseUrl, person)).docId;
 
 type Root = Page | FrameLocator;
 
 const signInForm = (root: Root) => root.getByRole('form', { name: 'Sign in', exact: true });
 
-/** Signs in on the card, opens the note, types, reloads and finds the text, then signs out: all inside `root`. */
-async function useTheApp(root: Root, page: Page, person: Principal, docId: string, where: string): Promise<void> {
+/** Signs in on the card `root` shows. */
+async function signInOnCard(root: Root, person: Principal, where: string): Promise<void> {
   const form = signInForm(root);
   await expect(form, `${where}: the login card shows`).toBeVisible({ timeout: BOOT_TIMEOUT });
+  await expect(form.getByLabel('Email', { exact: true })).toBeEnabled({ timeout: BOOT_TIMEOUT });
   await form.getByLabel('Email', { exact: true }).fill(person.email);
   await form.getByLabel('Password', { exact: true }).fill(person.password);
   await authHeadroom('sign-in');
   await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+}
+
+/** Signs in on the card, opens the note, types, reloads and finds the text, then signs out: all inside `root`. */
+async function useTheApp(root: Root, page: Page, person: Principal, docId: string, where: string): Promise<void> {
+  await signInOnCard(root, person, where);
 
   const pane = root.locator(paneSelector(docId));
   const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
@@ -197,5 +213,59 @@ test('j07-frame: a site off the list gets no app in its frame @local-only @p:ppl
   } finally {
     await context.close();
     await Promise.all(servers.map(closeServer));
+  }
+});
+
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
+test('j07-frame: Save as PDF and Save as Markdown inside the frame work on its session, with no other sign-in @local-only @p:ppl-1 @p:R4', async ({ actors, browser, browserName, stack }) => {
+  actors.solo('one person exports their own note from inside another site');
+  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the first leg shows its tab)');
+  const person = await actors.principal('ada');
+  const { docId, cookie } = await noteWithCookie(stack.baseUrl, person, { title: 'Printed in a frame', markdown: 'Above the image.\n\n![pattern](assets/pattern.png)' });
+  const uploaded = await fetch(`${stack.baseUrl}/api/docs/${docId}/assets?filename=pattern.png`, {
+    method: 'POST',
+    headers: { origin: stack.baseUrl, cookie, 'content-type': 'image/png' },
+    body: readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url)),
+    signal: AbortSignal.timeout(15_000),
+  });
+  expect(uploaded.status, 'declared setup: its image is uploaded').toBe(201);
+  const server = await servePage(FRAMING_ORIGIN);
+  // No app cookie anywhere in this browser: whatever the export needs, it has from the frame alone.
+  const context = await browser.newContext({ acceptDownloads: true });
+  await context.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const tabs: string[] = [];
+  try {
+    const page = await context.newPage();
+    context.on('page', (opened) => tabs.push(opened.url()));
+    await page.goto(embedderUrl(FRAMING_ORIGIN, `${stack.baseUrl}/d/${docId}`));
+    const frame = page.frameLocator('iframe[title="Moss"]');
+    await signInOnCard(frame, person, 'the frame');
+    const pane = frame.locator(paneSelector(docId));
+    await expect(pane, 'the note goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    const more = async (item: string) => {
+      await pane.getByRole('button', { name: 'More actions', exact: true }).click();
+      await frame.getByRole('menuitem', { name: item, exact: true }).click();
+    };
+
+    await more('Save as PDF');
+    const print = frame.frameLocator('iframe[data-pdf-export-frame]');
+    await expect(print.locator('body'), 'the print page renders inside the frame').toHaveAttribute('data-pdf-export-status', 'ready', { timeout: BOOT_TIMEOUT });
+    const image = print.locator('.pdf-export-content img');
+    await expect(image).toHaveCount(1);
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0), {
+      message: "the picture loads on the frame's session", timeout: BOOT_TIMEOUT,
+    }).toBe(true);
+    expect(tabs, 'no tab opened, which would hold none of the frame session').toEqual([]);
+
+    const download = page.waitForEvent('download');
+    await more('Save as Markdown');
+    const file = await download;
+    expect(file.suggestedFilename()).toBe('Printed in a frame.md');
+    expect(readFileSync(await file.path(), 'utf8'), 'the export arrives').toContain('Above the image.');
+  } finally {
+    await context.close();
+    await closeServer(server);
   }
 });

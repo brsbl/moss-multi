@@ -90,9 +90,9 @@ describe('judgeGroup storage', () => {
 
 describe('parseArgs', () => {
   it('reads flags with values, inline values and booleans', () => {
-    expect(parseArgs(['start', '--run-id', 'r1', '--port=8851', '--hooks', '--json'])).toEqual({
+    expect(parseArgs(['start', '--run-id', 'r1', '--port=8851', '--hooks', '--framing', '--json'])).toEqual({
       command: 'start',
-      opts: { 'run-id': 'r1', port: '8851', hooks: true, json: true },
+      opts: { 'run-id': 'r1', port: '8851', hooks: true, framing: true, json: true },
     });
   });
 });
@@ -143,8 +143,9 @@ describe('wrangler secrets', () => {
     expect(readFileSync(file, 'utf8')).toBe(`BETTER_AUTH_SECRET=${AUTH}\nMOSS_TEST_HOOKS_SECRET=${HOOKS}\n`);
     expect(argv).toContain('BETTER_AUTH_URL:http://127.0.0.1:8850');
     expect(argv).toContain('MOSS_TEST_HOOKS:1');
-    // j07-frame's other site may frame a hooks stack.
-    expect(argv).toContain(`MOSS_FRAME_ANCESTORS:${FRAMING_ORIGIN}`);
+    // Only a --framing stack lets j07-frame's other site frame it; every other stack keeps the default, no list.
+    expect(argv.some((arg) => arg.startsWith('MOSS_FRAME_ANCESTORS:')), 'a hooks stack is framed by no other site').toBe(false);
+    expect(wranglerArgs({ ...state, framing: true }, { betterAuthSecret: AUTH, testHooksSecret: HOOKS })).toContain(`MOSS_FRAME_ANCESTORS:${FRAMING_ORIGIN}`);
   });
 
   it('rewrites the file on each launch, leaves out the hook secret without hooks, and deletes it with the run', () => {
