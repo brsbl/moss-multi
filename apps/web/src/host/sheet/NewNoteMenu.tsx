@@ -1,9 +1,12 @@
 // The menu at the right end of "+ Note" (docs/design/sheet-page.md): the button itself still makes a note in one click;
-// the chevron offers Note and Sheet.
+// the chevron offers Note and Sheet. Only while the person's Sheet experiment is on.
 import { ChevronDown, FileText, Table2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@moss/shared/components/ui/dropdown-menu';
+import { useExperiment } from '../experiments.ts';
+import { SHEET_EXPERIMENT } from './page.ts';
 
 export function NewNoteMenu({ onCreateNote, onCreateSheet }: { onCreateNote: () => void; onCreateSheet: () => void }) {
+  if (!useExperiment(SHEET_EXPERIMENT)) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>

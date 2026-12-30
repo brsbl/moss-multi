@@ -366,7 +366,11 @@ test('j07-frame: on a 390 px phone inside a frame on a listed site, a Sheet stac
   test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the first leg shows its tab)');
   const person = await actors.principal('ada');
   const markdown = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
-  const { docId } = await noteWithCookie(stack.baseUrl, person, { title: 'Mood board', markdown });
+  const { docId, cookie } = await noteWithCookie(stack.baseUrl, person, { title: 'Mood board', markdown });
+  const sheets = await fetch(`${stack.baseUrl}/api/experiments/sheet-page`, {
+    method: 'PUT', headers: { 'content-type': 'application/json', origin: stack.baseUrl, cookie }, body: JSON.stringify({ on: true }), signal: AbortSignal.timeout(15_000),
+  });
+  expect(sheets.status, 'declared setup: the Sheet experiment is on').toBe(200);
   const server = await servePage(FRAMING_ORIGIN, 'phone');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   try {

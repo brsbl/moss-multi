@@ -7,12 +7,13 @@
 // back; its column widths, dragged with the mouse, are shared and written to the file, two people dragging different
 // edges at once in windows of different sizes both keep theirs, and an ordinary note's stay each person's own; a Sheet
 // of fifty-seven distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
-// rows stack, each cell under its column title, the titles still editable and no column edges to drag; and an agent's
-// pull and push get the file back as written.
+// rows stack, each cell under its column title, the titles still editable and no column edges to drag; an agent's
+// pull and push get the file back as written; and with the person's Sheet experiment off a Sheet is an ordinary note
+// with a table that edits as one, a Sheet again in every window of theirs once they turn it on in Settings.
 //
 // Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
 // and typing are the browser's own.
-// journey-legs: 11
+// journey-legs: 12
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Route } from '@playwright/test';
@@ -50,10 +51,14 @@ const BOARD = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| ---
 const PLAIN = ['| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', ''].join('\n');
 const FOUR = ['---', 'page: sheet', '---', '| A | B | C | D |', '| --- | --- | --- | --- |', '| a | b | c | d |', ''].join('\n');
 const WITH_WORDS = ['---', 'page: sheet', '---', 'Words above the table.', '', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif |  |', ''].join('\n');
+const WIDE = ['---', 'page: sheet', '---', '<!-- moss-table-column-widths: 300, 200, 400 -->', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
 const FULL = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '| x | x | x |', '| x | x | x |', '| x | x | x |', '| x | x |  |', ''].join('\n');
 
-async function openShell(actors: Actors, who: string, options: { viewport?: typeof PHONE | typeof DESKTOP; severable?: boolean } = {}): Promise<Actor> {
-  const actor = await actors.open(await actors.principal(who), { viewport: options.viewport ?? DESKTOP, severable: options.severable });
+const SHEETS_ON = { 'sheet-page': true };
+
+/** Signed in with the Sheet experiment on, unless `sheets` is false. */
+async function openShell(actors: Actors, who: string, options: { viewport?: typeof PHONE | typeof DESKTOP; severable?: boolean; sheets?: boolean } = {}): Promise<Actor> {
+  const actor = await actors.open(await actors.principal(who), { viewport: options.viewport ?? DESKTOP, severable: options.severable, experiments: { 'sheet-page': options.sheets ?? true } });
   await actor.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: 30_000 });
   return actor;
 }
@@ -371,7 +376,7 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   // Widths are the Sheet's: Ben sees Ada's, and the file keeps them.
   const benPrincipal = await actors.principal('ben');
   await grantDoc(ada, docId, benPrincipal, 'editor');
-  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}` });
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, experiments: SHEETS_ON });
   await ui.waitBodyLive(ben, docId);
   await dragEdge(ada, docId, 0, 150);
   await expect.poll(async () => { const [first, second] = await shares(ada, docId); return first! - second!; }, { message: 'Ada drags the first column wider', timeout: PEER_TIMEOUT }).toBeGreaterThan(5);
@@ -417,7 +422,7 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
   await ui.waitBodyLive(ada, docId);
   const benPrincipal = await actors.principal('ben');
   await grantDoc(ada, docId, benPrincipal, 'editor');
-  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}` });
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, experiments: SHEETS_ON });
   await ui.waitBodyLive(ben, docId);
 
   // Ada drops two pictures; while they upload, Ben writes in the cell the second would have taken.
@@ -555,7 +560,7 @@ test('j23-sheet: two people dragging different column edges at once, in windows 
   await ui.waitBodyLive(ada, docId);
   const benPrincipal = await actors.principal('ben');
   await grantDoc(ada, docId, benPrincipal, 'editor');
-  const ben = await actors.open(benPrincipal, { viewport: NARROWER, path: `/d/${docId}` });
+  const ben = await actors.open(benPrincipal, { viewport: NARROWER, path: `/d/${docId}`, experiments: SHEETS_ON });
   await ui.waitBodyLive(ben, docId);
   // Both hold their edge down before either moves, so each drag spans the other's landing.
   const [adaEdge, benEdge] = await Promise.all([edgeAt(ada, docId, 0), edgeAt(ben, docId, 2)]);
@@ -585,7 +590,7 @@ test('j23-sheet: a picture that uploaded lands where she can see it, when the ta
   const full = await noteFrom(ada, 'Last column gone', FULL);
   const words = await noteFrom(ada, 'Table gone', WITH_WORDS);
   for (const docId of [words, full]) await grantDoc(ada, docId, benPrincipal, 'editor');
-  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${words}` });
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${words}`, experiments: SHEETS_ON });
 
   // Ben deletes the whole table while Ada's pictures upload, and Ada selects words above it: they land after the
   // words, on new lines, and the words stay.
@@ -704,7 +709,7 @@ test('j23-sheet: words typed offline in an empty cell and a picture dropped ther
   await ui.waitBodyLive(ada, docId);
   const benPrincipal = await actors.principal('ben');
   await grantDoc(ada, docId, benPrincipal, 'editor');
-  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, severable: true });
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}`, severable: true, experiments: SHEETS_ON });
   await ui.waitBodyLive(ben, docId);
 
   // Ben goes offline and types in the first empty cell; Ada drops a picture on it meanwhile.
@@ -773,6 +778,49 @@ test('j23-sheet: several files chosen at once land each as it uploads, and one w
   third!();
   await expect.poll(() => cells(ada, docId), { message: 'the third lands after the cut-off one\'s cell', timeout: UPLOAD_TIMEOUT }).toEqual([TITLES, [PNG.name, 'Serif', ''], [WEBP.name, '', '']]);
   await ada.page.unroute(/\/api\/docs\/[^/]+\/assets\?/);
+});
+
+test('j23-sheet: with the Sheet experiment off a Sheet is an ordinary note with a table and edits as one; turned on in Settings it is a Sheet again in each of her windows, every word and width kept @p:note-8 @p:col-1', async ({ actors }) => {
+  actors.solo('one person and her own second window: the switch is hers alone');
+  const ada = await openShell(actors, 'ada', { sheets: false });
+  const docId = await noteFrom(ada, 'Board', WIDE);
+  await ui.openNote(ada, docId);
+  await ui.waitBodyLive(ada, docId);
+  await expect(ui.body(ada, docId).locator('table'), 'the table shows').toHaveCount(1);
+  await expect(ui.pane(ada, docId), 'as an ordinary note').not.toHaveAttribute(PAGE_ATTR, 'sheet');
+  await expect(table(ada, docId), 'not laid out as a Sheet').toHaveCount(0);
+  await expect(ada.page.getByRole('button', { name: 'More kinds of note', exact: true }), '"+ Note" offers no Sheet').toHaveCount(0);
+  const widthsOf = (file: string) => /<!-- moss-table-column-widths: ([\d, ]+) -->/.exec(file)?.[1] ?? null;
+  const before = widthsOf(await content(ada, docId));
+  expect(before, 'the file has its shared widths').not.toBeNull();
+
+  // Edited while off: the words land and the file is still a Sheet with its widths.
+  await ui.body(ada, docId).focus();
+  await caretInCell(ada, docId, 1, 2);
+  await ada.page.keyboard.type(' Edited while off.');
+  await expect.poll(() => content(ada, docId), { message: 'the words are saved', timeout: PEER_TIMEOUT }).toContain('Like one huge serif line. Edited while off.');
+  const file = await content(ada, docId);
+  expect(file.startsWith('---\npage: sheet\n---\n'), 'still a Sheet in the file').toBe(true);
+  expect(widthsOf(file), 'its widths kept').toBe(before);
+
+  // Turned on in Settings: this window and her other one show the Sheet, words in place.
+  const second = await actors.sameAs(ada, { path: `/d/${docId}`, viewport: DESKTOP });
+  await ui.waitBodyLive(second, docId);
+  await expect(ui.pane(second, docId), 'her other window shows an ordinary note too').not.toHaveAttribute(PAGE_ATTR, 'sheet');
+  const settings = await ui.openSettings(ada);
+  const sheets = settings.getByRole('switch', { name: 'Sheet pages', exact: true });
+  await expect(sheets, 'the switch is off').toHaveAttribute('aria-checked', 'false');
+  await sheets.click();
+  await expect(sheets, 'and turns on').toHaveAttribute('aria-checked', 'true');
+  await ada.page.keyboard.press('Escape');
+  for (const window of [ada, second]) {
+    await expect(ui.pane(window, docId), `${window.label}: a Sheet again`).toHaveAttribute(PAGE_ATTR, 'sheet', { timeout: PEER_TIMEOUT });
+    await expect.poll(() => cells(window, docId), { message: `${window.label}: every word in its cell`, timeout: PEER_TIMEOUT }).toEqual([
+      TITLES, ['', 'Serif', 'Like one huge serif line. Edited while off.'], ['', 'Sans', 'Wide and quiet.'],
+    ]);
+  }
+  await expect(second.page.getByRole('button', { name: 'More kinds of note', exact: true }), '"+ Note" offers a Sheet in her other window').toHaveCount(1);
+  expect(widthsOf(await content(ada, docId)), 'the widths are still the shared ones').toBe(before);
 });
 
 for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {

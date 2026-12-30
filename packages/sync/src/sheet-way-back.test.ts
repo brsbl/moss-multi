@@ -1,4 +1,4 @@
-// Going back to the server the live site ran before Sheets (96329b87), with a Sheet made here: a person and an agent
+// Going back to the build before Sheets (30ffae2f), with a Sheet made here: a person and an agent
 // edit it and push to it there, and lose no words, pictures or comments; its shared widths may go, nothing else
 // (docs/design/sheet-page.md). scripts/ci/sheet-way-back.mjs runs this file's make and back phases around
 // sheet-way-back.old.test.ts on the old build; without SHEET_WAY_BACK_DIR only the round trip here runs.
@@ -90,7 +90,7 @@ describe('a Sheet made here, read here @p:col-1', () => {
   });
 });
 
-describe.runIf(DIR && PHASE === 'make')('going back to 96329b87: the Sheet as this build stores it', () => {
+describe.runIf(DIR && PHASE === 'make')('going back to 30ffae2f: the Sheet as this build stores it', () => {
   it('is written for the old build', () => {
     const { doc, r } = made();
     mkdirSync(DIR!, { recursive: true });
@@ -101,7 +101,7 @@ describe.runIf(DIR && PHASE === 'make')('going back to 96329b87: the Sheet as th
   });
 });
 
-describe.runIf(DIR && PHASE === 'back')('going back to 96329b87 and forward again', () => {
+describe.runIf(DIR && PHASE === 'back')('going back to 30ffae2f and forward again', () => {
   it('this build reads what the old one wrote, every word, picture and comment there', () => {
     const old = JSON.parse(readFileSync(join(DIR!, 'old.json'), 'utf8')) as { file: string; comments: unknown[]; r: string };
     const doc = new Y.Doc();

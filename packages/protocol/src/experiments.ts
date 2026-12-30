@@ -21,7 +21,15 @@ export interface Experiment {
   wayBack: string;
 }
 
-export const EXPERIMENTS: readonly Experiment[] = [];
+export const EXPERIMENTS: readonly Experiment[] = [
+  {
+    id: 'sheet-page',
+    name: 'Sheet pages',
+    milestone: 1,
+    off: 'A Sheet opens as an ordinary note with a table, and several pictures dropped at once go into one cell.',
+    wayBack: 'packages/sync/src/sheet-way-back.test.ts',
+  },
+];
 
 export const EXPERIMENT_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const EXPERIMENT_ID_MAX = 40;
