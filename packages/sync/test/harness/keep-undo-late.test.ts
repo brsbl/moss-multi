@@ -127,7 +127,7 @@ for (const shape of SHAPES) {
       expect(end.her, 'one line').toHaveLength(1);
     });
 
-    it('U1: someone joins between her delete and her undo: her undo puts the block back in place, one line', async () => {
+    it('U1: someone joins between her delete and her undo and types once her undo has reached him: one line', async () => {
       const opened = await note(shape.markdown);
       const ada = await pane(opened, ADA, 'ada-window-01');
       const undo = undoOf(ada, false);
@@ -137,6 +137,8 @@ for (const shape of SHAPES) {
       (ada.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = true;
       undo.undo();
       await ada.sync();
+      // He joined after the delete: the line reaches him with her undo.
+      await ben.sync();
       typeAfter(ben.editor, shape.needle, LATE);
       const end = await final(opened, ada, ben);
       console.log('TABLE-U U1 ' + shape.name + ' (joined):\n' + end.md);
@@ -144,6 +146,31 @@ for (const shape of SHAPES) {
       expect(count(end.md, 'Alpha line here.')).toBe(1);
       expect(end.her, 'one line').toHaveLength(1);
       expect(end.his).toEqual(end.her);
+    });
+
+    it('U1: a co-editor offline with unsent words joins between her delete and her undo, before her undo reaches him: one line', async () => {
+      const opened = await note(shape.markdown);
+      const ada = await pane(opened, ADA, 'ada-window-01');
+      const ben = await pane(opened, BEN, 'ben-window-01');
+      await ben.socket.drop(1006);
+      typeAfter(ben.editor, shape.needle, LATE);
+      ben.lexical.flush();
+      const undo = undoOf(ada, false);
+      removeHolding(ada.editor, shape.needle, shape.unit);
+      await ada.sync();
+      // He comes back (joins) before her undo: his words reach the server, kept in the block she removed.
+      await ben.attach();
+      expect(refusals(ben.socket)).toEqual([]);
+      await ada.sync();
+      (ada.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = true;
+      undo.undo();
+      await ada.sync();
+      const end = await final(opened, ada, ben);
+      console.log('TABLE-U U1 ' + shape.name + ' (joined with unsent words before her undo):\n' + end.md);
+      expect(count(end.md, 'BENLATE'), 'his words, once').toBe(1);
+      expect(count(end.md, 'Alpha line here.'), 'her words, once').toBe(1);
+      expect(end.her, 'one line').toHaveLength(1);
+      expect(end.his, 'his words in it').toEqual(end.her);
     });
 
     it('U3: a co-editor with unsent words in the block leaves between her delete and her undo, then comes back: his words once, beside the copy', async () => {

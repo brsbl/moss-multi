@@ -156,6 +156,9 @@ describe('receipts', () => {
     expect(skeletonRows(opened.backing), 'a minute before the cutoff it is still kept').toHaveLength(1);
     vi.setSystemTime(droppedAt + KEEP_CUTOFF_MS + 1);
     await opened.dobj.alarm();
+    // Her own socket is past its age by then: the alarm closes it and her window reconnects, as a client does.
+    expect(ada.socket.closed, 'her socket is aged out').not.toBeNull();
+    await ada.attach();
     await ada.down();
     await ada.release();
     expect(skeletonRows(opened.backing), 'past the cutoff it goes, once her window has answered its release').toEqual([]);
@@ -287,11 +290,14 @@ describe('at the note limits', () => {
     vi.setSystemTime(Date.now() + KEEP_CUTOFF_MS + 1);
     started = process.hrtime.bigint();
     await opened.dobj.alarm();
-    // Her window answers the release the alarm sent it, as a window does.
-    await ada.pump();
-    const release = ada.events.filter((event) => event.t === 'release').at(-1);
+    // Her socket is past its age by then: the alarm closes it, her window reconnects and answers the release it is sent.
+    expect(ada.closed, 'her socket is aged out').not.toBeNull();
+    const back = await connectWindow(opened, ADA, { window: 'ada-window-01' });
+    await back.hello();
+    await back.pump();
+    const release = back.events.filter((event) => event.t === 'release').at(-1);
     expect(release, 'her window is told the lines may go').toBeDefined();
-    await ada.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: (release as { n: number }).n }));
+    await back.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: (release as { n: number }).n }));
     const collectMs = ms(started);
     const structs2 = structsOf(doc);
     const heap2 = process.memoryUsage().heapUsed;

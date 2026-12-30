@@ -1172,7 +1172,7 @@ export class DocDO extends YServer<SyncEnv> {
       const guarded = () => !!this.#comments?.check(decoded);
       // Only the DocDO writes `suggestions` (I2), and a leased client id only ever writes a record (A§5.1 step 4).
       const leased = () => !!this.#suggestions?.touches(decoded) || !!this.#ingest?.namesLease(frame.update);
-      if (changes && this.#refused(connection, attachment, () => this.#noteLimitTakingBack(store, frame.update), missing, guarded, leased)) return;
+      if (changes && this.#refused(connection, attachment, () => this.#noteLimitTakingBack(store, frame.update, decoded.structs.length), missing, guarded, leased)) return;
       // Words for a block the server has collected would be stored as empty placeholders: refused out loud instead,
       // so the window offers them back (T9.57). A frame that only names what the doc holds is never one.
       if (changes && lostOnArrival(this.document, decoded.structs)) {
@@ -2970,9 +2970,7 @@ export class DocDO extends YServer<SyncEnv> {
         }
       } else if (writer && writer.kind !== 'agent' && this.#agentWrites) {
         // A person typed against words an agent rewrote at the same time: theirs stay, the agent's change goes.
-        const found = this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0);
-        console.warn('KEEPDBG person frame', writer.window, keep.seenOf(writer.window ?? ''), this.#agentWrites.debug(), 'clashes', found.size);
-        for (const [row, blocks] of found) {
+        for (const [row, blocks] of this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0)) {
           for (const block of blocks) clashes.push([row, block]);
         }
       }
@@ -2987,11 +2985,7 @@ export class DocDO extends YServer<SyncEnv> {
       const died = diedIn(txn).filter((home) => isHome(home));
       if (died.length && keep.died(died, seq, now, deleter ? JSON.stringify(deleter) : null, writer?.window ?? null)) marks = true;
     }
-    for (const [row, block] of clashes) {
-      const before = block.toString();
-      this.#agentWrites?.rollBack(row, block, now);
-      console.warn('KEEPDBG rollBack', JSON.stringify(before), '->', JSON.stringify(block.toString()));
-    }
+    for (const [row, block] of clashes) this.#agentWrites?.rollBack(row, block, now);
     if (marks) this.#markSoon();
     if (events.length) {
       for (const event of events) for (const connection of this.getConnections()) this.sendCustomMessage(connection, JSON.stringify(event));
@@ -3328,11 +3322,11 @@ export class DocDO extends YServer<SyncEnv> {
    * deletions is held to the structure guard and its headroom alone, so a note stored past the byte cap can shrink.
    */
   /** #noteLimit, after taking back kept skeletons first when the structure limit would refuse (T9.57). */
-  #noteLimitTakingBack(store: DocStore, update: Uint8Array): DocLimit | null {
-    // The limits leave kept blocks out (#size); what they hold is bounded here: past the structure cap in all, the
-    // oldest that may go are taken back (keep-room.ts takeBack).
+  #noteLimitTakingBack(store: DocStore, update: Uint8Array, adds: number): DocLimit | null {
+    // The limits leave kept blocks out (#size); what they hold is bounded here: when the frame's structs (adds) would
+    // take the note past the structure cap in all, the oldest that may go are taken back (keep-room.ts takeBack).
     const keep = this.#keep;
-    if (keep?.skeletonCount && structCount(this.document) + (this.#payloads?.namedSize().structs ?? 0) > this.#limits.structCap) {
+    if (keep?.skeletonCount && structCount(this.document) + adds + (this.#payloads?.namedSize().structs ?? 0) > this.#limits.structCap) {
       keep.takeBack(Date.now());
       // Blocks an open deleter's window holds go once it answers its release.
       this.#markSoon();
