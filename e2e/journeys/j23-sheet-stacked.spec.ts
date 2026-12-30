@@ -1,9 +1,10 @@
 // j23-sheet-stacked (docs/design/sheet-page.md): at a side panel's, a bb panel's or a phone's width a Sheet's rows
 // stack, each cell under its column title (an empty one under none), the titles still editable and no column edges to
-// drag. Apart from j23-sheet so each fits its CI shard.
+// drag. Enter right after arrowing out of a note's last table, a Sheet's usual end, starts a line below it. Apart from
+// j23-sheet so each fits its CI shard.
 //
 // Notes are declared setup through the docs API.
-// journey-legs: 3
+// journey-legs: 4
 import type { Actor, Actors } from '../lib/actors.ts';
 import { APP_STATE_ATTR, SHEET_TABLE_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -12,10 +13,11 @@ const PEER_TIMEOUT = 10_000;
 const PANEL = { width: 440, height: 900 };
 const BB_PANEL = { width: 640, height: 900 };
 const PHONE = { width: 390, height: 844, mobile: true };
+const DESKTOP = { width: 1280, height: 900 };
 const BOARD = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
 
 /** Signed in with the Sheet experiment on. */
-async function openShell(actors: Actors, who: string, viewport: typeof PHONE | typeof PANEL): Promise<Actor> {
+async function openShell(actors: Actors, who: string, viewport: typeof PHONE | typeof PANEL | typeof DESKTOP): Promise<Actor> {
   const actor = await actors.open(await actors.principal(who), { viewport, experiments: { 'sheet-page': true } });
   await actor.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: 30_000 });
   return actor;
@@ -74,3 +76,37 @@ for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], [
     await expect(ada.page.locator('[data-moss-table-resize-visible-handle]'), 'no column edges to drag').toHaveCount(0);
   });
 }
+
+test('j23-sheet-stacked: Enter right after arrowing out of a note\'s last table starts a line below it, on an ordinary note and on a Sheet @p:note-8 @p:col-1', async ({ actors }) => {
+  // One ArrowDown from a last table's last row leaves the caret at the root's end; Enter there crashed the editor
+  // (moss's TabExitPlugin asked the root for its parent), which then showed no change until a reload.
+  actors.solo('caret keys in one editor; no peer is involved');
+  const ada = await openShell(actors, 'ada', DESKTOP);
+  const TABLE = ['| Shapes | Fabrics |', '| --- | --- |', '| Wool | Linen |'].join('\n');
+  for (const [kind, markdown] of [['an ordinary note', `Coats\n\n${TABLE}\n`], ['a Sheet', `---\npage: sheet\n---\nCoats\n\n${TABLE}\n`]] as const) {
+    const docId = await noteFrom(ada, `Last table on ${kind}`, markdown);
+    await ada.goto(`/d/${docId}`);
+    await ui.waitBodyLive(ada, docId);
+    await expect(table(ada, docId), 'a grid on a Sheet only').toHaveCount(kind === 'a Sheet' ? 1 : 0);
+    const errors: string[] = [];
+    const onError = (error: Error) => errors.push(error.message);
+    ada.page.on('pageerror', onError);
+    const last = ui.body(ada, docId).getByRole('cell', { name: 'Linen', exact: true });
+    const box = (await last.boundingBox())!;
+    await ada.page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    // Lexical takes the first selectionchange after a click as the click's own.
+    await ada.page.evaluate(() => new Promise((done) => {
+      document.addEventListener('selectionchange', () => setTimeout(done, 50), { once: true });
+      setTimeout(done, 500);
+    }));
+    await ada.page.keyboard.press('End');
+    await ada.page.keyboard.press('ArrowDown');
+    await ada.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await ada.page.keyboard.press('Enter');
+    await ada.page.keyboard.type('Below');
+    await expect.poll(() => content(ada, docId), { message: `${kind}: the line is in the file, below the table`, timeout: PEER_TIMEOUT }).toMatch(/\| Wool \| Linen \|\n\nBelow\n?$/);
+    await expect(ui.body(ada, docId).locator(':scope > p').last(), `${kind}: and on the page`).toHaveText('Below');
+    ada.page.off('pageerror', onError);
+    expect(errors, `${kind}: the editor did not crash`).toEqual([]);
+  }
+});
