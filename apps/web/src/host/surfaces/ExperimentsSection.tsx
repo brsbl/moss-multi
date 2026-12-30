@@ -29,7 +29,7 @@ export function ExperimentsSection({ registry = EXPERIMENTS, experiments = store
               <li key={entry.id} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p id={label} className="text-xs font-medium text-ink-default">{entry.name}</p>
-                  <p id={`${label}-off`} className="text-xs text-ink-muted">Off: {entry.off}</p>
+                  <p id={`${label}-off`} className="text-xs text-ink-faint">Off: {entry.off}</p>
                 </div>
                 <button
                   type="button"
