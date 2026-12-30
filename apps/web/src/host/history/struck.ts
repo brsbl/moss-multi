@@ -74,15 +74,36 @@ export function struckMarkdown(before: string, passages: StruckPassage[]): strin
 export const struckPassages = (passages: { markdown: string }[]): string =>
   passages.map((p) => p.markdown.split('\n').map(strikeLine).join('\n')).join('\n\n');
 
-/** Inline marks off: a picture's alt text, a link's words, no emphasis or code marks. */
-const unmarked = (text: string) =>
-  text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt: string) => alt || 'image').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_~`]+/g, '');
+/** Inline marks off: a picture's alt text, a link's words, no emphasis or code marks. One pass, no backtracking. */
+function unmarked(text: string): string {
+  let out = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    const picture = char === '!' && text[index + 1] === '[';
+    if (char === '[' || picture) {
+      const open = picture ? index + 1 : index;
+      const close = text.indexOf(']', open + 1);
+      if (close !== -1 && text[close + 1] === '(') {
+        const end = text.indexOf(')', close + 2);
+        if (end !== -1) {
+          const words = text.slice(open + 1, close);
+          out += picture ? words || 'image' : unmarked(words);
+          index = end;
+          continue;
+        }
+      }
+    }
+    if (char !== '*' && char !== '_' && char !== '~' && char !== '`') out += char;
+  }
+  return out;
+}
 
 /** A passage as plain words, for a list or a label: a table row's cells ("Pears, 5"), code as its text, no Markdown marks. */
 export function plainText(markdown: string): string {
   const out: string[] = [];
   let fenced = false;
-  for (const line of markdown.split('\n')) {
+  // A list or a label shows the start only.
+  for (const line of markdown.slice(0, 2000).split('\n')) {
     if (FENCE.test(line)) {
       fenced = !fenced;
       continue;
