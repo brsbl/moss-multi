@@ -6,7 +6,7 @@ import { answerReload, needsReloadConfirmation, subscribeReloadConfirmation } fr
 export function ReloadConfirmation() {
   const open = useSyncExternalStore(subscribeReloadConfirmation, needsReloadConfirmation, () => false);
   return <ConfirmationDialog open={open} onOpenChange={next => { if (!next) answerReload(false); }}
-    title="Some edits haven’t synced" description="This version of Moss can no longer sync them. Reloading now will discard unsynced edits in this window; cancel to keep them on screen."
+    title="Some edits haven’t synced" description="Some can’t be kept through a reload. Reloading now will discard those; edits saved on this device stay. Cancel to keep them on screen."
     confirmLabel="Reload anyway" cancelLabel="Cancel" cancelAutoFocus variant="danger"
     onConfirm={() => answerReload(true)} onCancel={() => answerReload(false)} />;
 }

@@ -6,6 +6,8 @@ export interface ActionFeedback {
   message: string;
   position?: 'top' | 'bottom';
   action?: { label: string; onClick: () => void };
+  /** How long it stays; Moss's own durations when absent. */
+  durationMs?: number;
 }
 
 type Show = (feedback: ActionFeedback) => void;

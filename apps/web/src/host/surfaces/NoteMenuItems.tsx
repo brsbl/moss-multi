@@ -3,7 +3,7 @@
 // rows inside its menu, so its keys, typeahead and focus return apply as they do to every row. A signed-out link
 // visitor also finds the bottom row's plain Sign in here (T9.37), so a phone has a second route to it.
 import { DropdownMenuItem, DropdownMenuSeparator } from '@moss/shared/components/ui/dropdown-menu';
-import { HISTORY_BUTTON_ATTR } from '@moss-multi/protocol/dom-contract';
+import { HISTORY_BUTTON_ATTR, HISTORY_DOT_ATTR } from '@moss-multi/protocol/dom-contract';
 import { can } from '@moss-multi/protocol/roles';
 import { FilePenLine, History, LogIn, PencilLine, UserPlus } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -13,6 +13,7 @@ import { requestMode, useOpenSuggestions, useShownMode } from '../collab/suggest
 import { openSuggestion } from '../collab/suggest/SuggestionsPanel.tsx';
 import { useTerminal } from '../collab/terminal.ts';
 import { setHistoryOpen, useCanOpenHistory } from '../history/HistoryView.tsx';
+import { useHistoryDot } from '../history/history-dot.ts';
 import { openShare, useCanShare } from './ShareDialog.tsx';
 import { signInHere } from './ShareEntryPoints.tsx';
 
@@ -31,6 +32,7 @@ export function NoteMenuItems({ docId }: { docId: string }): ReactNode {
   const terminal = useTerminal(docId);
   const canShare = useCanShare(docId);
   const canHistory = useCanOpenHistory(docId);
+  const historyDot = useHistoryDot(docId);
   const auth = useAuthState();
   if (role === null) return null;
   const canSuggest = can(role, 'edit') && mode === 'edit' && terminal === null;
@@ -60,6 +62,12 @@ export function NoteMenuItems({ docId }: { docId: string }): ReactNode {
         <DropdownMenuItem className={ROW} {...{ [HISTORY_BUTTON_ATTR]: '' }} onSelect={afterClose(() => setHistoryOpen(docId, true))}>
           <History aria-hidden className={ICON} />
           Version history
+          {historyDot ? (
+            <span className="ml-auto pl-3">
+              <span {...{ [HISTORY_DOT_ATTR]: '' }} className="block h-1.5 w-1.5 rounded-full bg-accent-success" />
+              <span className="sr-only">Changed since you last looked</span>
+            </span>
+          ) : null}
         </DropdownMenuItem>
       ) : null}
       {signedOut ? (

@@ -182,6 +182,13 @@ export const DOC_SOCKET_PATH = '/parties/doc-d-o/';
  * each version row (its kind, with `data-version-id`), the selected version's content (`view` or `diff`) and the
  * version's whole title inside it. */
 export const HISTORY_BUTTON_ATTR = 'data-history-button';
+/** History's dot (A§14): on More actions and its Version history row while someone else changed the note unseen. */
+export const HISTORY_DOT_ATTR = 'data-history-dot';
+/** A deletion event's row in History's list, and its id (A§14). */
+export const REMOVAL_ROW_ATTR = 'data-removal-row';
+export const REMOVAL_ID_ATTR = 'data-removal-id';
+/** A removed passage, marked where it was in the note an event shows; its value is the passage's index. */
+export const REMOVED_PASSAGE_ATTR = 'data-removed-passage';
 export const HISTORY_VIEW_ATTR = 'data-history-view';
 export const HISTORY_VIEW_STATES = ['loading', 'error', 'empty', 'ready'] as const;
 export type HistoryViewState = (typeof HISTORY_VIEW_STATES)[number];

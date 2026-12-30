@@ -36,6 +36,8 @@ import { clearTerminal, setTerminal, terminalOf } from './terminal.ts';
 import { isSuggestReply, SuggestLedger } from './suggest-acks.ts';
 import { markSession, markUnacked } from './unacked.ts';
 import { heardRestore } from './restore-notice.ts';
+import { heardHistoryDot } from '../history/history-dot.ts';
+import { heardRemoval } from '../history/removal-notice.ts';
 import { clearUndoOf } from './undo.ts';
 import { ACCOUNT_PARAM, type HandBackReason } from '@moss-multi/protocol/unsent';
 import { deviceAccount } from './unsent/device.ts';
@@ -1360,6 +1362,10 @@ export class DocSession {
       // The restore's update came first on this socket: undo steps from before it would replay replaced items.
       clearUndoOf(this.doc);
       heardRestore(this.docId, { by: String(event.by), point: typeof event.point === 'string' ? event.point : null });
+    } else if (event.t === 'history-dot') {
+      heardHistoryDot(this.docId, event.unseen);
+    } else if (event.t === 'removal' || event.t === 'removal-settled') {
+      heardRemoval(this.docId, event);
     }
   }
 }

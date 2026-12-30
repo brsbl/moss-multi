@@ -32,6 +32,7 @@ import { handleMembers, type MembersEnv } from './members.ts';
 import { restoreDoc, trashDoc } from './trash.ts';
 import { handlePush, PUSH_ROUTE } from './push.ts';
 import { handleVersions, VERSIONS_ROUTE } from './versions.ts';
+import { handleRemovals, REMOVALS_ROUTE } from './removals.ts';
 import { NO_STORE, notFound, parseJsonObject, readCapped, readJsonObject, refuse, unauthenticated } from './respond.ts';
 import { ensureDefaultVault } from './vaults.ts';
 
@@ -378,6 +379,8 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
   }
   const versions = VERSIONS_ROUTE.exec(pathname);
   if (versions) return handleVersions(request, env, versions);
+  const removals = REMOVALS_ROUTE.exec(pathname);
+  if (removals) return handleRemovals(request, env, removals);
   const listed = SUGGESTIONS_ROUTE.exec(pathname);
   if (listed) return listSuggestions(request, env, listed[1]);
   const suggestion = SUGGESTION_ROUTE.exec(pathname);

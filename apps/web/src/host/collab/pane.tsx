@@ -35,6 +35,7 @@ import { afterRefusal, NO_SUGGESTION_ROOM } from './suggest/rebuild.ts';
 import { readMeta, recordIds, SUGGESTIONS } from '@moss-multi/sync/suggest/records';
 import { ReviewBand, SuggestBand } from './suggest/SuggestChrome.tsx';
 import { HistoryView, useHistoryOpen } from '../history/HistoryView.tsx';
+import { registerLiveEditor } from '../history/restore-passage.ts';
 import { SuggestPlugin, type SuggestPane } from './suggest/SuggestPlugin.tsx';
 import { bindFrontmatter } from './frontmatter-binding.ts';
 import { bindCommentAtoms } from '../comments/atoms.ts';
@@ -643,6 +644,8 @@ function DocBinding({ docId, binding }: { docId: string; binding: PaneBinding })
   // Shared for the binding's whole life, plugin or not: comments never fall back to moss's local path meanwhile.
   useLayoutEffect(() => markShared(editor, docId), [editor, docId]);
   useEffect(() => trackUndoFocus(editor), [editor]);
+  // A deletion's Restore writes through this pane's live editor (A§14).
+  useEffect(() => registerLiveEditor(docId, editor), [docId, editor]);
   const [excluded] = useState(() => excludedPropertiesFor(editor));
   const [identity] = useState(localIdentity);
   const [cursors] = useState(() => cursorController(editor));

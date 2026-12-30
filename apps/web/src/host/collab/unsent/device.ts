@@ -156,6 +156,8 @@ export function startDevice(signedIn: string | null): void {
     settle(null);
     return;
   }
+  // Listening from the start, so a sign-out in another tab reaches a tab still opening its store.
+  listen(signedIn);
   void (async () => {
     const locks = webLocks();
     const store = locks ? await openEditStore() : null;
@@ -164,7 +166,6 @@ export function startDevice(signedIn: string | null): void {
       settle(null);
       return;
     }
-    listen(signedIn);
     settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), ...sealerFor(key) });
   })();
 }
