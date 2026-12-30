@@ -73,6 +73,11 @@ test('j03-unsent-refused: the note went to Trash meanwhile: the words are offere
   const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
   back.expectHttp(404, new RegExp(`/api/docs/${docId}`));
   await back.page.getByRole('button', { name: 'Go to your notes' }).click();
+  // Below 640 px, with no note left to open, the notes panel overlays the canvas; a tap beside it puts it away.
+  const panel = back.page.locator('[data-overlay-surface]');
+  await expect(panel, 'her notes open with the notes panel').toBeVisible();
+  await back.page.mouse.click(390 - 12, 844 / 2);
+  await expect(panel, 'the panel is put away').toHaveCount(0);
   const entry = await handedBackEntry(back, 'deleted');
   await expect(entry).toContainText('typed before Trash');
   await expectStored(back, HANDED_BACK, 'kept, as offered back, until she dismisses it');
