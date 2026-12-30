@@ -3,7 +3,7 @@ import { CLOSE, TRUSTED } from '@moss-multi/protocol/sync';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
   ACCESS_DEADLINE_MS, ACCESS_TICK_MS, COMMENT_OP_RATE, DOC_CREATE_DAILY, DOC_CREATE_RATE, NAMED_VERSION_RATE, PUSH_RATE,
-  REMOTE_FETCH_RATE, REST_WRITE_RATE, SESSION_MAX_MS, SUGGEST_PREVIEW_RATE, SUGGEST_REVIEW_RATE, UPLOAD_RATE,
+  CONVERT_RATE, REMOTE_FETCH_RATE, REST_WRITE_RATE, SESSION_MAX_MS, SUGGEST_PREVIEW_RATE, SUGGEST_REVIEW_RATE, UPLOAD_RATE,
 } from '@moss-multi/protocol/limits';
 import { liveCredentials, TRY_AGAIN, withDeadline } from './access-epoch.ts';
 import { windowed } from './doc/admission.ts';
@@ -100,6 +100,7 @@ export class PrincipalDO extends Server<SyncEnv> {
   #comments: RateWindow | null = null;
   #reviews: RateWindow | null = null;
   #previews: RateWindow | null = null;
+  #converts: RateWindow | null = null;
   #versions: RateWindow | null = null;
   #creates: RateWindow | null = null;
   #createsDaily: RateWindow | null = null;
@@ -336,6 +337,12 @@ export class PrincipalDO extends Server<SyncEnv> {
   takePreviewToken(): boolean {
     this.#previews ??= new RateWindow(SUGGEST_PREVIEW_RATE.max, SUGGEST_PREVIEW_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'suggest-previews'));
     return this.#previews.take();
+  }
+
+  /** One file conversion for this person; false past CONVERT_RATE. Persisted, as above. */
+  takeConvertToken(): boolean {
+    this.#converts ??= new RateWindow(CONVERT_RATE.max, CONVERT_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'converts'));
+    return this.#converts.take();
   }
 
   /** One named version saved by this principal on any doc; false past NAMED_VERSION_RATE. Persisted, as above. */

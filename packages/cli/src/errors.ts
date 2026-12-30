@@ -4,6 +4,9 @@ export { EXIT };
 
 /** A failure carrying its exit code: 1 other, 2 failed hunks, 3 degenerate (A§17). */
 export class CliError extends Error {
+  /** For a 429: the seconds its retry-after asked for, when it said. */
+  retryAfterSec?: number;
+
   constructor(readonly exitCode: number, message: string, readonly status?: number) {
     super(message);
     this.name = 'CliError';

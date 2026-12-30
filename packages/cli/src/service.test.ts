@@ -85,3 +85,32 @@ describe('the watch service', () => {
     expect(plist).toContain('<key>StandardErrorPath</key> <string>/Users/YOU/Library/Logs/moss-multi/watch.log</string>');
   });
 });
+
+describe('the notes sync service', () => {
+  it('runs moss-multi notes watch on the folder with the env file\'s server and key, and refuses a readable env file', () => {
+    const envFile = join(dir, 'watch.env');
+    writeFileSync(envFile, 'MOSS_MULTI_SERVER=https://notes.example.invalid\nMOSS_MULTI_API_KEY=' + KEY + '\n');
+    const stub = join(dir, 'stub.mjs');
+    writeFileSync(stub, 'console.log(JSON.stringify({ argv: process.argv.slice(2), server: process.env.MOSS_MULTI_SERVER, noOpen: process.env.MOSS_MULTI_NO_OPEN }));\n');
+    const folder = join(dir, 'Notes Folder');
+    const run = (mode: number) => {
+      chmodSync(envFile, mode);
+      return spawnSync('sh', [join(SERVICE, 'moss-multi-notes.sh'), envFile, folder], {
+        env: { PATH: process.env.PATH ?? '', HOME: dir, MOSS_MULTI_NODE: process.execPath, MOSS_MULTI_CLI: stub }, encoding: 'utf8', timeout: 30_000,
+      });
+    };
+    const ok = run(0o600);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(JSON.parse(ok.stdout)).toEqual({ argv: ['notes', 'watch', folder], server: 'https://notes.example.invalid', noOpen: '1' });
+    const refused = run(0o644);
+    expect(refused.status).toBe(78);
+    expect(refused.stdout).toBe('');
+  });
+
+  it('the launchd agent starts at login, restarts after a failure and names a placeholder folder', () => {
+    const plist = readFileSync(join(SERVICE, 'app.moss-multi.notes.plist'), 'utf8').replace(/\s+/g, ' ');
+    expect(plist).toContain('<key>RunAtLoad</key> <true/>');
+    expect(plist).toContain('<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>');
+    expect(plist).toContain('<string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string> <string>/Users/YOU/.config/moss-multi/watch.env</string> <string>NOTES_FOLDER</string>');
+  });
+});

@@ -65,8 +65,8 @@ export interface DocRecord {
  * an owner's vault shut. A duplicate also needs `actor` to still read its live `sourceDocId` in that statement.
  */
 async function insertDoc(env: DocsEnv, db: Db, actor: WriteActor,
-  row: { folderId: string; ownerUserId: string; createdBy: string; actingUserId: string; sourceDocId?: string }): Promise<DocRecord | 'full' | null> {
-  const id = crypto.randomUUID();
+  row: { folderId: string; ownerUserId: string; createdBy: string; actingUserId: string; sourceDocId?: string; id?: string }): Promise<DocRecord | 'full' | null> {
+  const id = row.id ?? crypto.randomUUID();
   const now = Date.now();
   const doc = { id, folderId: row.folderId, title: '', filename: `pending-${id}.md`, createdAt: now, updatedAt: now };
   const vault = await vaultOf(db, row.folderId);
@@ -90,6 +90,11 @@ async function refuseInsert(env: DocsEnv, db: Db, principal: Principal, actor: W
   }
   return folderNotFound();
 }
+
+/** A note id a caller may choose (the id moss already gave the note, in its meta.json): a lowercase UUID. */
+const CHOSEN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const idTaken = () => refuse(409, 'id-taken', 'A note with that id already exists.');
 
 const noteCap = () => refuse(409, 'note-cap',
   `You have ${LIVE_NOTE_CAP.toLocaleString('en-US')} notes, the limit. Move some to Trash to make new ones.`);
@@ -145,6 +150,9 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   const body = text === null ? null : parseJsonObject(text);
   if (!body) return json({ error: 'bad-request' }, 400);
   if ('markdown' in body && typeof body.markdown !== 'string') return json({ error: 'bad-request' }, 400, NO_STORE);
+  // `id`: the note keeps the id it already has elsewhere (moss's meta.json), so a copy follows it by id.
+  if ('id' in body && (typeof body.id !== 'string' || !CHOSEN_ID.test(body.id))) return json({ error: 'bad-request' }, 400, NO_STORE);
+  const chosenId = typeof body.id === 'string' ? body.id : undefined;
   if (typeof body.markdown === 'string' && new TextEncoder().encode(body.markdown).byteLength > MARKDOWN_MAX_BYTES) return docCap();
   // Moss interchange: a comments.json sidecar for the markdown's `%%m:` markers (comments.md §13).
   const sidecar = body.comments;
@@ -160,6 +168,11 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   if (!roleAtLeast(folder.role, 'editor')) {
     return json({ error: 'forbidden', message: 'You can view this folder but not add notes to it.' }, 403, NO_STORE);
   }
+  // Only the owner of the vault the note lands in chooses its id; any row by that id, in Trash too, refuses it.
+  if (chosenId !== undefined && folder.ownerUserId !== userId) {
+    return json({ error: 'forbidden', message: 'Only the owner can create a note under a chosen id.' }, 403, NO_STORE);
+  }
+  if (chosenId !== undefined && (await env.DB.prepare('SELECT 1 AS hit FROM docs WHERE id = ?').bind(chosenId).first())) return idTaken();
   let title = typeof body.title === 'string' ? body.title.trim() : '';
   let markdown = typeof body.markdown === 'string' ? body.markdown : undefined;
   // `titleLine`: a leading `# Title` line is the note's name, not a body H1 (moss interchange, A§12).
@@ -169,7 +182,14 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
     title = lifted.title ?? '';
   }
   const actor = writeActor(principal, shareTokenOf(request))!;
-  const doc = await insertDoc(env, db, actor, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId });
+  let doc: Awaited<ReturnType<typeof insertDoc>>;
+  try {
+    doc = await insertDoc(env, db, actor, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId, ...(chosenId ? { id: chosenId } : {}) });
+  } catch (error) {
+    // Another create took the chosen id between the check and the insert.
+    if (chosenId !== undefined && /UNIQUE|PRIMARY KEY|constraint/i.test(String(error))) return idTaken();
+    throw error;
+  }
   if (doc === 'full') return noteCap();
   if (!doc) return refuseInsert(env, db, principal, actor, folderId);
   const stub = await getServerByName(env.DocDO, doc.id);

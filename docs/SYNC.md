@@ -169,3 +169,44 @@ retrying; launchd retries every 10 seconds until you fix it.
   table cell, and the note's past edits), and one push or new note carries at most 4 MB of markdown. A push, add or
   sync that would pass a limit lands nothing; the log names the note and the limit it met. Split a note that reaches
   one into smaller notes.
+
+## 4. The notes sync: one folder, passage by passage
+
+`moss-multi notes` keeps one folder of Moss notes and the server in step both ways, writing only the passages that
+changed. It is separate from `sync` and `watch`, which rewrite whole notes: it refuses a folder they use, and they
+refuse one it owns.
+
+- Each note keeps the id in its `meta.json` on the server (a note without one gets one, as Moss writes it), so a
+  rename or a move re-attaches to the same note.
+- A file save is merged against the latest version the sync wrote or read; an agent's save is an ordinary edit. A
+  save that puts a passage back as it was before a recent edit keeps the recent words on both sides, and the file's
+  version becomes one suggestion. A file older than the last version both sides agreed on makes every change such a
+  put-back.
+- A passage that cannot be written, or a change the server refuses, waits on its own; the rest keeps syncing. Each
+  one is listed as a comment on its passage in the app: resolving the comment keeps the app's version, and the file
+  takes it. `moss-multi notes status <folder>` lists the same from the Mac.
+- A note deleted or moved out on either side is reported and never brought back; the other side keeps its copy.
+- Before every write the file's earlier version is kept outside the folder, with the sync's state (in
+  `~/Library/Application Support/moss-multi/notes/` on macOS). `moss-multi notes versions <folder> <note.md>` lists them
+  and `moss-multi notes put-back <folder> <note.md>` puts one back.
+
+It runs as a launchd agent with the env file from step 2. With the CLI installed as in step 1, replace
+`/path/to/notes-folder` with the folder:
+
+- Install and start (it starts again at every login):
+
+  ```sh
+  install -m 755 ~/moss-multi-cli/moss-multi-notes.sh ~/.local/lib/moss-multi/ && mkdir -p ~/Library/Logs/moss-multi ~/Library/LaunchAgents && sed -e "s#/Users/YOU#$HOME#g" -e "s#NOTES_FOLDER#/path/to/notes-folder#" ~/moss-multi-cli/app.moss-multi.notes.plist > ~/Library/LaunchAgents/app.moss-multi.notes.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.moss-multi.notes.plist
+  ```
+
+- Stop it:
+
+  ```sh
+  launchctl bootout gui/$(id -u)/app.moss-multi.notes
+  ```
+
+- Undo: stop it and remove the service, leaving the notes and the sync's saved versions as they are:
+
+  ```sh
+  launchctl bootout gui/$(id -u)/app.moss-multi.notes 2>/dev/null; rm -f ~/Library/LaunchAgents/app.moss-multi.notes.plist ~/.local/lib/moss-multi/moss-multi-notes.sh
+  ```

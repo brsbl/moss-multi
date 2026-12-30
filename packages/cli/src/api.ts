@@ -13,6 +13,8 @@ export interface DocRow {
   vaultId: string | null;
   role: string;
   updatedAt: number;
+  /** When the doc was created (absent from a server that predates it). */
+  createdAt?: number;
 }
 
 export interface VaultRow {
@@ -115,7 +117,9 @@ export async function refusal(response: Response, what = 'that doc', read?: stri
   if (status === 404) return new CliError(1, `not found: ${what} does not exist or you can't open it`, status);
   if (status === 429) {
     const after = response.headers.get('retry-after');
-    return new CliError(1, `rate limited${after ? `: try again in ${after} s` : ''}`, status);
+    const error = new CliError(1, `rate limited${after ? `: try again in ${after} s` : ''}`, status);
+    if (after && Number(after) >= 0) error.retryAfterSec = Number(after);
+    return error;
   }
   const text = read ?? (await response.text().catch(() => ''));
   if (status === 413) return new CliError(1, tooLargeWords(text), status);
@@ -182,7 +186,7 @@ export function createApi(options: ApiOptions) {
      * `titleLine`: a leading `# Title` line is the title (moss interchange); `comments`: moss's comments.json. The
      * answer's `content` is the created revision's export (absent from a server that predates it).
      */
-    create: async (input: { title?: string; markdown?: string; folderId?: string; titleLine?: boolean; comments?: Record<string, unknown> }) => {
+    create: async (input: { id?: string; title?: string; markdown?: string; folderId?: string; titleLine?: boolean; comments?: Record<string, unknown> }) => {
       if (overMarkdown(input.markdown)) throw new CliError(1, `too large: ${LIMIT_WORDS.markdown}`, 413);
       const created = await json<{ doc: { id: string; title: string; filename: string; folderId: string }; content?: unknown }>('/api/docs', { method: 'POST', body: body(input) }, 'that folder');
       return { doc: created.doc, content: typeof created.content === 'string' ? created.content : undefined };
@@ -225,11 +229,15 @@ export function createApi(options: ApiOptions) {
     },
     /** Uploads `bytes` into the doc as `name`; answers the name the doc stores them under, which may differ. */
     uploadAsset: async (id: string, name: string, bytes: Uint8Array, contentType: string): Promise<string> => {
-      const response = await call(`${doc(id)}/assets?filename=${encodeURIComponent(name)}`, { method: 'POST', body: bytes, headers: { 'content-type': contentType } });
+      const response = await call(`${doc(id)}/assets?filename=${encodeURIComponent(name)}`, { method: 'POST', body: bytes as NonNullable<RequestInit['body']>, headers: { 'content-type': contentType } });
       const text = await response.text();
       if (!response.ok) {
         const message = messageOf(text);
         // The server's own words for what it refused (size, type, quota, rate), past the generic mapping.
+        if (response.status === 429) {
+          const limited = await refusal(response, 'that doc', text);
+          throw message ? Object.assign(new CliError(1, message, 429), { retryAfterSec: limited.retryAfterSec }) : limited;
+        }
         if (message && ![401, 404].includes(response.status) && message !== 'forbidden') throw new CliError(1, message, response.status);
         throw await refusal(response, 'that doc', text);
       }
@@ -237,6 +245,16 @@ export function createApi(options: ApiOptions) {
       if (typeof answer.filename !== 'string') throw new CliError(1, 'the server answered the upload without a file name');
       return answer.filename;
     },
+    /** The file's server form: what a note created from `markdown` would export (`titleLine`: moss interchange). */
+    convert: async (markdown: string, titleLine: boolean): Promise<string> => {
+      if (overMarkdown(markdown)) throw new CliError(1, `too large: ${LIMIT_WORDS.markdown}`, 413);
+      return (await json<{ content: string }>('/api/convert', { method: 'POST', body: body({ markdown, titleLine }) })).content;
+    },
+    /** Withdraws the caller's own open suggestion. */
+    withdrawSuggestion: async (id: string, sid: string) =>
+      (await json<{ suggestion: { id: string; status: string } }>(`${doc(id)}/suggestions/${encodeURIComponent(sid)}/withdraw`, { method: 'POST', body: '{}' })).suggestion,
+    resolveComment: async (id: string, cid: string, resolved = true) =>
+      (await json<{ comment: { id: string; resolved: boolean } }>(`${doc(id)}/comments/${encodeURIComponent(cid)}/resolve`, { method: 'POST', body: body({ resolved }) })).comment,
     versions: async (id: string) => (await json<{ versions: VersionRow[] }>(`${doc(id)}/versions`)).versions,
     snapshot: async (id: string, name: string) =>
       (await json<{ version: VersionRow }>(`${doc(id)}/versions`, { method: 'POST', body: body({ name }) })).version,
