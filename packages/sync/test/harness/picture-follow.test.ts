@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { picturesWithSource } from '@moss-multi/core/picture-comment';
 import { toBase64 } from '@moss-multi/core/tree-anchor';
 import { encodeFollowFrame } from '@moss-multi/protocol/sync';
+import { sha256Hex } from '../../src/doc/bases.ts';
 import { listComments } from '../../src/doc/comments.ts';
 import { scene, type Peer, type Scene } from './comments-scene.ts';
 
@@ -107,7 +108,13 @@ describe('a cut or moved picture keeps its comments @p:mean-1', () => {
     await comments(s);
     const a = s.peer();
     const clipboard = await cut(a, 'The collar');
-    const theirs = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: picturesWithSource(s.server, 'assets/collar.jpg')[0]!.id.client, clock: picturesWithSource(s.server, 'assets/collar.jpg')[0]!.id.clock }, assoc: 0 })));
+    // An agent puts in a copy of the same picture: not this socket's.
+    const pulled = await s.opened.dobj.exportMarkdown();
+    const next = pulled.replace('Words.', 'Words.\n\n![The collar again](assets/collar.jpg)');
+    expect(await s.opened.dobj.push({ newText: next, baseHash: await sha256Hex(pulled), baseText: pulled, force: true, reviewer: { id: 'ada', role: 'editor' } })).toMatchObject({ ok: true });
+    s.pullAll();
+    const [agents] = picturesWithSource(s.server, 'assets/collar.jpg');
+    const theirs = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: agents!.id.client, clock: agents!.id.clock }, assoc: 0 })));
     const at = await paste(s, a, clipboard, 'The end.');
     const cuffCopy = await paste(s, a, (() => { let j: SerializedLexicalNode | null = null; a.editor.getEditorState().read(() => { j = $pictures().find((one) => altOf(one) === 'The cuff')!.exportJSON(); }); return j!; })(), 'A board.');
     await s.message(encodeFollowFrame([['part', at, 'not-the-token'], ['part', cuffCopy, token(s, 'part')], ['whole', theirs, token(s, 'whole')]]));
@@ -118,7 +125,7 @@ describe('a cut or moved picture keeps its comments @p:mean-1', () => {
     await s.message(encodeFollowFrame([['whole', at, spent]]));
     expect(row(s, 'whole'), 'a deleted comment stays deleted').toBeUndefined();
     expect(s.anchor('whole')).toBeUndefined();
-  }, BOARD.replace('Words.', 'Words.\n\n![The collar again](assets/collar.jpg)')));
+  }, BOARD));
 
   it('an undo puts the comment back where it was, and its old token moves nothing after', () => scene(async (s) => {
     await comments(s);

@@ -11,9 +11,16 @@ export interface PictureFields {
 }
 
 /** A picture decorator's source and alt text, or null for any other type. */
-export function pictureOf(type: unknown, deleted = false): PictureFields | null {
-  if (!(type instanceof Y.XmlElement)) return null;
-  const field = (key: string): unknown => deleted ? removedAttribute(type, key) : type.getAttribute(key);
+export function pictureOf(type: unknown): PictureFields | null {
+  return type instanceof Y.XmlElement ? fields((key) => type.getAttribute(key)) : null;
+}
+
+/** As pictureOf, for a picture deleted in the transaction being read. */
+function removedPictureOf(type: unknown): PictureFields | null {
+  return type instanceof Y.XmlElement ? fields((key) => removedAttribute(type, key)) : null;
+}
+
+function fields(field: (key: string) => unknown): PictureFields | null {
   if (field('__type') !== 'image') return null;
   const src = field('__src');
   const alt = field('__altText');
@@ -49,7 +56,7 @@ function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null
  */
 export function pictureRemoved(doc: Y.Doc, position: string): PictureFields | null {
   const item = itemNamed(doc, position, true);
-  return item && item.content instanceof Y.ContentType ? pictureOf(item.content.type, item.deleted) : null;
+  return item && item.content instanceof Y.ContentType ? (item.deleted ? removedPictureOf : pictureOf)(item.content.type) : null;
 }
 
 /** The live picture decorator `position` names itself, or null. */

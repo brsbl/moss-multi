@@ -168,7 +168,8 @@ export class DocComments {
   #withFollow(id: string, anchor: Anchor): Anchor {
     if (anchor.status === 'anchored') {
       if (!anchor.follow) return anchor;
-      const { follow: _gone, ...rest } = anchor;
+      const rest = { ...anchor };
+      delete rest.follow;
       return rest;
     }
     const before = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
@@ -684,7 +685,7 @@ function safeItem(value: string): Y.ID | null {
 /** A removal's token: unguessable, so only a socket that read the detached anchor can name it. */
 function followToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return toBase64(bytes).replace(/=+$/, '');
+  return toBase64(bytes).replace(/=/g, '');
 }
 
 /** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
