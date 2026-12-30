@@ -864,6 +864,7 @@ for (const [kind, spec] of Object.entries(PAYLOAD_KINDS)) {
     await spec.open(ben, id);
     await expect(spec.input(ben, id), "Ben's field opens on the caught-up text").toHaveValue(`${spec.seed}+1+2+3`, { timeout: PEER_TIMEOUT });
     await expect(spec.input(ben, id), "Ben's field is writable").toHaveJSProperty('readOnly', false, { timeout: PEER_TIMEOUT });
+    await expect(spec.input(ben, id), "Ben's field has the focus before he types").toBeFocused();
     await typeAtEnd(ben, '+4');
     for (const actor of [ada, ben]) await expect.poll(() => texts(actor), { message: `${actor.label} converges`, timeout: PEER_TIMEOUT }).toEqual([`${spec.seed}+1+2+3+4`]);
   });

@@ -54,6 +54,7 @@ import { settleRefusal } from '../refusal.ts';
 import { RoleBand, watchRefusedTyping } from './RoleBand.tsx';
 import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
 import { BOTTOM_REGION, keepCaretInNote, REGION_BOTTOM_PX, REGION_GAP_PX, useToolbarHeight } from './bottom-row.ts';
+import { useKeyboardInset, useNarrow } from '../viewport.ts';
 
 /**
  * A paste rolled back (T3.B32): the note shows where the pane was when the paste began, not where the paste had
@@ -868,11 +869,42 @@ function BottomRegion({ docId, children }: { docId: string; children: ReactNode 
   // A note gone to Trash says so where Moss's own Trash notice stands, 32 px up (T9.46).
   const trashed = useTerminal(docId) === 'deleted';
   const bottom = toolbar ? REGION_BOTTOM_PX + toolbar + REGION_GAP_PX : trashed ? TRASH_NOTICE_BOTTOM_PX : null;
+  // On a phone the keyboard can cover the pane's bottom (viewport.ts): the region stands above it, as the toolbar does.
+  const inset = useKeyboardInset();
+  const lifted = inset > 0 ? (bottom ?? REGION_BOTTOM_PX) + inset : bottom;
+  const region = usePhoneReserve(useNarrow(), bottom ?? REGION_BOTTOM_PX, toolbar);
   return (
-    <div {...{ [BOTTOM_REGION_ATTR]: '' }} className={BOTTOM_REGION} style={bottom === null ? undefined : { bottom }} onMouseDown={keepCaretInNote}>
+    <div ref={region} {...{ [BOTTOM_REGION_ATTR]: '' }} className={BOTTOM_REGION} style={lifted === null ? undefined : { bottom: lifted }} onMouseDown={keepCaretInNote}>
       {children}
     </div>
   );
+}
+
+/**
+ * The phone shell's bottom row (deviation 47): below 640 px the note's text stops above the region and the docked
+ * toolbar instead of scrolling under them, where it showed through their words. While `narrow`, the pane carries
+ * the height they take from its bottom as --phone-bottom-reserve, which styles.css gives the canvas as its margin.
+ */
+function usePhoneReserve(narrow: boolean, bottom: number, toolbar: number) {
+  const region = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = region.current;
+    const pane = element?.closest<HTMLElement>(`[${EDITOR_PANE_ATTR}]`);
+    if (!element || !pane || !narrow) return;
+    const publish = () => {
+      const height = element.getBoundingClientRect().height;
+      const reserve = height > 0 ? bottom + height + REGION_GAP_PX : toolbar ? REGION_BOTTOM_PX + toolbar + REGION_GAP_PX : 0;
+      pane.style.setProperty('--phone-bottom-reserve', `${Math.ceil(reserve)}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      pane.style.removeProperty('--phone-bottom-reserve');
+    };
+  }, [narrow, bottom, toolbar]);
+  return region;
 }
 
 const CLOSED: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false, mode: 'edit', suggestSent: 0, suggestRefused: 0 };
