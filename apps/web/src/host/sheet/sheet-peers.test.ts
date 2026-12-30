@@ -1,5 +1,6 @@
 // Two editors wired as the vendored collaboration plugin wires them (A§10.2), on a Sheet (docs/design/sheet-page.md):
 // a Sheet's column widths are shared, column by column, and an ordinary note's are not; an undo takes a resize back.
+// Two people's pictures landing in the same cell at once each end in a cell of their own.
 // Typing in a column someone deletes behaves as on any table (known; kept words cover it), so it is not asserted here.
 // @p:col-1 @p:R11 @p:note-8
 import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
@@ -16,6 +17,8 @@ import { publishBinding } from '../collab/binding-registry.ts';
 import { isOwnOrigin, syncUnderOrigin } from '../collab/origins.ts';
 import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { createBindingUndoManager } from '../collab/undo.ts';
+import { holdSheetFill, registerSheetFillSettle } from './fill.ts';
+import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
 import { registerSheetWidths } from './widths.ts';
 
 const noop = () => {};
@@ -28,7 +31,11 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 function peer(seed: Y.Doc | undefined, sheet: boolean) {
   const doc = new Y.Doc(); const editor = createConverterEditor();
   const binding = createBinding(editor, provider, 'root', doc, new Map([['root', doc]]), excludedPropertiesFor(editor));
-  const stops = [bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop];
+  markSheetEditor(editor, sheet);
+  const stops = [
+    bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop,
+    registerSheetFillSettle(editor, binding, () => sheet),
+  ];
   stops.push(editor.registerUpdateListener(({ prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags }) => {
     syncUnderOrigin(binding, tags, () => syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags));
   }));
@@ -170,6 +177,27 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
       ada.edit(() => $table().setColWidths([400, 200, 300]));
       await exchange(ada, ben);
       expect(ben.read(() => $table().getColWidths())).not.toEqual([400, 200, 300]);
+    } finally { dispose(); }
+  });
+});
+
+describe('two people dropping pictures on a Sheet at once @p:note-8 @p:col-1', () => {
+  it('each picture ends in a cell of its own, the same for both, when both land in the same cells before either sees the other\'s', async () => {
+    const { ada, ben, dispose } = await pair([TITLES, ['', '', ''], ['', '', '']]);
+    try {
+      for (const [person, names] of [[ada, ['a1', 'a2']], [ben, ['b1', 'b2']]] as const) {
+        const first = person.read(() => $bodyCells($sheetTable()!)[0]!.getKey());
+        const fill = holdSheetFill(person.editor, first)!;
+        for (const name of names) fill.add(() => $createParagraphNode().append($createTextNode(`[${name}]`)));
+        fill.commit((node, cell) => cell.append(node));
+      }
+      await exchange(ada, ben);
+      await exchange(ada, ben);
+      const media = (rows: string[][]) => rows.slice(1).flat().map((cell) => cell.split('/').filter(Boolean));
+      const rows = ada.read($rows);
+      expect(ben.read($rows), 'both see the same table').toEqual(rows);
+      expect(media(rows).every((cell) => cell.length <= 1), 'no cell holds two').toBe(true);
+      expect(media(rows).flat().sort(), 'every picture is there').toEqual(['[a1]', '[a2]', '[b1]', '[b2]']);
     } finally { dispose(); }
   });
 });
