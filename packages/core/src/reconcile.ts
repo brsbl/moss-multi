@@ -748,10 +748,6 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
   if ($isElementNode(node)) $reconcileChildren(node, childrenOf(json), options, pending);
 }
 
-/**
- * Reconciles the current tree onto `rootJson` (a serialized editor state's `root`), inside an editor update. Returns
- * the rest to run in later updates (see $ReconcileRest), or null when the tree is already the target's.
- */
 /** The picture files found exactly once in the live tree and exactly once in the target (sameFiles). */
 function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
   const count = (counts: Map<string, number>, own: SerializedNode) => {
@@ -772,6 +768,10 @@ function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
   return new Set([...inLive].filter(([src, n]) => n === 1 && inTarget.get(src) === 1).map(([src]) => src));
 }
 
+/**
+ * Reconciles the current tree onto `rootJson` (a serialized editor state's `root`), inside an editor update. Returns
+ * the rest to run in later updates (see $ReconcileRest), or null when the tree is already the target's.
+ */
 export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptions = {}): $ReconcileRest | null {
   const root = $getRoot();
   const own = $ownOfNode(root);
