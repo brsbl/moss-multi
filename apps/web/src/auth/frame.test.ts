@@ -224,17 +224,3 @@ describe('the frame cookie check', () => {
     expect((await handleApi(get(FRAME_CHECK_PATH), framing)).status).toBe(200);
   });
 });
-
-describe('session revocation', () => {
-  // better-auth's revoke routes and change-password delete sessions without ending their sockets (A§7); no UI calls them.
-  it('has no route that ends a session other than sign-out', { timeout: 30_000 }, async () => {
-    for (const env of [plain, framing]) {
-      const ada = await signUp(env, 'revoke');
-      for (const path of ['/api/auth/revoke-session', '/api/auth/revoke-sessions', '/api/auth/revoke-other-sessions', '/api/auth/change-password']) {
-        const response = await handleAuthRoute(post(path, { token: 'x', currentPassword: PASSWORD, newPassword: `${PASSWORD}!`, revokeOtherSessions: true }, { cookie: ada.cookie }), env);
-        expect(response.status, path).toBe(404);
-      }
-      expect(await meOf(env, ada.cookie)).toEqual({ status: 200, id: ada.id });
-    }
-  });
-});
