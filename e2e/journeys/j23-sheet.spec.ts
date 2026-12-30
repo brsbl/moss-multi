@@ -580,8 +580,9 @@ test('j23-sheet: two people dragging different column edges at once, in windows 
 test('j23-sheet: a picture that uploaded lands where she can see it, when the table or its last column is deleted meanwhile or she switches notes @p:note-8 @p:col-1', async ({ actors }) => {
   const ada = await openShell(actors, 'ada');
   const benPrincipal = await actors.principal('ben');
-  const words = await noteFrom(ada, 'Table gone', WITH_WORDS);
+  // The newest note is the one her shell opens: the first one the leg works in.
   const full = await noteFrom(ada, 'Last column gone', FULL);
+  const words = await noteFrom(ada, 'Table gone', WITH_WORDS);
   for (const docId of [words, full]) await grantDoc(ada, docId, benPrincipal, 'editor');
   const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${words}` });
 
