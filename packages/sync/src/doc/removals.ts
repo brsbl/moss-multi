@@ -305,6 +305,16 @@ export interface Group {
   place: RemovedPlace;
 }
 
+/** The characters a block holds, counting what this write deleted too (a deleted item still has its content). */
+function charsIn(type: Y.AbstractType<unknown>): number {
+  let count = 0;
+  for (let item = type._start; item; item = item.right) {
+    if (item.content instanceof Y.ContentString) count += item.content.str.length;
+    else if (item.content instanceof Y.ContentType) count += charsIn(item.content.type);
+  }
+  return count;
+}
+
 /** Lines a scan removes whole or empties, for the message's noun ("this line", "these lines"). */
 export const linesOf = (groups: Group[]): number => groups.filter((group) => group.whole || (group.size !== undefined && group.size > 0 && group.text.length >= group.size)).length;
 
@@ -430,7 +440,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         let group = groups.get(key);
         if (!group) {
           const topIndex = indexIn(root, top, 0);
-          const block = top.content instanceof Y.ContentType ? (top.content.type as unknown as { length?: number }).length : undefined;
+          const block = top.content instanceof Y.ContentType ? charsIn(top.content.type) : undefined;
           group = { topIndex, whole, text: '', firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) }, ...(typeof block === 'number' ? { size: block } : {}) };
           groups.set(key, group);
         }
