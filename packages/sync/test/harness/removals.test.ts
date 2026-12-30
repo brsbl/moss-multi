@@ -522,6 +522,101 @@ describe('deletion messages and restores @p:mean-3', () => {
     });
   }
 
+  /** Ada's lines, one paragraph each, after the two the note starts with. */
+  function $lines(...texts: string[]) {
+    for (const text of texts) {
+      const line = $createParagraphNode();
+      line.append($createTextNode(text));
+      $getRoot().append(line);
+    }
+  }
+  /** The note's markdown from the line holding first to the end of the line holding last. */
+  const sliceOf = (markdown: string, first: string, last: string) => {
+    const from = markdown.lastIndexOf('\n', markdown.indexOf(first)) + 1;
+    const end = markdown.indexOf('\n', markdown.indexOf(last));
+    return markdown.slice(from, end === -1 ? markdown.length : end);
+  };
+
+  it('keeps lines that only look like a formula, a table, a quote, a heading, a list, code or a picture', async () => {
+    const { opened, ada, ben } = await shared();
+    const looks = ['Intro to lunch.', '$20 for lunch', '| only words here', '> only words here', '# only words here', '- only words here', '~~~ only words here', '![only words here', '<only words here', 'We met at noon.'];
+    update(ada, () => $lines(...looks));
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    const before = await opened.dobj.exportMarkdown();
+    update(ben, () => {
+      for (const node of $getRoot().getChildren().filter((n) => looks.includes(n.getTextContent()))) node.remove();
+    });
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const events = await removals(opened);
+    expect(events.map((event) => event.passages.map((p) => p.markdown))).toEqual([[sliceOf(before, 'Intro to lunch.', 'We met at noon.')]]);
+  });
+
+  it('keeps a picture inside a list item in a deletion of several blocks', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ada, () => $importNoteBody(['Above the list.', '', '- ![Listed](assets/six.png)', '- second item', '', 'End.'].join('\n')));
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    const before = await opened.dobj.exportMarkdown();
+    expect(before, 'declared setup: the picture is in the list').toContain('six.png');
+    update(ben, () => {
+      const children = $getRoot().getChildren();
+      const at = children.findIndex((n) => n.getTextContent() === 'Above the list.');
+      for (const node of children.slice(at, at + 2)) node.remove();
+    });
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const events = await removals(opened);
+    expect(events.map((event) => event.passages.map((p) => p.markdown))).toEqual([[sliceOf(before, 'Above the list.', 'second item')]]);
+  });
+
+  it('never credits a code block someone else deleted beside you to an embed in your own paragraph', async () => {
+    const { opened, ada, ben } = await blocks();
+    const carol = await LiveClient.open(opened, CAROL);
+    onTestFinished(() => carol.dispose());
+    ada.insert('formula', '1+1');
+    await syncAll(ada, ben, carol);
+    await syncAll(ada, ben, carol);
+    update(ben, () => $tops('Formula: ', 1)[0]!.remove());
+    update(carol, () => $tops('code#0', 1)[0]!.remove());
+    await syncAll(ben, carol, ada);
+    await syncAll(ben, carol, ada);
+    await settled(ada, ben, carol);
+    const events = await removals(opened);
+    const of = (who: string) => events.filter((event) => event.by === who).flatMap((event) => event.passages.map((p) => p.markdown.replace(/```/g, '~~~')));
+    expect(of('carol')).toEqual(['~~~plaintext\nconst a = 1;\n~~~']);
+    expect(of('ben').join('\n'), 'his own formula line, not her code').not.toContain('const a');
+  });
+
+  it('restores each of two identical neighbouring lines two people deleted: the second is not taken as back', async () => {
+    const { opened, ada, ben } = await shared();
+    const carol = await LiveClient.open(opened, CAROL);
+    onTestFinished(() => carol.dispose());
+    update(ada, () => $lines('Same words here.', 'Same words here.', 'End.'));
+    await syncAll(ada, ben, carol);
+    await syncAll(ada, ben, carol);
+    const same = () => $getRoot().getChildren().filter((n) => n.getTextContent() === 'Same words here.');
+    update(ben, () => same()[0]!.remove());
+    update(carol, () => same()[1]!.remove());
+    await syncAll(ben, carol, ada);
+    await syncAll(ben, carol, ada);
+    await settled(ada, ben, carol);
+    const events = await removals(opened);
+    expect(events.map((event) => event.by).sort()).toEqual(['ben', 'carol']);
+    const claim = (event: RemovalMeta) => opened.dobj.removalRestored({ id: event.id, passage: 0, byName: 'Ada', reviewer: ADA });
+    expect((await claim(events[0]!)).ok).toBe(true);
+    // The first one's words go back.
+    update(ada, () => {
+      const back = $createParagraphNode();
+      back.append($createTextNode('Same words here.'));
+      $getRoot().getChildren().find((n) => n.getTextContent() === 'End.')!.insertBefore(back);
+    });
+    await syncAll(ada, ben, carol);
+    expect((await claim(events[1]!)).ok, 'only one of the two is back').toBe(true);
+    expect(await claim(events[1]!), 'a second click').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+  });
+
   const NESTED = ['Intro.', '', '- item one', '- item two', '- item three', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', ':::tabs', '=== One', 'Line A in a tab.', '', 'Line B in a tab.', '', '=== Two', 'Line C.', ':::', '', 'End.'].join('\n');
   for (const [kind, words, holder, container, markdown] of [
     ['a list item', 'item three', 'listitem', 'list', '- item three'],

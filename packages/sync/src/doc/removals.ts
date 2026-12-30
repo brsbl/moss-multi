@@ -356,8 +356,9 @@ export class RemovalLog {
     const had = event.restored.find((entry) => entry.passage === restore.passage);
     // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
     if (had && stands(had, doc, restore.at)) return 'already';
-    // The words are back another way: the deleter undid it.
-    if (markdown !== undefined && isBack(passage, markdown)) return 'already';
+    // The words are back another way: the deleter undid it. Not when the note held them more often just before (two
+    // people each deleted one of two identical lines, and only one is back).
+    if (markdown !== undefined && isBack(passage, markdown) && !(event.before !== null && occurrences(passage.markdown, event.before) > occurrences(passage.markdown, markdown))) return 'already';
     const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
     this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
     return 'ok';
@@ -450,6 +451,17 @@ function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
  * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
  * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
  */
+/** How often words stand in note, spacing aside. */
+function occurrences(words: string, note: string): number {
+  const norm = (text: string) => text.replace(/s+/g, ' ');
+  const needle = norm(words).trim();
+  const hay = norm(note);
+  if (!needle) return 0;
+  let count = 0;
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
 export function isBack(passage: Pick<RemovedPassage, 'markdown' | 'context' | 'cut'>, markdown: string): boolean {
   // Spacing aside: a table row comes back padded as the export pads it.
   const norm = (text: string) => text.replace(/\s+/g, ' ');
@@ -725,11 +737,18 @@ interface Unit {
 }
 
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
-const isValueLine = (line: string) => /^\s*(?:!\[|<|\{\{)/.test(line);
+/** A list item's or a quote's marks before a line's own content ("- ", "> ", "1. "). */
+const markLength = (line: string) => /^\s*(?:>\s?)*(?:[-*+]\s+|\d+[.)]\s+)?/.exec(line)?.[0].length ?? 0;
+/** A line whose own content may be an embed (a picture, an html block, an embed), in a list item or a quote too. */
+const isValueLine = (line: string) => /^(?:!\[|<|\{\{)/.test(line.slice(markLength(line)));
 const isOpenContainer = (line: string) => line.trimStart().startsWith(':::') && line.trim().length > 3;
 const isCloseContainer = (line: string) => line.trim() === ':::';
 
-/** The units of source between start and end (whole lines). */
+/**
+ * The units of source between start and end (whole lines): a fenced block, a formula block, a callout or tabs is one,
+ * each other line its own. A unit that looks like a value (a picture, code, a formula, an embed) is only a candidate:
+ * it is one when an embed that went is it, and is judged by its words otherwise ("$20 for lunch", "< 5 items").
+ */
 function unitsOf(source: string, start: number, end: number): Unit[] {
   const lines: { from: number; text: string }[] = [];
   let from = start;
@@ -748,12 +767,12 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
       value = true;
       while (last + 1 < lines.length && !lines[last + 1]!.text.trimStart().startsWith(fence)) last += 1;
       if (last + 1 < lines.length) last += 1;
-    } else if (line.text.trim() === '$' || (line.text.trimStart().startsWith('$') && !line.text.trimEnd().endsWith('$'))) {
+    } else if (line.text.trim() === '$$') {
+      // A formula block: its opening line alone, its closing line alone.
       value = true;
-      while (last + 1 < lines.length && !lines[last + 1]!.text.trimEnd().endsWith('$')) last += 1;
+      while (last + 1 < lines.length && lines[last + 1]!.text.trim() !== '$$') last += 1;
       if (last + 1 < lines.length) last += 1;
-    } else if (line.text.trimStart().startsWith('$')) value = true;
-    else if (isOpenContainer(line.text)) {
+    } else if (isOpenContainer(line.text)) {
       let depth = 1;
       while (last + 1 < lines.length && depth > 0) {
         last += 1;
@@ -762,7 +781,10 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
         else if (isCloseContainer(next)) depth -= 1;
       }
       value = !charsOf(lines.slice(index, last + 1).map((l) => l.text).join('\n')).length;
-    } else value = isValueLine(line.text);
+    } else {
+      const own = line.text.trim();
+      value = isValueLine(line.text) || (own.length > 4 && own.startsWith('$$') && own.endsWith('$$'));
+    }
     const close = lines[last]!;
     units.push({ start: line.from, end: close.from + close.text.length, value });
     index = last;
@@ -879,29 +901,45 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
       const text = Object.hasOwn(payloads, word) ? payloads[word]?.text : undefined;
       return typeof text === 'string' ? text.slice(0, 2000) : '';
     }).join(' '));
-    while (texts.length < scan.embeds) texts.push('');
+    // An embed is the unit that says most of what it says of itself, and only one it is like (half its words at
+    // least): an embed inside the remover's own paragraph never takes a picture or code block someone else deleted.
+    // Embeds that say nothing of themselves take the candidates left in order.
+    let silent = 0;
     for (const sig of texts.slice(0, scan.embeds)) {
+      const bag0 = countOf(sig);
+      if (!bag0.size) {
+        silent += 1;
+        continue;
+      }
       let best: Unit | undefined;
-      let score = -1;
+      let score = 0.5;
       for (const unit of values) {
         if (taken.has(unit)) continue;
-        const overlap = overlapOf(before.markdown.slice(unit.start, unit.end), countOf(sig));
-        if (overlap > score) {
-          score = overlap;
+        const overlap = overlapOf(before.markdown.slice(unit.start, unit.end), new Map(bag0));
+        if (overlap >= score) {
+          score = overlap + Number.EPSILON;
           best = unit;
         }
       }
       if (best) taken.add(best);
     }
+    silent += Math.max(0, scan.embeds - texts.length);
+    for (const unit of values) {
+      if (silent <= 0) break;
+      if (taken.has(unit) || charsOf(before.markdown.slice(unit.start, unit.end)).length) continue;
+      taken.add(unit);
+      silent -= 1;
+    }
     kept.push(...taken);
     // Every other unit (a line, a list item, a table row, a whole callout or tabs) takes its letters from what went,
     // best match first, so a neighbour's similar line is not taken as the remover's too.
     const left = new Map(bag);
-    const rest = units.filter((unit) => !unit.value).map((unit) => ({ unit, share: shareOf(before.markdown.slice(unit.start, unit.end), new Map(bag)) }));
+    const rest = units.filter((unit) => !taken.has(unit)).map((unit) => ({ unit, share: shareOf(before.markdown.slice(unit.start, unit.end), new Map(bag)) }));
     for (const { unit } of rest.sort((x, y) => y.share - x.share)) {
       const text = before.markdown.slice(unit.start, unit.end);
       if (!charsOf(text).length) {
-        if (evidenced(text, bag, scan.embeds)) kept.push(unit);
+        // Marks alone; a value with no embed of the remover's is not theirs.
+        if (!unit.value && evidenced(text, bag, scan.embeds)) kept.push(unit);
         continue;
       }
       const trial = new Map(left);
