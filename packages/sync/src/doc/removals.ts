@@ -700,6 +700,21 @@ function evidenced(markdown: string, removed: Map<string, number>, embeds: numbe
   return found / chars.length >= 0.6;
 }
 
+/** The share of markdown's letters found in bag, taking each one found out of bag. */
+function shareOf(markdown: string, bag: Map<string, number>): number {
+  const chars = charsOf(markdown.replace(/\]\([^)]*\)/g, ']'));
+  if (!chars.length) return 0;
+  let found = 0;
+  for (const char of chars) {
+    const left = bag.get(char) ?? 0;
+    if (left > 0) {
+      found += 1;
+      bag.set(char, left - 1);
+    }
+  }
+  return found / chars.length;
+}
+
 /** How many characters a and b share at the start, and then at the end. */
 function sharedEnds(a: string, b: string): [number, number] {
   let head = 0;
@@ -760,13 +775,24 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
     const markdown = before.markdown.slice(start, end);
     if (!markdown.includes('\n') || evidenced(markdown, bag, scan.embeds)) return [{ start, end }];
-    const parts: { start: number; end: number }[] = [];
+    const lines: { start: number; end: number; share: number }[] = [];
     let from = start;
     for (const line of markdown.split('\n')) {
-      if (line.trim()) parts.push({ start: from, end: from + line.length });
+      if (line.trim()) lines.push({ start: from, end: from + line.length, share: shareOf(line, new Map(bag)) });
       from += line.length + 1;
     }
-    return parts;
+    // Each line takes its letters from what went, best match first, so a neighbour's similar line is not taken as
+    // the remover's too.
+    const left = new Map(bag);
+    const kept = [...lines].sort((x, y) => y.share - x.share).filter((line) => {
+      const text = before.markdown.slice(line.start, line.end);
+      if (!charsOf(text).length) return evidenced(text, bag, scan.embeds);
+      const trial = new Map(left);
+      if (shareOf(text, trial) < 0.6) return false;
+      for (const [char, n] of trial) left.set(char, n);
+      return true;
+    });
+    return kept.sort((x, y) => x.start - y.start).map(({ start: s0, end: e0 }) => ({ start: s0, end: e0 }));
   };
   for (const { start, end } of found.flatMap((span) => spansOf(span.start, span.end))) {
     // Whole lines keep their line ends out of the passage; words keep their own spacing.
