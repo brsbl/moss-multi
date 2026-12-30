@@ -11,7 +11,7 @@ import {
   type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
 import { reshapeArea } from './api.ts';
-import { cancelPick, draftOn, finishPick, pickingOn, setAsidePart, shownPicture, subscribeAreas } from './areas.ts';
+import { cancelPick, draftOn, finishPick, pickBegins, pickingOn, setAsidePart, shownPicture, subscribeAreas } from './areas.ts';
 import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
 import { myPrincipalId } from './people.ts';
 
@@ -178,9 +178,17 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
   const commitRef = useRef(commit);
   commitRef.current = commit;
 
-  // A nudge still waiting to save when the box goes (the note left, the switch turned off) is saved now.
-  useEffect(() => () => {
-    if (commitTimer.current) commitRef.current(latest.current);
+  // A nudge still waiting to save when the box goes (the note left, the switch turned off) or the page does (a
+  // reload, a closed tab, a frame removed) is saved now.
+  useEffect(() => {
+    const flush = () => {
+      if (commitTimer.current) commitRef.current(latest.current);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
   }, []);
 
   const drag = (edge: Edge) => (event: ReactPointerEvent<HTMLElement>) => {
@@ -322,6 +330,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     event.stopPropagation();
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
+    pickBegins(editor);
     const start = at(event, box);
     const origin = [event.clientX, event.clientY];
     const slop = DRAG_SLOP[event.pointerType] ?? 6;
@@ -369,6 +378,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     if (!event.key.startsWith('Arrow')) return;
     event.preventDefault();
     event.stopPropagation();
+    pickBegins(editor);
     setKeyboard((current) => (current ? stepped(current, event.key, event.shiftKey, event.altKey ? FINE_STEP : STEP) : KEYBOARD_START));
   };
 

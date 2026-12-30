@@ -45,11 +45,13 @@ const REFUSED: Record<string, string> = {
 };
 const FAILED = "Your comment couldn't be saved. Try again.";
 
-async function post(path: string, body: unknown, method = 'POST'): Promise<{ ok: boolean; error?: string }> {
+async function post(path: string, body: unknown, method = 'POST', keepalive = false): Promise<{ ok: boolean; error?: string }> {
   const share = shareToken();
   try {
     const response = await fetch(path, {
       method,
+      // A save made as the page goes (a reshape's last nudge on pagehide) outlives the page.
+      ...(keepalive ? { keepalive: true } : {}),
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json', accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -242,7 +244,7 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
  */
 export async function reshapeArea(docId: string, id: string, area: PictureArea, drawnOn?: string): Promise<Completion> {
   holdShape(id, area);
-  const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH');
+  const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH', true);
   if (result.ok) return { ok: true };
   settleShape(id);
   refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");

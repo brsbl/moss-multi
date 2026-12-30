@@ -85,6 +85,9 @@ export function hydrateComments(
           : {}),
       ...(typeof meta.resolvedAt === 'number' ? { resolvedAt: meta.resolvedAt } : {}),
       ...(meta.resolvedBy ? { resolvedBy: meta.resolvedBy } : {}),
+      // moss-multi seam: picture-areas (comments.md §15): a comment's part and picture name ride along, untouched
+      ...(meta.area ? { area: meta.area } : {}),
+      ...(typeof meta.pictureLabel === 'string' ? { pictureLabel: meta.pictureLabel } : {}),
     };
   }
   return result;

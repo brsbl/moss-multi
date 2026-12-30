@@ -9,7 +9,8 @@ import { toBase64 } from '@moss-multi/core/tree-anchor';
 import { pictureKey } from '@moss-multi/protocol/picture-area';
 import { COMMENTS_CLIENT_META, DocComments, listComments, type CommentRecord } from './doc/comments.ts';
 import type { DocStore } from './doc/persistence.ts';
-import { importBody } from './server-doc.ts';
+import { bodyState, reconcileBody } from './reconcile.ts';
+import { exportDocMarkdown, importBody } from './server-doc.ts';
 
 function storeFor(): DocStore {
   const meta = new Map([[COMMENTS_CLIENT_META, '']]);
@@ -94,5 +95,58 @@ describe('a picture replaced while its part was drawn @p:mean-1', () => {
     expect(comments.create({ author: 'ben', id: 'reply', text: 'Yes.', parentId: 'part' })).toMatchObject({ ok: true });
     expect(comments.resolve('part', false, 'user')).toMatchObject({ ok: true });
     expect((doc.getMap('comments').get('c:part') as CommentRecord).area).toEqual(area);
+  });
+});
+
+describe('a comment stays on its picture through an agent edit, found by its file @p:mean-1 @p:agt-1', () => {
+  const TABLE = (left: string, right: string) => `A table.\n\n| Before | After |\n| --- | --- |\n| ${left} | ${right} |\n\nTail.`;
+  const cases: [string, string, string][] = [
+    ['a new alt text and a caption right below it', 'Intro.\n\n![The site](assets/site.png)\n\nTail.', 'Intro.\n\n![The studio site](assets/site.png)\n\nThe site, as it opened in May.\n\nTail.'],
+    ['a move to another table cell', TABLE('![The site](assets/site.png)', 'Notes'), TABLE('Notes, moved', '![The site](assets/site.png)')],
+    ['a move to another table cell with a new alt text', TABLE('![The site](assets/site.png)', 'Empty'), TABLE('Empty', '![The studio site](assets/site.png)')],
+    [
+      'a new alt text, a caption below, and a move to another table cell',
+      TABLE('![The site](assets/site.png)', 'Empty'),
+      `${TABLE('Empty', '![The studio site](assets/site.png)')}\n\nThe site, as it opened in May.`,
+    ],
+    ['a move out of a table to the note under it', TABLE('![The site](assets/site.png)', 'Empty'), `${TABLE('Empty', 'Empty')}\n\n![The site](assets/site.png)`],
+  ];
+  for (const [what, note, edited] of cases) {
+    it(what, () => {
+      const doc = new Y.Doc();
+      importBody(doc, note);
+      const comments = new DocComments(doc, storeFor());
+      const [item] = pictures(doc);
+      expect(comments.create({ author: 'ada', id: 'whole', text: 'The whole picture.', anchor: on(item!) })).toMatchObject({ ok: true });
+      expect(comments.create({ author: 'ada', id: 'part', text: 'This part.', anchor: on(item!), area: AREA })).toMatchObject({ ok: true });
+      comments.flush();
+      const target = new Y.Doc();
+      importBody(target, edited);
+      expect(reconcileBody(doc, bodyState(target), 'agent-push')).toBe(true);
+      expect(exportDocMarkdown(doc)).toBe(exportDocMarkdown(target));
+      comments.flush();
+      const [now] = pictures(doc);
+      for (const id of ['whole', 'part']) {
+        const row = listComments(doc).find((r) => r.id === id)!;
+        expect(row.status, `${what}: ${id} stays`).toBe('anchored');
+        expect(row.picture?.src).toBe('assets/site.png');
+        expect((doc.getMap('comments').get(`a:${id}`) as { start: string }).start).toBe(on(now!).start);
+      }
+      expect((doc.getMap('comments').get('c:part') as CommentRecord).area, 'the part is kept').toEqual(AREA);
+    });
+  }
+
+  it('a file found twice after the edit is not guessed at: the comment detaches', () => {
+    const doc = new Y.Doc();
+    importBody(doc, TABLE('![The site](assets/site.png)', 'Empty'));
+    const comments = new DocComments(doc, storeFor());
+    const [item] = pictures(doc);
+    expect(comments.create({ author: 'ada', id: 'whole', text: 'The whole picture.', anchor: on(item!) })).toMatchObject({ ok: true });
+    comments.flush();
+    const target = new Y.Doc();
+    importBody(target, `${TABLE('Empty', '![The studio site](assets/site.png)')}\n\n![The site](assets/site.png)`);
+    expect(reconcileBody(doc, bodyState(target), 'agent-push')).toBe(true);
+    comments.flush();
+    expect(listComments(doc).find((r) => r.id === 'whole')!.status).toBe('orphaned');
   });
 });
