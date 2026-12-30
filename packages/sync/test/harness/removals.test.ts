@@ -484,7 +484,7 @@ describe('deletion messages and restores @p:mean-3', () => {
   }
   for (const [kind, first, count, want] of [
     ['a paragraph with the picture below it', 'Text above the picture.', 2, ['Text above the picture.\n\n![First picture](assets/one.png)']],
-    ['a paragraph with the code block below it', 'Text above the code.', 2, ['Text above the code.\n\n~~~\nconst a = 1;\n~~~']],
+    ['a paragraph with the code block below it', 'Text above the code.', 2, ['Text above the code.\n\n~~~plaintext\nconst a = 1;\n~~~']],
     ['a picture alone', 'assets/two.png', 1, ['![Lone picture](assets/two.png)']],
     ['a picture with its caption', 'assets/five.png', 1, ['![Captioned](assets/five.png) A caption beside it']],
     ['two pictures in a row', 'assets/three.png', 2, ['![Pair one](assets/three.png)\n\n![Pair two](assets/four.png)']],
@@ -497,12 +497,12 @@ describe('deletion messages and restores @p:mean-3', () => {
       await syncAll(ben, ada);
       await settled(ada, ben);
       const events = await removals(opened);
-      expect(events.map((event) => event.passages.map((p) => p.markdown.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').replace(/```/g, '~~~')))).toEqual([want]);
+      expect(events.map((event) => event.passages.map((p) => p.markdown.split('\n').map((line) => line.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').replace(/```/g, '~~~')))).toEqual([want]);
     });
   }
   for (const [kind, first, second, words] of [
     ['pictures', 'assets/three.png', 'assets/four.png', ['![Pair one](assets/three.png)', '![Pair two](assets/four.png)']],
-    ['code blocks', 'code#1', 'code#2', ['~~~\nx = 2\n~~~', '~~~\ny = 3\n~~~']],
+    ['code blocks', 'code#1', 'code#2', ['~~~plaintext\nx = 2\n~~~', '~~~plaintext\ny = 3\n~~~']],
   ] as const) {
     it('makes one event each when two people delete neighbouring ' + kind + ' at once', async () => {
       const { opened, ada, ben } = await blocks();
