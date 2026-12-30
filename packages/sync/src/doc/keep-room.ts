@@ -145,11 +145,12 @@ export class KeepRoom {
   }
 
   /**
-   * A window's last socket closed. A clean close (1000, or 1001 as the page leaves) ends it: the client closes cleanly
-   * only once the server has acked everything it holds (A§10.1). Any other close may come back with words.
+   * A window's last socket closed. Only the client's own clean close (1000) ends it: it closes so only once the server
+   * has acked everything it holds (A§10.1). Any other close may come back with words, the browser's own as the page
+   * goes (1001) too: a page closed with no lifecycle event, or before it could send, leaves its edits on the device.
    */
   closed(window: string, code: number, now: number): void {
-    if (code === 1000 || code === 1001) this.#sql.exec('DELETE FROM keep_windows WHERE id = ?', window);
+    if (code === 1000) this.#sql.exec('DELETE FROM keep_windows WHERE id = ?', window);
     else this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
     this.#capDropped();
   }

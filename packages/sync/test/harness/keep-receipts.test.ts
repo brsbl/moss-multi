@@ -419,6 +419,18 @@ describe('undo near the structure limit, alone', () => {
 
 
 describe('dropped windows', () => {
+  it('the browser closing as the page goes (1001) leaves the window dropped, not ended; a clean close ends it', async () => {
+    const opened = await note();
+    const gone = await connectWindow(opened, BEN, { window: 'ben-window-01' });
+    await gone.hello();
+    await gone.drop(1001);
+    expect(windowRows(opened.backing).find((w) => w.id === 'ben-window-01')).toMatchObject({ open: 0, dropped_at: expect.any(Number) });
+    const clean = await connectWindow(opened, BEN, { window: 'ben-window-02' });
+    await clean.hello();
+    await clean.drop(CLOSE.normal);
+    expect(windowRows(opened.backing).map((w) => w.id)).not.toContain('ben-window-02');
+  });
+
   it('are capped per note: past KEPT_WINDOWS_MAX the oldest dropped one goes first', async () => {
     const opened = await note();
     for (let i = 0; i < KEPT_WINDOWS_MAX + 5; i += 1) {
