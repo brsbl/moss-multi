@@ -3554,6 +3554,7 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   #refuse(connection: Connection, reason: WriteRefusalReason, code: number, limit: DocLimit = 'state'): true {
+    console.log('KEEPDBG refuse', String(reason), JSON.stringify(new Error().stack ?? '')); // KEEPDBG
     // `limit` is additive: a client from before it reads the bytes notice.
     const event: ServerEvent = limit === 'state' ? { t: 'write-refused', reason } : { t: 'write-refused', reason, limit };
     this.sendCustomMessage(connection, JSON.stringify(event));
