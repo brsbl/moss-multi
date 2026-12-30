@@ -146,6 +146,11 @@ describe('kept comment drafts', () => {
     expect(store.rows.size, 'nothing is kept after it').toBe(0);
   });
 
+  it('a discard before the device is known does not wait for it: the tab has kept nothing', async () => {
+    const drafts = new KeptDrafts(() => new Promise(() => undefined), () => false);
+    await expect(drafts.discard()).resolves.toBeUndefined();
+  });
+
   it('keeps each note’s boxes apart', async () => {
     const { tab } = await deviceWith();
     const one = tab();

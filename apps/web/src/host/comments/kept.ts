@@ -7,7 +7,7 @@
 // sent, or emptied, lets go of its row; a sign-out clears every row of the account.
 import type { PictureArea } from '@moss-multi/protocol/picture-area';
 import { COMMENT_DRAFTS_DB, COMMENT_DRAFTS_STORE } from '@moss-multi/protocol/unsent';
-import { deviceReady, isDiscarded, onDiscard, type Device } from '../collab/unsent/device.ts';
+import { deviceKnown, deviceReady, isDiscarded, onDiscard, type Device } from '../collab/unsent/device.ts';
 import type { Sealed } from '../collab/unsent/store.ts';
 import type { Minted } from './mint.ts';
 
@@ -170,7 +170,8 @@ export class KeptDrafts {
   #ready: Promise<KeptPlace | null> | null = null;
   #stopped = false;
 
-  constructor(private readonly place: () => Promise<KeptPlace | null>) {
+  /** `known`: whether the device is known yet; until it is, place waits and this tab has kept nothing. */
+  constructor(private readonly place: () => Promise<KeptPlace | null>, private readonly known: () => boolean = () => true) {
     // A sign-out that discards what the device keeps (device.ts) lets these go too, whether this tab kept any or not.
     onDiscard(() => this.discard());
   }
@@ -330,6 +331,7 @@ export class KeptDrafts {
     this.#stopped = true;
     this.#shown.clear();
     this.#due.clear();
+    if (!this.known()) return;
     await this.flushed();
     const ready = await this.place().catch(() => null);
     await ready?.store.clear(ready.device.account).catch(() => undefined);
@@ -342,4 +344,4 @@ export const kept = new KeptDrafts(async () => {
   if (!device) return null;
   const store = await openDraftStore();
   return store ? { device, store } : null;
-});
+}, deviceKnown);

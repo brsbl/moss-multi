@@ -144,6 +144,9 @@ export const deviceReady = (): Promise<Device | null> => ready;
 
 export const isDiscarded = (): boolean => discarded;
 
+/** Whether this tab knows its device yet (deviceReady has settled): before sign-in is known, nothing is kept. */
+export const deviceKnown = (): boolean => current !== undefined;
+
 /**
  * Called once the tab knows who is signed in (host/auth.ts): opens the store and fetches the account's key. A tab
  * signs in at most once; a different person means a new page (sign-out leaves it).
