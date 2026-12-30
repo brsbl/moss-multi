@@ -17,6 +17,7 @@ import { TrashConfirmation } from './surfaces/TrashConfirmation.tsx';
 import { takeGateAnswer } from './access.ts';
 import { docIdFromPath, folderIdFromPath, installBridge, WORKSPACE, type Bridge } from './bridge/index.ts';
 import { enableFrameDocument } from './html-frame.ts';
+import { experiments } from './experiments.ts';
 import { inbox } from './inbox.ts';
 import { installBackspaceGuard, installCoveredNoteGuard } from './opening-guard.ts';
 import { printWhenReady } from './pdf-print.ts';
@@ -97,6 +98,7 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
     createTrashGuard({ close: closeDocsToWrites, waitAcked: waitDocsAcked, confirm: askTrashConfirmation, end: endTrashedDocs }),
     (event) => {
       inbox.receive(event);
+      experiments.receive(event);
       reaskDocRoles(event);
     },
     reopenDocs,

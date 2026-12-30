@@ -6,6 +6,7 @@
   "exports": {
     "./client-protocol": "./src/client-protocol.ts",
     "./dom-contract": "./src/dom-contract.ts",
+    "./experiments": "./src/experiments.ts",
     "./html-frame": "./src/html-frame.ts",
     "./limits": "./src/limits.ts",
     "./media": "./src/media.ts",
