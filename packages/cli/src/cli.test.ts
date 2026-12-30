@@ -805,11 +805,13 @@ describe('comments and suggestions (A§17 read commands)', () => {
       { id: 'c-area', parentId: null, author: ada, text: 'This part.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 1, picture: { src: 'assets/site.png', alt: 'The site' }, area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, pictureChanged: true },
       { id: 'c-whole', parentId: null, author: ada, text: 'All of it.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 2, picture: { src: 'assets/site.png', alt: '' } },
       { id: 'c-cut', parentId: null, author: ada, text: 'The cuff.', quote: '\ufffc', status: 'orphaned', resolved: false, createdAt: 3, area: { x: 0.5, y: 0.6, w: 0.2, h: 0.1 }, pictureLabel: 'coat.jpg' },
+      { id: 'c-copy', parentId: null, author: ada, text: 'The second one.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 4, picture: { src: 'assets/tile.png', alt: 'A tile', copy: 2, copies: 3 } },
     ];
     const result = await cli(['comments', ID_A]);
     expect(result.code).toBe(0);
     expect(result.out).toContain('    on picture assets/site.png "The site" area 0.1,0.2,0.3,0.4  (picture changed)\n');
     expect(result.out).toContain('    on picture assets/site.png\n');
+    expect(result.out, 'a picture the note holds copies of says which copy').toContain('    on picture assets/tile.png "A tile" (2 of 3)\n');
     expect(result.out, 'a detached one names its picture, not an empty quote').toContain('(detached)\n    was on picture "coat.jpg" area 0.5,0.6,0.2,0.1\n');
     expect(result.out).not.toContain('\ufffc');
   });

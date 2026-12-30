@@ -14,7 +14,7 @@ import {
 } from './api.ts';
 import { handBack as hold, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
-import { areaRect, draftArea, pictureElement, startPick, subscribeAreas } from './areas.ts';
+import { areaRect, draftArea, draftPicture, pictureElement, startPick, subscribeAreas } from './areas.ts';
 import { pictureAreasOn } from './areas-switch.ts';
 import {
   commentsAtPoint, isShared, noteBound, painterOf, pictureChangedFor, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint,
@@ -72,7 +72,7 @@ export function createFromCommand(editor: LexicalEditor, payload: { text: string
     ? $mintNode(painter.binding, nodeKey)
     : ((target && 'text' in target ? target.text : null) ?? mintCurrent(editor, painter.binding));
   if (!minted) return false;
-  createComment(painter.docId, painter.binding.doc, minted, payload.text, nodeKey ? draftArea(editor, nodeKey) : undefined);
+  createComment(painter.docId, painter.binding.doc, minted, payload.text, nodeKey ? draftArea(editor, nodeKey) : undefined, nodeKey ? draftPicture(editor, nodeKey) : undefined);
   if (!nodeKey && editor.isEditable()) editor.update($collapseToFocus);
   return true;
 }

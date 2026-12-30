@@ -39,6 +39,7 @@ const REFUSED: Record<string, string> = {
   'too-many-reactions': 'This comment has as many reactions as it can hold.',
   'not-a-picture': 'That picture is no longer there, so the comment was not changed.',
   'bad-area': "That part of the picture couldn't be used. Try again.",
+  'picture-changed': 'The picture was replaced while you were marking it, so nothing was saved. Your words are kept: mark the part again.',
   unauthenticated: 'Sign in to comment.',
   forbidden: "You can't comment on this note.",
 };
@@ -210,12 +211,15 @@ const sameAnchor = (a: Minted, b: Minted) => a.kind === b.kind && a.start === b.
 const sameArea = (a: PictureArea | undefined, b: PictureArea | undefined) =>
   a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 
+/** A part as sent: with the key of the picture it was drawn on, so a picture replaced meanwhile refuses it. */
+const drawn = (area: PictureArea, drawnOn: string | undefined) => (drawnOn ? { ...area, picture: drawnOn } : area);
+
 /**
  * Creates a root comment on `minted`; it paints at once. A resubmit of the same text on the same anchor is the same
  * comment: one still in flight is not sent again, and a failed one is retried under its proposed id, so a write whose
  * answer was lost lands once. Any other text is a new comment, and replaces the anchor's failed drafts.
  */
-export function createComment(docId: string, doc: Doc, minted: Minted, text: string, area?: PictureArea): string {
+export function createComment(docId: string, doc: Doc, minted: Minted, text: string, area?: PictureArea, drawnOn?: string): string {
   const onAnchor = (draft: Draft) => draft.anchor !== undefined && sameAnchor(draft.anchor, minted) && sameArea(draft.area, area);
   const same = held(docId, 'root').filter((draft) => onAnchor(draft) && draft.text === text);
   const inFlight = same.find((draft) => draft.failed === undefined);
@@ -228,7 +232,7 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
   // A pending area has no picture key yet: it paints as drawn, never as "picture changed".
   modelFor(doc).addPending(id, { ...pendingRecord(text), ...(area ? { area: { ...area, picture: PENDING_PICTURE } } : {}) }, anchor);
   submit(docId, 'root', { id, text, anchor: minted, ...(area ? { area } : {}) }, () =>
-    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area } : {}) }), onAnchor);
+    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area: drawn(area, drawnOn) } : {}) }), onAnchor);
   return id;
 }
 
@@ -236,9 +240,9 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
  * Changes the part of the picture the caller's own comment covers (comments.md §15). The new shape shows at once and
  * stays until the record has it; a refused save puts the stored one back and says why.
  */
-export async function reshapeArea(docId: string, id: string, area: PictureArea): Promise<Completion> {
+export async function reshapeArea(docId: string, id: string, area: PictureArea, drawnOn?: string): Promise<Completion> {
   holdShape(id, area);
-  const result = await post(commentPath(docId, id), { area }, 'PATCH');
+  const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH');
   if (result.ok) return { ok: true };
   settleShape(id);
   refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");

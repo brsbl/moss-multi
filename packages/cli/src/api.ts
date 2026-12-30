@@ -40,7 +40,8 @@ export interface CommentRow {
   resolved: boolean;
   createdAt: number;
   /** A root on a picture: its source and alt text as they are now. */
-  picture?: { src: string; alt: string };
+  /** Which copy it is, when the note holds several: copy `copy` of `copies` in reading order. */
+  picture?: { src: string; alt: string; copy?: number; copies?: number };
   /** The part of the picture it covers, in 0 to 1 from its top-left; absent on a whole-picture comment. */
   area?: { x: number; y: number; w: number; h: number };
   /** The picture was replaced after the area was drawn. */

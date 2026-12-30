@@ -4,8 +4,8 @@
 // is sent with the comment, and the DocDO writes it into the record.
 import { commentDraftAtom, type CommentDraft } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
 import type { getDefaultStore } from 'jotai';
-import type { LexicalEditor } from 'lexical';
-import { sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
+import { $getNodeByKey, type LexicalEditor } from 'lexical';
+import { pictureKey, sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
 
 type Store = ReturnType<typeof getDefaultStore>;
 
@@ -70,7 +70,7 @@ export function finishPick(editor: LexicalEditor, area: PictureArea | null, word
   if (!pick) return;
   picks.delete(editor);
   if (words) keepWordsWithTheirPart(words.store, words.noteId, pick.nodeKey, area);
-  if (area) holdDraft(editor, pick.nodeKey, area);
+  if (area) holdDraft(editor, pick.nodeKey, area, shownPicture(editor, pick.nodeKey));
   else drafts.delete(editor);
   notifyAreas();
   pick.open();
@@ -115,9 +115,27 @@ export function setAsidePart(nodeKey: string): PictureArea | null {
   return null;
 }
 
+/**
+ * The key of the picture block `nodeKey` shows in `editor` now: what a part drawn there is drawn on, sent with it so
+ * the server refuses it if the picture is replaced before it lands (comments.md §15).
+ */
+export function shownPicture(editor: LexicalEditor, nodeKey: string): string | null {
+  return editor.getEditorState().read(() => {
+    const node = $getNodeByKey(nodeKey) as { getSrc?: () => unknown } | null;
+    const src = node?.getSrc?.();
+    return typeof src === 'string' ? pictureKey(src) : null;
+  });
+}
+
 // ---- The area the open comment box is about ----
 
-const drafts = new Map<LexicalEditor, { nodeKey: string; area: PictureArea }>();
+const drafts = new Map<LexicalEditor, { nodeKey: string; area: PictureArea; picture: string | null }>();
+
+/** The picture the open box's part was drawn on (shownPicture when the pick ended), if the box has a part. */
+export function draftPicture(editor: LexicalEditor, nodeKey: string): string | undefined {
+  const draft = drafts.get(editor);
+  return draft && draft.nodeKey === nodeKey ? draft.picture ?? undefined : undefined;
+}
 
 export function draftOn(editor: LexicalEditor, nodeKey: string): PictureArea | null {
   const draft = drafts.get(editor);
@@ -130,8 +148,8 @@ export const draftArea = (editor: LexicalEditor, nodeKey: string): PictureArea |
 const OPEN_ATTR = 'data-moss-comment-ui-open';
 
 /** Keeps the draft while moss's comment box is open; it goes when the box closes (sent or cancelled). */
-function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea): void {
-  drafts.set(editor, { nodeKey, area });
+function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea, picture: string | null): void {
+  drafts.set(editor, { nodeKey, area, picture });
   if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
   const html = document.documentElement;
   let opened = html.hasAttribute(OPEN_ATTR);
