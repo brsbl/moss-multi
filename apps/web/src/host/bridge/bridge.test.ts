@@ -415,6 +415,20 @@ describe('the T3.7 bridge: tab, print and download (R4; A§9 Export)', () => {
     }
   });
 
+  it('prints in place inside a frame on another site, where a new tab would hold none of the frame\'s session (A§18)', async () => {
+    const openWindow = vi.fn(() => true);
+    const printInPlace = vi.fn(() => true);
+    const session = memory();
+    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), browser: hooks({ framed: true, openWindow, printInPlace, session }) });
+    const id = await api.notes.createPdfExportSession('d1', { title: 'Plans', markdown: '' });
+    expect(await api.notes.openPdfExportPreview(id)).not.toBeNull();
+    expect(printInPlace).toHaveBeenCalledWith(`/pdf-export?pdfExportSessionId=${id}`);
+    expect(openWindow).not.toHaveBeenCalled();
+    // The print page is a frame of this page, so it reads the session from the same session storage.
+    const printPage = createBridge({ pathname: () => '/pdf-export', fetch: quiet(), browser: hooks({ framed: true, session }) });
+    expect(await printPage.notes.getPdfExportSession(id)).toMatchObject({ noteId: 'd1', title: 'Plans' });
+  });
+
   it('reports a blocked print tab as a failed open', async () => {
     const api = createBridge({ pathname: () => '/', fetch: quiet(), browser: hooks({ openWindow: () => false, session: memory() }) });
     const id = await api.notes.createPdfExportSession('d1', { title: 'Plans', markdown: '' });

@@ -5,7 +5,7 @@ import { routePartykitRequest } from 'partyserver';
 import { DocDO } from '@moss-multi/sync';
 import { handleApi } from './api/router.ts';
 import { notifySuggestion } from './api/suggestions.ts';
-import { refusalFor } from './auth/config.ts';
+import { frameAncestors, refusalFor } from './auth/config.ts';
 import { handleAuthRoute } from './auth/route.ts';
 import { asAppEnv } from './env.ts';
 import { BUILD } from './provenance.ts';
@@ -53,7 +53,7 @@ export default createServerEntry({
         refuseSocket,
         startFetch: async (req) => {
           const nonce = mintNonce();
-          return withCsp(await startFetch(req, { context: { nonce } }), nonce, req.url);
+          return withCsp(await startFetch(req, { context: { nonce } }), nonce, req.url, frameAncestors(appEnv));
         },
       });
       await drainUnreadBody(request);

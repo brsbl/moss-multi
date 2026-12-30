@@ -51,6 +51,13 @@ describe('authenticateParty', () => {
     expect(await authenticateParty(upgrade(docId, {}, '?share=forged-token'), docId, env)).toEqual({ ok: false, code: CLOSE.unavailable });
   });
 
+  it('closes 4402 when the socket names another account than its session, and admits its own', async () => {
+    const docId = await insertDoc(d1.db, ada);
+    await insertGrant(d1.db, { docId }, ben, 'editor');
+    expect(await authenticateParty(upgrade(docId, { cookie: ben.cookie }, `?account=${ada.id}`), docId, env)).toEqual({ ok: false, code: CLOSE.sessionEnded });
+    expect((await authenticateParty(upgrade(docId, { cookie: ada.cookie }, `?account=${ada.id}`), docId, env)).ok).toBe(true);
+  });
+
   it('closes 4401 with no credential', async () => {
     const docId = await insertDoc(d1.db, ada);
     expect(await authenticateParty(upgrade(docId), docId, env)).toEqual({ ok: false, code: CLOSE.noPrincipal });

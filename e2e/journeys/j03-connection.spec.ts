@@ -15,6 +15,7 @@ import { acceptInvite } from '../lib/grants.ts';
 import { cookieHeader, holdDocSockets, openDocClient } from '../lib/doc-client.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import { expect, test, ui } from '../lib/test.ts';
+import { denyStorage } from '../lib/unsent.ts';
 import { OUTDATED_ERROR, PROTOCOL_HEADER, PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
 
 const BOOT_TIMEOUT = 30_000;
@@ -446,11 +447,15 @@ test('j03-connection: a bundle older than the server\'s client protocol is close
 const OUTDATED_OPENING = 'An update arrives mid-sentence';
 const OUTDATED_UNSYNCED = ' typed before the update, never acked';
 
-test('j03-connection: Reload on an outdated window that holds unsynced edits asks first, and Cancel keeps the window and its edits @p:col-4', async ({ actors }) => {
+test('j03-connection: Reload on an outdated window that holds unsynced edits only in this window asks first, and Cancel keeps the window and its edits @p:col-4', async ({ actors }) => {
   const shared = await sharedNote(actors, OUTDATED_OPENING);
   const { docId } = shared;
   const ben = await peerWindow(actors, shared, true);
   await actors.requireDistinct(2);
+  // The browser keeps nothing for this site, so the edits live only in this window (j03-unsent-refused has the window
+  // whose edits are on the device: its Reload does not ask).
+  await ben.context.addInitScript(denyStorage);
+  await ben.page.reload();
   await ui.waitBodyLive(ben, docId);
   const sever = ben.sever;
   if (!sever) throw new Error('Ben must be severable');

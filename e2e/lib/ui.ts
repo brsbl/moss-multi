@@ -27,13 +27,21 @@ export async function waitForLoginCard(actor: Actor, mode: LoginMode = 'Sign in'
 }
 
 /** Signs in through the card; `password` overrides the principal's own (a wrong-password leg). */
-export async function signInThroughCard(actor: Actor, principal: Principal, { password = principal.password } = {}): Promise<void> {
+export async function signInThroughCard(actor: Actor, principal: Principal, { password = principal.password, tap = false } = {}): Promise<void> {
   const form = loginForm(actor, 'Sign in');
-  await form.getByLabel('Email', { exact: true }).fill(principal.email);
-  await form.getByLabel('Password', { exact: true }).fill(password);
+  const email = form.getByLabel('Email', { exact: true });
+  const secret = form.getByLabel('Password', { exact: true });
+  // `tap`: a finger on a touch screen, which focuses each field before the keyboard types.
+  if (tap) await email.tap();
+  await email.fill(principal.email);
+  if (tap) await secret.tap();
+  await secret.fill(password);
   await authHeadroom('sign-in');
-  await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await press(form.getByRole('button', { name: 'Sign in', exact: true }), tap);
 }
+
+/** A click, or with `tap` a tap on a touch screen. */
+const press = (target: Locator, tap: boolean): Promise<void> => (tap ? target.tap() : target.click());
 
 /** Switches the card to sign-up and creates the principal's account. */
 export async function signUpThroughCard(actor: Actor, principal: Principal): Promise<void> {
@@ -208,9 +216,9 @@ export async function expectNoRemount(actor: Actor, docId: string, when: string)
  * "+ Note": the trigger, then a new pane that binds, then focus in its title (R2). Returns the new doc id and
  * restarts remount observation there (a note switch is a declared remount).
  */
-export async function createNote(actor: Actor): Promise<string> {
+export async function createNote(actor: Actor, { tap = false } = {}): Promise<string> {
   const before = new Set(await paneIds(actor));
-  await actor.page.getByRole(NEW_NOTE.role, { name: NEW_NOTE.name }).click();
+  await press(actor.page.getByRole(NEW_NOTE.role, { name: NEW_NOTE.name }), tap);
   await actor.page.waitForFunction(
     ({ attr, docIdAttr, known }) =>
       [...document.querySelectorAll(`[${attr}]`)].some((p) => !known.includes(p.getAttribute(docIdAttr) ?? '')),
@@ -230,8 +238,8 @@ export type Access = 'Can view' | 'Can comment' | 'Can suggest' | 'Can edit' | '
 export type LinkAccess = 'Can view' | 'Can comment' | 'Can edit';
 
 /** Opens the note's More actions and returns the open menu. */
-export async function openNoteMenu(actor: Actor, docId: string): Promise<Locator> {
-  await pane(actor, docId).getByRole('button', { name: 'More actions', exact: true }).click();
+export async function openNoteMenu(actor: Actor, docId: string, { tap = false } = {}): Promise<Locator> {
+  await press(pane(actor, docId).getByRole('button', { name: 'More actions', exact: true }), tap);
   const menu = actor.page.getByRole('menu');
   await expect(menu, `${actor.label}: More actions opens`).toBeVisible();
   return menu;

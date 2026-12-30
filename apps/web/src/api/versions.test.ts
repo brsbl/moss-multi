@@ -103,7 +103,7 @@ describe('version routes @p:mean-3', () => {
   it('lists and reads for any reader, saves and restores for an editor, as the caller', async () => {
     const listed = await send('GET', cara.cookie, versions());
     expect(listed.status).toBe(200);
-    expect(await listed.json()).toEqual({ versions: [META] });
+    expect(await listed.json()).toEqual({ versions: [META], names: {} });
     const read = await send('GET', cara.cookie, `${versions()}/v1`);
     expect(read.status).toBe(200);
     expect(await read.json()).toEqual({ version: { ...META, markdown: '# T\n' } });

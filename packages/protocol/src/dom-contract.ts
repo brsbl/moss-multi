@@ -37,6 +37,11 @@ export const SYNC_UNACKED_ATTR = 'data-sync-unacked';
 
 /** On the connection indicator, in the pane's top bar. */
 export const CONNECTION_ATTR = 'data-connection';
+/**
+ * Also on it: `kept` while this note's unacked edits are kept on the device (they outlive the tab), `window` while
+ * only this window holds them (no storage, it failed, or a frame on another site whose storage may not last).
+ */
+export const UNSENT_DEVICE_ATTR = 'data-unsent-device';
 export const CONNECTION_STATES = ['online', 'reconnecting', 'offline'] as const;
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
@@ -137,6 +142,8 @@ export const SUGGEST_CHIP_ATTR = 'data-suggest-chip';
 export const SUGGEST_TOGGLE_ATTR = 'data-suggest-toggle';
 /** The card offering back unsaved text: a closed suggestion's, and a comment thread's (COMMENT_HELD_ATTR) beside it. */
 export const SUGGEST_UNSAVED_ATTR = 'data-suggest-unsaved';
+/** In that card: text kept on the device that could not be sent, valued with its reason (protocol/unsent.ts). */
+export const UNSENT_HANDBACK_ATTR = 'data-unsent-handback';
 export const SUGGEST_MARK_ATTR = 'data-suggest-mark';
 /** The band at the canvas's bottom while someone who can edit or suggest is in Review. */
 export const REVIEW_BAND_ATTR = 'data-review-band';
@@ -169,6 +176,13 @@ export const DOC_SOCKET_PATH = '/parties/doc-d-o/';
  * each version row (its kind, with `data-version-id`), the selected version's content (`view` or `diff`) and the
  * version's whole title inside it. */
 export const HISTORY_BUTTON_ATTR = 'data-history-button';
+/** History's dot (A§14): on More actions and its Version history row while someone else changed the note unseen. */
+export const HISTORY_DOT_ATTR = 'data-history-dot';
+/** A deletion event's row in History's list, and its id (A§14). */
+export const REMOVAL_ROW_ATTR = 'data-removal-row';
+export const REMOVAL_ID_ATTR = 'data-removal-id';
+/** A removed passage, marked where it was in the note an event shows; its value is the passage's index. */
+export const REMOVED_PASSAGE_ATTR = 'data-removed-passage';
 export const HISTORY_VIEW_ATTR = 'data-history-view';
 export const HISTORY_VIEW_STATES = ['loading', 'error', 'empty', 'ready'] as const;
 export type HistoryViewState = (typeof HISTORY_VIEW_STATES)[number];

@@ -62,7 +62,7 @@ export const INVENTORY: Record<string, InventoryEntry> = {
   'notes.showInFinder': hidden('reveal-in-finder', 'no Finder'),
   'notes.getPdfExportSession': real('the /pdf-export tab reads its session from session storage, its own copy or its opener'),
   'notes.createPdfExportSession': real('one session in session storage, without renderedHtml (PdfExportApp never reads it)'),
-  'notes.openPdfExportPreview': real('window.open of /pdf-export, which calls window.print once ready (R4)'),
+  'notes.openPdfExportPreview': real("window.open of /pdf-export, which calls window.print once ready (R4); inside another site's frame, a hidden frame of the page"),
   'notes.openPdfExportRenderSurface': real('the same /pdf-export tab'),
   'notes.exportPdf': stub('unused at the pin; rejects'),
   'notes.exportMarkdown': real('a download of GET /api/docs/:id/content, the DocDO export (A§12)'),

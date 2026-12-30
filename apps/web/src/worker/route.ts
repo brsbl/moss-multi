@@ -10,7 +10,7 @@ import { HTML_FRAME_PATH, htmlFrameResponse } from './html-frame.ts';
 export const DOC_PARTY = 'doc-d-o';
 
 /** A party connection's verdict. Denials carry the close code the client sees (A§4.1, A§10.5). */
-export type PartyAuth = { ok: true; headers: Record<string, string> } | { ok: false; code: 4401 | 4404 | 4410 };
+export type PartyAuth = { ok: true; headers: Record<string, string> } | { ok: false; code: 4401 | 4402 | 4404 | 4410 };
 
 export interface RouteDeps {
   build: Build;
@@ -55,6 +55,7 @@ export function forwardPartyRequest(request: Request, trusted: Record<string, st
 
 const PARTY_STATUS = {
   4401: [401, 'unauthorized'],
+  4402: [401, 'session-ended'],
   4404: [404, 'not-found'],
   4410: [410, 'gone'],
 } as const;

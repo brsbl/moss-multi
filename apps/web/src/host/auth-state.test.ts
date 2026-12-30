@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  asSessionAnswer, backToLabel, createAuthStore, INVITED_TAGLINE, looksLikeEmail, LOOKUP_TIMEOUT_MS, refusalMessage, RETRY_MS, safeNext,
+  asSessionAnswer, backToLabel, createAuthStore, FRAME_CHECK_PATH, frameKeepsCookies, INVITED_TAGLINE, looksLikeEmail, LOOKUP_TIMEOUT_MS, refusalMessage, RETRY_MS, safeNext,
   SIGN_OUT_PATH, UNREACHABLE, type AuthDeps, type AuthState,
 } from './auth-state.ts';
 
@@ -271,5 +271,29 @@ describe('an API answer that says the caller is not signed in (T9.17)', () => {
     expect((await auth.sessionAware(api(401))('/api/docs/d1/content')).status).toBe(401);
     expect(deps.lookup).toHaveBeenCalledTimes(1);
     expect(auth.get()).toEqual({ status: 'signed-out' });
+  });
+});
+
+describe("the framed card's cookie check", () => {
+  const answers = (...kept: (boolean | 'error' | 'throw')[]) => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(FRAME_CHECK_PATH);
+      const next = kept.shift();
+      if (next === 'throw') throw new TypeError('offline');
+      return next === 'error' ? new Response('{}', { status: 503 }) : Response.json({ kept: next });
+    });
+    return fetcher as unknown as typeof fetch;
+  };
+
+  it('is kept when the probe comes back, and blocked only when the second answer says it did not', async () => {
+    expect(await frameKeepsCookies(answers(false, true))).toBe(true);
+    expect(await frameKeepsCookies(answers(true))).toBe(true);
+    expect(await frameKeepsCookies(answers(false, false))).toBe(false);
+  });
+
+  it('never blocks on a failed check: the card stays, and says what is wrong when the person signs in', async () => {
+    expect(await frameKeepsCookies(answers('throw'))).toBe(true);
+    expect(await frameKeepsCookies(answers(false, 'error'))).toBe(true);
+    expect(await frameKeepsCookies(answers('error', 'error'))).toBe(true);
   });
 });

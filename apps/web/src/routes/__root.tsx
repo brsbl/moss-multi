@@ -1,6 +1,7 @@
 import { BUILD_META } from '@moss-multi/protocol/dom-contract';
 import { HeadContent, Scripts, ScriptOnce, createRootRoute } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+import { VIEWPORT_SCRIPT } from '../host/viewport.ts';
 import { buildMeta } from '../provenance.ts';
 import mossIcon from '../../../../vendor/moss/logos/moss-sprout-icon.png';
 import appCss from '../styles.css?url';
@@ -31,6 +32,8 @@ function RootDocument({ children }: { children: ReactNode }) {
         <ScriptOnce>{THEME_SCRIPT}</ScriptOnce>
         <meta name={BUILD_META} content={buildMeta()} />
         <HeadContent />
+        {/* The viewport tag's phone settings, once the tag is in the head (host/viewport.ts). */}
+        <ScriptOnce>{VIEWPORT_SCRIPT}</ScriptOnce>
       </head>
       <body>
         {children}
