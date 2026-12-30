@@ -44,6 +44,13 @@ function partsOf(file: string): { body: string; frontmatter: string; fenced: boo
 
 const childrenOf = (node: SerializedNode): SerializedNode[] | null => (Array.isArray(node.children) ? node.children as SerializedNode[] : null);
 
+/** The files of the pictures under `node`. */
+function picturesOf(node: SerializedNode, out = new Set<string>()): Set<string> {
+  if (node.type === 'image' && typeof node.src === 'string') out.add(node.src);
+  for (const child of childrenOf(node) ?? []) picturesOf(child, out);
+  return out;
+}
+
 /**
  * A touched block, `target`, with each of its children the push left alone swapped back for the live child it came
  * from (recursively), when `live`, its re-import and `target` are the same kind of element; otherwise `target`.
@@ -94,9 +101,10 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
         // In place between their kept neighbours, some edited by the push: an untouched node is swapped back where the
         // target kept it, an edited one keeps its untouched children. In a table's rows or a row's cells the target may
         // hold more or fewer there (a row added or removed beside edited ones): each untouched node is matched by what
-        // it is, and each edited one with the target node between its matched neighbours that shares the most children
-        // with it (the first, on a tie); a target node left over stays new.
+        // it is, each edited one by its pictures, else with the target node between its matched neighbours that shares
+        // the most children with it (the first, on a tie); a target node left over stays new.
         const placed: (number | undefined)[] = [];
+        const byFile = new Set<number>();
         const taken = new Set<number>();
         for (let k = 0, last = before; k < ri - r; k++) {
           const at = kept.get(r + k);
@@ -105,15 +113,34 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
           taken.add(at);
           last = at;
         }
+        // Then an edited row is known by its pictures: the target row between its placed neighbours that holds one of
+        // its pictures' files is the same row, whatever was added, removed or captioned around it.
+        const nextPlaced = (k: number) => {
+          for (let next = k + 1; next < ri - r; next++) if (placed[next] !== undefined) return placed[next]!;
+          return after;
+        };
+        for (let k = 0, last = before; k < ri - r; k++) {
+          if (placed[k] !== undefined) { last = placed[k]!; continue; }
+          const own = picturesOf(reimported[r + k]!);
+          if (!own.size) continue;
+          for (let at = last + 1, high = nextPlaced(k); at < high; at++) {
+            if (taken.has(at) || ![...picturesOf(target[at]!)].some((file) => own.has(file))) continue;
+            placed[k] = at;
+            byFile.add(k);
+            taken.add(at);
+            last = at;
+            break;
+          }
+        }
         let low = before;
         for (let k = 0; k < ri - r; k++) {
           if (placed[k] !== undefined) {
             low = placed[k]!;
-            swaps.set(low, { end: low + 1, blocks: [live[from + k]!] });
+            swaps.set(low, { end: low + 1, blocks: [byFile.has(k) ? reuseBlock(live[from + k]!, reimported[r + k]!, target[low]!) : live[from + k]!] });
             continue;
           }
-          let high = after;
-          for (let next = k + 1; next < ri - r; next++) if (placed[next] !== undefined) { high = placed[next]!; break; }
+          // Otherwise the one between its neighbours that shares the most children with it (the first, on a tie).
+          const high = nextPlaced(k);
           const own = new Set((childrenOf(reimported[r + k]!) ?? []).map(fullOf));
           let best = -1;
           let bestShared = -1;

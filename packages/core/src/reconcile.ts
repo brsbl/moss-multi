@@ -37,6 +37,9 @@ export interface ReconcileOptions {
   payloads?: Readonly<Record<string, PayloadReconciler>>;
   /** Set by $reconcileRoot: the picture files found once in the note before the edit and once after it. */
   singleFiles?: ReadonlySet<string>;
+  /** Set by $reconcileRoot: the picture files found once in the note before the edit, and once after it. */
+  onceBefore?: ReadonlySet<string>;
+  onceAfter?: ReadonlySet<string>;
 }
 
 /** One replaced run of a text node, in the node's original offsets. */
@@ -592,14 +595,33 @@ function unsureCopies(liveFull: readonly string[], targetFull: readonly string[]
   };
 }
 
+/** The files of the pictures under `json` (itself included) that are in `single`. */
+function filesUnder(json: SerializedNode, single: ReadonlySet<string>, out: string[] = []): string[] {
+  if (json.type === 'image' && typeof json.src === 'string' && single.has(json.src)) out.push(json.src);
+  for (const child of childrenOf(json)) filesUnder(child, single, out);
+  return out;
+}
+
+/** The files of the pictures under a live node (itself included) that are in `single`. */
+function $filesUnder(node: LexicalNode, single: ReadonlySet<string>, out: string[] = []): string[] {
+  if (node.getType() === 'image') {
+    const src = $ownOfNode(node).src;
+    if (typeof src === 'string' && single.has(src)) out.push(src);
+  }
+  if ($isElementNode(node)) for (const child of node.getChildren()) $filesUnder(child, single, out);
+  return out;
+}
+
 /**
- * The pictures in one gap that are the same picture by their file (comments.md §15): a file found once in the note
- * before the edit and once after it names one picture, whatever changed around it or in its alt text. Paired first,
- * in order, before any rule about place or alt text. Its other props must match, as a rename's do.
+ * The children in one gap that are the same by their pictures' files (comments.md §15): a file found once in the note
+ * before the edit and once after it names one picture, whatever changed around it or in its alt text, and so does the
+ * table row holding it (docs/design/sheet-page.md): a row is known by its pictures. Paired first, in order, before any
+ * rule about place or text, so a row added, removed or captioned beside it never takes its place. A picture's other
+ * props must match, as a rename's do.
  */
 function sameFiles(
-  gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
-  single: ReadonlySet<string> | undefined, isUnsure: (side: 'live' | 'target', k: number) => boolean,
+  gapL: readonly number[], gapT: readonly number[], live: readonly LexicalNode[], liveOwn: readonly SerializedNode[],
+  targets: readonly SerializedNode[], single: ReadonlySet<string> | undefined, isUnsure: (side: 'live' | 'target', k: number) => boolean,
 ): [number, number][] {
   if (!single?.size) return [];
   const rest = (own: SerializedNode) => {
@@ -608,16 +630,26 @@ function sameFiles(
     return stableStringify(copy);
   };
   const byFile = new Map<string, number>();
+  const holds = (own: SerializedNode) => own.type === 'image' || own.type === 'tablerow';
   for (const k of gapL) {
-    const own = liveOwn[k]!;
-    if (own.type === 'image' && typeof own.src === 'string' && single.has(own.src) && !isUnsure('live', k)) byFile.set(own.src, k);
+    if (isUnsure('live', k) || !holds(liveOwn[k]!)) continue;
+    for (const file of $filesUnder(live[k]!, single)) byFile.set(file, k);
   }
+  if (!byFile.size) return [];
   const out: [number, number][] = [];
   let last = -1;
   for (const k of gapT) {
     const to = ownOf(targets[k]!);
-    const li = to.type === 'image' && typeof to.src === 'string' && !isUnsure('target', k) ? byFile.get(to.src) : undefined;
-    if (li === undefined || li <= last || rest(liveOwn[li]!) !== rest(to)) continue;
+    if (isUnsure('target', k) || !holds(to)) continue;
+    let li: number | undefined;
+    for (const file of filesUnder(targets[k]!, single)) {
+      const at = byFile.get(file);
+      if (at === undefined || at <= last || (li !== undefined && at >= li)) continue;
+      const own = liveOwn[at]!;
+      if (own.type !== to.type || (to.type === 'image' && rest(own) !== rest(to))) continue;
+      li = at;
+    }
+    if (li === undefined) continue;
     out.push([li, k]);
     last = li;
   }
@@ -639,8 +671,15 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
   // pairs whose text is most alike so an edited block keeps its own items.
   const liveOwn = live.map($ownOfNode);
-  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!) ? liveFull[i]! : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
-  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!) ? targetFull[i]! : identityOf(ownOf(json), kindOf(json), options)));
+  // A table row holding a picture is known by it (sameFiles): it is never paired with a row holding none of its
+  // pictures, so words typed in a row whose pictures went never land in a row added beside it.
+  const { onceBefore, onceAfter } = options;
+  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!)
+    ? liveFull[i]!
+    : liveOwn[i]!.type === 'tablerow' && onceBefore?.size && $filesUnder(node, onceBefore).length ? `\u0000row-live-${i}` : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
+  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!)
+    ? targetFull[i]!
+    : json.type === 'tablerow' && onceAfter?.size && filesUnder(json, onceAfter).length ? `\u0000row-target-${i}` : identityOf(ownOf(json), kindOf(json), options)));
   const liveText = live.map((node, i) => payloadTextOf(liveOwn[i]!, options) ?? node.getTextContent());
   const textOfTarget = (json: SerializedNode): string =>
     payloadTextOf(json, options) ?? (typeof json.text === 'string' ? json.text : childrenOf(json).map(textOfTarget).join(''));
@@ -656,7 +695,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const gapT: number[] = [];
       for (let k = fromT + 1; k < ti; k++) gapT.push(k);
       const unsureAt = (side: 'live' | 'target', k: number) => isUnsure((side === 'live' ? liveFull : targetFull)[k]!);
-      for (const [l, t] of sameFiles(gapL, gapT, liveOwn, targets, options.singleFiles, unsureAt)) held.push([l, t, false]);
+      for (const [l, t] of sameFiles(gapL, gapT, live, liveOwn, targets, options.singleFiles, unsureAt)) held.push([l, t, false]);
       if (li < live.length) held.push([li, ti, true]);
       fromL = li;
       fromT = ti;
@@ -754,8 +793,11 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
  * Reconciles the current tree onto `rootJson` (a serialized editor state's `root`), inside an editor update. Returns
  * the rest to run in later updates (see $ReconcileRest), or null when the tree is already the target's.
  */
-/** The picture files found exactly once in the live tree and exactly once in the target (sameFiles). */
-function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
+/**
+ * The picture files found exactly once in the live tree and exactly once in the target (sameFiles), and those found
+ * once in each.
+ */
+function singleFiles(root: ElementNode, rootJson: SerializedNode): { single: Set<string>; onceBefore: Set<string>; onceAfter: Set<string> } {
   const count = (counts: Map<string, number>, own: SerializedNode) => {
     if (own.type === 'image' && typeof own.src === 'string') counts.set(own.src, (counts.get(own.src) ?? 0) + 1);
   };
@@ -771,7 +813,10 @@ function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
     for (const child of childrenOf(json)) walkTarget(child);
   };
   walkTarget(rootJson);
-  return new Set([...inLive].filter(([src, n]) => n === 1 && inTarget.get(src) === 1).map(([src]) => src));
+  const once = (counts: Map<string, number>) => new Set([...counts].filter(([, n]) => n === 1).map(([src]) => src));
+  const onceBefore = once(inLive);
+  const onceAfter = once(inTarget);
+  return { single: new Set([...onceBefore].filter((src) => onceAfter.has(src))), onceBefore, onceAfter };
 }
 
 export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptions = {}): $ReconcileRest | null {
@@ -779,7 +824,8 @@ export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptio
   const own = $ownOfNode(root);
   if (stableStringify(own) !== stableStringify(ownOf(rootJson))) root.updateFromJSON(rootJson as never);
   const pending: PendingText = [];
-  $reconcileChildren(root, childrenOf(rootJson), { ...options, singleFiles: singleFiles(root, rootJson) }, pending);
+  const files = singleFiles(root, rootJson);
+  $reconcileChildren(root, childrenOf(rootJson), { ...options, singleFiles: files.single, onceBefore: files.onceBefore, onceAfter: files.onceAfter }, pending);
   if (!pending.length) return null;
   return () => {
     for (let k = pending.length - 1; k >= 0; k--) {

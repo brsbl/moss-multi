@@ -48,7 +48,11 @@ a pane). Moss's upload code is unchanged.
 An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
 is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`),
 also when it adds or removes rows beside them, and keeps the empty lines moss leaves before and between pictures and
-above the table, which the file cannot say back. A note added under every picture of a large board changes every row's
+above the table, which the file cannot say back. A row is known by its photos: a photo whose file is in the note once
+before a push and once after marks its row as the same row, whatever the push added, removed or captioned around it,
+in the push (`packages/sync/src/push.ts`) and when the doc takes it (`sameFiles` in `packages/core/src/reconcile.ts`).
+A row holding such a photo is never taken for a row without it, so words someone typed offline in a row stay with its
+photos, and go only if the push removed that row. A note added under every picture of a large board changes every row's
 line by long insertions; the merge compares those lines one by one, by word when they are too changed for a character
 diff (`packages/core/src/merge.ts`), so the push lands instead of reading as a deletion of the board.
 

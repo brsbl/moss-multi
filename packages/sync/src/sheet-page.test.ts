@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { landPush } from './push.ts';
-import { bodyState, reconcileBody } from './reconcile.ts';
+import { bodyState, ReconcileRefused, reconcileBody } from './reconcile.ts';
 import { exportDocMarkdown, importBody, seedSheetIntro } from './server-doc.ts';
 import { sheetWidthsMap } from './sheet-widths.ts';
 
@@ -226,6 +226,144 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       expect(exported(ben), 'both see the same').toBe(exported(live));
     });
   }
+
+  // A row is known by its photos: a photo whose file is in the table once before a push and once after marks its row as
+  // the same row, whatever the push added, removed or captioned around it.
+  const PHOTO = (id: string) => `![p${id}.png](assets/p${id}.png)`;
+  /** A Sheet of photos as moss's drop leaves them, an empty line before each, `rows` rows of three. */
+  function photos(rows: number): Y.Doc {
+    const lines = Array.from({ length: rows }, (_, r) => `| ${[0, 1, 2].map((c) => PHOTO(String(r * 3 + c + 1).padStart(2, '0'))).join(' | ')} |`);
+    const live = docOf(`${SHEET}| Coats | Shoes | Bags |\n| --- | --- | --- |\n${lines.join('\n')}\n`);
+    const state = bodyState(live);
+    for (const row of tableOf(state).children!.slice(1)) for (const cell of row.children!) cell.children!.unshift({ ...EMPTY });
+    reconcileBody(live, state, 'drop');
+    return live;
+  }
+  /** Ben, offline, types `text` on the empty line above the photo in body row `row`, column `column`. */
+  function typedOffline(live: Y.Doc, row: number, column: number, text: string): Y.Doc {
+    const ben = copyOf(live);
+    const typed = bodyState(ben);
+    tableOf(typed).children![row]!.children![column]!.children![0]!.children = [{ type: 'text', text, detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+    reconcileBody(ben, typed, 'typing');
+    return ben;
+  }
+  const exchange = (a: Y.Doc, b: Y.Doc) => {
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+  };
+  const MIDDLE = '| Belt | Linen | Added. |';
+  const withMiddle = (file: string) => file.replace(/\n(\| \\n!\[p04)/, (_all, row: string) => `\n${MIDDLE}\n${row}`);
+  const caption = (file: string, id: string) => file.replace(PHOTO(id), () => `${PHOTO(id)}\\n\\nUnder ${id}`);
+
+  it('words typed offline above photo five stay with it when the agent adds a middle row and captions photo four', () => {
+    const live = photos(2);
+    const base = exported(live);
+    const ben = typedOffline(live, 2, 1, 'Warm wool');
+    const next = caption(withMiddle(base), '04');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live), 'the push lands as written').toBe(next);
+    exchange(live, ben);
+    expect(exported(live), 'her words are above photo five, the new row has only its own').toBe(next.replace(`| \\n${PHOTO('05')}`, () => `| Warm wool\\n\\n${PHOTO('05')}`));
+    expect(exported(ben)).toBe(exported(live));
+  });
+
+  it('a middle row and a caption under each of the three photos below it land in one push', () => {
+    const live = photos(2);
+    const base = exported(live);
+    const next = ['04', '05', '06'].reduce(caption, withMiddle(base));
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live)).toBe(next);
+  });
+
+  /** A seeded random source, so a failing case runs again from its seed. */
+  const random = (seed: number) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const CASES = 150;
+  it(`${CASES} random mixes of an agent's row inserts, removals, moves and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
+    const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0 };
+    for (let seed = 1; seed <= CASES; seed++) {
+      const rand = random(seed);
+      const below = (n: number) => Math.floor(rand() * n);
+      const live = photos(5);
+      const base = exported(live);
+      const row = 1 + below(5);
+      const column = below(3);
+      const typedId = String((row - 1) * 3 + column + 1).padStart(2, '0');
+      const ben = typedOffline(live, row, column, `Typed ${typedId}`);
+      const lines = base.split('\n');
+      const first = lines.findIndex((line) => line.startsWith('| ---')) + 1;
+      let body = lines.slice(first);
+      const ops: string[] = [];
+      let removedTyped = false;
+      for (let n = 1 + below(4); n > 0; n--) {
+        const kind = (['insert', 'remove', 'move', 'caption', 'caption'] as const)[below(5)]!;
+        if (kind === 'insert') {
+          const at = below(body.length + 1);
+          body.splice(at, 0, `| Belt ${n} | Linen | Added. |`);
+          ops.push(`insert@${at}`);
+        } else if (kind === 'remove' && body.length > 1) {
+          const at = below(body.length);
+          removedTyped ||= body[at]!.includes(PHOTO(typedId));
+          body.splice(at, 1);
+          ops.push(`remove@${at}`);
+        } else if (kind === 'move' && body.length > 1) {
+          const from = below(body.length);
+          const [line] = body.splice(from, 1);
+          const to = below(body.length + 1);
+          body.splice(to, 0, line!);
+          ops.push(`move${from}>${to}`);
+        } else if (kind === 'caption') {
+          const ids = body.flatMap((line) => [...line.matchAll(/!\[p(\d+)\.png\]/g)].map((match) => match[1]!))
+            .filter((id) => !body.some((line) => line.includes(`${PHOTO(id)}\\n\\nUnder`)));
+          for (let k = 1 + below(3); k > 0 && ids.length; k--) {
+            const id = ids.splice(below(ids.length), 1)[0]!;
+            body = body.map((line) => caption(line, id));
+            ops.push(`caption${id}`);
+          }
+        }
+      }
+      const next = [...lines.slice(0, first), ...body].join('\n');
+      const where = `seed ${seed}: ${ops.join(' ')}`;
+      let landed = false;
+      try {
+        landed = landPush(live, NOTE, { base, newText: next, force: false }, PUSH).ok;
+      } catch (error) {
+        expect(error, where).toBeInstanceOf(ReconcileRefused);
+      }
+      if (landed) tally.landed++;
+      else {
+        tally.refused++;
+        expect(exported(live), `${where}: a refused push lands nothing`).toBe(base);
+        expect(ops.some((op) => op.startsWith('move')), `${where}: only a moved row is refused`).toBe(true);
+      }
+      exchange(live, ben);
+      const merged = exported(live);
+      expect(exported(ben), `${where}: both see the same`).toBe(merged);
+      if (landed) {
+        for (const id of [...next.matchAll(/Under (\d+)/g)].map((match) => match[1]!)) {
+          expect(merged, `${where}: caption ${id} under its own photo`).toContain(`${PHOTO(id)}\\n\\nUnder ${id}`);
+          expect(merged.split(`Under ${id}`).length - 1, `${where}: caption ${id} once`).toBe(1);
+        }
+      }
+      const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`);
+      if (kept) tally.typedKept++;
+      else {
+        expect(landed && removedTyped, `${where}: her words go only with a row the agent removed`).toBe(true);
+        expect(merged, `${where}: and never land elsewhere`).not.toContain(`Typed ${typedId}`);
+        tally.typedGoneWithItsRow++;
+      }
+    }
+    expect(tally.landed + tally.refused).toBe(CASES);
+    expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CASES / 2);
+  }, 120_000);
 
   it('still refuses a push that writes a cell the way moss would not store it', () => {
     const live = dropped(`${SHEET}${WIDTHS}\n`);
