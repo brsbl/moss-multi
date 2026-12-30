@@ -45,6 +45,13 @@ export function entryBytes(key: string, value: unknown): number {
 export type CommentSource = 'user' | 'agent' | 'external';
 
 /** The `c:<id>` record (A§13). Times are seconds, as moss expects. */
+/**
+ * Root-record fields that say where a thread is rather than what one message says: a promoted reply takes them with
+ * the root's anchor. `area` is the part of a picture a comment covers (comments.md §15), kept as written even by a
+ * server that reads nothing else of it.
+ */
+const THREAD_PLACE = ['area'] as const;
+
 export interface CommentRecord {
   author: string;
   text: string;
@@ -259,6 +266,12 @@ export class DocComments {
       delete root.resolvedBy;
       if (record.resolvedAt !== undefined) root.resolvedAt = record.resolvedAt;
       if (record.resolvedBy !== undefined) root.resolvedBy = record.resolvedBy;
+      // The thread's place goes with its anchor, whatever a newer server wrote there (the part of a picture it covers).
+      for (const field of THREAD_PLACE) {
+        delete (root as unknown as Record<string, unknown>)[field];
+        const value = (record as unknown as Record<string, unknown>)[field];
+        if (value !== undefined) (root as unknown as Record<string, unknown>)[field] = value;
+      }
       map.set(`c:${newId}`, root);
       if (anchor) map.set(`a:${newId}`, anchor);
       for (const [replyId, other] of replies.slice(1)) map.set(`c:${replyId}`, { ...other, parentId: newId });

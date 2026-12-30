@@ -903,6 +903,18 @@ describe('T4.4 edit, delete and reactions through the DocDO @p:mean-1', () => {
     expect(anchorText(woken.dobj.document, anchorOf(woken, 'r1')!), 'persisted, and indexed again at start').toBe('brown fox');
   });
 
+  it("a promoted reply keeps the thread's place on a picture, as a newer server wrote it, across a restart", async () => {
+    const opened = await thread();
+    const area = { x: 0.1, y: 0.2, w: 0.3, h: 0.4, picture: 'p0123456789abcdef' };
+    const comments = opened.dobj.document.getMap('comments');
+    opened.dobj.document.transact(() => comments.set('c:root', { ...(comments.get('c:root') as object), area }));
+    expect(await opened.dobj.deleteComment({ id: 'root', author: 'ada', scope: 'comment' })).toMatchObject({ ok: true, promoted: 'r1' });
+    expect(json(opened)['c:r1'], 'the oldest reply leads the thread on the same part').toMatchObject({ text: 'oldest reply', area });
+    expect(json(opened)['c:r2']).not.toHaveProperty('area');
+    const woken = await start(wake(opened));
+    expect(woken.dobj.document.getMap('comments').get('c:r1'), 'persisted').toMatchObject({ area });
+  });
+
   it('promotes the reply the DocDO wrote first, even within one second and across a restart', async () => {
     const opened = await start(openDoc());
     await opened.dobj.create({ folderId: 'folder', ownerId: 'owner', markdown: 'The quick brown fox jumps over the lazy dog.' });
