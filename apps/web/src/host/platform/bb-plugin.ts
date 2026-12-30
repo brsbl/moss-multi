@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // The bb plugin's host (types.ts): Moss Next, the client served from bb's own address by apps/bb-plugin. bb matches
 // plugin routes by exact path, so the app's own address rides in the page's ?p= (/m?p=/d/<id>), its API calls go to
 // one forwarding route (/m-api?p=/api/...), and each socket first asks for a single-use ticket. The plugin holds the
@@ -9,8 +10,14 @@ import { installSiteLinks } from '../embeds/site-links.ts';
 import type { HostPlatform } from './types.ts';
 import { browserPrint, download } from './web.ts';
 
+function withoutTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end -= 1;
+  return path.slice(0, end);
+}
+
 /** The static files' base (Vite's base for this build), without its trailing slash. */
-const BASE = typeof import.meta.env === 'undefined' ? '' : import.meta.env.BASE_URL.replace(/\/+$/, '');
+const BASE = typeof import.meta.env === 'undefined' ? '' : withoutTrailingSlashes(import.meta.env.BASE_URL);
 const API = /^\/(?:api(?:\/|$)|_serverFn\/)/;
 const NOTE = /^\/d\/([^/?#]+)\/?$/;
 
@@ -40,7 +47,7 @@ function resource(path: string): string {
   // The plugin's own routes and static files are already where they are served.
   if (path.startsWith(PLUGIN_ROUTES.root + '/') && !(BASE && path.startsWith(BASE + '/'))) return path;
   const inner = unbased(path);
-  const pathname = inner.replace(/[?#].*$/, '');
+  const pathname = inner.split(/[?#]/, 1)[0];
   if (API.test(pathname)) return `${PLUGIN_ROUTES.api}?p=${encodeURIComponent(inner)}`;
   if (pathname === '/frame' || pathname.startsWith('/frame/')) return PLUGIN_ROUTES.frame;
   return path;
@@ -115,12 +122,12 @@ async function ticket(path: string): Promise<string> {
   }
 }
 
-/** The note a link on the Moss site names, when it names one and carries no share link of its own. */
-function siteNote(url: string): string | null {
+/** The note a link on the Moss site names, and the share link it carries, when it names one. */
+function siteNote(url: string): { note: string; share: string | null } | null {
   try {
     const target = new URL(url);
-    const note = target.origin === publicOrigin() && !target.searchParams.has('share') ? NOTE.exec(target.pathname) : null;
-    return note ? decodeURIComponent(note[1]) : null;
+    const note = target.origin === publicOrigin() ? NOTE.exec(target.pathname) : null;
+    return note ? { note: decodeURIComponent(note[1]), share: target.searchParams.get('share') } : null;
   } catch {
     return null;
   }
@@ -146,15 +153,22 @@ function installPathReports(): void {
       report();
     };
   }
-  window.addEventListener('popstate', report);
+  // Before note-popstate.ts's listener, which stops Back and Forward between notes reaching any other: installed
+  // first (client.tsx), on the same capture phase.
+  window.addEventListener('popstate', report, true);
   report();
 }
 
 /** A link to a note on the Moss site opens in place, and one with a share link loads with it; anything else leaves. */
 function openExternal(url: string): void {
-  const note = siteNote(url);
-  if (note !== null) {
-    void import('../navigation.ts').then(({ openDoc }) => openDoc(note));
+  const link = siteNote(url);
+  if (link?.share) {
+    // The share link must be the page's own (appShareToken), so the note loads with it.
+    window.location.assign(page(`/d/${encodeURIComponent(link.note)}?share=${encodeURIComponent(link.share)}`));
+    return;
+  }
+  if (link) {
+    void import('../navigation.ts').then(({ openDoc }) => openDoc(link.note));
     return;
   }
   try {

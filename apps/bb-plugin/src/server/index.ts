@@ -69,7 +69,7 @@ export default function mossNext(bb: BbPluginApi): void {
   let admitted: { site: string; at: number; ok: boolean } | null = null;
   const siteAdmits = async (origin: string): Promise<boolean> => {
     if (admitted && admitted.site === origin && Date.now() - admitted.at < ADMITTED_MS) return admitted.ok;
-    let ok = true;
+    let ok: boolean;
     try {
       const response = await fetch(`${origin}/api/workspace`, { headers: { 'x-moss-client-protocol': String(pinned.pin.protocol) }, redirect: 'manual' });
       ok = response.status !== 426;

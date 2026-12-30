@@ -5,11 +5,11 @@ const APP_PATH = /^\/(?:(?:d|f)\/[^/?#]+)?$/;
 /** The app path a panel address names: a note or folder and its share link, else the app's start. */
 export function appPathOf(subPath: string, search = ''): string {
   const segments = subPath.split('/').filter(Boolean);
-  let path = '/';
+  let path: string;
   try {
     path = '/' + segments.map((segment) => encodeURIComponent(decodeURIComponent(segment))).join('/');
   } catch {
-    path = '/';
+    return '/';
   }
   if (!APP_PATH.test(path)) return '/';
   const share = new URLSearchParams(search).get('share');

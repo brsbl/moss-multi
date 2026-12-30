@@ -13,7 +13,7 @@ export function ownHost(headers: Headers): string | null {
 export function crossSite(headers: Headers): boolean {
   const origin = headers.get('origin');
   if (origin !== null) {
-    let host: string | null = null;
+    let host: string;
     try {
       host = new URL(origin).host;
     } catch {

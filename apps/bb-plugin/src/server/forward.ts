@@ -127,7 +127,7 @@ export interface ForwardDeps {
 
 export async function forward(request: Request, inner: string, deps: ForwardDeps): Promise<Response> {
   const method = request.method.toUpperCase();
-  const pathname = inner.replace(/\?.*$/, '');
+  const pathname = inner.split('?', 1)[0];
   const controller = new AbortController();
   const timer = idle(controller, deps.idleMs ?? IDLE_MS);
   let upstream: Response;

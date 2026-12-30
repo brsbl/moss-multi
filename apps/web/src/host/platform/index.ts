@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // The host this build carries (types.ts), and the reads of the app's own address that host code shares.
 import { bbPluginPlatform } from './bb-plugin.ts';
 import type { HostPlatform } from './types.ts';
