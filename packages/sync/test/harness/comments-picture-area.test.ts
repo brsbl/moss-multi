@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import type { Anchor } from '@moss-multi/core/anchor-frame';
 import { picturesWithSource } from '@moss-multi/core/picture-comment';
 import { pictureKey } from '@moss-multi/protocol/picture-area';
+import { sha256Hex } from '../../src/doc/bases.ts';
 import { listComments, type CommentRecord } from '../../src/doc/comments.ts';
 import { connect, openDoc, start, type Opened } from './do-harness.ts';
 
@@ -98,8 +99,11 @@ describe('T4.B3 comments on part of a picture @p:mean-1', () => {
     await client.flush();
     await client.pump();
     expect(row(opened, 'part')).toMatchObject({ status: 'anchored', picture: { src: 'assets/site-2.png' }, area: AREA, pictureChanged: true });
-    expect(await opened.dobj.editComment({ id: 'part', author: 'ada', area: AREA })).toMatchObject({ ok: true });
-    expect(row(opened, 'part')).toMatchObject({ pictureChanged: false });
+    expect(await opened.dobj.editComment({ id: 'part', author: 'ada', area: AREA }), 'the same part again is no change').toMatchObject({ ok: true });
+    expect(row(opened, 'part')).toMatchObject({ pictureChanged: true });
+    const moved = { ...AREA, x: 0.15 };
+    expect(await opened.dobj.editComment({ id: 'part', author: 'ada', area: moved })).toMatchObject({ ok: true });
+    expect(row(opened, 'part')).toMatchObject({ area: moved, pictureChanged: false });
   });
 
   it("a sidecar import keeps each comment's area, and the picture it was drawn on when the sidecar names it", async () => {
@@ -112,5 +116,42 @@ describe('T4.B3 comments on part of a picture @p:mean-1', () => {
     expect(row(opened, 'k1')).toMatchObject({ area: AREA, picture: { src: 'assets/site.png' }, pictureChanged: false });
     expect(record(opened, 'k2')?.area).toEqual({ ...AREA, picture: drawnOn });
     expect(row(opened, 'k2')).toMatchObject({ area: AREA, pictureChanged: true });
+  });
+
+  it('names the picture a comment is on, so a detached thread can say which; a promoted reply keeps the name', async () => {
+    const opened = await board('Words.\n\n![The site](assets/site.png)\n\n![](assets/a%20tile.png?v=2)');
+    expect(await opened.dobj.createComment({ author: 'ada', id: 'named', text: 't', anchor: onPicture('assets/site.png'), area: AREA })).toMatchObject({ ok: true });
+    expect(await opened.dobj.createComment({ author: 'ada', id: 'file', text: 't', anchor: onPicture('assets/a%20tile.png?v=2') })).toMatchObject({ ok: true });
+    expect(record(opened, 'named')?.pictureLabel).toBe('The site');
+    expect(record(opened, 'file')?.pictureLabel, 'no alt text: the file name').toBe('a tile.png');
+    vi.setSystemTime(Date.now() + 2_000);
+    expect(await opened.dobj.createComment({ author: 'ben', id: 'reply', text: 'r', parentId: 'named' })).toMatchObject({ ok: true });
+    expect(record(opened, 'reply')).not.toHaveProperty('pictureLabel');
+    expect(await opened.dobj.deleteComment({ id: 'named', author: 'ada', scope: 'comment' })).toMatchObject({ ok: true });
+    expect(record(opened, 'reply')).toMatchObject({ pictureLabel: 'The site', area: { ...AREA, picture: pictureKey('assets/site.png') } });
+
+    const imported = await board('Words.\n\n%%m:k1:start%%\n![The tiles](assets/tiles.png)\n%%m:k1:end%%', {
+      k1: { text: 'kept', createdAt: 1_700_000_000, updatedAt: 1_700_000_000, source: 'user' },
+    });
+    expect(record(imported, 'k1')?.pictureLabel).toBe('The tiles');
+  });
+
+  it("an agent's push that renames a picture keeps its comments on it; one that swaps the picture leaves them detached, never on another", async () => {
+    const opened = await board();
+    expect(await opened.dobj.createComment({ author: 'ada', id: 'part', text: 't', anchor: onPicture('assets/site.png'), area: AREA })).toMatchObject({ ok: true });
+    expect(await opened.dobj.createComment({ author: 'ada', id: 'tiles', text: 't', anchor: onPicture('assets/tiles.png') })).toMatchObject({ ok: true });
+    const push = async (edit: (text: string) => string) => {
+      const pulled = await opened.dobj.exportMarkdown();
+      const next = edit(pulled);
+      expect(next).not.toBe(pulled);
+      return opened.dobj.push({ newText: next, baseHash: await sha256Hex(pulled), baseText: pulled, force: true, reviewer: { id: 'ada', role: 'editor' } });
+    };
+    expect(await push((text) => text.replace('![The site]', '![The studio site]'))).toMatchObject({ ok: true });
+    expect(row(opened, 'part'), 'new alt text').toMatchObject({ status: 'anchored', picture: { src: 'assets/site.png', alt: 'The studio site' }, area: AREA, pictureChanged: false });
+    expect(await push((text) => text.replace('(assets/site.png)', '(assets/site-2.png)'))).toMatchObject({ ok: true });
+    expect(row(opened, 'part'), 'new source: kept, marked').toMatchObject({ status: 'anchored', picture: { src: 'assets/site-2.png' }, area: AREA, pictureChanged: true });
+    expect(await push((text) => text.replace('![The studio site](assets/site-2.png)', '![Another shot](assets/other.png)'))).toMatchObject({ ok: true });
+    expect(row(opened, 'part'), 'both changed: another picture').toMatchObject({ status: 'orphaned' });
+    expect(row(opened, 'tiles'), 'the other picture keeps only its own').toMatchObject({ status: 'anchored', picture: { src: 'assets/tiles.png' } });
   });
 });

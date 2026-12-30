@@ -12,7 +12,7 @@ import type { DocStore } from './persistence.ts';
 import type { ImportedMarks } from '../server-doc.ts';
 import type { RestoredSpans } from './version-content.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
-import { coerceArea, coerceStoredArea, pictureKey, type PictureArea, type StoredArea } from '@moss-multi/protocol/picture-area';
+import { coerceArea, coerceStoredArea, pictureKey, sameArea, type PictureArea, type StoredArea } from '@moss-multi/protocol/picture-area';
 import type { DocLimit } from '@moss-multi/protocol/sync';
 
 /** A comment's text, in characters (413 past it). */
@@ -47,6 +47,31 @@ export function entryBytes(key: string, value: unknown): number {
 export type CommentSource = 'user' | 'agent' | 'external';
 
 /** The `c:<id>` record (A§13). Times are seconds, as moss expects. */
+/**
+ * Root-record fields that say where a thread is rather than what one message says: a promoted reply takes them with
+ * the root's anchor. `area` is the part of a picture a comment covers and `pictureLabel` the picture it is on
+ * (comments.md §15), kept as written even by a server that reads nothing else of them.
+ */
+const THREAD_PLACE = ['area', 'pictureLabel'] as const;
+
+/** How long a picture's label may be on a record. */
+const PICTURE_LABEL_MAX = 200;
+
+/** A picture's alt text, or else the file name of its source, for a detached thread to name it. */
+function pictureLabel(picture: { src: string; alt: string }): string {
+  const alt = picture.alt.trim();
+  const file = decodeURIComponentSafe(picture.src.split(/[?#]/)[0]!.split('/').pop() ?? '');
+  return (alt || file || picture.src).slice(0, PICTURE_LABEL_MAX);
+}
+
+function decodeURIComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export interface CommentRecord {
   author: string;
   text: string;
@@ -61,6 +86,9 @@ export interface CommentRecord {
   reactions: Record<string, string[]>;
   /** A root on a picture that covers part of it (comments.md §15): the part, and the picture it was drawn on. */
   area?: StoredArea;
+  /** A root on a picture: the picture's alt text, or else its file name, when the comment was made; what a detached
+   *  thread shows in place of its quote, as the picture is gone (§15). */
+  pictureLabel?: string;
 }
 
 export interface CommentCreate {
@@ -188,11 +216,12 @@ export class DocComments {
     const placed = this.#place(input.anchor);
     if ('error' in placed) return placed.error;
     const anchor = placed.anchor;
+    const picture = pictureOn(this.doc, anchor);
     if (area) {
-      const picture = pictureOn(this.doc, anchor);
       if (!picture) return refuse(400, 'not-a-picture');
       record.area = { ...area, picture: pictureKey(picture.src) };
     }
+    if (picture) record.pictureLabel = pictureLabel(picture);
     if (entryBytes(`c:${input.id}`, record) + entryBytes(`a:${input.id}`, anchor) > room) return refuse(413, 'doc-cap');
     this.#writer.write((map) => {
       map.set(`c:${input.id}`, record);
@@ -251,6 +280,8 @@ export class DocComments {
     const anchor = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
     const picture = anchor?.status === 'anchored' ? pictureOn(this.doc, anchor) : null;
     if (!picture) return refuse(409, 'not-a-picture');
+    // The same part again changes nothing, and leaves a replaced picture's mark: only a real reshape redraws it.
+    if (sameArea(area, coerceStoredArea(record.area))) return { ok: true, id, quote: null };
     const next: CommentRecord = { ...record, area: { ...area, picture: pictureKey(picture.src) }, updatedAt: nowSeconds() };
     if (entryBytes(`c:${id}`, next) - entryBytes(`c:${id}`, record) > room) return refuse(413, 'doc-cap');
     this.#writer.write((map) => map.set(`c:${id}`, next));
@@ -294,8 +325,12 @@ export class DocComments {
       delete root.resolvedBy;
       if (record.resolvedAt !== undefined) root.resolvedAt = record.resolvedAt;
       if (record.resolvedBy !== undefined) root.resolvedBy = record.resolvedBy;
-      // The thread's place goes with its anchor: the part of the picture it is on (§15).
-      if (record.area !== undefined) root.area = record.area;
+      // The thread's place goes with its anchor, whatever a newer server wrote there (the part of a picture it covers).
+      for (const field of THREAD_PLACE) {
+        delete (root as unknown as Record<string, unknown>)[field];
+        const value = (record as unknown as Record<string, unknown>)[field];
+        if (value !== undefined) (root as unknown as Record<string, unknown>)[field] = value;
+      }
       map.set(`c:${newId}`, root);
       if (anchor) map.set(`a:${newId}`, anchor);
       for (const [replyId, other] of replies.slice(1)) map.set(`c:${replyId}`, { ...other, parentId: newId });
@@ -390,8 +425,9 @@ export class DocComments {
       const anchor = mintAnchor(first, last, span.block ? 'block' : 'text');
       const record = toRecord(entry, author, seq.get(id)!);
       // A picture comment's part comes with it, on the picture it was drawn on when the sidecar says, else this one.
-      const picture = entry.area ? pictureOn(this.doc, anchor) : null;
+      const picture = span.block ? pictureOn(this.doc, anchor) : null;
       if (entry.area && picture) record.area = { ...coerceArea(entry.area)!, picture: entry.area.picture ?? pictureKey(picture.src) };
+      if (picture) record.pictureLabel = pictureLabel(picture);
       const bytes = entryBytes(`c:${id}`, record) + entryBytes(`a:${id}`, anchor);
       if (bytes > left) continue;
       left -= bytes;

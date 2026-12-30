@@ -45,6 +45,12 @@ export function coerceArea(value: unknown): PictureArea | null {
   return { x: left, y: top, w: width, h: height };
 }
 
+/** Whether two areas, as coerceArea leaves them, are the same part; null for "no part" (the whole picture). */
+export function sameArea(a: PictureArea | null | undefined, b: PictureArea | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
 /** A stored area as read from a record or a sidecar, or null when it is not one. */
 export function coerceStoredArea(value: unknown): StoredArea | null {
   const area = coerceArea(value);

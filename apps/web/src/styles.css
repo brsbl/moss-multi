@@ -88,6 +88,11 @@ div:has(> [data-dialog-menu]) {
   width: clamp(1.5rem, 100%, 4rem);
   transform: translate(-50%, -50%);
 }
+/* moss lights the lines inside a commented picture when one of its comments is hovered or open; an area's lines answer
+   only to its own comment, so a whole-picture comment or a neighbour leaves them dark. */
+.moss-picture-area:not(.comment-highlight-active):not(.comment-decorator-hover) .moss-picture-area-line.editor-block-gap-cursor-line {
+  opacity: 0 !important;
+}
 .moss-picture-area-line[data-edge="top"] { top: 0; }
 .moss-picture-area-line[data-edge="bottom"] { top: 100%; }
 .moss-picture-area-pick {

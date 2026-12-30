@@ -48,7 +48,7 @@ import { EDITOR_UPDATE_TAGS } from '../utils/editorUpdateTags';
 // moss-multi seam: comments (comments.md §12): anchors, hits and writes go through the adapter
 // on a bound note only; an unbound editor (file-backed) keeps moss's own path below each seam
 import {
-  anchorTarget, bound, commentsOnDecorator, detachedRect, followOpen, mutate, setActive, trackCommentHover, useCanComment,
+  anchorTarget, bound, clearOfArea, commentsOnDecorator, detachedRect, followOpen, mutate, setActive, trackCommentHover, useCanComment,
 } from '@moss-multi/host/comments/adapter';
 import { useLayoutEffect } from 'react';
 import { hidden } from '@moss-multi/host/affordances';
@@ -476,8 +476,8 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
       return;
     }
 
-    openCommentsAtRect([comment], anchorRect);
-  }, [commentThreadFilter, noteId, openCommentsAtRect, store]);
+    openCommentsAtRect([comment], bound(editor) ? clearOfArea(editor, commentId, anchorRect) : anchorRect); // moss-multi seam: picture-areas
+  }, [commentThreadFilter, editor, noteId, openCommentsAtRect, store]);
 
   // Open comment popover when clicking directly on a commented block decorator.
   // If multiple root comments share the decorator, open the newest one; gutter

@@ -4,13 +4,14 @@
 // comment waits for a pick, it takes a click (the whole picture, as today) or a drag (an area), by mouse, pen or
 // touch, or the keyboard. The open comment's author can drag its edges to change it. Nothing here writes the doc.
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
-import { coerceArea, type PictureArea } from '@moss-multi/protocol/picture-area';
+import { useStore } from 'jotai';
+import { coerceArea, sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
 import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
   type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
 import { reshapeArea } from './api.ts';
-import { cancelPick, draftOn, finishPick, pickingOn, subscribeAreas } from './areas.ts';
+import { cancelPick, draftOn, finishPick, pickingOn, setAsidePart, subscribeAreas } from './areas.ts';
 import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
 import { myPrincipalId } from './people.ts';
 
@@ -149,10 +150,12 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
     const docId = painterOf(editor)?.docId;
     const area = coerceArea(next);
     setShape(null);
-    if (!docId || !area) return;
+    // Only a finished change is saved: a press with no move, or a drag back to where it was, leaves the comment as it
+    // is, "Picture changed" included.
+    if (!docId || !area || sameArea(area, view.area)) return;
     void reshapeArea(docId, view.id, area).then(() => repaintAll());
     repaintAll();
-  }, [editor, view.id]);
+  }, [editor, view.id, view.area]);
 
   useEffect(() => () => {
     if (commitTimer.current) clearTimeout(commitTimer.current);
@@ -169,11 +172,13 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
       const to = edge === 'left' || edge === 'right' ? (moved.clientX - box.left) / box.width : (moved.clientY - box.top) / box.height;
       setShape(withEdge(latest.current, edge, to));
     };
-    const up = () => {
+    const up = (ended: PointerEvent) => {
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
       target.removeEventListener('pointercancel', up);
-      commit(latest.current);
+      // A cancelled drag (the browser took the gesture) puts the part back as it was.
+      if (ended.type === 'pointercancel') setShape(null);
+      else commit(latest.current);
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
@@ -247,8 +252,10 @@ function swallowNextClick(): void {
 function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLDivElement | null> }): JSX.Element {
   const [editor] = useLexicalComposerContext();
   const pad = useRef<HTMLDivElement>(null);
+  const store = useStore();
   const [drawn, setDrawn] = useState<PictureArea | null>(null);
-  const [keyboard, setKeyboard] = useState<PictureArea | null>(null);
+  // Unsent words set aside on a part: the keyboard pick starts there, so Enter reopens them on their own part.
+  const [keyboard, setKeyboard] = useState<PictureArea | null>(() => setAsidePart(nodeKey));
 
   useEffect(() => {
     pad.current?.focus({ preventScroll: true });
@@ -294,7 +301,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
       // already on it (CommentUIWrapper's click handler on the editor root) over the comment box opening now.
       swallowNextClick();
       // A drag too small to hold an area is a click: the whole picture.
-      finishPick(editor, area);
+      finishPick(editor, area, store);
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', end);
@@ -311,7 +318,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      finishPick(editor, keyboard ? coerceArea(keyboard) : null);
+      finishPick(editor, keyboard ? coerceArea(keyboard) : null, store);
       return;
     }
     if (!event.key.startsWith('Arrow')) return;
@@ -326,7 +333,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
       ref={pad}
       role="application"
       tabIndex={0}
-      aria-label="Comment on this picture: click for the whole picture, or drag over a part. With the keyboard, Enter comments on the whole picture; arrow keys pick a part, Shift and arrow keys size it, then Enter. Escape stops."
+      aria-label="Comment on this picture: click for the whole picture, or drag over a part. With the keyboard, arrow keys pick a part and Shift and arrow keys size it; Enter comments on the part shown, or on the whole picture when none is. Escape stops."
       className="moss-picture-area-pick"
       data-picture-area-pick=""
       data-comment-entry=""
