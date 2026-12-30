@@ -5,8 +5,9 @@
 // edit was not placed (it lands in the file's .rej, as a failed hunk does).
 //
 // A person's piece is concurrent with an agent write when it was typed against text the write deleted: its left
-// neighbour is one of the deleted characters (nobody who has seen a delete types after a deleted character), or its
-// right neighbour is and the window had not confirmed the write (receipts, keep-room.ts).
+// neighbour is one of the deleted characters (nobody who has seen a delete types after a deleted character), or, while
+// the window had not confirmed the write (receipts, keep-room.ts), it sits beside what the write changed, or only
+// spaces apart from it: a word typed after "beta " clashes with a write that rewrote "beta".
 import * as Y from 'yjs';
 
 type Ranges = [client: number, clock: number, len: number][];
@@ -34,6 +35,23 @@ function deleteSetOf(ranges: Ranges): ReturnType<typeof Y.createDeleteSet> {
     ds.clients.set(client, list);
   }
   return ds;
+}
+
+const blank = (item: Y.Item): boolean => item.content instanceof Y.ContentString && item.content.str.trim() === '';
+
+/**
+ * Whether the item, a person's piece, sits against a change: next to a changed character, or apart from one only by
+ * spaces (a word typed after "beta " is beside "beta"). Deleted pieces nobody here changed are stepped over.
+ */
+function besideChange(item: Y.Item, changed: (item: Y.Item) => boolean): boolean {
+  for (const step of ['left', 'right'] as const) {
+    for (let at = item[step]; at; at = at[step]) {
+      if (changed(at)) return true;
+      if (at.deleted || blank(at)) continue;
+      break;
+    }
+  }
+  return false;
 }
 
 /** The block (a text type directly in the note's root, or in a list or table) that holds `item`. */
@@ -122,7 +140,8 @@ export class AgentWrites {
           if (item.content instanceof Y.ContentType) walk(item.content.type as unknown as { _start: Y.Item | null });
           if (item.deleted || item.id.client === server || !(item.content instanceof Y.ContentString)) continue;
           if ((transaction.beforeState.get(item.id.client) ?? 0) <= item.id.clock) continue;
-          if (!isGone(item.origin) && !isGone(item.rightOrigin)) continue;
+          const changed = (at: Y.Item) => isGone(at.id) || (transaction.beforeState.get(at.id.client) ?? 0) <= at.id.clock;
+          if (!isGone(item.origin) && !isGone(item.rightOrigin) && !besideChange(item, changed)) continue;
           const words = item.content.str.trim();
           if (words && !base.includes(words)) blocks.add(block);
         }
@@ -157,7 +176,9 @@ export class AgentWrites {
         if (!(struct instanceof Y.Item) || struct.deleted) continue;
         for (const row of this.#rows) {
           if (row.seq <= seen && !has(row.deleted, struct.origin)) continue;
-          if (!has(row.deleted, struct.origin) && !has(row.deleted, struct.rightOrigin)) continue;
+          // Not confirmed: typed against the text as it was, beside what the write changed (or only spaces apart).
+          const changed = (at: Y.Item) => has(row.deleted, at.id) || has(row.inserted, at.id);
+          if (!has(row.deleted, struct.origin) && !has(row.deleted, struct.rightOrigin) && !besideChange(struct, changed)) continue;
           const block = blockOf(struct);
           if (!block) continue;
           const blocks = out.get(row) ?? new Set();

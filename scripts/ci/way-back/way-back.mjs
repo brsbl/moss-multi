@@ -17,7 +17,7 @@
 // an installed m9 tree (CI: git archive of origin/m9, then pnpm install --frozen-lockfile there). Environment:
 // WAY_BACK_OLD (required), WAY_BACK_PORT (default 9960), WAY_BACK_DIR (work directory, default .cache/way-back).
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -355,6 +355,24 @@ function findBlock(client, type, contains) {
   return found;
 }
 
+/** The block element of the given type (a decorator, such as a code block) whose attribute holds the given words. */
+function findElement(client, type, attribute, contains) {
+  const { Y } = client.kit;
+  const search = (xml) => {
+    for (const { node } of embeds(xml)) {
+      if (node instanceof Y.XmlElement && node.getAttribute('__type') === type && String(node.getAttribute(attribute)).includes(contains)) return node;
+      if (node instanceof Y.XmlText) {
+        const inner = search(node);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  };
+  const found = search(client.doc.get('root', Y.XmlText));
+  if (!found) throw new Error(client.name + ' finds no ' + type + ' whose ' + attribute + ' holds "' + contains + '"');
+  return found;
+}
+
 /** The first block under this one (itself included) that holds text directly: where a caret in it types. */
 function textBlock(Y, block) {
   if (block.toDelta().some((op) => typeof op.insert === 'string')) return block;
@@ -498,7 +516,8 @@ const KEPT = [
   { what: 'a table row', type: 'tablerow', block: 'zeta row', word: 'benkeptcell' },
   { what: 'a heading', type: 'heading', block: 'Heading Ada', word: 'benkeptheading' },
   { what: 'a quote', type: 'quote', block: 'Quote line', word: 'benkeptquote' },
-  { what: 'a code block', type: /^code/, block: 'code line', word: 'benkeptcode' },
+  // A code block is a decorator: its code is an attribute of the block, not text in it.
+  { what: 'a code block', type: 'code-block', block: 'code line', word: 'benkeptcode', attribute: '__code' },
   { what: 'a checklist item', type: 'listitem', block: 'Check item Ada', word: 'benkeptcheck' },
   { what: 'a nested list item', type: 'listitem', block: 'Nested item', word: 'benkeptnested' },
   { what: 'a callout', type: /callout/, block: 'Callout words', word: 'benkeptcallout' },
@@ -515,8 +534,14 @@ const keptComments = () => [
 /** Ada removes the block while Ben's typing into it is held; his frames reach the server after hers. */
 async function keepWords(where, ada, ben, kept) {
   ben.hold();
-  typeAtEnd(ben, findBlock(ben, kept.type, kept.block), ' ' + kept.word);
-  removeBlock(ada, findBlock(ada, kept.type, kept.block));
+  if (kept.attribute) {
+    const element = findElement(ben, kept.type, kept.attribute, kept.block);
+    ben.doc.transact(() => element.setAttribute(kept.attribute, String(element.getAttribute(kept.attribute)) + ' ' + kept.word));
+    removeBlock(ada, findElement(ada, kept.type, kept.attribute, kept.block));
+  } else {
+    typeAtEnd(ben, findBlock(ben, kept.type, kept.block), ' ' + kept.word);
+    removeBlock(ada, findBlock(ada, kept.type, kept.block));
+  }
   if (!(await landed(ada))) fail(where, "Ada's removal of " + kept.what + ' did not land; refusals: ' + JSON.stringify(ada.refusals));
   ben.release();
   if (!(await landed(ben))) fail(where, "Ben's held words in " + kept.what + ' did not land; refusals: ' + JSON.stringify(ben.refusals) + ', socket ' + (ben.closed ?? 'open'));
@@ -626,6 +651,87 @@ async function checkOnM9(server, recorded) {
 
 // ---------------------------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------------------------
+// Every note shape the converter fixtures hold: made on this branch, edited once (its first edit, which switches it to
+// the new form) with Ben's words kept in a paragraph Ada removed where the note has one, then read on m9, which must
+// export it exactly as this branch did.
+
+const FIXTURES = join(NEW_TREE, 'packages/sync/src/converter/fixtures');
+const SHAPE_WORD = 'benkeptshape';
+const ADA_WORD = 'adashapeword';
+
+/** The last top-level paragraph with text, as an index among the root's embeds, or -1. */
+function lastParagraph(client) {
+  const { Y } = client.kit;
+  const list = embeds(client.doc.get('root', Y.XmlText));
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const node = list[i].node;
+    if (node instanceof Y.XmlText && node.getAttribute('__type') === 'paragraph' && textOf(Y, node).trim() !== '') return i;
+  }
+  return -1;
+}
+
+async function makeShapeNotes(server) {
+  const shapes = [];
+  const { Y } = server.kit;
+  for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith('.md')).sort()) {
+    const doc = 'shape-' + file.replace(/\.md$/, '');
+    const where = 'this branch, ' + doc;
+    await rpc(server, doc, 'wbCreate', readFileSync(join(FIXTURES, file), 'utf8'));
+    const ada = await Client.open(server, doc, 'ada');
+    const ben = await Client.open(server, doc, 'ben');
+    const at = lastParagraph(ben);
+    const required = [];
+    if (at >= 0) {
+      ben.hold();
+      typeAtEnd(ben, embeds(ben.doc.get('root', Y.XmlText))[at].node, ' ' + SHAPE_WORD);
+      removeBlock(ada, embeds(ada.doc.get('root', Y.XmlText))[at].node);
+      if (!(await landed(ada))) fail(where, "Ada's removal did not land: " + JSON.stringify(ada.refusals));
+      ben.release();
+      if (!(await landed(ben))) fail(where, "Ben's held words did not land: " + JSON.stringify(ben.refusals));
+      required.push(SHAPE_WORD);
+    } else {
+      const first = embeds(ada.doc.get('root', Y.XmlText)).find(({ node }) => node instanceof Y.XmlText && textBlock(Y, node));
+      if (first) {
+        typeAtEnd(ada, first.node, ' ' + ADA_WORD);
+        if (!(await landed(ada))) fail(where, "Ada's words did not land: " + JSON.stringify(ada.refusals));
+        required.push(ADA_WORD);
+      } else note('[this-branch] ' + doc + ': no text to edit; read without an edit');
+    }
+    await caughtUp(ada);
+    await caughtUp(ben);
+    ada.close();
+    ben.close();
+    shapes.push({ doc, required });
+  }
+  await sleep(SAVE_WAIT_MS);
+  for (const shape of shapes) {
+    const read = await rpc(server, shape.doc, 'wbRead');
+    shape.markdown = read.markdown;
+    const missing = missingWords(read.markdown, [], shape.required);
+    if (missing.length) fail('this branch, ' + shape.doc, 'words missing from the export: ' + missing.join(', '));
+  }
+  note('[this-branch] note shapes made: ' + shapes.map((shape) => shape.doc + (shape.required.length ? '' : ' (no edit)')).join(', '));
+  return shapes;
+}
+
+async function checkShapesOnM9(server, shapes) {
+  let same = 0;
+  for (const shape of shapes) {
+    const where = 'm9 going back, ' + shape.doc;
+    let read;
+    try {
+      read = await rpc(server, shape.doc, 'wbRead');
+    } catch (error) {
+      fail(where, 'the read failed: ' + String(error?.message ?? error));
+      continue;
+    }
+    if (read.markdown !== shape.markdown) fail(where, 'exports differently on m9:\n  ' + differences(shape.markdown, read.markdown).join('\n  '));
+    else same += 1;
+  }
+  note('[m9] note shapes that export exactly as on this branch: ' + same + ' of ' + shapes.length);
+}
+
 async function phase(build, run, signal = 'SIGTERM') {
   const server = await start(build);
   try {
@@ -655,9 +761,11 @@ async function main() {
     notes.push(await makeKeptNote(server, 'kept-in-rows', true));
     return notes;
   }, 'SIGKILL');
+  const shapes = await phase(current, (server) => makeShapeNotes(server));
   await phase(m9, async (server) => {
     if (m9Note) sameAsM9('m9 again, ' + M9_NOTE, m9Note, await rpc(server, M9_NOTE, 'wbRead'));
     for (const recorded of kept ?? []) await checkOnM9(server, recorded);
+    if (shapes) await checkShapesOnM9(server, shapes);
   });
 
   const summary = problems.length
