@@ -165,6 +165,8 @@ export class KeptDrafts {
   /** Boxes whose newest text is not stored yet, by row id; null lets the row go. */
   readonly #due = new Map<string, Due>();
   #writing: Promise<void> | null = null;
+  /** Changes not yet queued for writing: the store is still opening. */
+  readonly #queued = new Set<Promise<void>>();
   #ready: Promise<KeptPlace | null> | null = null;
   #stopped = false;
 
@@ -207,7 +209,7 @@ export class KeptDrafts {
     let shown = this.#shown.get(doc);
     if (!shown) this.#shown.set(doc, (shown = new Map()));
     shown.set(draft.key, draft);
-    void this.#queue(doc, draft.key, { doc, draft });
+    this.#enqueue(doc, draft.key, { doc, draft });
   }
 
   /** Box key of note doc was sent or emptied: its words go, here and on the device. */
@@ -215,13 +217,18 @@ export class KeptDrafts {
     const shown = this.#shown.get(doc);
     shown?.delete(key);
     if (shown?.size === 0) this.#shown.delete(doc);
-    void this.#queue(doc, key, null);
+    this.#enqueue(doc, key, null);
   }
 
   /** As forget, only while the box still holds text: a send's answer, with nothing typed since. */
   forgetIf(doc: string, key: string, text: string): void {
     const now = this.shown(doc, key);
     if (now && now.text.trim() === text.trim()) this.forget(doc, key);
+  }
+
+  #enqueue(doc: string, key: string, entry: Due): void {
+    const queued = this.#queue(doc, key, entry).finally(() => this.#queued.delete(queued));
+    this.#queued.add(queued);
   }
 
   async #queue(doc: string, key: string, entry: Due): Promise<void> {
@@ -253,7 +260,10 @@ export class KeptDrafts {
 
   /** Resolves once every change made so far is stored. */
   async flushed(): Promise<void> {
-    while (this.#writing) await this.#writing;
+    while (this.#queued.size || this.#writing) {
+      await Promise.all([...this.#queued]);
+      if (this.#writing) await this.#writing;
+    }
   }
 
   /**
