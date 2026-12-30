@@ -46,7 +46,7 @@ describe('/api/experiments', () => {
     expect(await on.json()).toEqual({ experiments: { 'sheet-page': true } });
     expect((await call(as(ada), 'PUT', '/api/experiments/picture-areas', { on: true })).status).toBe(200);
     expect((await call(as(ada), 'PUT', '/api/experiments/sheet-page', { on: false })).status).toBe(200);
-    expect(await list(ada)).toEqual({ 'sheet-page': false, 'picture-areas': true });
+    expect(await list(ada), 'off removes the switch').toEqual({ 'picture-areas': true });
     expect(await list(ben), 'another person’s switches are their own').toEqual({});
   });
 
@@ -72,14 +72,16 @@ describe('/api/experiments', () => {
     expect(await list(user)).toEqual({ 'from-a-newer-build': true });
   });
 
-  it('holds at most EXPERIMENTS_MAX switches, and still changes one already set', async () => {
+  it('holds at most EXPERIMENTS_MAX switches; turning one off frees its place', async () => {
     const user = await signedUpUser(env, 'experiments-cap');
     for (let i = 0; i < EXPERIMENTS_MAX; i += 1) expect((await call(as(user), 'PUT', `/api/experiments/x${i}`, { on: true })).status).toBe(200);
     const over = await call(as(user), 'PUT', '/api/experiments/one-more', { on: true });
     expect(over.status).toBe(409);
     expect(((await over.json()) as { message?: string }).message).toMatch(/too many/);
     expect((await call(as(user), 'PUT', '/api/experiments/x0', { on: false })).status).toBe(200);
-    expect(Object.keys(await list(user))).toHaveLength(EXPERIMENTS_MAX);
+    expect(Object.keys(await list(user))).toHaveLength(EXPERIMENTS_MAX - 1);
+    expect((await call(as(user), 'PUT', '/api/experiments/one-more', { on: true })).status).toBe(200);
+    expect((await call(as(user), 'PUT', '/api/experiments/x1', { on: true })).status, 'one already on still changes').toBe(200);
   });
 
   it('refuses no session, an agent key and other methods', async () => {
