@@ -1,8 +1,8 @@
 // Deletion events and History's dot (A§14): GET /api/docs/:id/removals lists the note's deletion events, and marks the
 // note seen by the reader (History lists them as it opens); /removals/:rid returns one with the note as it was, for any
 // signed-in reader; POST /removals/:rid/restored {passage} records that an editor restored a passage with an ordinary
-// edit of their own; GET /history-seen says whether someone else changed the note since this reader last saw it. The DocDO re-authorizes
-// the actor in its serialized write (A§8), so the Worker's role is never the last word.
+// edit of their own. Whether someone else changed the note since the reader last saw it comes on the doc socket.
+// The DocDO re-authorizes the actor in its serialized write (A§8), so the Worker's role is never the last word.
 import { getServerByName } from 'partyserver';
 import { roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
@@ -12,14 +12,14 @@ import { resolveDocAccess } from './access.ts';
 import type { DocsEnv } from './docs.ts';
 import { NO_STORE, notFound, readJsonObject } from './respond.ts';
 
-export const REMOVALS_ROUTE = /^\/api\/docs\/([^/]+)\/(?:removals(?:\/([^/]+)(\/restored)?)?|(history-seen))$/;
+export const REMOVALS_ROUTE = /^\/api\/docs\/([^/]+)\/removals(?:\/([^/]+)(\/restored)?)?$/;
 
 /** Event ids, as the DocDO mints them. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-type Action = 'list' | 'get' | 'restored' | 'seen';
+type Action = 'list' | 'get' | 'restored';
 
-const FLOOR: Record<Action, Role> = { list: 'viewer', get: 'viewer', restored: 'editor', seen: 'viewer' };
+const FLOOR: Record<Action, Role> = { list: 'viewer', get: 'viewer', restored: 'editor' };
 
 interface Verdict {
   ok: boolean;
@@ -27,13 +27,12 @@ interface Verdict {
   reason?: string;
   removals?: unknown[];
   removal?: unknown;
-  unseen?: boolean;
 }
 
-/** /api/docs/:id/removals[/:rid[/restored]] and /api/docs/:id/history-seen. */
+/** /api/docs/:id/removals[/:rid[/restored]]. */
 export async function handleRemovals(request: Request, env: DocsEnv, match: RegExpExecArray): Promise<Response> {
-  const [, docId, rid, restored, seen] = match;
-  const action: Action = seen ? 'seen' : restored ? 'restored' : rid ? 'get' : 'list';
+  const [, docId, rid, restored] = match;
+  const action: Action = restored ? 'restored' : rid ? 'get' : 'list';
   const method = action === 'restored' ? 'POST' : 'GET';
   if (request.method !== method) return json({ error: 'method-not-allowed' }, 405, { allow: method });
   const principal = await resolvePrincipal(request, env);
@@ -60,11 +59,9 @@ export async function handleRemovals(request: Request, env: DocsEnv, match: RegE
   let verdict: Verdict;
   if (action === 'list') verdict = (await stub.listRemovals(input)) as Verdict;
   else if (action === 'get') verdict = (await stub.getRemoval({ ...input, id: rid })) as Verdict;
-  else if (action === 'restored') verdict = (await stub.removalRestored({ ...input, id: rid, passage: passage as number, byName: principal.name })) as Verdict;
-  else verdict = (await stub.historySeen({ ...input, seen: false })) as Verdict;
+  else verdict = (await stub.removalRestored({ ...input, id: rid, passage: passage as number, byName: principal.name })) as Verdict;
   if (!verdict.ok) return json({ error: verdict.reason ?? 'refused' }, verdict.status ?? 409, NO_STORE);
   if (action === 'list') return json({ removals: verdict.removals ?? [] }, 200, NO_STORE);
   if (action === 'get') return json({ removal: verdict.removal }, 200, NO_STORE);
-  if (action === 'restored') return json({ ok: true }, 200, NO_STORE);
-  return json({ unseen: verdict.unseen === true }, 200, NO_STORE);
+  return json({ ok: true }, 200, NO_STORE);
 }

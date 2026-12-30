@@ -6,7 +6,6 @@ import type { RemovalBroadcast } from '@moss-multi/protocol/sync';
 import { myPrincipalId } from '../comments/people.ts';
 import { showActionFeedback, withdrawActionFeedback } from '../collab/feedback.ts';
 import { sessionFetch } from '../session-fetch.ts';
-import { refreshHistoryDot } from './history-dot.ts';
 import { liveEditorOf, RESTORE_LABEL, restorePassage, undoIn, type RestorablePassage } from './restore-passage.ts';
 
 /** The pill stays this long: long enough to read a name and reach Restore. */
@@ -117,6 +116,5 @@ export function heardRemoval(docId: string, event: RemovalBroadcast): void {
     runs.delete(event.id);
     return;
   }
-  void refreshHistoryDot(docId);
   if (entry.wanted) void restoreRemoval(docId, event.id);
 }

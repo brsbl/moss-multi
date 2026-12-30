@@ -127,6 +127,8 @@ export type ServerEvent =
    */
   | { t: 'restored'; by: string; point: string | null }
   | RemovalBroadcast
+  /** On connect, to a signed-in socket: someone else changed the note since this person last saw it (A§14). */
+  | { t: 'history-dot'; unseen: boolean }
   | SuggestReply;
 
 /**

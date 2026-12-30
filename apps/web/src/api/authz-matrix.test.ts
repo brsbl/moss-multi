@@ -112,7 +112,6 @@ const DOC_ROUTES: Row[] = [
   ['GET', '/api/docs/:doc/removals'],
   ['GET', '/api/docs/:doc/removals/r1'],
   ['POST', '/api/docs/:doc/removals/r1/restored', {}],
-  ['GET', '/api/docs/:doc/history-seen'],
   ['GET', '/api/docs/:doc/suggestions'],
   ['GET', '/api/docs/:doc/suggestions/s1/preview'],
   ['POST', '/api/docs/:doc/suggestions/s1/accept', {}],
