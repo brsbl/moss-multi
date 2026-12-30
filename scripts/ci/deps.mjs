@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Bundle-boundary rule (ARCHITECTURE §4.4): nothing statically reachable from the Worker or the converter imports
-// a node view, CSS, the @moss/shared barrel, react-dom, jotai, @lexical/code (code-core is the converter's) or the
-// Electron API. Type-only imports, imports used only as types (bundlers drop them) and dynamic import() don't count.
-//   node scripts/ci/deps.mjs [entry ...]      default entries: the Worker, the sync package, the converter; a missing entry fails
+// a node view, CSS, the @moss/shared barrel, react-dom, jotai, @lexical/code (code-core is the converter's), the
+// Electron API or an experiment switch (the server, sync, the converter and the CLI never read one). Type-only imports, imports used only as types (bundlers drop them) and dynamic import() don't count.
+//   node scripts/ci/deps.mjs [entry ...]      default entries: the Worker, the sync package, the converter, the CLI; a missing entry fails
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
-export const DEFAULT_ENTRIES = ['apps/web/src/server.ts', 'packages/sync/src/index.ts', 'packages/sync/src/converter/index.ts'];
+export const DEFAULT_ENTRIES = ['apps/web/src/server.ts', 'packages/sync/src/index.ts', 'packages/sync/src/converter/index.ts', 'packages/cli/src/bin.ts'];
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
 const SHARED = 'vendor/moss/packages/shared/src';
 const DESKTOP = 'vendor/moss/packages/desktop/src';
@@ -23,6 +23,7 @@ export const RULES = [
   { name: 'react-dom', bare: (spec) => spec === 'react-dom' || spec.startsWith('react-dom/') },
   { name: 'jotai', bare: (spec) => spec === 'jotai' || spec.startsWith('jotai/') || spec === 'jotai-family' },
   { name: '@lexical/code (use @lexical/code-core)', bare: (spec) => spec === '@lexical/code' || spec.startsWith('@lexical/code/') },
+  { name: 'an experiment switch (host/experiments.ts)', file: (path) => path === 'apps/web/src/host/experiments.ts' },
 ];
 
 function isFile(path) {

@@ -155,6 +155,8 @@ const SELF_ROUTES: Row[] = [
   ['GET', '/api/agents'],
   ['POST', '/api/agents', { name: 'A' }],
   ['DELETE', '/api/agents/a1'],
+  ['GET', '/api/experiments'],
+  ['PUT', '/api/experiments/sheet-page', { on: true }],
   ['GET', '/api/search?q=x'],
   ['GET', '/api/notifications'],
   ['POST', '/api/notifications/read', { ids: [] }],
@@ -197,6 +199,8 @@ const SELF_DENIALS: Record<string, readonly [Denial, Denial | null]> = {
   'GET /api/agents': [UNAUTHENTICATED, UNAUTHENTICATED],
   'POST /api/agents': [UNAUTHENTICATED, UNAUTHENTICATED],
   'DELETE /api/agents/a1': [UNAUTHENTICATED, UNAUTHENTICATED],
+  'GET /api/experiments': [UNAUTHENTICATED, UNAUTHENTICATED],
+  'PUT /api/experiments/sheet-page': [UNAUTHENTICATED, UNAUTHENTICATED],
   // A link holder searches within what its link opens; a dead or forged link opens nothing.
   'GET /api/search?q=x': [UNAUTHENTICATED, null],
   'GET /api/notifications': [UNAUTHENTICATED, UNAUTHENTICATED],
@@ -259,6 +263,8 @@ const AGENT_ADMIN: [Row, Denial][] = [
   [['DELETE', '/api/vaults/:vault'], FORBIDDEN],
   [['GET', '/api/agents'], FORBIDDEN],
   [['POST', '/api/agents', { name: 'A' }], FORBIDDEN],
+  [['GET', '/api/experiments'], FORBIDDEN],
+  [['PUT', '/api/experiments/sheet-page', { on: true }], FORBIDDEN],
 ];
 
 const rowKey = ([method, path, body]: Row) => `${method} ${path} ${body instanceof Uint8Array ? [...body].join(',') : JSON.stringify(body ?? null)}`;
