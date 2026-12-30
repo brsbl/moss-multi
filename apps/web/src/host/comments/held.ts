@@ -7,7 +7,6 @@ import { splitCommentMentionSegments } from '@moss-desktop/renderer/editor/utils
 import { COMMENT_HELD_ATTR, KEEPS_THREAD_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useSyncExternalStore } from 'react';
 import { markKept } from '../collab/unacked.ts';
-import { KEPT_BECAUSE } from './kept-held.ts';
 
 /** Why a thread could not keep a text: its first comment is gone, or the person can no longer comment. */
 export type HeldCause = 'deleted' | 'read-only' | 'gone';
@@ -135,20 +134,26 @@ export function useHeld(docId: string | null): HeldText[] {
   return useSyncExternalStore(subscribe, () => (docId ? heldOf(docId) : NONE), () => NONE);
 }
 
-const BECAUSE: Record<HeldCause, Partial<Record<HeldKind, string>>> = {
+const BECAUSE: Record<HeldCause, Record<HeldKind, string>> = {
   deleted: {
     reply: 'The comment you were replying to was deleted, so your reply was not added.',
     edit: 'A comment in this thread was deleted while you were editing, so your changes were not saved.',
+    comment: 'What you were commenting on was deleted, so your comment was not added.',
   },
   'read-only': {
     reply: 'You can’t comment on this note now, so your reply was not added.',
     edit: 'You can’t comment on this note now, so your changes to your comment were not saved.',
+    comment: 'You can’t comment on this note now, so your comment was not added.',
   },
-  gone: {},
+  gone: {
+    reply: 'The thread you were replying to is gone, so your reply was not added.',
+    edit: 'The comment you were editing is gone, so your changes were not saved.',
+    comment: 'What you were commenting on is no longer in this note, so your comment was not added.',
+  },
 };
 
 /** The one sentence an offered text is shown under. */
-export const heldNotice = (entry: Pick<HeldText, 'cause' | 'kind'>): string => KEPT_BECAUSE[entry.cause]?.[entry.kind] ?? BECAUSE[entry.cause][entry.kind] ?? '';
+export const heldNotice = (entry: Pick<HeldText, 'cause' | 'kind'>): string => BECAUSE[entry.cause][entry.kind];
 
 /**
  * The text as a person reads it: a mention as its "@Name", without the marks and the id the stored form carries, and

@@ -43,7 +43,6 @@ const SUBSTITUTES: Record<string, string> = {
   [`${repoRoot}apps/web/src/host/comments/kept-boxes.ts`]: `${here}src/substitutes/kept-boxes.ts`,
   [`${repoRoot}apps/web/src/host/comments/kept.ts`]: `${here}src/substitutes/kept.ts`,
   [`${repoRoot}apps/web/src/host/comments/kept-sends.ts`]: `${here}src/substitutes/kept-sends.ts`,
-  [`${repoRoot}apps/web/src/host/comments/kept-held.ts`]: `${here}src/substitutes/kept-held.ts`,
   [`${repoRoot}apps/web/src/host/platform/bb-plugin.ts`]: `${here}src/substitutes/bb-plugin-platform.ts`,
 };
 
