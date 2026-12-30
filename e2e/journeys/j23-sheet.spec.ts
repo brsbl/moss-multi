@@ -12,6 +12,7 @@
 // journey-legs: 6
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
+import type { Route } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
 import { APP_STATE_ATTR, PAGE_ATTR, SHEET_TABLE_ATTR } from '../lib/contract.ts';
 import { grantDoc } from '../lib/grants.ts';
@@ -142,8 +143,13 @@ const undrawn = (actor: Actor, docId: string) => table(actor, docId).evaluate(as
     try { await image.decode(); } catch { problems.push(`${name}: does not decode`); continue; }
     const cell = image.closest('td, th');
     if (!cell) continue;
-    const style = getComputedStyle(cell);
-    const room = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    // The room a picture has: its cell's content width, less the frame Moss draws around it.
+    const inset = (node: Element) => {
+      const style = getComputedStyle(node);
+      return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+    };
+    let room = cell.clientWidth - inset(cell) + parseFloat(getComputedStyle(cell).borderLeftWidth) + parseFloat(getComputedStyle(cell).borderRightWidth);
+    for (let node = image.parentElement; node && node !== cell; node = node.parentElement) room -= inset(node);
     const box = image.getBoundingClientRect();
     if (image.naturalWidth === 0 || image.naturalHeight === 0) { problems.push(`${name}: no pixels`); continue; }
     if (box.width < 1 || box.height < 1) { problems.push(`${name}: drawn at ${box.width}×${box.height}`); continue; }
@@ -195,12 +201,13 @@ function firstEmpty(rows: string[][]): { row: number; column: number } {
 
 /** Holds every upload of `actor`'s until the returned release runs: the slow upload a drop waits on. */
 async function holdUploads(actor: Actor): Promise<() => Promise<void>> {
-  const held: (() => void)[] = [];
+  const held: (() => Promise<void>)[] = [];
   const pattern = /\/api\/docs\/[^/]+\/assets/;
-  await actor.page.route(pattern, (route) => { held.push(() => void route.continue()); });
+  const handler = (route: Route) => { held.push(() => route.continue()); };
+  await actor.page.route(pattern, handler);
   return async () => {
-    await actor.page.unroute(pattern);
-    for (const release of held.splice(0)) release();
+    await actor.page.unroute(pattern, handler);
+    await Promise.all(held.splice(0).map((release) => release()));
   };
 }
 
@@ -432,13 +439,16 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
 test('j23-sheet: a Sheet of sixty pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
   actors.solo('typing speed is one person\'s; sharing is the first leg\'s');
   const ada = await openShell(actors, 'ada');
-  // One uploaded picture, referenced sixty times as an agent would write the file.
-  const seed = await noteFrom(ada, 'Seed', PICTURES);
-  await ui.openNote(ada, seed);
-  await ui.waitBodyLive(ada, seed);
-  expect(await drop(ada, seed, [JPG], { row: 1, column: 0 })).toBe(true);
-  await expect.poll(async () => /!\[[^\]]*\]\([^)]+\)/.exec(await content(ada, seed))?.[0] ?? '', { timeout: UPLOAD_TIMEOUT }).not.toBe('');
-  const picture = /!\[[^\]]*\]\([^)]+\)/.exec(await content(ada, seed))![0];
+  // One picture, uploaded to the note as declared setup and referenced sixty times, as an agent writes the file.
+  const picture = `![Pattern](assets/${JPG.name})`;
+  const noteWithPicture = async (title: string, markdown: string) => {
+    const docId = await noteFrom(ada, title, markdown);
+    const uploaded = await ada.context.request.post(`/api/docs/${docId}/assets?filename=${JPG.name}`, {
+      headers: { origin: origin(ada), 'content-type': JPG.type }, data: readFileSync(new URL(JPG.name, FIXTURES)),
+    });
+    expect(uploaded.status(), 'the picture uploads').toBe(201);
+    return docId;
+  };
   const sheetOf = (rows: number) => ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |',
     ...Array.from({ length: rows }, (_, row) => `| ${[0, 1, 2].map((column) => `${picture}\\n\\nNote ${row * 3 + column}`).join(' | ')} |`), ''].join('\n');
   const timeTyping = async (docId: string, rows: number) => {
@@ -453,8 +463,8 @@ test('j23-sheet: a Sheet of sixty pictures types as quickly as a small one @p:no
     await expect(table(ada, docId).locator('tr').nth(rows)).toContainText(words.trim());
     return Date.now() - started;
   };
-  const small = await timeTyping(await noteFrom(ada, 'Small', sheetOf(1)), 1);
-  const large = await timeTyping(await noteFrom(ada, 'Large', sheetOf(20)), 20);
+  const small = await timeTyping(await noteWithPicture('Small', sheetOf(1)), 1);
+  const large = await timeTyping(await noteWithPicture('Large', sheetOf(20)), 20);
   expect(large, `sixty pictures type in ${large} ms against ${small} ms for three`).toBeLessThan(small * 2 + 1_000);
 });
 

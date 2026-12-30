@@ -13,6 +13,8 @@ import { $holdInsertionPoint, type HeldInsertionPoint } from '../media/held-inse
 import { AnnouncedRefusal } from '../refusal.ts';
 import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor, readIn } from './table.ts';
 
+const headless = (editor: LexicalEditor): boolean => (editor as unknown as { _headless?: boolean })._headless === true;
+
 /** Puts a medium in an empty cell as moss's drop does there: after the cell's last block. */
 function $putInCell(cell: TableCellNode, node: LexicalNode): void {
   cell.append(node);
@@ -89,7 +91,7 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
   const guard = {};
   markUnacked(guard, true);
   let done = false;
-  const stopRoot = editor.registerRootListener((root) => { if (!root) release(); });
+  const stopRoot = headless(editor) ? () => {} : editor.registerRootListener((root) => { if (!root) release(); });
   function release() {
     if (done) return;
     done = true;
