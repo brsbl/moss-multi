@@ -38,7 +38,11 @@ export function $fillCellsWithMedia(
   let rest = media;
   if (start) {
     const [first] = media;
-    if (first) $placeFirst(first, start);
+    if (first) {
+      $placeFirst(first, start);
+      // Where moss put it, if that is in the cell held; else in that cell, never beside another cell's words.
+      if (!start.isParentOf(first)) $putInCell(start, first);
+    }
     rest = media.slice(1);
   }
   for (const node of rest) {
