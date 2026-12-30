@@ -149,6 +149,25 @@ describe('server writes', () => {
     expect(await opened.dobj.exportMarkdown()).toBe('---\ntag: keep these quotes\n---\n# Body heading\n\nText');
   });
 
+  it('reads a property whose value holds ": " as its text, and keeps the line as written until a property changes', async () => {
+    const opened = await start(openDoc());
+    const frontmatter = '---\ntype: plan\ndescription: How the board is made: specs first, a small engine next\n---\n';
+    await opened.dobj.create({ folderId: 'folder', ownerId: 'owner', title: 'Plan', markdown: `${frontmatter}Text` });
+    expect(readFrontmatter(opened.dobj.document)).toEqual({ type: 'plan', description: 'How the board is made: specs first, a small engine next' });
+    expect(blockTypes(opened.dobj.document)).toEqual(['paragraph']);
+    expect(await opened.dobj.exportMarkdown()).toBe(`${frontmatter}Text`);
+    writeFrontmatterKey(opened.dobj.document, 'type', 'spec', 'test');
+    expect(await opened.dobj.exportMarkdown()).toBe('---\ntype: spec\ndescription: "How the board is made: specs first, a small engine next"\n---\nText');
+  });
+
+  it('reads only the broken line as text: a line that is YAML by itself keeps its value beside it', async () => {
+    const opened = await start(openDoc());
+    const frontmatter = '---\npublished: false # old: true\ndescription: How it is made: specs first\ncount: 3\n---\n';
+    await opened.dobj.create({ folderId: 'folder', ownerId: 'owner', title: 'Plan', markdown: `${frontmatter}Text` });
+    expect(readFrontmatter(opened.dobj.document)).toEqual({ published: false, description: 'How it is made: specs first', count: 3 });
+    expect(await opened.dobj.exportMarkdown()).toBe(`${frontmatter}Text`);
+  });
+
   it('duplicates a snapshot without a markdown round trip, keeps anchors, persists and remains independent', async () => {
     const source = await start(openDoc());
     await source.dobj.create({ folderId: 'source', ownerId: 'owner', title: 'Original', markdown: MARKDOWN });

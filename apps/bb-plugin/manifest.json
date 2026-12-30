@@ -1,0 +1,17 @@
+{
+  "name": "bb-plugin-moss-next",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multiplayer Moss in bb, on the computer and the phone.",
+  "type": "module",
+  "license": "MIT",
+  "bb": {
+    "name": "Moss Next",
+    "description": "Multiplayer Moss in bb, on the computer and the phone.",
+    "branding": {
+      "icon": "EditFile"
+    },
+    "server": "./server/index.ts",
+    "app": "./app/app.tsx"
+  }
+}

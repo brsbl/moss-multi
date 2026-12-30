@@ -1,0 +1,51 @@
+diff --git a/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx b/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx
+--- a/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx
++++ b/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx
+@@ -3,6 +3,9 @@ import { useAtom } from 'jotai';
+ import { atom } from 'jotai';
+ import { ChevronLeft, ChevronRight } from 'lucide-react';
+ import { MediaLightbox } from './media-primitives';
++// moss-multi seam: picture-touch (deviation 48): a finger swipes between the pictures and pinches to zoom
++import { useLightboxGestures } from '@moss-multi/host/media/lightbox-gestures';
++import { LightboxActions } from '@moss-multi/host/media/lightbox-actions';
+ 
+ export const GLOBAL_LIGHTBOX_SCOPE = 'global';
+ export const CANVAS_LIGHTBOX_SCOPE_ATTR = 'data-moss-lightbox-scope';
+@@ -108,6 +111,14 @@ export function ImageLightbox({
+     return () => document.removeEventListener('keydown', handleKeyDown);
+   }, [isActiveScope, state, close, goTo]);
+ 
++  // moss-multi seam: picture-touch: the hook runs on every render, so it stands before the early returns.
++  const shownIndex = state?.kind === 'carousel' ? state.index : 0;
++  const shownCount = state?.kind === 'carousel' ? state.sources.length : 1;
++  const gestures = useLightboxGestures(
++    state ? (state.kind === 'carousel' ? `${shownIndex}:${state.sources[shownIndex] ?? ''}` : state.src) : '',
++    shownCount > 1 ? (by) => goTo(shownIndex + by) : undefined
++  );
++
+   if (!state) return null;
+ 
+   if (!isActiveScope) {
+@@ -143,12 +154,14 @@ export function ImageLightbox({
+               alt=""
+               className="block max-h-[90vh] w-auto max-w-full object-contain"
+               draggable={false}
++              {...gestures /* moss-multi seam: picture-touch */}
+             />
+             {hasMultiple && (
+               <span className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
+                 {safeIndex + 1} / {count}
+               </span>
+             )}
++            <LightboxActions /* moss-multi seam: picture-touch */ />
+           </div>
+           {hasMultiple && (
+             <button
+@@ -175,6 +188,7 @@ export function ImageLightbox({
+         alt=""
+         className="mx-auto block max-h-[90vh] w-auto max-w-full object-contain"
+         draggable={false}
++        {...gestures /* moss-multi seam: picture-touch */}
+       />
+     </MediaLightbox>
+   );
