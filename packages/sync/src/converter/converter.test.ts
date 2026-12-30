@@ -210,7 +210,8 @@ describe('whole-document import keeps no selection @p:tech-4', () => {
   it("keeps a code block's first line's leading spaces through the note import and through Lexical's own", () => {
     const markdown = '```python\n    indented = True\nflush = 1\n```';
     const code = (editor: ReturnType<typeof createConverterEditor>) => editor.getEditorState().read(() => $getRoot().getTextContent());
-    expect(code(importMarkdown(markdown))).toBe('    indented = True\nflush = 1');
+    // moss's code block keeps its fences in its text.
+    expect(code(importMarkdown(markdown))).toBe(markdown);
     expect(exportMarkdown(importMarkdown(markdown))).toBe(markdown);
     const editor = createConverterEditor();
     editor.update(() => $convertFromMarkdownString(markdown, MARKDOWN_EDITOR_TRANSFORMERS), { discrete: true });
