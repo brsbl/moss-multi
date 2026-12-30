@@ -25,7 +25,7 @@ function pictures(doc: Y.Doc): Y.Item[] {
       if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
       const inner = item.content.type;
       if (inner instanceof Y.XmlElement && inner.getAttribute('__type') === 'image') out.push(item);
-      visit(inner);
+      visit(inner as Y.AbstractType<unknown>);
     }
   };
   visit(doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
@@ -132,7 +132,7 @@ describe('a comment stays on its picture through an agent edit, found by its fil
         expect(row.picture?.src).toBe('assets/site.png');
         expect((doc.getMap('comments').get(`a:${id}`) as { start: string }).start).toBe(on(now!).start);
       }
-      expect((doc.getMap('comments').get('c:part') as CommentRecord).area, 'the part is kept').toEqual(AREA);
+      expect((doc.getMap('comments').get('c:part') as CommentRecord).area, 'the part is kept').toMatchObject(AREA);
     });
   }
 

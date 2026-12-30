@@ -8,6 +8,7 @@ import { LOGIN_PATH } from '../auth-state.ts';
 import { getBridge, WORKSPACE } from '../bridge/index.ts';
 import { leaveTo } from '../navigation.ts';
 import { openShare } from './ShareDialog.tsx';
+import { appHere } from '../platform/index.ts';
 
 /** "Share…" in a folder's context menu; only the folder's owner shares it (A§8). */
 export function FolderShareItem({ folderPath }: { folderPath: string }): ReactNode {
@@ -23,6 +24,6 @@ export function FolderShareItem({ folderPath }: { folderPath: string }): ReactNo
 
 /** Sign in, then come back here, link and all. */
 export function signInHere(): void {
-  const here = `${window.location.pathname}${window.location.search}`;
+  const here = appHere();
   leaveTo(`${LOGIN_PATH}?next=${encodeURIComponent(here)}`);
 }

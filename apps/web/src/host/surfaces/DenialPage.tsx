@@ -8,11 +8,12 @@ import { setAppState } from '../app-state.ts';
 import { auth } from '../auth.ts';
 import { LOGIN_PATH } from '../auth-state.ts';
 import { leaveTo } from '../navigation.ts';
+import { appHere } from '../platform/index.ts';
 
 const ACTION =
   'rounded-md bg-border-subtle px-3 py-1.5 text-xs font-medium text-ink-default shadow-sm transition-colors hover:bg-border-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-default/20 disabled:opacity-60';
 
-const here = (): string => (typeof window === 'undefined' ? '/' : `${window.location.pathname}${window.location.search}`);
+const here = (): string => (typeof window === 'undefined' ? '/' : appHere());
 
 function Page({ title, children }: { title: string; children: ReactNode }): ReactNode {
   return (
