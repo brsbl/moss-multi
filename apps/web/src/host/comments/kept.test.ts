@@ -124,6 +124,28 @@ describe('kept comment drafts', () => {
     expect(store.rows.size, 'confirmed, it goes').toBe(0);
   });
 
+  it('never takes its own boxes again: a note bound again in the same tab offers nothing twice', async () => {
+    const { tab } = await deviceWith();
+    const one = tab();
+    one.keep('doc-1', reply, 'Still in its box');
+    await one.flushed();
+    expect(await one.take('doc-1')).toEqual([]);
+    expect(one.shown('doc-1', 'reply:root-1')?.text).toBe('Still in its box');
+  });
+
+  it('a discard lets every box go and keeps nothing after', async () => {
+    const { store, tab } = await deviceWith();
+    const one = tab();
+    one.keep('doc-1', reply, 'Gone at sign-out');
+    await one.flushed();
+    const two = tab();
+    await two.discard();
+    expect(store.rows.size).toBe(0);
+    two.keep('doc-1', reply, 'Typed after');
+    await two.flushed();
+    expect(store.rows.size, 'nothing is kept after it').toBe(0);
+  });
+
   it('keeps each note’s boxes apart', async () => {
     const { tab } = await deviceWith();
     const one = tab();

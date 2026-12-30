@@ -4,8 +4,7 @@
 // opens that box (moss's own drafts for a new comment, the thread's reply or edit box). Words whose comment, thread or
 // passage is gone are offered back to copy (held.ts), and the device keeps them until she dismisses them.
 import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
-import { OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/commands';
-import { commentDraftAtom } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
+import { commentDraftAtom, OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
 import { OPEN_COMMENT_THREAD_EVENT } from '@moss-desktop/renderer/editor/utils/comment-entry-point';
 import { getDefaultStore } from 'jotai';
 import { KEY_DOWN_COMMAND, type LexicalEditor } from 'lexical';
@@ -37,6 +36,15 @@ export function keepReply(noteId: string, rootId: string, text: string): void {
 /** The server took the reply text: the box lets it go, unless something else has been typed in it since. */
 export function sentReply(noteId: string, rootId: string, text: string): void {
   kept.forgetIf(noteId, 'reply:' + rootId, text);
+}
+
+/**
+ * Thread rootId closed, or handed its words back (held.ts): its reply box and edit are cleared, as moss clears them,
+ * so the device lets their words go too. Only a page that goes with the thread open leaves them to come back.
+ */
+export function closedThread(noteId: string, rootId: string, editingId?: string | null): void {
+  kept.forget(noteId, 'reply:' + rootId);
+  if (editingId) kept.forget(noteId, 'edit:' + editingId);
 }
 
 /** The reply words thread rootId's box kept, to put back in it. */

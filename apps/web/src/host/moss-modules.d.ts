@@ -365,6 +365,11 @@ declare module '@moss/shared/primitives' {
   };
 }
 
+declare module '@moss-desktop/renderer/editor/utils/comment-entry-point' {
+  /** A window event asking the note's comment UI to open a thread: `detail` names the note and the comment. */
+  export const OPEN_COMMENT_THREAD_EVENT: string;
+}
+
 declare module '@moss-desktop/renderer/editor/utils/comment-mentions' {
   /** A comment's stored text in plain runs and mentions, each mention's `value` as a person reads it. */
   export const splitCommentMentionSegments: (text: string) => (

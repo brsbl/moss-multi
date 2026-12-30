@@ -168,14 +168,16 @@ export class KeptDrafts {
   #ready: Promise<KeptPlace | null> | null = null;
   #stopped = false;
 
-  constructor(private readonly place: () => Promise<KeptPlace | null>) {}
+  constructor(private readonly place: () => Promise<KeptPlace | null>) {
+    // A sign-out that discards what the device keeps (device.ts) lets these go too, whether this tab kept any or not.
+    onDiscard(() => this.discard());
+  }
 
   #start(): Promise<KeptPlace | null> {
     this.#ready ??= this.place().then(async (ready) => {
       if (!ready) return null;
       // Held for this tab's life: another tab takes these rows only once it has gone.
       await ready.device.locks.hold(ownerLock(this.tab)).catch(() => undefined);
-      onDiscard(() => this.#discard(ready));
       return ready;
     }).catch(() => null);
     return this.#ready;
@@ -270,7 +272,8 @@ export class KeptDrafts {
         const gone: string[] = [];
         const found: { row: DraftRow; draft: KeptDraft }[] = [];
         for (const row of await store.list(device.account, doc)) {
-          if (row.owner !== this.tab && live.has(ownerLock(row.owner))) continue;
+          // This tab's own rows are boxes it still shows; another tab's, only once that tab has gone.
+          if (row.owner === this.tab || live.has(ownerLock(row.owner))) continue;
           if (now - row.at > KEPT_MAX_AGE_MS) {
             gone.push(row.id);
             continue;
@@ -296,12 +299,9 @@ export class KeptDrafts {
         const taken: KeptDraft[] = [];
         for (const { draft, rows } of boxes.values()) {
           const id = this.#rowId(device.account, doc, draft.key);
-          const mine = rows.length === 1 && rows[0]!.id === id;
           // This tab holds the box now: one row of its own, written before the old ones go.
-          if (!mine) {
-            await store.put({ id, account: device.account, doc, owner: this.tab, at: draft.at, sealed: await device.seal(encoder.encode(JSON.stringify(draft))) });
-            for (const row of rows) if (row.id !== id) gone.push(row.id);
-          }
+          await store.put({ id, account: device.account, doc, owner: this.tab, at: draft.at, sealed: await device.seal(encoder.encode(JSON.stringify(draft))) });
+          for (const row of rows) gone.push(row.id);
           taken.push(draft);
         }
         await store.remove(gone);
@@ -315,13 +315,14 @@ export class KeptDrafts {
     }
   }
 
-  /** The sign-out: nothing more is kept in this tab, and what this account kept here goes. */
-  async #discard(ready: KeptPlace): Promise<void> {
+  /** The sign-out: nothing more is kept in this tab, and what this account kept on this device goes. */
+  async discard(): Promise<void> {
     this.#stopped = true;
     this.#shown.clear();
     this.#due.clear();
     await this.flushed();
-    await ready.store.clear(ready.device.account).catch(() => undefined);
+    const ready = await this.place().catch(() => null);
+    await ready?.store.clear(ready.device.account).catch(() => undefined);
   }
 }
 

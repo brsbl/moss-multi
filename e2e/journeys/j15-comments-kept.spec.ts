@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import type { LexicalEditor } from 'lexical';
 import type { Actor, Actors } from '../lib/actors.ts';
-import { COMMENT_HELD_ATTR } from '../lib/contract.ts';
+import { COMMENT_HELD_ATTR, NAMES } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { reopen, swallowLifecycle } from '../lib/unsent.ts';
 import { COMMENT_DRAFTS_DB, COMMENT_DRAFTS_STORE } from '../../packages/protocol/src/unsent.ts';
@@ -98,6 +98,8 @@ async function waitBound(actor: Actor, id: string): Promise<void> {
 async function select(actor: Actor, id: string, needle: string): Promise<void> {
   await ui.body(actor, id).evaluate((element, needle) => {
     const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    // Focused first, so the keys reach this editor's document, as in a frame.
+    (element as HTMLElement).focus();
     editor.update(() => {
       const node = [...editor.getEditorState()._nodeMap.values()].find((n) => n.getType() === 'text' && n.getTextContent().includes(needle));
       if (!node) throw new Error('no text node holds "' + needle + '"');
@@ -219,7 +221,11 @@ for (const way of WAYS) {
       if (way === 'frame') {
         // A page of the same site that is nothing but a frame of the note, as an app that embeds it holds it.
         const host = stack.baseUrl + '/kept-frame-host';
-        await ada.context.route(host, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Host</title><iframe title="Moss" src="/d/' + id + '" style="width:1200px;height:800px;border:0"></iframe>' }));
+        // Stamped with the stack's build, as every document of the app is.
+        const version = await (await ada.context.request.get('/api/version')).json() as { commit: string; bundleHash: string; clientHash: string };
+        const page = '<!doctype html><html ' + NAMES.clientBuild + '="' + version.commit + ':' + version.clientHash + '"><head><meta name="' + NAMES.buildMeta + '" content="' + version.commit + ':' + version.bundleHash + '"><title>Host</title></head>'
+          + '<body><iframe title="Moss" src="/d/' + id + '" style="width:1200px;height:800px;border:0"></iframe></body></html>';
+        await ada.context.route(host, (route) => route.fulfill({ contentType: 'text/html', body: page }));
         await ada.page.goto(host);
       } else {
         await ada.goto('/d/' + id);
@@ -331,18 +337,25 @@ for (const kind of ['reply', 'words'] as const) {
       await waitBound(ada, id);
       await openBox(ada, id, kind, stack.baseUrl);
       const text = 'Sent ' + how;
-      // Offline, the send never reaches the server; with the answer lost, it lands and the page never hears so.
-      await ada.page.route((url) => url.pathname === '/api/docs/' + id + '/comments', async (route) => {
-        if (route.request().method() !== 'POST') return route.fallback();
-        if (how === 'answer lost') await route.fetch();
-        return route.abort('failed');
-      });
+      // Offline, the send never reaches the server; with the answer lost, it lands and the page never hears so. Both
+      // are a fetch that fails, as the browser's own network error is.
+      await ada.page.evaluate(({ path, lost }) => {
+        const real = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
+          if (url.pathname !== path || (init?.method ?? 'GET') !== 'POST') return real(input, init);
+          if (lost) await real(input, init);
+          throw new TypeError('Failed to fetch');
+        };
+      }, { path: '/api/docs/' + id + '/comments', lost: how === 'answer lost' });
       await ada.page.keyboard.type(text);
       await ada.page.keyboard.press(SUBMIT);
       await expect.poll(async () => (await keptRows(ada, text)).rows, { message: 'the device keeps what was sent', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
       expect((await keptRows(ada, text)).clear, 'sealed').toBe(false);
       await ada.page.close();
       const back = await reopen(actors, ada, '/d/' + id, 'ada-back');
+      // One that landed already answers that it exists: nothing more is added.
+      if (how === 'answer lost') back.expectHttp(409, '/api/docs/' + id + '/comments');
       await waitBound(back, id);
       const stored = async () => (await rows(back, id)).filter((row) => row.text === text).length;
       await expect.poll(stored, { message: 'sent again by itself, and stored once', timeout: RESTORE_TIMEOUT }).toBe(1);
@@ -350,7 +363,8 @@ for (const kind of ['reply', 'words'] as const) {
       if (kind === 'reply') await expect(replyBox(back), 'its box does not come back with the words').not.toHaveText(text);
       else await expect(composer(back), 'its box does not come back').toHaveCount(0);
       // Another open sends nothing more.
-      const again = await reopen(actors, back, '/d/' + id, 'ada-again');
+      await back.page.close();
+      const again = await reopen(actors, ada, '/d/' + id, 'ada-again');
       await waitBound(again, id);
       await again.page.waitForTimeout(2_000);
       expect(await stored(), 'never twice').toBe(1);
