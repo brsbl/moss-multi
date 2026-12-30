@@ -197,6 +197,7 @@ function fakeServer() {
       return reply(200, { invites: state.invites });
     }
     if (sub === 'comments' && method === 'GET') return reply(200, { comments: state.comments });
+    if (sub === 'comments' && method === 'POST') return reply(201, { comment: { id: (body as { id: string }).id, quote: null } });
     if (sub === 'suggestions' && method === 'GET') return reply(200, { suggestions: state.suggestions });
     if (sub === 'versions') return reply(200, { versions: [{ id: 'v1', kind: 'named', name: 'First', createdAt: 0, title: 'Garden plan' }] });
     return reply(404, { error: 'not-found' });
@@ -797,6 +798,38 @@ describe('comments and suggestions (A§17 read commands)', () => {
     expect(JSON.parse(json.out)).toEqual(open);
     server.state.suggestions = [];
     expect((await cli(['suggestions', ID_A])).out).toBe('no open suggestions\n');
+  });
+
+  it('comments <doc> names the picture a comment is on, the part it covers and a replaced picture', async () => {
+    server.state.comments = [
+      { id: 'c-area', parentId: null, author: ada, text: 'This part.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 1, picture: { src: 'assets/site.png', alt: 'The site' }, area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, pictureChanged: true },
+      { id: 'c-whole', parentId: null, author: ada, text: 'All of it.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 2, picture: { src: 'assets/site.png', alt: '' } },
+      { id: 'c-cut', parentId: null, author: ada, text: 'The cuff.', quote: '\ufffc', status: 'orphaned', resolved: false, createdAt: 3, area: { x: 0.5, y: 0.6, w: 0.2, h: 0.1 }, pictureLabel: 'coat.jpg' },
+      { id: 'c-copy', parentId: null, author: ada, text: 'The second one.', quote: '\ufffc', status: 'anchored', resolved: false, createdAt: 4, picture: { src: 'assets/tile.png', alt: 'A tile', copy: 2, copies: 3 } },
+    ];
+    const result = await cli(['comments', ID_A]);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('    on picture assets/site.png "The site" area 0.1,0.2,0.3,0.4  (picture changed)\n');
+    expect(result.out).toContain('    on picture assets/site.png\n');
+    expect(result.out, 'a picture the note holds copies of says which copy').toContain('    on picture assets/tile.png "A tile" (2 of 3)\n');
+    expect(result.out, 'a detached one names its picture, not an empty quote').toContain('(detached)\n    was on picture "coat.jpg" area 0.5,0.6,0.2,0.1\n');
+    expect(result.out).not.toContain('\ufffc');
+  });
+
+  it('comment --picture and --area send a block anchor naming the picture, and the part', async () => {
+    const posts = () => server.seen.filter((call) => call.method === 'POST' && call.path === `/api/docs/${ID_A}/comments`);
+    expect((await cli(['comment', ID_A, 'This part.', '--picture', 'assets/site.png', '--area', '0.1,0.2,0.3,0.4'])).code).toBe(0);
+    expect(posts().at(-1)?.body).toMatchObject({ text: 'This part.', anchor: { kind: 'block', picture: 'assets/site.png' }, area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } });
+    expect((await cli(['comment', ID_A, 'The only one.', '--area', '0,0,1,0.5'])).code).toBe(0);
+    expect(posts().at(-1)?.body).toMatchObject({ anchor: { kind: 'block', picture: '' }, area: { x: 0, y: 0, w: 1, h: 0.5 } });
+    expect((await cli(['comment', ID_A, 'All of it.', '--picture', 'assets/site.png'])).code).toBe(0);
+    expect(posts().at(-1)?.body).not.toHaveProperty('area');
+    const sent = posts().length;
+    const outside = await cli(['comment', ID_A, 'x', '--area', '0.8,0,0.5,1']);
+    expect(outside.code).toBe(1);
+    expect(outside.err).toContain('--area is x,y,w,h');
+    expect((await cli(['comment', ID_A, 'x', '--quote', 'Beans', '--area', '0,0,1,1'])).code, 'one target only').toBe(1);
+    expect(posts().length, 'nothing sent for a refused command').toBe(sent);
   });
 
   it('both are in the usage, and a doc you cannot open is a 404', async () => {

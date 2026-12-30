@@ -747,3 +747,99 @@ describe('T9.64 a paired text is edited word by word @p:mean-3', () => {
     }), { numRuns: 200 });
   });
 });
+
+describe('a picture an agent renamed keeps its comments (comments.md §15) @p:mean-1', () => {
+  const NOTE = 'Intro.\n\n![The site](assets/site.png)\n\nTail.';
+  /** The pictures' items, a block of their own or inside a paragraph. */
+  const pictureItems = (doc: Y.Doc): Y.Item[] => {
+    const isPicture = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && item.content.type.getAttribute('__type') === 'image';
+    return [...blockItems(doc).filter(isPicture), ...inlineItems(doc).filter(isPicture)];
+  };
+  const pictureOf = (doc: Y.Doc) => {
+    const items = pictureItems(doc);
+    expect(items).toHaveLength(1);
+    const element = (items[0]!.content as Y.ContentType).type as Y.XmlElement;
+    return { id: items[0]!.id, src: element.getAttribute('__src'), alt: element.getAttribute('__altText') };
+  };
+
+  it('a new alt text, or a new source, updates the same picture in place', () => {
+    for (const edited of ['Intro.\n\n![The studio site](assets/site.png)\n\nTail.', 'Intro.\n\n![The site](assets/site-2.png)\n\nTail.']) {
+      const live = docOf(NOTE);
+      const before = pictureOf(live);
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      const after = pictureOf(live);
+      expect(after.id, `${edited}: the same item`).toEqual(before.id);
+      expect([after.src, after.alt]).toEqual([pictureOf(target).src, pictureOf(target).alt]);
+    }
+  });
+
+  it('a picture whose file is found once before the edit and once after it is the same picture, whatever changed around it', () => {
+    for (const edited of [
+      // A new alt text and a caption added right below it.
+      'Intro.\n\n![The studio site](assets/site.png)\n\nThe site, as it opened in May.\n\nTail.',
+      // A new alt text, a caption above, the words after it rewritten and another picture added.
+      'A caption above.\n\nIntro.\n\n![The studio site](assets/site.png)\n\n![A plan](assets/plan.png)\n\nOther words.',
+    ]) {
+      const live = docOf(NOTE);
+      const before = pictureOf(live).id;
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      const kept = pictureItems(live).find((item) => ((item.content as Y.ContentType).type as Y.XmlElement).getAttribute('__src') === 'assets/site.png')!;
+      expect(kept.id, `${edited}: the same item`).toEqual(before);
+      expect(((kept.content as Y.ContentType).type as Y.XmlElement).getAttribute('__altText')).toBe('The studio site');
+    }
+  });
+
+  it('a picture with both its source and its alt text changed is another picture, replaced as before', () => {
+    const live = docOf(NOTE);
+    const before = pictureOf(live);
+    const target = docOf('Intro.\n\n![A new screenshot](assets/other.png)\n\nTail.');
+    expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+    expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+    expect(pictureOf(live).id).not.toEqual(before.id);
+  });
+
+  it('copies of one picture whose number an edit changes are not guessed at: none keeps its item, so no comment lands on another copy', () => {
+    const SAME = '![The site](assets/site.png)';
+    const isPicture = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && item.content.type.getAttribute('__type') === 'image';
+    const ids = (doc: Y.Doc) => [...blockItems(doc), ...inlineItems(doc)].filter(isPicture).map((item) => `${item.id.client}:${item.id.clock}`);
+    // The caption changes and the second copy is replaced: which copy went cannot be told from the text.
+    for (const edited of [`A new caption.\n\n${SAME}\n\n![The site](assets/other.png)\n\nTail.`, `A new caption.\n\n${SAME}\n\nTail.`]) {
+      const live = docOf(`Caption.\n\n${SAME}\n\n${SAME}\n\nTail.`);
+      const before = ids(live);
+      expect(before).toHaveLength(2);
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      expect(ids(live).filter((id) => before.includes(id)), `${edited}: neither copy keeps its item`).toEqual([]);
+    }
+    // B, A, A becomes A, C with the alt text unchanged: C stands where no B stood, so B's item is not reused for it.
+    const moved = docOf(`![The site](assets/b.png)\n\n${SAME}\n\n${SAME}\n\nTail.`);
+    const was = ids(moved);
+    expect(reconcileBody(moved, bodyState(docOf(`${SAME}\n\n![The site](assets/c.png)\n\nTail.`)), RESTORE)).toBe(true);
+    expect(ids(moved).filter((id) => was.includes(id)), 'no picture keeps an item from another place').toEqual([]);
+    // A picture swapped in place, under a new name, between the same neighbours, is still the same picture.
+    const swapped = docOf('Intro.\n\n![A sprite](assets/sprite.png)\n\nTail.');
+    const sprite = ids(swapped);
+    expect(reconcileBody(swapped, bodyState(docOf('Intro.\n\n![A sprite](assets/sprite-2.png)\n\nTail.')), RESTORE)).toBe(true);
+    expect(ids(swapped)).toEqual(sprite);
+    // The copies stay as many: each keeps its own item while the words around them change.
+    const live = docOf(`Caption.\n\n${SAME}\n\n${SAME}\n\nTail.`);
+    const before = ids(live);
+    expect(reconcileBody(live, bodyState(docOf(`A new caption.\n\n${SAME}\n\n${SAME}\n\nTail.`)), RESTORE)).toBe(true);
+    expect(ids(live)).toEqual(before);
+  });
+
+  it('two pictures in one paragraph, one renamed and one added, are not guessed at: neither keeps the old item', () => {
+    const live = docOf('Intro.\n\n![The site](assets/site.png)\n\nTail.');
+    const before = pictureOf(live);
+    const target = docOf('Intro.\n\n![The site](assets/site-2.png) ![The site](assets/site-3.png)\n\nTail.');
+    expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+    expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+    expect(pictureItems(live)).toHaveLength(2);
+    expect(pictureItems(live).some((item) => item.id.client === before.id.client && item.id.clock === before.id.clock)).toBe(false);
+  });
+});

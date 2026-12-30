@@ -1541,10 +1541,15 @@ export class DocDO extends YServer<SyncEnv> {
     return this.#commentWrite(input.actor, (_store, comments) => this.#commentLimit(1, true) ?? comments.resolve(input.id, input.resolved, input.by));
   }
 
-  /** Edits a comment's text; `author` is the Worker's principal and must be the comment's author (comments.md §12). */
-  editComment(input: { id: string; author: string; text: string; actor?: CommentActor }): Promise<CommentResult> {
+  /**
+   * Edits a comment's text, or with `area` the part of the picture it covers (comments.md §12, §15); `author` is the
+   * Worker's principal and must be the comment's author.
+   */
+  editComment(input: { id: string; author: string; text?: string; area?: unknown; actor?: CommentActor }): Promise<CommentResult> {
     return this.#commentWrite(input.actor, (store, comments) =>
-      this.#commentLimit(1) ?? comments.edit(input.id, input.author, input.text, this.#commentRoom(store.stateBytes)));
+      this.#commentLimit(1) ?? (input.area !== undefined
+        ? comments.reshape(input.id, input.author, input.area, this.#commentRoom(store.stateBytes))
+        : comments.edit(input.id, input.author, input.text ?? '', this.#commentRoom(store.stateBytes))));
   }
 
   /**

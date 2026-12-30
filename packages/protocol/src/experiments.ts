@@ -29,6 +29,13 @@ export const EXPERIMENTS: readonly Experiment[] = [
     off: 'A Sheet opens as an ordinary note with a table, and several pictures dropped at once go into one cell.',
     wayBack: 'packages/sync/src/sheet-way-back.test.ts',
   },
+  {
+    id: 'picture-areas',
+    name: 'Comments on part of a picture',
+    milestone: 1,
+    off: 'A comment on part of a picture shows on the whole picture, and its part is kept.',
+    wayBack: 'apps/web/src/host/comments/picture-areas-way-back.test.ts',
+  },
 ];
 
 export const EXPERIMENT_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;

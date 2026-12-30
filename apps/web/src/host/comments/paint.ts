@@ -7,11 +7,15 @@
 import { $getAnchorAndFocusForUserState, type Binding, type UserState } from '@lexical/yjs';
 import { fromBase64 } from '@moss-multi/core/tree-anchor';
 import type { Anchor } from '@moss-multi/core/anchor-frame';
+import { pictureOn } from '@moss-multi/core/picture-comment';
+import { coerceArea, coerceStoredArea, pictureKey, type PictureArea, type StoredArea } from '@moss-multi/protocol/picture-area';
 import { commentThreadFilterAtom } from '@moss/shared/state/note-atoms';
 import { getDefaultStore } from 'jotai';
 import { $getNodeByKey, $isDecoratorNode, $isElementNode, $isTextNode, type LexicalEditor } from 'lexical';
 import * as Y from 'yjs';
 import { scopeHighlights } from '../highlight-scope.ts';
+import { areaRect, notifyAreas, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
+import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
 
@@ -24,6 +28,12 @@ export interface Painted {
   key: string;
   /** A block comment's decorator wrapper. */
   block: HTMLElement | null;
+  /** A comment on part of a picture (comments.md §15): the part, in 0 to 1 of the picture. */
+  area?: PictureArea;
+  /** The picture was replaced after the area was drawn on it. */
+  changed?: boolean;
+  author?: string;
+  resolved?: boolean;
 }
 
 const supported = (): boolean => typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined';
@@ -51,6 +61,23 @@ class Painter {
   set painted(next: Map<string, Painted>) {
     this.#painted = next;
     this.#boxes = null;
+    this.#areas = null;
+  }
+
+  #areas: Map<string, string[]> | null = null;
+
+  /** The roots painted on parts of each picture, by its node key: built once per paint, read by every picture's layer. */
+  areaIds(nodeKey: string): string[] {
+    if (!this.#areas) {
+      this.#areas = new Map();
+      for (const [id, entry] of this.#painted) {
+        if (!entry.area) continue;
+        const ids = this.#areas.get(entry.key);
+        if (ids) ids.push(id);
+        else this.#areas.set(entry.key, [id]);
+      }
+    }
+    return this.#areas.get(nodeKey) ?? [];
   }
 
   /** Layout moved (a scroll, a resize): the cached boxes are stale. */
@@ -60,7 +87,9 @@ class Painter {
 
   /** Each painted root's boxes in viewport coordinates, measured once per paint, scroll or resize. */
   boxes(): [string, DOMRect[]][] {
-    this.#boxes ??= [...this.#painted].map(([id, entry]) => [id, entry.block ? [entry.block.getBoundingClientRect()] : entry.ranges.flatMap((range) => [...range.getClientRects()])]);
+    this.#boxes ??= [...this.#painted].map(([id, entry]) => [id, entry.block
+      ? [(entry.area && areaRect(entry.block, entry.area)) || entry.block.getBoundingClientRect()]
+      : entry.ranges.flatMap((range) => [...range.getClientRects()])]);
     return this.#boxes;
   }
 
@@ -81,6 +110,7 @@ class Painter {
     const next = new Map<string, Painted>();
     const records = this.model.records();
     const filter = getDefaultStore().get(commentThreadFilterAtom(this.docId));
+    const areas = pictureAreasOn();
     const root = this.editor.getRootElement();
     if (root) {
       this.editor.getEditorState().read(() => {
@@ -91,7 +121,19 @@ class Painter {
           const resolved = record.resolvedAt !== undefined;
           if ((filter === 'open' && resolved) || (filter === 'resolved' && !resolved)) continue;
           const painted = this.#resolve(anchor, root);
-          if (painted) next.set(id, { ...painted, color: colorOf(record) });
+          if (!painted) continue;
+          const entry: Painted = { ...painted, color: colorOf(record), author: record.author, resolved };
+          // A comment on part of a picture paints its part, not the whole block (comments.md §15); with its switch off,
+          // the whole picture, as any comment on it.
+          const stored = anchor.kind === 'block' && areas ? storedArea(record.area) : null;
+          const picture = stored ? pictureOn(this.binding.doc, anchor) : null;
+          if (stored && picture) {
+            const held = pendingShape(id);
+            if (held && held.x === stored.x && held.y === stored.y && held.w === stored.w && held.h === stored.h) settleShape(id);
+            entry.area = (held && pendingShape(id)) ?? { x: stored.x, y: stored.y, w: stored.w, h: stored.h };
+            entry.changed = stored.picture !== '' && pictureKey(picture.src) !== stored.picture;
+          }
+          next.set(id, entry);
         }
       });
     }
@@ -131,6 +173,14 @@ class Painter {
 }
 
 const decode = (value: string) => Y.decodeRelativePosition(fromBase64(value));
+
+/** A record's area, with `picture` '' for a pending comment's, which has no picture key until the server writes it. */
+function storedArea(value: unknown): StoredArea | null {
+  const stored = coerceStoredArea(value);
+  if (stored) return stored;
+  const area = (value as { picture?: unknown } | null)?.picture === PENDING_PICTURE ? coerceArea(value) : null;
+  return area ? { ...area, picture: '' } : null;
+}
 
 /**
  * A point from @lexical/yjs as a DOM position: a text node's character offset, an element's child offset, or the
@@ -173,7 +223,8 @@ function refreshBlocks(): void {
   const blocks = new Map<HTMLElement, { active: boolean; hover: boolean }>();
   for (const painter of painters.values()) {
     for (const [id, entry] of painter.painted) {
-      if (!entry.block) continue;
+      // An area's lines are on its own edges (PictureAreas), never on the picture's.
+      if (!entry.block || entry.area) continue;
       const state = blocks.get(entry.block) ?? { active: false, hover: false };
       state.active ||= painter.active === id;
       state.hover ||= painter.hover === id;
@@ -186,6 +237,7 @@ function refreshBlocks(): void {
     element.classList.toggle(HOVER_BLOCK, state.hover);
   }
   decorated = new Set(blocks.keys());
+  notifyAreas();
 }
 
 /** Rebuilds every named highlight from every pane's painted ranges, and the decorators' classes. */
@@ -380,4 +432,45 @@ export function trackCommentHover(editor: LexicalEditor, root: HTMLElement, onHi
     root.removeEventListener('mouseleave', leave);
     leave();
   };
+}
+
+/** One comment on part of a picture as PictureAreas draws it. */
+export interface AreaView {
+  id: string;
+  area: PictureArea;
+  color: number;
+  hover: boolean;
+  active: boolean;
+  author: string;
+  changed: boolean;
+}
+
+/** The painted comments on parts of the picture `nodeKey` in `editor`, in paint order (comments.md §15). */
+export function areasOn(editor: LexicalEditor, nodeKey: string): AreaView[] {
+  const painter = painters.get(editor);
+  if (!painter) return [];
+  const out: AreaView[] = [];
+  for (const id of painter.areaIds(nodeKey)) {
+    const entry = painter.painted.get(id);
+    if (!entry?.area) continue;
+    out.push({
+      id, area: entry.area, color: entry.color, hover: painter.hover === id, active: painter.active === id,
+      author: entry.author ?? '', changed: entry.changed === true,
+    });
+  }
+  return out;
+}
+
+/** Repaints every pane now, as after a comments change (an area being reshaped moves its paint at once). */
+export function repaintAll(): void {
+  for (const painter of painters.values()) painter.schedule();
+}
+
+// Turning the picture-areas switch on or off repaints every pane: its parts show, or their pictures' whole comments.
+subscribePictureAreas(repaintAll);
+
+/** Whether root `id` of `docId`, as some pane paints it, covers part of a picture replaced since (comments.md §15). */
+export function pictureChangedFor(docId: string, id: string): boolean {
+  for (const painter of painters.values()) if (painter.docId === docId && painter.painted.get(id)?.changed) return true;
+  return false;
 }

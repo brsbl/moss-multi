@@ -39,6 +39,15 @@ export interface CommentRow {
   status: 'anchored' | 'orphaned' | null;
   resolved: boolean;
   createdAt: number;
+  /** A root on a picture: its source and alt text as they are now. */
+  /** Which copy it is, when the note holds several: copy `copy` of `copies` in reading order. */
+  picture?: { src: string; alt: string; copy?: number; copies?: number };
+  /** The part of the picture it covers, in 0 to 1 from its top-left; absent on a whole-picture comment. */
+  area?: { x: number; y: number; w: number; h: number };
+  /** The picture was replaced after the area was drawn. */
+  pictureChanged?: boolean;
+  /** A root on a picture: its name when it was commented on, kept once the comment is detached. */
+  pictureLabel?: string;
 }
 
 export interface SuggestionRow {
@@ -255,7 +264,10 @@ export function createApi(options: ApiOptions) {
     versions: async (id: string) => (await json<{ versions: VersionRow[] }>(`${doc(id)}/versions`)).versions,
     snapshot: async (id: string, name: string) =>
       (await json<{ version: VersionRow }>(`${doc(id)}/versions`, { method: 'POST', body: body({ name }) })).version,
-    comment: async (id: string, input: { id: string; text: string; parentId?: string; anchor?: { quote: string } }) =>
+    comment: async (id: string, input: {
+      id: string; text: string; parentId?: string; anchor?: { quote: string } | { kind: 'block'; picture: string };
+      area?: { x: number; y: number; w: number; h: number };
+    }) =>
       (await json<{ comment: { id: string; quote: string | null } }>(`${doc(id)}/comments`, { method: 'POST', body: body(input) })).comment,
     comments: async (id: string) => (await json<{ comments: CommentRow[] }>(`${doc(id)}/comments`)).comments,
     suggestions: async (id: string) => (await json<{ suggestions: SuggestionRow[] }>(`${doc(id)}/suggestions`)).suggestions,

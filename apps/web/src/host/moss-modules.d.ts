@@ -168,6 +168,8 @@ declare module '@moss-desktop/renderer/editor/plugins/CommentPlugin' {
     selectedText?: string;
   }>;
   export const OPEN_BLOCK_COMMENT_COMMAND: LexicalCommand<{ nodeKey: string }>;
+  export interface CommentDraft { text: string; imageUrls?: string[]; savedAt: number }
+  export const commentDraftAtom: PrimitiveAtom<Map<string, CommentDraft>>;
 }
 
 declare module '@moss-desktop/renderer/editor/components/SelectionToolbarPrimitives' {

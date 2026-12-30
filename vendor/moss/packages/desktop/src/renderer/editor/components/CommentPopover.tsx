@@ -58,8 +58,8 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // moss-multi seam: comments (comments.md §12): on a bound note edit and delete are the author's, reactions and
 // @people are the web's; a file-backed note keeps moss's own
 import {
-  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, stillConfirming,
-  submitted, useCanComment, useNoteBound,
+  carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, areaControl, isMine, lostUnder, onDraftFailed, stillConfirming,
+  submitted, useCanComment, useNoteBound, usePictureChanged,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -569,6 +569,7 @@ export function CommentPopover({
 
   // Derive the thread: root + chronological child comments (flattened subtree).
   const root = useMemo(() => resolveThreadRoot(comment, commentsMap), [comment, commentsMap]);
+  const pictureChanged = usePictureChanged(noteId, root.id); // moss-multi seam: picture-areas (comments.md §15)
   const replyRootRef = useRef(root.id); // moss-multi seam: comments: the thread when a bound reply settles
   replyRootRef.current = root.id;
   const replies = useMemo(() => {
@@ -1100,7 +1101,7 @@ export function CommentPopover({
                 e.preventDefault();
               }
               // moss-multi seam: comments: a press on text this thread handed back, or its controls, is not a click away
-              if (heldControl(target)) {
+              if (heldControl(target) || areaControl(target)) {
                 e.preventDefault();
               }
               const dialog = target?.closest?.('[role="dialog"]');
@@ -1112,7 +1113,7 @@ export function CommentPopover({
               }
             }}
             onFocusOutside={e => {
-              if (deleteTarget || shouldKeepOpenForLightbox()) {
+              if (deleteTarget || shouldKeepOpenForLightbox() || areaControl(e.target)) { // moss-multi seam: picture-areas
                 e.preventDefault();
               }
             }}
@@ -1166,6 +1167,12 @@ export function CommentPopover({
                   <span className="truncate text-caption font-normal text-ink-faint">
                     Comment
                   </span>
+                  {/* moss-multi seam: picture-areas (comments.md §15): an area drawn on a picture since replaced */}
+                  {pictureChanged ? (
+                    <span className="truncate text-caption font-normal text-ink-faint" data-comment-picture-changed>
+                      · Picture changed
+                    </span>
+                  ) : null}
                 </div>
                 <div data-comment-thread-actions className="flex items-center gap-0.5">
                   {(onResolveThread || onUnresolveThread) && (
