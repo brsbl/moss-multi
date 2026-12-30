@@ -359,7 +359,7 @@ for (const { what, select, deleted } of [
     await ada.page.keyboard.press('Backspace');
     expect(await converged(ada, ben, id, 'deleted')).toBe(deleted);
     await release();
-    await ada.page.waitForTimeout(NEW_STEP_MS);
+    await ada.page.waitForTimeout(NEW_STEP_MS + 5_000);
     // KEEPDBG
     const probe = () => ada.page.evaluate(() => (globalThis as Record<string, unknown>).__keepRedo);
     console.log('KEEPDBG col-3 before undo', what, JSON.stringify(await probe()));

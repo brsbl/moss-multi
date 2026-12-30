@@ -137,9 +137,11 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     for (let round = 0; round < 4; round += 1) {
       vi.advanceTimersByTime(2_000);
       await ada.at.sync(); await ben.at.sync();
+      if (ben.at.marks().length) await ben.at.seen();
+      if (ada.at.marks().length) await ada.at.seen();
       await ada.at.release();
     }
-    console.log('KEEPDBG released ' + JSON.stringify(ada.at.socket.events.filter((event) => event.t === 'release' || event.t === 'mark')));
+    console.log('KEEPDBG released ' + JSON.stringify([ada.at.socket.events.filter((event) => event.t === 'release' || event.t === 'mark'), ben.at.socket.events.filter((event) => event.t === 'release' || event.t === 'mark')]));
     ada.undo.stopCapturing();
     ada.press('undo');
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words, after the release');

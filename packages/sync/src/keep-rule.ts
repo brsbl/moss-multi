@@ -104,6 +104,8 @@ export function lostOnArrival(doc: Y.Doc, structs: readonly (Y.Item | Y.GC | Y.S
     if (!(struct instanceof Y.Item)) continue;
     // Its own insert, an older piece of this frame, or one the doc lacks (admission's to refuse).
     if (Y.getState(store, struct.id.client) > struct.id.clock) continue;
+    // A property (a map key) is not words: one set on a collected node is dropped, as published Yjs drops it.
+    if (struct.parentSub !== null) continue;
     const origin = known(struct.origin);
     const right = known(struct.rightOrigin);
     if (origin instanceof Y.GC || right instanceof Y.GC) {
