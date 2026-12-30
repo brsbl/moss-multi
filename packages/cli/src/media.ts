@@ -171,6 +171,31 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const moves = new Map<string, MediaState>();
   let owners: ((name: string) => string | null) | undefined;
 
+  // The note follows the names its pictures got: also before a pause for the upload limit, so a picture that went up
+  // is never sent again.
+  const settle = (): void => {
+    save();
+    if (renames.size > 0) {
+      try {
+        // The names the server gave are the server's: recorded before the note references them.
+        if (tracked) taintNames(root, note, renames.values());
+        writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+        // Every older name that led to a picture moved on leads to its new name.
+        for (const entry of Object.values(record)) {
+          const to = entry.movedTo && renames.get(entry.movedTo);
+          if (to) entry.movedTo = to;
+        }
+        for (const [name, moved] of moves) record[name] = moved;
+        save();
+      } catch (error) {
+        if (!(error instanceof CliError)) throw error;
+        // Edited meanwhile: the next pass finds the uploaded bytes bound under the new name and moves the references then.
+        results.push({ docId, file, action: 'failed', message: `${file} changed during the upload, so its media references were left as they are; the next sync fixes them` });
+        renames.clear();
+      }
+    }
+  };
+
   for (const { name } of mediaRefs(text)) {
     if (seen.has(name)) continue;
     seen.add(name);
@@ -287,7 +312,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       results.push({ docId, file: rel, action: 'downloaded' });
     } catch (error) {
       if (ctx.signal?.aborted || (error instanceof CliError && error.status === 429)) {
-        save();
+        if (ctx.signal?.aborted) save();
+        else settle();
         throw error;
       }
       failed(failure(error));
@@ -349,33 +375,15 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         results.push({ docId, file: rel, action: 'uploaded', message: `${rel} replaced the picture again, so it is ${stored} there and the note now references ${copy}` });
       } catch (error) {
         if (ctx.signal?.aborted || (error instanceof CliError && error.status === 429)) {
-          save();
+          if (ctx.signal?.aborted) save();
+          else settle();
           throw error;
         }
         results.push({ docId, file: rel, action: 'failed', message: failure(error) });
       }
     }
   }
-  save();
-  if (renames.size > 0) {
-    try {
-      // The names the server gave are the server's: recorded before the note references them.
-      if (tracked) taintNames(root, note, renames.values());
-      writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
-      // Every older name that led to a picture moved on leads to its new name.
-      for (const entry of Object.values(record)) {
-        const to = entry.movedTo && renames.get(entry.movedTo);
-        if (to) entry.movedTo = to;
-      }
-      for (const [name, moved] of moves) record[name] = moved;
-      save();
-    } catch (error) {
-      if (!(error instanceof CliError)) throw error;
-      // Edited meanwhile: the next pass finds the uploaded bytes bound under the new name and moves the references then.
-      results.push({ docId, file, action: 'failed', message: `${file} changed during the upload, so its media references were left as they are; the next sync fixes them` });
-      renames.clear();
-    }
-  }
+  settle();
   return { results, renames };
 }
 

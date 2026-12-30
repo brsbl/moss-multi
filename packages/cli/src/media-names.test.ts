@@ -17,13 +17,14 @@ const png = (tag: string) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex
 function fakeAssets() {
   const held = new Map<string, Uint8Array>();
   // Uploads left in the server's window; Infinity is no limit.
-  const limit = { left: Infinity };
+  const limit = { left: Infinity, uploads: 0 };
   const client = {
     assetHash: async (_id: string, name: string) => (held.has(name) ? hash(held.get(name)!) : null),
     asset: async (_id: string, name: string) => held.get(name)!,
     uploadAsset: async (_id: string, name: string, bytes: Uint8Array) => {
       if (limit.left <= 0) throw new CliError(1, 'Too many uploads. Wait a minute and try again.', 429);
       limit.left -= 1;
+      limit.uploads += 1;
       const dot = name.lastIndexOf('.');
       for (let n = 1; ; n += 1) {
         const candidate = n === 1 ? name : name.slice(0, dot) + '-' + n + name.slice(dot);
@@ -191,5 +192,29 @@ describe('pictures both ways keep every file @p:agt-2', () => {
     const shown = /assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
     expect(read('Coat/assets/' + shown).equals(png('ccc'))).toBe(true);
     expect(hash(server.held.get(shown)!)).toBe(hash(png('ccc')));
+  });
+  it('sends each of a batch of replacements once when the upload limit stops the pass partway', async () => {
+    const names = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'];
+    writeFileSync(join(root, FILE), '# Coat\n\n' + names.map((name) => '![Shot](assets/' + name + ')\n').join('\n'));
+    for (const name of names) writeFileSync(join(root, 'Coat/assets/' + name), png(name));
+    await step();
+    for (const name of names) writeFileSync(join(root, 'Coat/assets/' + name), png('new ' + name));
+    server.limit.uploads = 0;
+    for (let pass = 0; pass < 5; pass += 1) {
+      server.limit.left = 2;
+      try {
+        await step();
+        break;
+      } catch (error) {
+        expect((error as CliError).status).toBe(429);
+      }
+    }
+    expect(server.limit.uploads).toBe(names.length);
+    const text = read(FILE).toString();
+    for (const name of names) {
+      const shown = new RegExp('assets/(' + name.slice(0, 1) + '[^)]*)\\)').exec(text)![1]!;
+      expect(shown).not.toBe(name);
+      expect(hash(server.held.get(shown)!)).toBe(hash(png('new ' + name)));
+    }
   });
 });
