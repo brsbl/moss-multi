@@ -13,15 +13,20 @@ export interface Locks {
   hold(name: string): Promise<() => void>;
   /** Runs `run› holding `name› exclusively across every tab of this device. */
   exclusive<T>(name: string, run: () => Promise<T>): Promise<T>;
-  /** The names held now, by any tab. */
+  /** The names held now, exclusively, by any tab: a session's owner lock, not a wait on it (`released›). */
   held(): Promise<Set<string>>;
+  /** Resolves once nobody holds `name›: at once when nobody does. Waiting takes no hold that `held› reports. */
+  released(name: string): Promise<void>;
 }
 
 export interface Device {
   account: string;
   store: EditStore;
   locks: Locks;
-  /** Moss runs in a frame on another site, whose storage the browser may keep only for the session (WebKit). */
+  /**
+   * Moss runs in WebKit in a frame on another site, whose storage WebKit keeps only until the browser quits
+   * (webkit.org/blog/11338). Elsewhere a frame's storage is partitioned under the site framing Moss but lasts.
+   */
   framed: boolean;
   seal(data: Uint8Array): Promise<Sealed>;
   open(sealed: Sealed): Promise<Uint8Array>;
@@ -48,10 +53,19 @@ export function sealerFor(key: CryptoKey): Pick<Device, 'seal' | 'open'> {
 export function memoryLocks(): Locks {
   const held = new Set<string>();
   const turns = new Map<string, Promise<unknown>>();
+  const waits = new Map<string, (() => void)[]>();
   return {
     async hold(name) {
       held.add(name);
-      return () => held.delete(name);
+      return () => {
+        held.delete(name);
+        for (const done of waits.get(name) ?? []) done();
+        waits.delete(name);
+      };
+    },
+    released(name) {
+      if (!held.has(name)) return Promise.resolve();
+      return new Promise<void>((resolve) => waits.set(name, [...(waits.get(name) ?? []), resolve]));
     },
     exclusive(name, run) {
       const next = (turns.get(name) ?? Promise.resolve()).then(run, run);
@@ -75,18 +89,26 @@ function webLocks(): Locks | null {
     exclusive: <T>(name: string, run: () => Promise<T>) => manager.request(name, run) as unknown as Promise<T>,
     async held() {
       const snapshot = await manager.query();
-      return new Set((snapshot.held ?? []).map((lock) => lock.name ?? '').filter(Boolean));
+      return new Set((snapshot.held ?? []).filter((lock) => lock.mode !== 'shared').map((lock) => lock.name ?? '').filter(Boolean));
     },
+    // Shared, so every tab waiting on one owner is let in together, and none of them looks like an owner meanwhile.
+    released: (name) => manager.request(name, { mode: 'shared' }, () => undefined).then(() => undefined, () => undefined),
   };
 }
 
-/** A frame whose top-level page is another origin: its storage is partitioned under that site, and may not last. */
+/** A frame whose top-level page is another origin: its storage is partitioned under that site. */
 function crossOriginFrame(): boolean {
   try {
     return window.top !== window && window.top?.location.origin !== window.location.origin;
   } catch {
     return true;
   }
+}
+
+/** WebKit, as every browser on iOS is: in a cross-site frame it keeps IndexedDB in memory only (webkit.org/blog/11338). */
+function webKit(): boolean {
+  const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  return /AppleWebKit/.test(agent) && !/Chrome\/|Chromium\//.test(agent);
 }
 
 async function deviceKey(): Promise<CryptoKey | null> {
@@ -142,13 +164,63 @@ export function startDevice(signedIn: string | null): void {
       settle(null);
       return;
     }
-    settle({ account: signedIn, store, locks, framed: crossOriginFrame(), ...sealerFor(key) });
+    listen(signedIn);
+    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), ...sealerFor(key) });
   })();
+}
+
+// What tabs of this device tell each other: a note's kept edits changed (another tab may now pick up a closed one's),
+// or the person chose to discard everything this account keeps here (sign-out, in any tab).
+type Told = { t: 'rows'; account: string; doc: string } | { t: 'discard'; account: string };
+const CHANNEL = 'moss-multi:unsent';
+let channel: BroadcastChannel | null = null;
+const rowListeners = new Set<(doc: string, from: object | null) => void>();
+const discardListeners = new Set<() => Promise<void> | void>();
+
+function listen(signedIn: string): void {
+  if (typeof BroadcastChannel === 'undefined' || channel) return;
+  channel = new BroadcastChannel(CHANNEL);
+  channel.onmessage = (event: MessageEvent<Told>) => {
+    const told = event.data;
+    if (!told || told.account !== signedIn) return;
+    if (told.t === 'rows') for (const listener of [...rowListeners]) listener(told.doc, null);
+    else void discardHere();
+  };
+}
+
+/** `from› stored or removed edits of `doc›: the note's other sessions, here and in other tabs, look again. */
+export function announceRows(doc: string, from: object): void {
+  for (const listener of [...rowListeners]) listener(doc, from);
+  if (account) channel?.postMessage({ t: 'rows', account, doc } satisfies Told);
+}
+
+export function onRows(listener: (doc: string, from: object | null) => void): () => void {
+  rowListeners.add(listener);
+  return () => rowListeners.delete(listener);
+}
+
+/** `listener› stops keeping and lets what it was storing finish, before the discard clears the store. */
+export function onDiscard(listener: () => Promise<void> | void): () => void {
+  discardListeners.add(listener);
+  return () => discardListeners.delete(listener);
+}
+
+async function discardHere(): Promise<void> {
+  discarded = true;
+  await Promise.all([...discardListeners].map(async (listener) => { await listener(); })).catch(() => undefined);
+  const device = current ?? await ready;
+  if (!device) return;
+  try {
+    await device.store.clear(device.account);
+  } catch {
+    // nothing could be kept to begin with
+  }
 }
 
 /** Tests: a device of their own. */
 export function useDeviceForTests(device: Device | null): void {
   started = true;
+  discarded = false;
   account = device?.account ?? null;
   current = device;
   ready = Promise.resolve(device);
@@ -159,7 +231,21 @@ export async function keptOnDevice(): Promise<boolean> {
   const device = current;
   if (!device) return false;
   try {
-    return (await device.store.list(device.account)).length > 0;
+    const rows = await device.store.list(device.account);
+    // A record sealed under a key this account no longer has can never be read, sent or offered back: it goes, and
+    // does not make sign-out ask.
+    const unreadable: number[] = [];
+    let readable = false;
+    for (const row of rows) {
+      try {
+        await device.open(row.sealed);
+        readable = true;
+      } catch {
+        unreadable.push(row.key);
+      }
+    }
+    if (unreadable.length) await device.store.remove(unreadable).catch(() => undefined);
+    return readable;
   } catch {
     return false;
   }
@@ -167,14 +253,9 @@ export async function keptOnDevice(): Promise<boolean> {
 
 /** The sign-out's discard (sign-out-guard.ts): everything this account keeps here goes, and nothing more is kept. */
 export async function discardKept(): Promise<void> {
-  discarded = true;
-  const device = current;
-  if (!device) return;
-  try {
-    await device.store.clear(device.account);
-  } catch {
-    // nothing could be kept to begin with
-  }
+  // Every other tab of this account stops keeping too, or its words would go out at her next sign-in.
+  if (account) channel?.postMessage({ t: 'discard', account } satisfies Told);
+  await discardHere();
 }
 
 // Where each note's unacked edits are kept, as its sessions say: the connection indicator and notice read it.
@@ -190,6 +271,32 @@ export function publishKept(docId: string, session: object, kept: boolean | null
   }
   if (sessions?.size === 0) where.delete(docId);
   for (const listener of [...listeners]) listener();
+}
+
+// Notes with edits kept on this device that none of this tab's sessions holds yet: a closed tab's, waiting for its
+// lock to free or for the session to sync; never "All changes saved" while they wait.
+const waiting = new Map<string, Set<object>>();
+
+export function publishWaiting(docId: string, session: object, waits: boolean): void {
+  let sessions = waiting.get(docId);
+  if (waits) {
+    if (!sessions) waiting.set(docId, (sessions = new Set()));
+    if (sessions.has(session)) return;
+    sessions.add(session);
+  } else {
+    if (!sessions?.delete(session)) return;
+    if (sessions.size === 0) waiting.delete(docId);
+  }
+  for (const listener of [...listeners]) listener();
+}
+
+export const waitingOnDeviceFor = (docId: string | null): boolean => !!docId && (waiting.get(docId)?.size ?? 0) > 0;
+
+export function useWaitingOnDevice(docId: string | null): boolean {
+  return useSyncExternalStore((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }, () => waitingOnDeviceFor(docId), () => false);
 }
 
 /** True while every session of the note keeps its unacked edits on the device. */

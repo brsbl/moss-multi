@@ -4,19 +4,36 @@
 // held for its life; a tab that closes, reloads or is killed releases it, and the next session of the note (this tab's
 // or another's) claims what is left, one claim at a time, and applies it into its synced doc (`restore›). The writes
 // keep their Yjs ids, so the server can only ever take them once, and they merge as any edit does. What cannot be sent
-// is offered back (`handBack›, handback.ts).
+// is offered back (`handBack›, handback.ts). A restore runs again on every sync, and whenever another tab says the
+// note's records changed or a session that owns some lets go, so a closed tab's words never wait for the next open.
 import * as Y from 'yjs';
 import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
-import { claimLock, deviceReady, isDiscarded, ownerLock, publishKept, type Device } from './device.ts';
+import { announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
 import { offerBodies } from './handback.ts';
 import type { StoredEdit } from './store.ts';
 import { integrates, partsOf } from './words.ts';
 
 /** The origin restored writes apply under: the session sends them as its own, and no undo step takes them. */
 export const RESTORE_ORIGIN = Symbol('moss-multi:unsent-restore');
+
+/** What a restore needs of its session, read each time it runs. */
+export interface RestoreOptions {
+  /** The role lets this person edit. */
+  canWrite: boolean;
+  /** Resolves once the payload docs named are in, or the wait gave up: true when they are. */
+  arrival: (ids: Set<string>) => Promise<boolean | void>;
+  /**
+   * The server confirms she can no longer edit the note (not only this session's view-only open, a share link's or a
+   * stale role's): what she left is offered back. Without it, it waits on the device for a session that can send it.
+   */
+  revoked?: () => Promise<boolean>;
+}
+
+/** How long a scan waits after a change another session announced, so a burst of typing is one look. */
+const SCAN_DELAY_MS = 150;
 
 /** What `settle› reads: the ack ledger's unacked writes (acks.ts). */
 export interface PendingWrites {
@@ -64,6 +81,17 @@ export async function discardThisWindow(): Promise<void> {
   }));
 }
 
+/** Resolves once every session of this tab has stored what it keeps (a reload that keeps them, reload-guard.ts). */
+export async function allKeptFlushed(): Promise<void> {
+  await Promise.all([...live].map((keeper) => keeper.flushed()));
+}
+
+// A sign-out's discard, in this tab or another: nothing more is stored, and what is being stored finishes first.
+onDiscard(async () => {
+  for (const keeper of live) keeper.republish();
+  await allKeptFlushed();
+});
+
 export class UnsentKeeper {
   readonly owner = crypto.randomUUID();
   #device: Device | null = null;
@@ -79,6 +107,15 @@ export class UnsentKeeper {
   #broken = false;
   #suggesting = false;
   #disposed = false;
+  /** Claimed but not applied: she could not write this session, or its payload had not arrived. Tried again later. */
+  #held: Claimed[] = [];
+  /** Asks the session to run a restore again (`onMore›). */
+  #more: (() => void) | null = null;
+  #restoring: Promise<void> | null = null;
+  #next: RestoreOptions | null = null;
+  #scanTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #watching = new Set<string>();
+  #unlisten: () => void = () => {};
   /** The claimed edit whose write the doc is about to emit (`restore›). */
   #adopting: Kept | null = null;
   #restoreDone: () => void = () => {};
@@ -95,6 +132,11 @@ export class UnsentKeeper {
         return;
       }
       this.#device = found;
+      // The browser took the store away (a cleared site, eviction): nothing more is kept, and the notice says so.
+      found.store.onLost(() => this.#fail());
+      this.#unlisten = onRows((doc, from) => {
+        if (doc === this.docId && from !== this) this.#scanSoon();
+      });
       this.#publish();
     }).catch(() => undefined).finally(() => {
       this.#ready = true;
@@ -110,6 +152,23 @@ export class UnsentKeeper {
   #publish(): void {
     if (!this.#ready) return;
     publishKept(this.docId, this, this.#disposed ? null : this.onDevice);
+  }
+
+  /** Says again where its edits are kept: after a discard chosen in any tab. */
+  republish(): void {
+    this.#publish();
+  }
+
+  /** True when a reload loses nothing of this session's: it keeps no edit, or keeps them all on the device. */
+  get reloadKeeps(): boolean {
+    if (this.#disposed) return true;
+    if (this.#suggesting) return false;
+    return this.onDevice || (this.#kept.size === 0 && this.#queue.length === 0);
+  }
+
+  /** `more› runs a restore again when a closed tab's records could now be picked up (doc-session.ts). */
+  onMore(more: () => void): void {
+    this.#more = more;
   }
 
   /** Resolves once everything asked of the store so far is done. */
@@ -199,6 +258,7 @@ export class UnsentKeeper {
     // Acked while it was being stored.
     const late = keys.filter((_, index) => batch[index].settled && !batch[index].handedBack);
     if (late.length) await device.store.remove(late);
+    announceRows(this.docId, this);
   }
 
   #settle(list: Kept[]): void {
@@ -208,7 +268,12 @@ export class UnsentKeeper {
       for (const [id, entry] of this.#kept) if (entry === kept) this.#kept.delete(id);
       if (kept.key !== null) stored.push(kept.key);
     }
-    if (stored.length) this.#then(async () => { await this.#device?.store.remove(stored); });
+    if (stored.length) {
+      this.#then(async () => {
+        await this.#device?.store.remove(stored);
+        announceRows(this.docId, this);
+      });
+    }
   }
 
   /** After an ack: every kept write the ledger no longer holds is on the server, and goes. */
@@ -228,14 +293,18 @@ export class UnsentKeeper {
       return device.store.claim(device.account, this.docId, (owner) => owner === this.owner || held.has(ownerLock(owner)), this.owner);
     });
     const claimed: Claimed[] = [];
+    const unreadable: number[] = [];
     for (const edit of edits) {
       try {
         const body = decodeBody(await device.open(edit.sealed));
         if (body) claimed.push({ edit, body });
+        else unreadable.push(edit.key);
       } catch {
-        // sealed under a key this account no longer has: it cannot be read, so it is neither sent nor offered
+        // Sealed under a key this account no longer has: it can never be read, sent or offered back, so it goes.
+        unreadable.push(edit.key);
       }
     }
+    if (unreadable.length) await device.store.remove(unreadable);
     return claimed;
   }
 
@@ -253,34 +322,99 @@ export class UnsentKeeper {
   }
 
   /**
-   * Once, after the session's first sync: what earlier sessions of the note left on this device goes out, in the order
-   * it was written, through this session's doc, as its own writes. `canWrite›: the role lets this person edit.
-   * `arrival›: resolves once the payload docs named are in (doc-session.ts).
+   * After each sync of the session (and when `onMore› asks): what earlier sessions of the note left on this device goes
+   * out, in the order it was written, through this session's doc, as its own writes. Runs one at a time; one asked for
+   * while another runs follows it.
    */
-  async restore({ canWrite, arrival }: { canWrite: boolean; arrival: (ids: Set<string>) => Promise<void> }): Promise<void> {
-    try {
-      await this.#restore(canWrite, arrival);
-    } catch {
-      this.#fail();
-    } finally {
+  restore(options: RestoreOptions): Promise<void> {
+    this.#next = options;
+    if (this.#restoring) return this.#restoring;
+    this.#restoring = (async () => {
+      while (this.#next && !this.#disposed) {
+        const next = this.#next;
+        this.#next = null;
+        try {
+          await this.#restore(next);
+        } catch {
+          this.#fail();
+        }
+      }
+    })().finally(() => {
+      this.#restoring = null;
       this.#restoreDone();
-    }
+      void this.#scan();
+    });
+    return this.#restoring;
   }
 
-  async #restore(canWrite: boolean, arrival: (ids: Set<string>) => Promise<void>): Promise<void> {
+  #scanSoon(): void {
+    clearTimeout(this.#scanTimer);
+    this.#scanTimer = setTimeout(() => void this.#scan(), SCAN_DELAY_MS);
+  }
+
+  /**
+   * Whether records of this note wait on the device that this session does not hold, and why: a live session in
+   * another tab owns them (its lock is watched, and a restore runs once it frees), nobody does (a restore runs now),
+   * or this session claimed them and could not apply them yet.
+   */
+  async #scan(): Promise<void> {
+    const device = this.#device;
+    if (!device || this.#disposed || this.#broken || isDiscarded()) {
+      publishWaiting(this.docId, this, false);
+      return;
+    }
+    let rows: StoredEdit[];
+    let held: Set<string>;
+    try {
+      [rows, held] = await Promise.all([device.store.list(device.account, this.docId), device.locks.held()]);
+    } catch {
+      return;
+    }
+    if (this.#disposed) return;
+    const mine = new Set<number>();
+    for (const kept of this.#kept.values()) if (kept.key !== null) mine.add(kept.key);
+    const waiting = rows.filter((row) => row.state === 'pending' && !mine.has(row.key));
+    publishWaiting(this.docId, this, waiting.length > 0);
+    let free = false;
+    for (const row of waiting) {
+      if (row.owner === this.owner) continue;
+      if (held.has(ownerLock(row.owner))) this.#watch(device, row.owner);
+      else free = true;
+    }
+    if (free) this.#more?.();
+  }
+
+  #watch(device: Device, owner: string): void {
+    if (this.#watching.has(owner)) return;
+    this.#watching.add(owner);
+    void device.locks.released(ownerLock(owner)).then(() => {
+      this.#watching.delete(owner);
+      if (!this.#disposed) this.#more?.();
+    });
+  }
+
+  async #restore({ canWrite, arrival, revoked }: RestoreOptions): Promise<void> {
     await this.flushed();
     const device = this.#device;
     if (!device || this.#disposed || isDiscarded()) return;
-    const claimed = await this.#claim(device);
+    const claimed = [...this.#held.splice(0), ...await this.#claim(device)].sort((a, b) => a.edit.key - b.edit.key);
     if (claimed.length === 0 || this.#disposed) return;
     const back = new Map<HandBackReason, Claimed[]>();
     const handBack = (reason: HandBackReason, item: Claimed) => back.set(reason, [...(back.get(reason) ?? []), item]);
     const writes: Claimed[] = [];
+    const unwritable: Claimed[] = [];
     for (const item of claimed) {
+      // Kept by a bundle the server no longer admits: this bundle cannot know what that one meant, so it is offered
+      // back to copy, never applied (A§10.6).
       if (item.edit.protocol < MIN_CLIENT_PROTOCOL) handBack('outdated', item);
       else if (item.body.kind === 'suggest') handBack('suggestion', item);
-      else if (!canWrite) handBack('revoked', item);
+      else if (!canWrite) unwritable.push(item);
       else writes.push(item);
+    }
+    if (unwritable.length) {
+      // Offered back only once the server confirms she can no longer edit; otherwise they wait for a session that can.
+      if (await (revoked?.() ?? Promise.resolve(false)).catch(() => false)) for (const item of unwritable) handBack('revoked', item);
+      else this.#held.push(...unwritable);
     }
     const named = namedPayloadIds(this.doc);
     const gone: number[] = [];
@@ -312,7 +446,11 @@ export class UnsentKeeper {
       // A payload the server's note never named was made with these writes: nothing of it is on the server to wait for.
       const fresh = !named.has(id);
       const payload = this.payloads.hold(id, fresh);
-      if (!fresh) await arrival(new Set([id]));
+      // A payload that does not arrive in time is tried again at the next restore; the others go on meanwhile.
+      if (!fresh && (await arrival(new Set([id]))) === false) {
+        this.#held.push(...items);
+        continue;
+      }
       for (const item of items) if (!this.#disposed) apply(payload, item);
     }
     if (gone.length) await device.store.remove(gone);
@@ -336,8 +474,8 @@ export class UnsentKeeper {
         const device = this.#device;
         const items: { body: EditBody; key: number | null; at: number }[] = mine.map((kept) => ({ body: kept.body, key: kept.key, at: kept.at }));
         if (device && !isDiscarded()) {
-          // Stored as pending before the refusal: offered back now.
-          for (const item of await this.#claim(device)) items.push({ body: item.body, key: item.edit.key, at: item.edit.at });
+          // Stored as pending before the refusal, or claimed and not applied yet: offered back now.
+          for (const item of [...this.#held.splice(0), ...await this.#claim(device)]) items.push({ body: item.body, key: item.edit.key, at: item.edit.at });
         }
         await this.#offer(device, reason, items);
       } finally {
@@ -354,7 +492,10 @@ export class UnsentKeeper {
     live.delete(this);
     this.#adopting = null;
     this.#restoreDone();
+    clearTimeout(this.#scanTimer);
+    this.#unlisten();
     publishKept(this.docId, this, null);
+    publishWaiting(this.docId, this, false);
     const release = () => {
       this.#release?.();
       this.#release = null;

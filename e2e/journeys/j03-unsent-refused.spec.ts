@@ -2,32 +2,22 @@
 // and never sent twice: her access removed, the note in Trash, the note at its size limit, a bundle the server no
 // longer admits, and a suggestion. Another person on the same device never sees or sends them; they wait for their
 // writer, and a tab whose session became someone else's sends nothing.
-import { TERMINAL_REASON_ATTR } from '../lib/contract.ts';
+import { CONNECTION_BANNER_ATTR, TERMINAL_REASON_ATTR } from '../lib/contract.ts';
 import { grantDoc } from '../lib/grants.ts';
 import { noteAtTextLimit } from '../lib/limit-typing.ts';
 import { signIn } from '../lib/principals.ts';
 import { openIn } from '../lib/suggest.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import {
-  count, expectKept, expectKeptOn, expectStored, handedBackEntry, makeNote, ownNote, reopen, SEND_TIMEOUT, serverCopy, serverText, typeUnrecorded,
+  ageKept, count, expectKept, expectKeptOn, expectStored, handedBackEntry, makeNote, ownNote, reopen, SEND_TIMEOUT, serverCopy, serverText, typeUnrecorded,
 } from '../lib/unsent.ts';
-import { DOC_SOCKET_PATH } from '../lib/contract.ts';
-import { PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
 import { UNSENT_HANDBACK_ATTR } from '../../packages/protocol/src/dom-contract.ts';
+import { MIN_CLIENT_PROTOCOL } from '../../packages/protocol/src/client-protocol.ts';
 
 const HANDED_BACK = { pending: 0, handedBack: 'some' } as const;
 
-/** Init script (j03-connection's): this page's doc sockets speak no protocol, as a bundle older than the server's. */
-function olderBundle({ path, param }: { path: string; param: string }): void {
-  const Current = window.WebSocket;
-  window.WebSocket = class extends Current {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      const target = new URL(url, location.href);
-      if (target.pathname.startsWith(path)) target.searchParams.delete(param);
-      super(target, protocols);
-    }
-  };
-}
+/** The close a bundle older than the server admits gets (A§10.6, j03-connection's). */
+const OUTDATED_CLOSE = 4426;
 
 test('j03-unsent-refused: her access was removed meanwhile: the words are offered back, not sent', async ({ actors, stack }) => {
   const ben = await actors.principal('ben');
@@ -104,22 +94,31 @@ test('j03-unsent-refused: the note reached its size limit meanwhile: the words a
   expect(count((await serverText(stack, ben, docId)).body, 'these words no longer fit'), 'never part of the note').toBe(0);
 });
 
-test('j03-unsent-refused: a bundle the server no longer admits never writes the words; they wait on the device for one it does', async ({ actors, stack }) => {
+test('j03-unsent-refused: Reload on a window Moss\'s update shut out reloads without asking; what the older bundle kept is offered back to copy, never written', async ({ actors, stack }) => {
   actors.solo('one person, one device');
   const { ada, docId } = await ownNote(actors, stack);
-  ada.sever!.hold(docId);
+  const dialogs: string[] = [];
+  ada.page.on('dialog', (dialog) => { dialogs.push(dialog.type()); void dialog.dismiss(); });
+  ada.sever!.blackhole();
   await typeUnrecorded(ada, docId, ' typed in the old bundle');
   await expectKept(ada, 'kept on the device');
-  await ada.page.close();
-  ada.sever!.dropHeld();
-  await ada.context.addInitScript(olderBundle, { path: DOC_SOCKET_PATH, param: PROTOCOL_PARAM });
-
-  const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
-  await expect(ui.pane(back, docId), 'the older bundle is refused').toHaveAttribute(TERMINAL_REASON_ATTR, 'outdated', { timeout: SEND_TIMEOUT });
-  // Its Reload loads the bundle the server admits, which sends them; until then they wait, and nothing says they are lost.
-  await expectStored(back, { pending: 'some', handedBack: 0 }, 'the words wait on the device');
-  await expect(back.page.locator(`[${UNSENT_HANDBACK_ATTR}]`), 'nothing is offered back as lost').toHaveCount(0);
+  // The records as a bundle below the server's minimum stored them; the late ones too.
+  await ageKept(ada, MIN_CLIENT_PROTOCOL - 1);
+  await ada.page.waitForTimeout(500);
+  expect(await ageKept(ada, MIN_CLIENT_PROTOCOL - 1), 'the old bundle kept the words').toBeGreaterThan(0);
+  ada.sever!.reset(OUTDATED_CLOSE);
+  ada.sever!.restore();
+  await expect(ui.pane(ada, docId), 'the window is outdated').toHaveAttribute(TERMINAL_REASON_ATTR, 'outdated', { timeout: SEND_TIMEOUT });
+  const reload = ui.pane(ada, docId).locator(`[${CONNECTION_BANNER_ATTR}]`).getByRole('button', { name: 'Reload', exact: true });
+  // Every unacked edit is on the device, so the reload keeps them and does not ask.
+  await Promise.all([ada.page.waitForEvent('load'), reload.click()]);
+  await expect(ada.page.getByRole('alertdialog'), 'no question').toHaveCount(0);
+  const entry = await handedBackEntry(ada, 'outdated');
+  await expect(entry).toContainText('typed in the old bundle');
+  await expect(ada.page.getByText('Copy it to add it back in.', { exact: false }).first(), 'it says the words can be copied back in').toBeVisible();
+  await expectStored(ada, HANDED_BACK, 'kept, as offered back, until she dismisses it');
   expect(count((await serverText(stack, ada.principal!, docId)).body, 'typed in the old bundle'), 'never written').toBe(0);
+  expect(dialogs, 'and no browser prompt').toEqual([]);
 });
 
 test('j03-unsent-refused: another person signed in on this device never sees or sends her words; they go when she signs in again', async ({ actors, stack }) => {

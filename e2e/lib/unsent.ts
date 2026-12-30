@@ -95,6 +95,33 @@ export const storedEdits = (actor: Actor): Promise<Stored | null> =>
     };
   }), { name: UNSENT_DB, store: UNSENT_STORE });
 
+/**
+ * Rewrites every kept record as a bundle of client protocol `protocol› would have stored it: the words an older
+ * bundle left on the device. Returns how many it rewrote.
+ */
+export const ageKept = (actor: Actor, protocol: number): Promise<number> =>
+  actor.page.evaluate(({ name, store, protocol }) => new Promise<number>((resolve, reject) => {
+    const request = indexedDB.open(name);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction(store, 'readwrite');
+      const rows = tx.objectStore(store).getAll();
+      let rewritten = 0;
+      rows.onsuccess = () => {
+        for (const row of rows.result as { protocol: number }[]) {
+          tx.objectStore(store).put({ ...row, protocol });
+          rewritten += 1;
+        }
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve(rewritten);
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+  }), { name: UNSENT_DB, store: UNSENT_STORE, protocol });
+
 /** How many edits are kept in each state, as none or some: the device keeps one record per write. */
 export interface Kept { pending: 0 | 'some'; handedBack: 0 | 'some' }
 const some = (n: number): 0 | 'some' => (n > 0 ? 'some' : 0);

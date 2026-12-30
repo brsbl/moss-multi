@@ -206,12 +206,64 @@ describe('unsent edits kept on the device', () => {
     await closed.keeper.flushed();
     closed.keeper.dispose();
     const viewer = new Tab(server, await profile('ada', device));
-    await viewer.keeper.restore({ canWrite: false, arrival: async () => {} });
+    await viewer.keeper.restore({ canWrite: false, arrival: async () => {}, revoked: async () => true });
     expect(viewer.text()).toBe('Line.');
     const [entry] = handedBack('note-1');
     expect(entry).toMatchObject({ docId: 'note-1', reason: 'revoked' });
     expect(entry.blocks.join(' ')).toContain('handed back');
     expect((await device.store.list(device.account)).map((edit) => edit.state), 'kept until dismissed').toEqual(['handed-back']);
+  });
+
+  it('a view-only open the server does not confirm (a share link, a stale role) leaves the words waiting, and a later restore that can write sends them', async () => {
+    const server = new Server('Line.');
+    const device = await profile();
+    const closed = new Tab(server, device);
+    closed.type(' still hers');
+    await closed.keeper.flushed();
+    closed.keeper.dispose();
+    const viewer = new Tab(server, device);
+    await viewer.keeper.restore({ canWrite: false, arrival: async () => {}, revoked: async () => false });
+    expect(handedBack('note-1'), 'not offered back').toHaveLength(0);
+    expect(await pending(device), 'still waiting on the device').toHaveLength(1);
+    await viewer.keeper.restore(restoreAll);
+    expect(viewer.text()).toBe('Line. still hers');
+    viewer.deliver();
+    await viewer.keeper.flushed();
+    expect(server.text()).toBe('Line. still hers');
+    expect(await pending(device)).toHaveLength(0);
+  });
+
+  it('a tab kept open picks up a closed tab\'s words as soon as that tab lets go, not at the next open', async () => {
+    const server = new Server('Line.');
+    const device = await profile();
+    const open = new Tab(server, device);
+    open.keeper.onMore(() => void open.keeper.restore(restoreAll));
+    await open.keeper.restore(restoreAll);
+    const closing = new Tab(server, device);
+    closing.type(' from the closed tab');
+    await closing.keeper.flushed();
+    // The open tab hears of the new records and watches their owner's lock.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(open.text(), 'not while the other tab owns them').toBe('Line.');
+    closing.keeper.dispose();
+    await expect.poll(() => open.text()).toBe('Line. from the closed tab');
+    open.deliver();
+    await open.keeper.flushed();
+    expect(server.text(), 'once').toBe('Line. from the closed tab');
+    expect(await pending(device)).toHaveLength(0);
+  });
+
+  it('a record sealed under a key the account no longer has is removed, never sent or offered', async () => {
+    const device = await profile();
+    await device.store.add([{
+      account: device.account, doc: 'note-1', owner: 'gone', seq: 0, state: 'pending', protocol: MIN_CLIENT_PROTOCOL, at: 0,
+      sealed: { iv: new Uint8Array(12), data: new Uint8Array(48) },
+    }]);
+    const tab = new Tab(new Server('Line.'), device);
+    await tab.keeper.restore(restoreAll);
+    expect(tab.text()).toBe('Line.');
+    expect(handedBack('note-1')).toHaveLength(0);
+    expect(await device.store.list(device.account)).toHaveLength(0);
   });
 
   it('a write from a bundle the server no longer admits, or one that needs writes the server never got, is handed back', async () => {

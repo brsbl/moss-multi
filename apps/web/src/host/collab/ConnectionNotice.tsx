@@ -19,7 +19,7 @@ import { holdCue, useDocConnection, useUnacked, type Cue } from './connection.ts
 import { retryDoc } from './doc-session.ts';
 import { retrySuggest, useSuggestBusy } from './suggest/mode.ts';
 import { useTerminal } from './terminal.ts';
-import { useKeptOnDevice } from './unsent/device.ts';
+import { useKeptOnDevice, useWaitingOnDevice } from './unsent/device.ts';
 
 const Menu = DropdownMenu as ComponentType<{ children: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
 
@@ -117,10 +117,13 @@ export function ConnectionDetails({ docId }: { docId: string | null }): ReactNod
   const terminal = useTerminal(docId);
   const unacked = useUnacked(docId);
   const onDevice = useKeptOnDevice(docId);
+  // Words a closed tab left on this device for the note, not picked up yet: never "All changes saved" meanwhile.
+  const waiting = useWaitingOnDevice(docId);
   const saved = !docId
     ? null
     : unacked
       ? (terminal ? 'Changes not saved' : view?.connection === 'online' ? 'Saving changes…' : onDevice ? 'Changes saved on this device until it reconnects' : 'Changes kept in this window until it reconnects')
+      : waiting ? 'Some changes are saved on this device and not synced yet'
       : view?.synced && !terminal ? 'All changes saved' : null;
   return (
     <>

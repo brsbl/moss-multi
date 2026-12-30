@@ -82,7 +82,7 @@ const backCopy: Record<HandBackReason, (title: string) => string> = {
   deleted: (title) => `${title} was deleted, so what you typed in it earlier was not saved.`,
   revoked: (title) => `You can no longer edit ${title}, so what you typed in it earlier was not saved.`,
   full: (title) => `${title} is at its size limit, so what you typed in it earlier was not saved.`,
-  outdated: (title) => `Moss was updated, so what you typed in ${title} earlier could not be sent.`,
+  outdated: (title) => `Moss was updated, so what you typed in ${title} earlier could not be sent. Copy it to add it back in.`,
   unresolved: (title) => `What you typed in ${title} earlier no longer fits the note, so it was not saved.`,
   suggestion: (title) => `What you suggested in ${title} before Moss closed was not sent.`,
 };

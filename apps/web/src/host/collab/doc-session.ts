@@ -372,6 +372,8 @@ const BUSY_GRACE_MS = 30_000;
 const RESYNC_HOLD_MS = 30_000;
 /** An outbox stalled at its budget with writes still queued this long reconnects and replays the ledger (B209). */
 const STUCK_MS = 20_000;
+/** A restore waits this long for a payload doc it writes into; one still out is tried again at the next restore. */
+const PAYLOAD_ARRIVAL_MS = 20_000;
 
 /**
  * The bytes of the payload docs the DocDO counts against `doc`'s cap, withheld ones too (T3.S6): a tab holds only the
@@ -512,7 +514,6 @@ export class DocSession {
   readonly #ackedSv = new Map<number, number>();
   /** Unacked edits kept on the device until acked, and what earlier sessions left there (unsent/keeper.ts). */
   readonly #unsent: UnsentKeeper;
-  #unsentRestore = false;
   /** The last write refusal's reason, and whether a large paste was cut by it (its rollback owns that text). */
   #refusal: { reason: WriteRefusalReason; paste: boolean } | null = null;
   /** Where to scroll the pane once a rolled-back note shows: where it was when the paste began. */
@@ -522,6 +523,7 @@ export class DocSession {
 
   constructor(readonly docId: string, canWrite = true) {
     this.#unsent = new UnsentKeeper(docId, this.doc, this.payloads);
+    this.#unsent.onMore(() => this.#restoreUnsent());
     this.#state.canWrite = canWrite;
     this.#link = startLink(Date.now());
     this.provider = new YProvider(window.location.host, docId, this.doc, {
@@ -968,7 +970,12 @@ export class DocSession {
     this.#suggestWs = this.provider.ws;
     this.#accessRetries = 0;
     this.#update({ type: 'synced' });
-    if (this.#state.synced || this.#rollbacks !== null) return;
+    if (this.#state.synced) {
+      // Every sync, not only the first: a tab closed meanwhile may have left words for this note (A§10.6).
+      this.#restoreUnsent();
+      return;
+    }
+    if (this.#rollbacks !== null) return;
     clearTimeout(this.#deadline);
     const stored = storedRollbacks(this.docId);
     this.#rollbacks = new Set(stored.keys());
@@ -990,12 +997,30 @@ export class DocSession {
     });
   }
 
-  /** Once, at the first sync: what earlier sessions of the note left on this device goes out, or is offered back. */
+  /**
+   * At each sync, and when the keeper says a closed tab's records can now be picked up: what earlier sessions of the
+   * note left on this device goes out, or is offered back. Not before the first sync, nor once the note has ended.
+   */
   #restoreUnsent(): void {
-    if (this.#unsentRestore || this.#disposed) return;
-    this.#unsentRestore = true;
-    const canWrite = !this.#ended && this.#state.canWrite && roleAtLeast(knownRole(this.docId) ?? 'editor', 'editor');
-    void this.#unsent.restore({ canWrite, arrival: (ids) => this.#arrival(ids, Infinity) });
+    if (this.#disposed || this.#ended || !this.#state.synced) return;
+    const canWrite = this.#state.canWrite && roleAtLeast(knownRole(this.docId) ?? 'editor', 'editor');
+    void this.#unsent.restore({
+      canWrite,
+      arrival: async (ids) => {
+        await this.#arrival(ids, PAYLOAD_ARRIVAL_MS);
+        return ![...ids].some((id) => this.payloads.awaiting(id));
+      },
+      // REST, not this session's open, says whether she can still edit (a share link or a stale role opens view-only).
+      revoked: async () => {
+        const answer = await askAccess(this.docId);
+        return answer.kind === 'gone' || (answer.kind === 'role' && !answer.canWrite);
+      },
+    });
+  }
+
+  /** Whether a reload loses nothing of this session's: its unacked edits, if any, are all kept on the device. */
+  get editsOnDevice(): boolean {
+    return this.#unsent.reloadKeeps;
   }
 
   /** Resolves once none of `ids` is still arriving, or after `ms`. */

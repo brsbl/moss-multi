@@ -1,7 +1,10 @@
-// The outdated banner's Reload (A§10.6): an outdated session can never sync, so while the tab holds unacked edits or
-// offered-back text the shell asks before the reload discards them, and Cancel leaves the window and its edits as they are.
-import { releaseKept, unsavedHere } from './collab/unacked.ts';
-import { discardThisWindow } from './collab/unsent/keeper.ts';
+// The outdated banner's Reload (A§10.6). When every unacked edit of the tab is kept on the device, the reload keeps them:
+// it waits until they are stored, then reloads without asking, and the next open sends them (or, kept by a bundle the
+// server no longer admits, offers them back to copy). While anything is held only in this window (a suggestion, a
+// failed or refused store, no storage, a WebKit frame, offered-back text, a paste landing), the shell asks before the
+// reload discards it, and Cancel leaves the window and its edits as they are.
+import { releaseKept, unackedHolders, unsavedHere } from './collab/unacked.ts';
+import { allKeptFlushed, discardThisWindow } from './collab/unsent/keeper.ts';
 import { reloadDocument } from './navigation.ts';
 
 let asking = false;
@@ -14,15 +17,32 @@ export function subscribeReloadConfirmation(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Reloads now, or asks first while anything in the tab is unsaved (the one decision, `unsavedHere`). */
+/** Every holder of unacked edits is a doc session whose edits are all on the device. */
+const everyEditOnDevice = (): boolean =>
+  unackedHolders().every((holder) => (holder as { editsOnDevice?: unknown }).editsOnDevice === true);
+
+const ask = () => {
+  asking = true;
+  publish();
+};
+
+/** Reloads now, or asks first while anything in the tab would be lost (the one decision, `unsavedHere`). */
 export function reloadUnlessUnacked(): void {
   releaseKept(false);
-  if (unsavedHere() === null) {
+  const unsaved = unsavedHere();
+  if (unsaved === null) {
     reloadDocument();
     return;
   }
-  asking = true;
-  publish();
+  if (unsaved !== 'unacked' || !everyEditOnDevice()) {
+    ask();
+    return;
+  }
+  void allKeptFlushed().then(() => {
+    const now = unsavedHere();
+    if (now === null || (now === 'unacked' && everyEditOnDevice())) reloadDocument();
+    else ask();
+  });
 }
 
 export function answerReload(discard: boolean): void {

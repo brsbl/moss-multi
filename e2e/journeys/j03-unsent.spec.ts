@@ -3,7 +3,7 @@
 // was left, once, in order, through the note's normal merge. A closed tab, a tab killed with no unload event moments
 // after typing (as iOS kills one), two tabs opening at once, and a co-editor who changed or deleted the line meanwhile.
 // Where the device keeps nothing (storage refused), Moss says the edits are kept in this window, and syncs as before.
-import { CONNECTION_BANNER_ATTR } from '../lib/contract.ts';
+import { CONNECTION_BANNER_ATTR, SYNC_UNACKED_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import {
   count, denyStorage, expectKept, expectKeptOn, expectStored, makeNote, ownNote, reopen, SEND_TIMEOUT, serverCopy, serverText, swallowLifecycle, typeUnrecorded,
@@ -92,6 +92,48 @@ test('j03-unsent: two tabs of the note opening at once send the words once', asy
   await Promise.all([ui.waitAcked(one, docId, SEND_TIMEOUT), ui.waitAcked(two, docId, SEND_TIMEOUT)]);
   await expectStored(one, NONE, 'nothing is left on the device');
   expect(count((await serverText(stack, ada.principal!, docId)).body, 'from the closed tab'), 'the server holds them once').toBe(1);
+});
+
+test('j03-unsent: with two tabs open offline, the words of the one closed go from the other once the network returns, once', async ({ actors, stack }) => {
+  actors.solo('one person, one device, two tabs');
+  const { ada, docId } = await ownNote(actors, stack);
+  const other = await reopen(actors, ada, `/d/${docId}`, 'ada-other');
+  await ui.waitLive(other, docId);
+  await ui.waitAcked(other, docId);
+  // Both tabs offline: every frame either sends waits undelivered, and the closed tab's are lost with it.
+  ada.sever!.hold(docId);
+  await ui.typeBody(ada, docId, ' from the closed tab');
+  await expectKept(ada, 'kept on the device');
+  await ada.page.close();
+  // The open tab picks them up as soon as the closed one lets go, while still offline: they are its unacked edits now,
+  // so it never says all changes are saved while they wait.
+  await expect.poll(async () => count(await ui.fieldText(other, docId, 'body'), 'from the closed tab'), { message: 'the open tab takes the words', timeout: SEND_TIMEOUT }).toBe(1);
+  await expect(ui.pane(other, docId), 'they are its unacked edits').toHaveAttribute(SYNC_UNACKED_ATTR, '1');
+  expect(count((await serverText(stack, ada.principal!, docId)).body, 'from the closed tab'), 'nothing reached the server yet').toBe(0);
+  ada.sever!.deliverHeld();
+  await ui.waitAcked(other, docId, SEND_TIMEOUT);
+  await expectStored(other, NONE, 'nothing is left on the device');
+  expect(count((await serverText(stack, ada.principal!, docId)).body, 'from the closed tab'), 'the server holds them once').toBe(1);
+});
+
+test('j03-unsent: the "arrives once" count catches words typed a second time, which Yjs would not merge away', async ({ actors, stack }) => {
+  actors.solo('one person, one device');
+  const { ada, docId } = await ownNote(actors, stack);
+  ada.sever!.hold(docId);
+  await ui.typeBody(ada, docId, ' said twice');
+  await expectKept(ada, 'kept on the device');
+  await ada.page.close();
+  ada.sever!.dropHeld();
+  const back = await reopen(actors, ada, `/d/${docId}`, 'ada-back');
+  await ui.waitLive(back, docId);
+  await ui.waitAcked(back, docId, SEND_TIMEOUT);
+  expect(count((await serverText(stack, ada.principal!, docId)).body, 'said twice'), 'the restored words arrive once').toBe(1);
+  // The same words as a second, separate insert: new Yjs ids, so a doubling a replay could cause is counted, not merged.
+  await ui.typeBody(back, docId, ' said twice');
+  await ui.waitAcked(back, docId, SEND_TIMEOUT);
+  const doubled = count((await serverText(stack, ada.principal!, docId)).body, 'said twice');
+  expect(doubled, 'a second insert is counted').toBe(2);
+  expect(() => expect(doubled, 'the words arrive once').toBe(1), 'so the once check fails on doubled words').toThrow();
 });
 
 test('j03-unsent: a co-editor changed the line meanwhile: both edits are kept', async ({ actors, stack }) => {
