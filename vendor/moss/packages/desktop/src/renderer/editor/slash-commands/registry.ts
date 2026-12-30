@@ -50,6 +50,9 @@ import { $createCodeBlockNode, markCodeBlockForAutoEdit } from '../nodes/CodeBlo
 import { TabGroupNode, $createTabGroupNode } from '../nodes/TabGroupNode';
 import { $createTabPanelNode } from '../nodes/TabPanelNode';
 import { imagesApi, systemApi } from '../../api/electron';
+// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
+import { fillSheetFromPick } from '@moss-multi/host/sheet/fill';
+import { slotsOfPick } from '@moss-multi/host/media/pick-slots';
 import { openMediaSourceDialog } from '../dialogs/useMediaSourceDialog';
 import { extractAltFromUrl, preflightRemoteImageUrl } from '../utils/remote-image-url';
 import { isLocalVideoPath, isYouTubeUrl } from '../utils/video-url';
@@ -489,6 +492,12 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
           const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId });
           const validResults = pickerResults.filter(r => r.absolutePath && r.filename);
           if (validResults.length === 0) return; // User cancelled picker
+          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several files chosen on a Sheet's table go one per
+          // cell, in the order chosen; a refused one keeps its cell
+          if (fillSheetFromPick(editor, slotsOfPick(pickerResults), (result) =>
+            isLocalVideoPath(result.relativePath)
+              ? $createVideoNode(result.relativePath, result.filename)
+              : $createImageNode(result.relativePath, result.filename))) return;
 
           editor.update(() => {
             const mediaNodes = validResults.map((result) =>

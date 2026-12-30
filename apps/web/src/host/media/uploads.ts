@@ -4,6 +4,7 @@
 import { MEDIA_TYPES, mediaTypeOf } from '@moss-multi/protocol/media';
 import { AnnouncedRefusal, announceRefusal } from '../refusal.ts';
 import { pastedShareOf } from './pasted-shares.ts';
+import { recordPickSlots } from './pick-slots.ts';
 import { shareToken, webAssetUrl } from './web-asset-url.ts';
 
 /** moss's ImageSaveResult. */
@@ -91,13 +92,18 @@ export function createImagesApi({ request, chooseFiles, share = shareToken }: Up
     /** Each chosen file uploads in turn; one refused file is announced and the rest still land. */
     pick: async (input: { noteId?: string } = {}): Promise<SavedMedia[]> => {
       const results: SavedMedia[] = [];
+      const slots: (SavedMedia | null)[] = [];
       for (const file of await chooseFiles(MEDIA_ACCEPT)) {
         try {
-          results.push(await upload(input.noteId, file.name, file.type, file));
+          const saved = await upload(input.noteId, file.name, file.type, file);
+          results.push(saved);
+          slots.push(saved);
         } catch (error) {
           if (!(error instanceof AnnouncedRefusal)) throw error;
+          slots.push(null);
         }
       }
+      recordPickSlots(results, slots);
       return results;
     },
     /**

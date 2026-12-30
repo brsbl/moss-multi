@@ -18,6 +18,8 @@ export interface NotesListPanelProps {
   onCreateNote?: () => void;
   /** moss-multi seam: vault-name (T9.31): the folder "+ Note" creates in */
   newNoteFolder?: string;
+  /** moss-multi seam: sheet-page (docs/design/sheet-page.md): a menu at the right of "+ Note" (Note, Sheet) */
+  newNoteMenu?: React.ReactNode;
   /** Called when the collapse button is clicked */
   onCollapse?: () => void;
   showSearch?: boolean;
@@ -65,6 +67,7 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
       headerContent,
       onCreateNote,
       newNoteFolder, // moss-multi seam: vault-name (T9.31)
+      newNoteMenu, // moss-multi seam: sheet-page
       onCollapse,
       showSearch = true,
       alwaysExpandSearch = false,
@@ -283,7 +286,9 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
               <div className="flex min-w-0 items-center gap-3">
                 {headerContent}
                 {onCreateNote ? (
-                  /* moss-multi seam: vault-name (T9.31) */
+                  /* moss-multi seam: sheet-page (docs/design/sheet-page.md): the menu sits over the button's right end */
+                  <div className="relative flex min-w-0 flex-1">
+                  {/* moss-multi seam: vault-name (T9.31) */}
                   <Tooltip disabled={!newNoteHint}>
                   <TooltipTrigger asChild>
                   <button
@@ -306,6 +311,8 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
                   </TooltipTrigger>
                   {newNoteHint ? <TooltipContent side="bottom">{newNoteHint}</TooltipContent> : null}
                   </Tooltip>
+                  {newNoteMenu}
+                  </div>
                 ) : null}
                 <div className="flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-surface-glass-border bg-surface-raised-control px-1 shadow-none">
                   {topContent}

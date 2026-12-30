@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $isTableNode, TableNode } from '@lexical/table';
 import { $getNearestNodeFromDOMNode } from 'lexical';
+// moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table fills the page at its widths' proportions
+import { fitSheetTable } from '@moss-multi/host/sheet/fit';
 
 type ColumnKind = 'narrow' | 'medium' | 'wide' | 'prose';
 
@@ -571,6 +573,7 @@ export function TableColumnLayoutPlugin(): null {
     // moss-multi seam: whole-paste (T3.S6): every write, then every read, then every write.
     for (const table of tables) {
       balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
+      fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
     }
     const overflowStates = tables.map(measureTableOverflowState);
     for (const state of overflowStates) {
