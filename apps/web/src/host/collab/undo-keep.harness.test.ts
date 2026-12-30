@@ -57,8 +57,11 @@ function dump(label: string, at: Pane, undo?: Y.UndoManager): void {
     }
     items.push({ id: [item.id.client % 1000, item.id.clock], c: item.content.constructor.name.replace('Content', ''), d: item.deleted, info: item.info, diedHere: (item as Y.Item & { _diedHere?: boolean })._diedHere, redone: item.redone ? [item.redone.client % 1000, item.redone.clock] : null, kids });
   }
-  const ds = (set: Y.DeleteSet) => [...set.clients].map(([client, ranges]) => [client % 1000, ranges.map((range) => [range.clock, range.len])]);
-  const stacks = undo ? { undo: undo.undoStack.map((step) => ({ ins: ds(step.insertions), del: ds(step.deletions) })), redo: undo.redoStack.map((step) => ({ ins: ds(step.insertions), del: ds(step.deletions) })) } : null;
+  type Ranges = { clients: Map<number, { clock: number; len: number }[]> } | undefined;
+  const ds = (set: Ranges) => (set?.clients ? [...set.clients].map(([client, ranges]) => [client % 1000, ranges.map((range) => [range.clock, range.len])]) : null);
+  type Step = { insertions?: Ranges; deletions?: Ranges };
+  const steps = (list: unknown[]) => list.map((step) => ({ keys: Object.keys(step as object), ins: ds((step as Step).insertions), del: ds((step as Step).deletions) }));
+  const stacks = undo ? { undo: steps(undo.undoStack), redo: steps(undo.redoStack) } : null;
   console.log('KEEPDBG dump ' + label + ' ' + JSON.stringify({ items, stacks, flag: (at.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace }));
 }
 const block = (index: number) => $getRoot().getChildAtIndex(index) as ElementNode;
