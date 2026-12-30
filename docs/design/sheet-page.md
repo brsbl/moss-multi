@@ -1,0 +1,117 @@
+# Sheet page
+
+A Sheet is an ordinary note whose frontmatter says `page: sheet` and whose first top-level table is the page: it
+fills the window's width with no cell borders, column titles sit over a thin line, and each picture and its notes read as
+one reference. A client without this knows nothing of `page: sheet` and shows a note with a table; so does plain
+Markdown.
+
+## Making one
+
+"+ Note" has a menu (the chevron at its right end) with Note and Sheet. Sheet creates a note whose Markdown is the
+frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`).
+
+## Pictures
+
+Moss places several dropped, pasted or chosen media where one goes. On a Sheet's table (`host/sheet/fill.ts`) they go
+one per cell. Where they go is held when she drops, pastes or opens the picker: the cell, by its node, never the
+selection. Each lands as its own upload finishes: the first in the cell she chose while it holds what it held then,
+each next one in the next empty body cell after the last one's, in reading order and in the order given, with rows
+added at the end as needed. A cell that someone has written in or put a picture in meanwhile, or that is gone with its
+row or column, is passed over for the next empty cell from the place it had; with no table left, a picture goes on a
+new line at the end of the note. So nothing lands over words, a picture that uploaded always lands where she can see
+it, and someone dropping after another person's drop has arrived gets cells of their own. Two drops on the same cell at
+the same instant, before either has arrived at the other, both land in that cell, as on any table: nothing is lost
+and nothing moves afterwards. A failed upload keeps its cell empty, so the others neither shift nor drop. Each picture
+is its own edit, as moss's single-file drop is.
+
+Several files chosen in the picker go the same way: each lands as its own answer arrives, and one that fails, or
+whose answer is cut off, keeps its cell without holding back the others. A picture is placed as moss's own drop
+places it: added to the cell, after what is there, never in place of a paragraph, even an empty one, so words someone
+types in that paragraph meanwhile stay.
+
+Until the last one lands, leaving the page asks first, as for edits not yet saved. Leaving the note in a pane asks
+too, with a prompt like the window's, only for uploads into that pane's note (`host/sheet/landing.ts`): switching
+notes, going back or forward, closing a split or its right side. Cancel keeps the note open; leaving anyway stops its
+uploads from landing anywhere. An unrelated note is never held up. Seams: `MediaDropPlugin` (drop), `VideoPastePlugin`
+(paste), the slash menu's "From computer" (`registry.ts`, which holds the place before the picker opens and places
+each file through `host/media/pick-slots.ts` as it uploads), moss's `App` and `useNavigationHistory` (the ways out of
+a pane). Moss's upload code is unchanged.
+
+An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
+is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`).
+
+A picture is drawn as moss draws it, at most its cell's width and moss's picture height. The table lays out at fixed
+column widths, so a cell's width never depends on its pictures.
+
+## Shared column widths
+
+A table's `__colWidths` never rides the wire: on an ordinary note each person keeps their own widths, as before. A
+Sheet's widths live beside the body, in the doc's `sheetWidths` map (`packages/sync/src/sheet-widths.ts`): one entry
+per column, keyed by the Yjs identity of the column's title cell. A drag writes only the columns it changed
+(`host/sheet/widths.ts`), the two beside the edge dragged, measured against the widths the table showed when the drag
+began, and written in proportion with what the map holds (the first widths written add up to 960). So two people
+dragging different edges at once, in windows of any size, both keep theirs. The table takes the shared
+widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
+or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
+the table has no widths and its columns are equal. When a file write changes any width, a column it leaves out keeps
+the width it showed.
+
+In the file, a Sheet's widths are moss's own comment line before the table:
+
+```
+<!-- moss-table-column-widths: 400, 200, 300 -->
+| Picture | Type | Notes |
+```
+
+Moss reads that comment into a table's widths on any note. The server's editors take a Sheet's shared widths into its
+table when they read the doc, and after a write (an import, a push, a restore) the widths it gave the table become the
+shared ones; the converter writes the comment only inside `withSheetWidths(true)`
+(`vendor/extract/moss/markdown/fixes.ts`), which the server enters when the note's frontmatter (or a pushed file's)
+says `page: sheet`. An ordinary note's export stays free of it. Widths render as proportions of the page width
+(`host/sheet/fit.ts`, through `TableColumnLayoutPlugin`).
+
+Because the widths are not in the body, a server that does not know them compares and keeps a Sheet's table as it does
+any table: going back to such a server loses the shared widths, and no word, picture or comment
+(`scripts/ci/sheet-way-back.mjs`). Going back while a window still holds a Sheet's edits it has not sent (made
+offline) is not covered: the older server refuses that window's update for the widths in it.
+
+## Columns
+
+Columns are added and deleted as on any table. There is no column move: a table's cells are drawn, walked by the arrow
+keys, copied and written to the file in their order in the tree, and Yjs has no move, so a moved column's cells would
+be deleted and made again, taking with them words someone was typing into them and the comments on them. Typing into a
+column someone deletes behaves as on any table: the words go with the column, and kept words offer them back.
+
+## Narrow panes
+
+At a canvas width of 600 px or less (a side panel, bb's panel, a phone) the rows stack into one column. The column
+titles stay the header row's own cells, so they are edited where they are: each sits over its column's cell in the
+first row, and every later cell shows its column's title above it (`host/sheet/paint.ts` writes the title onto each
+cell; `sheet.css` shows it and orders the cells). Stacked, the table has one column and no column edges to drag
+(`TableColumnResizePlugin`). The page takes a phone's side margins there at any window width, so a Sheet in a
+narrow panel keeps its width for pictures.
+
+## Spacing
+
+Every Sheet spacing, column-title and divider value is a custom property at the top of `host/sheet/sheet.css`:
+
+| Property | Value | What it is |
+| --- | --- | --- |
+| `--sheet-page-max-width` | none | the page's width; an ordinary note stops at Moss's blocks lane |
+| `--sheet-margin-left`, `--sheet-margin-right` | 3rem, 5rem | the page's side margins; the right one holds the comment gutter's icons |
+| `--sheet-narrow-margin-left`, `--sheet-narrow-margin-right` | 1.5rem, 2.25rem | the side margins at 600 px or less, a phone's |
+| `--sheet-column-gap` | 32px | after each column but the last |
+| `--sheet-row-gap` | 48px | below each row |
+| `--sheet-media-gap` | 8px | below a picture in a cell |
+| `--sheet-paragraph-gap` | 4px | below each paragraph in a cell |
+| `--sheet-title-font-size`, `-line-height`, `-font-weight`, `-color` | 12px, 1.4, 500, `--ink-muted` | column titles |
+| `--sheet-title-to-divider` | 12px | from a title to its line |
+| `--sheet-divider-width`, `-color` | 1px, `--border-subtle` | the line under each title; 0 hides it |
+| `--sheet-divider-to-content` | 16px | from the line to the cell's content |
+| `--sheet-stack-cell-gap` | 40px | below each cell when rows stack |
+| `--sheet-stack-title-to-divider`, `--sheet-stack-divider-to-content` | 8px, 12px | a title's line gaps when rows stack |
+
+## Blocks inside a cell
+
+A Markdown table cell holds one line. As on any note, a callout, a code block or an HTML block put inside a cell is
+written to the file as its plain text, and comes back as text.

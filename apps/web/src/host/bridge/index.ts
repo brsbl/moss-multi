@@ -916,12 +916,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
           (response.ok ? await response.json() as { headings?: { level: 1 | 2 | 3 | 4; text: string }[] } : null));
         return Array.isArray(answer?.headings) ? answer.headings : [];
       },
-      create: async (title: string, folderPath: string = ROOT_FOLDER) => {
+      create: async (title: string, folderPath: string = ROOT_FOLDER, initial?: { markdown: string }) => {
         // moss creates in the active folder; before the first listing the server picks the caller's Home.
         const target = folderPath !== ROOT_FOLDER || workspaceSnapshot ? await folderId(folderPath) : null;
-        // "Untitled" is moss's placeholder name; the doc's title starts empty (A§5.1).
+        // "Untitled" is moss's placeholder name; the doc's title starts empty (A§5.1). A Sheet starts from its markdown.
         const body = { ...(title.trim() && title.trim() !== UNTITLED ? { title: title.trim() } : {}),
-          ...(target ? { folderId: target } : {}) };
+          ...(target ? { folderId: target } : {}), ...(initial ? { markdown: initial.markdown } : {}) };
         const created = await sendOnce('/api/docs', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

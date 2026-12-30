@@ -83,6 +83,8 @@ export const GROUPS = {
   trashRestore: ['j05-restore'],
   // Media, embeds and the demo note.
   media: ['j11', 'j14'],
+  // Sheets: one picture per cell, shared widths, column moves under a typist, stacked rows (media's shards are full).
+  sheet: ['j23'],
   // Comments and agents.
   meaning: ['j15', 'j18'],
   // The built CLI against the stack, and its pushes into notes being typed in.

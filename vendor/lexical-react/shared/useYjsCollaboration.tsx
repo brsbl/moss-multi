@@ -64,6 +64,8 @@ import {createPortal} from 'react-dom';
 // moss-multi seam: plugin-a, plugin-b (A§10.2 a, b)
 import {isOwnOrigin, syncUnderOrigin} from '@moss-multi/host/collab/origins';
 import {bindLocalLayout} from '@moss-multi/host/collab/layout-local';
+// moss-multi seam: sheet-page (docs/design/sheet-page.md)
+import {bindSheet} from '@moss-multi/host/sheet/page';
 import {bindCommentPaint} from '@moss-multi/host/comments/paint';
 import {bindRegisters} from '@moss-multi/host/collab/registers';
 import {createBindingUndoManager, markUndoStep} from '@moss-multi/host/collab/undo';
@@ -187,7 +189,10 @@ export function useYjsCollaboration(
     const stopLayout = bindLocalLayout(editor, binding);
     // moss-multi seam: comments (comments.md §11): comment paint is derived from this binding's doc
     const stopComments = bindCommentPaint(editor, binding);
+    // moss-multi seam: sheet-page (docs/design/sheet-page.md): a Sheet's widths, paint and moved-column words
+    const stopSheet = bindSheet(editor, binding);
     return () => {
+      stopSheet();
       // moss-multi seam: limits (T9.63)
       limitGate.dispose();
       stopRegisters();

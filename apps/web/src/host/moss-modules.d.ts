@@ -60,6 +60,11 @@ declare module '@moss-desktop/renderer/editor/AutoArrowPlugin' {
   export function registerAutoArrow(editor: LexicalEditor): () => void;
 }
 
+declare module '@moss-desktop/renderer/editor/plugins/TableColumnLayoutPlugin' {
+  /** Moss's narrowest table column. */
+  export const TABLE_MIN_COLUMN_WIDTH_PX: number;
+}
+
 declare module '@moss-desktop/renderer/editor/plugins/SafePastePlugin' {
   import type { LexicalEditor } from 'lexical';
   export function registerSafePaste(editor: LexicalEditor): () => void;

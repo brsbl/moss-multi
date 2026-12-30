@@ -68,6 +68,8 @@ const TYPE_UPDATABLE: Readonly<Record<string, readonly string[]>> = {
   heading: ['tag'],
   link: ['url', 'rel', 'target', 'title'],
   autolink: ['url', 'rel', 'target', 'title', 'isUnlinked'],
+  // A table's widths (a Sheet's, from its file, docs/design/sheet-page.md, or a viewer's own) do not make it a different table.
+  table: ['colWidths'],
 };
 
 /** Cells in one child-alignment table; past it, children align on signatures unique to both sides. */

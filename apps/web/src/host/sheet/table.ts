@@ -1,0 +1,63 @@
+// A Sheet's table (docs/design/sheet-page.md): the note's first top-level table, which fills the page, takes several
+// pictures one per cell, and shares its column widths. Every other table, on a Sheet or not, is an ordinary table.
+import {
+  $createTableCellNode, $createTableRowNode, $isTableCellNode, $isTableNode, $isTableRowNode, TableCellHeaderStates,
+  type TableCellNode, type TableNode, type TableRowNode,
+} from '@lexical/table';
+import { $createParagraphNode, $isParagraphNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { $sheetTable as $firstTable } from '@moss-multi/sync/sheet-widths';
+
+const sheets = new WeakMap<LexicalEditor, boolean>();
+
+/** Reads the committed tree with `editor` active, as node state needs, without flushing pending updates. */
+export const readIn = <T>(editor: LexicalEditor, read: () => T): T => editor.getEditorState().read(read, { editor });
+
+/** Whether `editor` draws its tree now (a headless one never does, and has no DOM for Lexical's table plugin to read). */
+export const rendered = (editor: LexicalEditor): boolean =>
+  (editor as unknown as { _headless?: boolean })._headless === true || editor.getRootElement() !== null;
+
+/** Whether the note in `editor` is a Sheet now (its frontmatter says `page: sheet`). */
+export const isSheetEditor = (editor: LexicalEditor): boolean => sheets.get(editor) === true;
+export const markSheetEditor = (editor: LexicalEditor, sheet: boolean): void => void sheets.set(editor, sheet);
+
+/** The Sheet's table: the first table at the top level of the note. */
+export function $sheetTable(): TableNode | null {
+  const table = $firstTable();
+  return $isTableNode(table) ? table : null;
+}
+
+export const $isSheetTable = (node: LexicalNode | null | undefined): node is TableNode =>
+  $isTableNode(node) && node.is($sheetTable());
+
+const $isHeaderRow = (row: TableRowNode): boolean =>
+  row.getChildren().some((cell) => $isTableCellNode(cell) && cell.hasHeaderState(TableCellHeaderStates.ROW));
+
+/** The column titles: the header row's cells, by column. */
+export function $headerCells(table: TableNode): TableCellNode[] {
+  const header = table.getChildren().find((row): row is TableRowNode => $isTableRowNode(row) && $isHeaderRow(row));
+  return header ? header.getChildren().filter($isTableCellNode) : [];
+}
+
+/** Every cell below the column titles, in reading order. */
+export function $bodyCells(table: TableNode): TableCellNode[] {
+  const cells: TableCellNode[] = [];
+  for (const row of table.getChildren()) {
+    if (!$isTableRowNode(row) || $isHeaderRow(row)) continue;
+    for (const cell of row.getChildren()) if ($isTableCellNode(cell)) cells.push(cell);
+  }
+  return cells;
+}
+
+/** A cell with nothing in it: empty paragraphs only. */
+export const $isEmptyCell = (cell: TableCellNode): boolean =>
+  cell.getChildren().every((child) => $isParagraphNode(child) && child.getChildren().every((leaf) => $isTextNode(leaf) && leaf.getTextContentSize() === 0));
+
+/** A new last row of empty cells, one per column. */
+export function $appendRow(table: TableNode): void {
+  const columns = Math.max(1, table.getColumnCount());
+  const row = $createTableRowNode();
+  for (let index = 0; index < columns; index += 1) {
+    row.append($createTableCellNode(TableCellHeaderStates.NO_STATUS).append($createParagraphNode()));
+  }
+  table.append(row);
+}

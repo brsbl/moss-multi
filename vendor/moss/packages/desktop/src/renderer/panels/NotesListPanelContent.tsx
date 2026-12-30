@@ -52,6 +52,8 @@ import { foldersApi } from '../api/electron';
 // moss-multi seam: hide-registry (A§9); sidebar rows and slots (A§19, A§11)
 import { hidden } from '@moss-multi/host/affordances';
 import { canDuplicateNote } from '@moss-multi/host/duplicate';
+// moss-multi seam: sheet-page (docs/design/sheet-page.md)
+import { NewNoteMenu } from '@moss-multi/host/sheet/NewNoteMenu';
 import { FolderMenuItems, surfacedShared, surfacedFolder } from '@moss-multi/host/slots';
 // moss-multi seam: folders (T2.2): folder controls follow the caller's role; a refusal reads as the server's sentence.
 import {
@@ -425,6 +427,8 @@ const SearchResultNoteCard = memo(function SearchResultNoteCard({
 type NotesListPanelContentProps = {
   onSelectNote: (id: string) => void;
   onCreateNote: () => void;
+  /** moss-multi seam: sheet-page (docs/design/sheet-page.md) */
+  onCreateSheet?: () => void;
   onDeleteNote?: (id: string) => void;
   onDuplicateNote?: (id: string) => void;
   onRenameNote?: (id: string) => void;
@@ -440,7 +444,7 @@ export type NotesListPanelContentHandle = {
 };
 
 const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, NotesListPanelContentProps>(
-  function NotesListPanelContent({ onSelectNote, onCreateNote, onDeleteNote, onDuplicateNote, onRenameNote, onRefreshNotes: _onRefreshNotes, onCollapse, footerContent }, ref) {
+  function NotesListPanelContent({ onSelectNote, onCreateNote, onCreateSheet /* moss-multi seam: sheet-page */, onDeleteNote, onDuplicateNote, onRenameNote, onRefreshNotes: _onRefreshNotes, onCollapse, footerContent }, ref) {
     const noteList = useAtomValue(noteListEntityAtom);
     const derivedFolderList = useAtomValue(userFolderListAtom);
     const notesByFolder = useAtomValue(notesByFolderAtom);
@@ -1734,6 +1738,7 @@ const NotesListPanelContentComponent = forwardRef<NotesListPanelContentHandle, N
           className="flex h-full min-w-0 w-full"
           onCreateNote={canCreateNote(noteTargetFolder(activeFolderPath, backendFolders)) ? onCreateNote : undefined /* moss-multi seam: capabilities (T2.6, T3.B17) */}
           newNoteFolder={noteTargetFolder(activeFolderPath, backendFolders) /* moss-multi seam: vault-name (T9.31) */}
+          newNoteMenu={onCreateSheet ? <NewNoteMenu onCreateNote={onCreateNote} onCreateSheet={onCreateSheet} /> : undefined /* moss-multi seam: sheet-page */}
           onCollapse={onCollapse}
           showTitle={false}
           sortContent={sortDropdown}

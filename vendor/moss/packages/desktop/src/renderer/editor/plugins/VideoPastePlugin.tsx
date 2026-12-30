@@ -24,6 +24,8 @@ import { useCurrentNoteId } from '../CurrentNoteIdContext';
 import { imagesApi } from '../../api/electron';
 // moss-multi seam: held-insertion (A§16)
 import { $holdMediaInsertion, type HeldInsertionPoint } from '@moss-multi/host/media/held-insertion';
+// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
+import { pasteIntoSheet } from '@moss-multi/host/sheet/fill';
 
 const VIDEO_MIME_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
 
@@ -94,6 +96,23 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
       // Check for video files in clipboard
       const files = collectClipboardFiles(clipboardData);
       if (files.length > 0 && noteId) {
+        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several media pasted on a Sheet's table go one per
+        // cell, in order, from the cell held, each uploading as a single pasted file does and landing as it finishes
+        const media = files.filter((file) => VIDEO_MIME_TYPES.includes(file.type) || file.type.startsWith('image/'));
+        if (pasteIntoSheet(editor, event as ClipboardEvent, media, async (file) => {
+          const data = await readFileAsBase64(file);
+          if (!data) return null;
+          const isVideo = VIDEO_MIME_TYPES.includes(file.type);
+          const result = await imagesApi.save.invoke({
+            data, filename: file.name || (isVideo ? 'video.mp4' : 'screenshot.png'), mimeType: file.type, noteId
+          });
+          if (!result?.relativePath) return null;
+          return () => isVideo
+            ? $createVideoNode(result.relativePath, file.name)
+            : $createImageNode(result.relativePath, file.name || 'Screenshot');
+        })) {
+          return true;
+        }
         const videoFile = Array.from(files).find(f => VIDEO_MIME_TYPES.includes(f.type));
         if (videoFile) {
           // Electron exposes .path on File objects

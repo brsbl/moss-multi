@@ -12,8 +12,9 @@ import {
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
-import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
-import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
+import { composeFrontmatter, importFrontmatter, isSheetPage, readFrontmatter } from '@moss-multi/core/frontmatter';
+import { $importNoteBody, createConverterEditor, exportMarkdown, withSheetWidths } from './converter/index.ts';
+import { hydrateSheetWidths, landSheetWidths } from './sheet-widths.ts';
 import { $recomputeExportFormulas } from './formula-export.ts';
 import { bindRegisters, clientEditorReads } from './registers.ts';
 import { excludedPropertiesFor } from './excluded-properties.ts';
@@ -158,6 +159,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
   // nests in this discrete one: on its own it would queue its commit in a microtask, which held the whole mirror until
   // the caller returned.
   editor.update(() => Y.applyUpdate(doc, base?.state ?? Y.encodeStateAsUpdate(live), HYDRATE), { discrete: true, skipTransforms: true });
+  hydrateSheetWidths(editor, binding);
   return {
     doc,
     editor,
@@ -191,6 +193,7 @@ function runMutation(mirror: Mirror, mutate: Mutate): void {
       }, { discrete: true, skipTransforms: true });
     }
   }
+  landSheetWidths(mirror.editor, mirror.binding);
 }
 
 /** What `mutate` changes: an update against `live`'s state, and each payload it wrote. */
@@ -490,6 +493,7 @@ function viewOf(live: Y.Doc): View {
         }, { discrete: true });
       }
     }
+    hydrateSheetWidths(editor, binding);
   } catch (error) {
     dispose();
     throw error;
@@ -524,7 +528,7 @@ function exportFrom(view: View, live: Y.Doc, noteId: string): string {
     // Defense in depth: comments are never in the tree, but a mark a client wrote must not reach a file.
     if (holds(view.editor, MARKS)) view.editor.update(() => void $stripCommentMarks(), { discrete: true });
     if (holds(view.editor, FORMULAS)) view.editor.update(() => $recomputeExportFormulas(noteId), { discrete: true });
-    const markdown = composeFrontmatter(readField(live, 'frontmatter'), exportMarkdown(view.editor));
+    const markdown = composeFrontmatter(readField(live, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(live)), () => exportMarkdown(view.editor)));
     mark('export: exported');
     return markdown;
   } finally {
@@ -539,5 +543,5 @@ export function exportMirror(mirror: Mirror, noteId: string): string {
     $stripCommentMarks();
     $recomputeExportFormulas(noteId);
   }, { discrete: true });
-  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), exportMarkdown(mirror.editor));
+  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(mirror.doc)), () => exportMarkdown(mirror.editor)));
 }
