@@ -632,6 +632,9 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
 
 /** Whether a passage's letters are what the removals took (at least 60% of them), or an embed the removals took. */
 function evidenced(markdown: string, removed: Map<string, number>, embeds: number): boolean {
+  // A block that holds its content as a value, not as text (a code block, a picture, a sketch, an embed): its removal
+  // is evidenced by the embed that went.
+  if (embeds > 0 && /^\s*(?:```|~~~|!\[|<|\{\{)/.test(markdown)) return true;
   const chars = charsOf(markdown.replace(/\]\([^)]*\)/g, ']'));
   if (chars.length === 0) {
     if (embeds > 0 && /!\[|<|\{\{/.test(markdown)) return true;
