@@ -7,6 +7,7 @@ import { FRAME_CHECK_PATH } from '../host/auth-state.ts';
 import { crossOriginCookie, needsAppOrigin } from '../worker/origin-gate.ts';
 import { json } from '../worker/route.ts';
 import { handleAgents } from './agents.ts';
+import { handleExperiments } from './experiments.ts';
 import { ASSET_ROUTE, handleAssets } from './assets.ts';
 import { DEVICE_KEY_PATH, deviceKey } from './device-key.ts';
 import { handleDocs, type DocsEnv } from './docs.ts';
@@ -58,6 +59,7 @@ async function route(request: Request, env: ApiEnv): Promise<Response> {
   if (pathname === '/api/feedback') return feedback(request, env);
   if (pathname === '/api/unfurl') return handleUnfurl(request, env);
   if (pathname === '/api/agents' || pathname.startsWith('/api/agents/')) return handleAgents(request, env);
+  if (pathname === '/api/experiments' || pathname.startsWith('/api/experiments/')) return handleExperiments(request, env);
   if (ASSET_ROUTE.test(pathname)) {
     return env.ASSETS && env.PrincipalDO
       ? handleAssets(request, { ...env, ASSETS: env.ASSETS, PrincipalDO: env.PrincipalDO })
