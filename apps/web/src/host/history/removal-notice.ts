@@ -150,10 +150,10 @@ export async function restoreRemoval(docId: string, id: string, only?: number): 
       const { client: start, clock: fromClock } = from ?? { client: -1, clock: 0 };
       // The paste's edit reaches the Y.Doc after its update commits; a large one lands in batches, and is told once
       // its last batch is in.
-      void landed(editor).then(() => {
-        const to = clockOf(editor);
-        if (from && to && to.client === start && to.clock > fromClock) void attachRestore(docId, id, index, { client: start, from: fromClock, to: to.clock });
-      });
+      // Each passage lands before the next starts, so each restore's range is its own words only.
+      await landed(editor);
+      const to = clockOf(editor);
+      if (from && to && to.client === start && to.clock > fromClock) void attachRestore(docId, id, index, { client: start, from: fromClock, to: to.clock });
       any = true;
       cut ||= passage.cut === true;
     }

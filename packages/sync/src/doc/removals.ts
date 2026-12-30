@@ -356,11 +356,26 @@ export class RemovalLog {
     const had = event.restored.find((entry) => entry.passage === restore.passage);
     // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
     if (had && stands(had, doc, restore.at)) return 'already';
-    // The words are back another way: the deleter undid it.
-    if (markdown !== undefined && isBack(passage, markdown)) return 'already';
+    // The words are back another way: the deleter undid it. Not when each copy of them in the note is another
+    // passage's standing restore (two people each deleted one of two identical lines, and one was restored).
+    if (markdown !== undefined && isBack(passage, markdown) && occurrences(passage.markdown, markdown) > this.#restoredCopies(id, restore.passage, passage.markdown, doc, restore.at)) return 'already';
     const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
     this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
     return 'ok';
+  }
+
+  /** Standing restores of other passages with the same words as words, spacing aside. */
+  #restoredCopies(id: string, passage: number, words: string, doc: Y.Doc, now: number): number {
+    const same = spaced(words).trim();
+    let count = 0;
+    for (const event of this.list()) {
+      for (const entry of this.standing(event, doc, now)) {
+        if (event.id === id && entry.passage === passage) continue;
+        const other = event.passages[entry.passage];
+        if (other && spaced(other.markdown).trim() === same) count += 1;
+      }
+    }
+    return count;
   }
 
   /** What the restore of passage by principal put in, told once it is in: the restore stands while that does. */
@@ -450,9 +465,21 @@ function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
  * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
  * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
  */
+/** Spacing aside: a table row comes back padded as the export pads it. */
+const spaced = (text: string) => text.replace(/\s+/g, ' ');
+
+/** How often words stand in note, spacing aside. */
+export function occurrences(words: string, note: string): number {
+  const needle = spaced(words).trim();
+  const hay = spaced(note);
+  if (!needle) return 0;
+  let count = 0;
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
 export function isBack(passage: Pick<RemovedPassage, 'markdown' | 'context' | 'cut'>, markdown: string): boolean {
-  // Spacing aside: a table row comes back padded as the export pads it.
-  const norm = (text: string) => text.replace(/\s+/g, ' ');
+  const norm = spaced;
   const note = norm(markdown);
   const words = norm(passage.markdown).trim();
   if (!words || passage.cut) return false;
@@ -559,6 +586,9 @@ const emptyScan = (ownFresh: boolean): Scan => ({
   text: '', embeds: 0, embedTexts: [], authors: new Set(), unknown: false, ownFresh, others: false, typingNow: new Set(), blocks: new Set(), groups: [],
 });
 
+/** Marks the text of an embed inside a block (a picture in a list item, a formula in a paragraph): it is no block of its own. */
+const INLINE = '\u0000';
+
 /** The words an embed carries in its attributes, to tell one picture or code block from its neighbour. */
 function embedText(content: Y.Item['content']): string {
   if (content instanceof Y.ContentEmbed) return JSON.stringify(content.embed);
@@ -614,7 +644,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && text) scan.typingNow.add(writer);
         if (embed) {
           scan.embeds += 1;
-          scan.embedTexts.push(embedText(content));
+          scan.embedTexts.push((top === struct ? '' : INLINE) + embedText(content));
         }
         scan.blocks.add(idOf(top));
         let left = top.left;
@@ -673,7 +703,7 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
     if (content instanceof Y.ContentString) scan.text += content.str;
     else if (isEmbed(content)) {
       scan.embeds += 1;
-      scan.embedTexts.push(embedText(content));
+      scan.embedTexts.push((top === struct ? '' : INLINE) + embedText(content));
     } else if (!(content instanceof Y.ContentType)) return;
     any = true;
     const writer = log.writerOf(struct.id.client);
@@ -716,6 +746,56 @@ function evidenced(markdown: string, removed: Map<string, number>, embeds: numbe
   return found / chars.length >= 0.6;
 }
 
+/** Where each fence line of markdown starts, in order. */
+function fenceLines(markdown: string): number[] {
+  const out: number[] = [];
+  let from = 0;
+  for (const line of markdown.split('\n')) {
+    if (FENCE_OPEN.test(line)) out.push(from);
+    from += line.length + 1;
+  }
+  return out;
+}
+
+/** How many of the sorted offsets are below at. */
+function below(offsets: number[], at: number): number {
+  let low = 0;
+  let high = offsets.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (offsets[mid]! < at) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/**
+ * A removed span the diff placed among equal characters, moved to where it takes whole lines and cuts no fenced
+ * block: two code blocks side by side end and start alike, so "```\n\n```plaintext\ncode" and its block are the
+ * same removal, and only the block is right.
+ */
+function aligned(source: string, start: number, end: number, fences: number[]): [number, number] {
+  let s0 = start;
+  let e0 = end;
+  for (let n = 0; n < 10_000 && s0 > 0 && source[s0 - 1] === source[e0 - 1]; n += 1) {
+    s0 -= 1;
+    e0 -= 1;
+  }
+  const whole = (s: number, e: number) => (s === 0 || source[s - 1] === '\n') && (e === source.length || source[e] === '\n' || source[e - 1] === '\n');
+  const fair = (s: number, e: number) => below(fences, s) % 2 === 0 && below(fences, e) % 2 === 0;
+  let fallback: [number, number] | null = null;
+  for (let n = 0; n < 20_000; n += 1) {
+    const s = s0 + n;
+    const e = e0 + n;
+    if (n > 0 && (e > source.length || source[s - 1] !== source[e - 1])) break;
+    if (whole(s, e)) {
+      if (fair(s, e)) return [s, e];
+      fallback ??= [s, e];
+    }
+  }
+  return fallback ?? [start, end];
+}
+
 /** A passage's lines as units: a fenced block, a formula or a callout or tabs is one, each other line its own. */
 interface Unit {
   start: number;
@@ -725,11 +805,18 @@ interface Unit {
 }
 
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
-const isValueLine = (line: string) => /^\s*(?:!\[|<|\{\{)/.test(line);
+/** A list item's or a quote's marks before a line's own content ("- ", "> ", "1. "). */
+const markLength = (line: string) => /^\s*(?:>\s?)*(?:[-*+]\s+|\d+[.)]\s+)?/.exec(line)?.[0].length ?? 0;
+/** A line whose own content may be an embed (a picture, an html block, an embed), in a list item or a quote too. */
+const isValueLine = (line: string) => /^(?:!\[|<|\{\{)/.test(line.slice(markLength(line)));
 const isOpenContainer = (line: string) => line.trimStart().startsWith(':::') && line.trim().length > 3;
 const isCloseContainer = (line: string) => line.trim() === ':::';
 
-/** The units of source between start and end (whole lines). */
+/**
+ * The units of source between start and end (whole lines): a fenced block, a formula block, a callout or tabs is one,
+ * each other line its own. A unit that looks like a value (a picture, code, a formula, an embed) is only a candidate:
+ * it is one when an embed that went is it, and is judged by its words otherwise ("$20 for lunch", "< 5 items").
+ */
 function unitsOf(source: string, start: number, end: number): Unit[] {
   const lines: { from: number; text: string }[] = [];
   let from = start;
@@ -748,12 +835,12 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
       value = true;
       while (last + 1 < lines.length && !lines[last + 1]!.text.trimStart().startsWith(fence)) last += 1;
       if (last + 1 < lines.length) last += 1;
-    } else if (line.text.trim() === '$' || (line.text.trimStart().startsWith('$') && !line.text.trimEnd().endsWith('$'))) {
+    } else if (line.text.trim() === '$$') {
+      // A formula block: its opening line alone, its closing line alone.
       value = true;
-      while (last + 1 < lines.length && !lines[last + 1]!.text.trimEnd().endsWith('$')) last += 1;
+      while (last + 1 < lines.length && lines[last + 1]!.text.trim() !== '$$') last += 1;
       if (last + 1 < lines.length) last += 1;
-    } else if (line.text.trimStart().startsWith('$')) value = true;
-    else if (isOpenContainer(line.text)) {
+    } else if (isOpenContainer(line.text)) {
       let depth = 1;
       while (last + 1 < lines.length && depth > 0) {
         last += 1;
@@ -762,7 +849,10 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
         else if (isCloseContainer(next)) depth -= 1;
       }
       value = !charsOf(lines.slice(index, last + 1).map((l) => l.text).join('\n')).length;
-    } else value = isValueLine(line.text);
+    } else {
+      const own = line.text.trim();
+      value = isValueLine(line.text) || (own.length > 4 && own.startsWith('$$') && own.endsWith('$$'));
+    }
     const close = lines[last]!;
     units.push({ start: line.from, end: close.from + close.text.length, value });
     index = last;
@@ -770,9 +860,8 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
   return units;
 }
 
-/** The share of text's letters, its link addresses included, found in bag (taken out of it). */
-function overlapOf(text: string, bag: Map<string, number>): number {
-  const chars = charsOf(text);
+/** The share of chars (a text's letters, its link addresses included) found in bag (taken out of it). */
+function overlapOf(chars: string[], bag: Map<string, number>): number {
   let found = 0;
   for (const char of chars) {
     const left = bag.get(char) ?? 0;
@@ -857,11 +946,12 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
   const comments = parse<Record<string, unknown>>(before.comments, {});
   const passages: RemovedPassage[] = [];
   let budget = REMOVAL_PASSAGES_MAX;
+  let fences: number[] | null = null;
+  const fencesOf = () => (fences ??= fenceLines(before.markdown));
   // Lines gone side by side are one span; when it is not all the remover's (someone else deleted the line, list item
   // or table row beside it at the same time), each line is judged on its own.
   const spansOf = (rawStart: number, rawEnd: number): { start: number; end: number; judged?: boolean }[] => {
-    let start = rawStart;
-    let end = rawEnd;
+    let [start, end] = aligned(before.markdown, rawStart, rawEnd, fencesOf());
     while (start < end && before.markdown[start] === '\n') start += 1;
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
     const markdown = before.markdown.slice(start, end);
@@ -874,34 +964,59 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     const values = units.filter((unit) => unit.value);
     const taken = new Set<Unit>();
     // A code block's code is in its payload, named by the payload id among its attributes.
-    const payloads = values.length ? parse<Record<string, { text?: unknown }>>(before.payloads, {}) : {};
+    const payloads = values.length ? parse<Record<string, { text?: unknown; map?: unknown }>>(before.payloads, {}) : {};
     const texts = (scan.embedTexts ?? []).map((sig) => sig + ' ' + sig.split(' ').map((word) => {
-      const text = Object.hasOwn(payloads, word) ? payloads[word]?.text : undefined;
-      return typeof text === 'string' ? text.slice(0, 2000) : '';
+      const held = Object.hasOwn(payloads, word) ? payloads[word] : undefined;
+      if (!held) return '';
+      return (typeof held.text === 'string' ? held.text : JSON.stringify(held.map ?? '')).slice(0, 2000);
     }).join(' '));
-    while (texts.length < scan.embeds) texts.push('');
+    // An embed is the unit that says most of what it says of itself, and only one it is like (half its words at
+    // least): an embed inside the remover's own paragraph never takes a picture or code block someone else deleted.
+    // Embeds that say nothing of themselves take the candidates left in order.
+    // Each block's letters, counted once.
+    const valueChars = values.map((unit) => charsOf(before.markdown.slice(unit.start, unit.end)));
+    let silent = 0;
     for (const sig of texts.slice(0, scan.embeds)) {
+      const bag0 = countOf(sig);
+      const block = !sig.startsWith(INLINE);
+      if (!bag0.size) {
+        if (block) silent += 1;
+        continue;
+      }
       let best: Unit | undefined;
-      let score = -1;
-      for (const unit of values) {
+      let score = 0.5;
+      for (const [index, unit] of values.entries()) {
         if (taken.has(unit)) continue;
-        const overlap = overlapOf(before.markdown.slice(unit.start, unit.end), countOf(sig));
-        if (overlap > score) {
-          score = overlap;
+        const overlap = overlapOf(valueChars[index]!, new Map(bag0));
+        if (overlap >= score) {
+          score = overlap + Number.EPSILON;
           best = unit;
         }
       }
       if (best) taken.add(best);
+      else if (block) silent += 1;
+    }
+    // A block of its own that says too little of itself to tell (a code block whose code is elsewhere) takes the
+    // value blocks left in order; an embed inside a paragraph never does.
+    silent += Math.max(0, scan.embeds - texts.length);
+    // A divider ("---") is an embed that says nothing of itself: one in the span uses up one such embed first.
+    silent -= units.filter((unit) => !unit.value && !charsOf(before.markdown.slice(unit.start, unit.end)).length).length;
+    for (const unit of values) {
+      if (silent <= 0) break;
+      if (taken.has(unit) || isValueLine(before.markdown.slice(unit.start, unit.end))) continue;
+      taken.add(unit);
+      silent -= 1;
     }
     kept.push(...taken);
     // Every other unit (a line, a list item, a table row, a whole callout or tabs) takes its letters from what went,
     // best match first, so a neighbour's similar line is not taken as the remover's too.
     const left = new Map(bag);
-    const rest = units.filter((unit) => !unit.value).map((unit) => ({ unit, share: shareOf(before.markdown.slice(unit.start, unit.end), new Map(bag)) }));
+    const rest = units.filter((unit) => !taken.has(unit)).map((unit) => ({ unit, share: shareOf(before.markdown.slice(unit.start, unit.end), new Map(bag)) }));
     for (const { unit } of rest.sort((x, y) => y.share - x.share)) {
       const text = before.markdown.slice(unit.start, unit.end);
       if (!charsOf(text).length) {
-        if (evidenced(text, bag, scan.embeds)) kept.push(unit);
+        // Marks alone; a value with no embed of the remover's is not theirs.
+        if (!unit.value && evidenced(text, bag, scan.embeds)) kept.push(unit);
         continue;
       }
       const trial = new Map(left);
