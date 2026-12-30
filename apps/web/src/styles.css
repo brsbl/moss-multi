@@ -222,11 +222,22 @@ div:has(> [data-dialog-menu]) {
 .moss-picture-area-pick:focus-visible {
   box-shadow: inset 0 0 0 var(--moss-block-selection-stroke) var(--moss-block-selection-color);
 }
+/* A finger scrolls over an edge until a tap chooses it; the chosen edge then takes the drag (PictureAreas.tsx). */
 .moss-picture-area-edge {
   position: absolute;
   pointer-events: auto;
-  touch-action: none;
+  touch-action: pan-x pan-y;
   outline: none;
+}
+.moss-picture-area-edge[data-area-edge-armed] {
+  touch-action: none;
+}
+.moss-picture-area-edge[data-area-edge-armed]::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  background: var(--moss-block-selection-color);
 }
 .moss-picture-area-edge[data-area-edge="top"],
 .moss-picture-area-edge[data-area-edge="bottom"] { left: 0; right: 0; height: 12px; cursor: ns-resize; }

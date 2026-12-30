@@ -196,6 +196,15 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   for (let i = 0; i < 4; i += 1) await ada.page.keyboard.press('Shift+ArrowUp');
   await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the shorter part is stored', timeout: PEER_TIMEOUT }).toBeLessThan(before);
 
+  // A nudge she leaves at once is saved on the way out, not lost with the half second it waits for more keys.
+  const shorter = (await rows(ada, id))[0]!.area!.h;
+  await picture(ada, id).locator('[data-area-edge="bottom"]').focus();
+  await ada.page.keyboard.press('Shift+ArrowUp');
+  await ada.goto('/');
+  await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the nudge left at once is stored', timeout: PEER_TIMEOUT }).toBeLessThan(shorter - 0.03);
+  await ada.goto(`/d/${id}`);
+  await ui.waitLive(ada, id);
+
   // Someone else is not offered the edges, and the server refuses their reshape.
   await openFromIcon(ben, id, made!.id);
   await expect(ben.page.locator('[data-area-edge]')).toHaveCount(0);
@@ -247,6 +256,26 @@ test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on
   await touch(path);
   await send(ada, 'Dragged by touch.');
   await expect.poll(async () => (await rows(ada, id)).find((row) => row.text === 'Dragged by touch.')?.area?.w ?? 0, { timeout: PEER_TIMEOUT }).toBeGreaterThan(0.3);
+
+  // On her open part an edge takes a drag only once a tap has chosen it: a swipe that starts on it scrolls the note.
+  const dragged = (await rows(ada, id)).find((row) => row.text === 'Dragged by touch.')!;
+  await openFromIcon(ada, id, dragged.id);
+  const bottom = picture(ada, id).locator('[data-area-edge="bottom"]');
+  await expect(bottom, 'the author gets edges on the open part').toHaveCount(1);
+  const scrolledNow = () => ada.page.evaluate(() => [...document.querySelectorAll('*')].reduce((sum, element) => sum + element.scrollTop, 0));
+  const edgeAt = (await bottom.boundingBox())!;
+  const from = await scrolledNow();
+  await touch(Array.from({ length: 10 }, (_, i) => [edgeAt.x + edgeAt.width / 2, edgeAt.y + edgeAt.height / 2 - i * 20] as [number, number]));
+  await expect.poll(scrolledNow, { message: 'a swipe from the edge scrolls', timeout: 3_000 }).toBeGreaterThan(from);
+  await ada.page.waitForTimeout(500);
+  expect((await rows(ada, id)).find((row) => row.id === dragged.id)?.area, 'and the part is as it was').toEqual(dragged.area);
+  // A tap chooses the edge; a drag then moves it.
+  const chosen = (await bottom.boundingBox())!;
+  await touch([[chosen.x + chosen.width / 2, chosen.y + chosen.height / 2]]);
+  await expect(bottom, 'the tapped edge is chosen').toHaveAttribute('data-area-edge-armed', '');
+  const ready = (await bottom.boundingBox())!;
+  await touch(Array.from({ length: 6 }, (_, i) => [ready.x + ready.width / 2, ready.y + ready.height / 2 + i * 8] as [number, number]));
+  await expect.poll(async () => (await rows(ada, id)).find((row) => row.id === dragged.id)?.area?.h ?? 0, { message: 'the chosen edge moved', timeout: PEER_TIMEOUT }).toBeGreaterThan(dragged.area!.h + 0.02);
 
   // At rest the picture takes no touch: a swipe over it scrolls the note.
   await ada.page.keyboard.press('Escape');

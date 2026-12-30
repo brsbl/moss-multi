@@ -784,6 +784,27 @@ describe('a picture an agent renamed keeps its comments (comments.md §15) @p:me
     expect(pictureOf(live).id).not.toEqual(before.id);
   });
 
+  it('copies of one picture whose number an edit changes are not guessed at: none keeps its item, so no comment lands on another copy', () => {
+    const SAME = '![The site](assets/site.png)';
+    const isPicture = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && item.content.type.getAttribute('__type') === 'image';
+    const ids = (doc: Y.Doc) => [...blockItems(doc), ...inlineItems(doc)].filter(isPicture).map((item) => `${item.id.client}:${item.id.clock}`);
+    // The caption changes and the second copy is replaced: which copy went cannot be told from the text.
+    for (const edited of [`A new caption.\n\n${SAME}\n\n![The site](assets/other.png)\n\nTail.`, `A new caption.\n\n${SAME}\n\nTail.`]) {
+      const live = docOf(`Caption.\n\n${SAME}\n\n${SAME}\n\nTail.`);
+      const before = ids(live);
+      expect(before).toHaveLength(2);
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      expect(ids(live).filter((id) => before.includes(id)), `${edited}: neither copy keeps its item`).toEqual([]);
+    }
+    // The copies stay as many: each keeps its own item while the words around them change.
+    const live = docOf(`Caption.\n\n${SAME}\n\n${SAME}\n\nTail.`);
+    const before = ids(live);
+    expect(reconcileBody(live, bodyState(docOf(`A new caption.\n\n${SAME}\n\n${SAME}\n\nTail.`)), RESTORE)).toBe(true);
+    expect(ids(live)).toEqual(before);
+  });
+
   it('two pictures in one paragraph, one renamed and one added, are not guessed at: neither keeps the old item', () => {
     const live = docOf('Intro.\n\n![The site](assets/site.png)\n\nTail.');
     const before = pictureOf(live);
