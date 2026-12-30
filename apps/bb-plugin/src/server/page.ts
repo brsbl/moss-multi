@@ -5,10 +5,14 @@ import { PAGE_KEY_META, PUBLIC_ORIGIN_ATTR } from './constants.ts';
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function pagePolicy(nonce: string): string {
+/**
+ * `files` is the pinned build's own address (…/moss-next/http/mc/): scripts and workers come only from there, with this
+ * load's nonce, never from anything else bb's address serves (another plugin, a file endpoint).
+ */
+export function pagePolicy(nonce: string, files: string): string {
   return [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}'`,
+    `script-src ${files} 'nonce-${nonce}'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: https:",
@@ -16,7 +20,7 @@ export function pagePolicy(nonce: string): string {
     "connect-src 'self'",
     // HTML blocks load the frame document from here; website previews and the in-app browser frame https pages.
     "frame-src 'self' blob: data: https:",
-    "worker-src 'self' blob:",
+    `worker-src ${files} blob:`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -26,13 +30,13 @@ export function pagePolicy(nonce: string): string {
 
 const HARDENED = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'cache-control': 'no-store' };
 
-export function appPage(shell: string, pageKey: string, site: string): Response {
+export function appPage(shell: string, pageKey: string, site: string, files: string): Response {
   const nonce = randomBytes(18).toString('base64');
   const built = /nonce="([^"]+)"/.exec(shell)?.[1];
   let html = built ? shell.split(built).join(nonce) : shell;
   html = html.replace('<html', `<html ${PUBLIC_ORIGIN_ATTR}="${escape(site)}"`);
   html = html.replace(/<head[^>]*>/, (head) => `${head}<meta name="${PAGE_KEY_META}" content="${pageKey}">`);
-  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': pagePolicy(nonce), ...HARDENED } });
+  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': pagePolicy(nonce, files), ...HARDENED } });
 }
 
 /** A page with words and no script, for when Moss can't open here. */

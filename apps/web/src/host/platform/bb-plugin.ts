@@ -4,10 +4,10 @@
 // Moss session on the bb server; the page never sees it. Every call the page makes carries the page key the plugin
 // minted when it served this page, so a request from anything else on bb's address is refused (apps/bb-plugin).
 import { createBrowserHistory } from '@tanstack/react-router';
-import { PAGE_KEY_HEADER, PAGE_KEY_META, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
+import { PAGE_KEY_HEADER, PAGE_KEY_META, PANEL_PATH, PATH_MESSAGE, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
 import { installSiteLinks } from '../embeds/site-links.ts';
 import type { HostPlatform } from './types.ts';
-import { download, printInPlace } from './web.ts';
+import { browserPrint, download } from './web.ts';
 
 /** The static files' base (Vite's base for this build), without its trailing slash. */
 const BASE = typeof import.meta.env === 'undefined' ? '' : import.meta.env.BASE_URL.replace(/\/+$/, '');
@@ -115,18 +115,42 @@ async function ticket(path: string): Promise<string> {
   }
 }
 
-/** The note a link on the Moss site names, when it names one. */
+/** The note a link on the Moss site names, when it names one and carries no share link of its own. */
 function siteNote(url: string): string | null {
   try {
     const target = new URL(url);
-    const note = target.origin === publicOrigin() ? NOTE.exec(target.pathname) : null;
+    const note = target.origin === publicOrigin() && !target.searchParams.has('share') ? NOTE.exec(target.pathname) : null;
     return note ? decodeURIComponent(note[1]) : null;
   } catch {
     return null;
   }
 }
 
-/** A link to a note on the Moss site opens in place; anything else leaves, as the web opens it. */
+/** A new window of this app: a new tab of bb's page for Moss Next, at the app path `path`. */
+function windowAddress(path: string): string {
+  const url = new URL(path, window.location.origin);
+  return `${window.location.origin}${PANEL_PATH}${url.pathname === '/' ? '' : url.pathname}${url.search}`;
+}
+
+/** Tells bb's page which note this page shows, so bb's address follows it and a reload reopens it (app.tsx). */
+function installPathReports(): void {
+  if (window.parent === window) return;
+  const report = () => {
+    const here = current();
+    window.parent.postMessage({ type: PATH_MESSAGE, path: `${here.pathname}${here.search}` }, window.location.origin);
+  };
+  for (const name of ['pushState', 'replaceState'] as const) {
+    const native = History.prototype[name];
+    History.prototype[name] = function (this: History, ...args: Parameters<History['pushState']>) {
+      native.apply(this, args);
+      report();
+    };
+  }
+  window.addEventListener('popstate', report);
+  report();
+}
+
+/** A link to a note on the Moss site opens in place, and one with a share link loads with it; anything else leaves. */
 function openExternal(url: string): void {
   const note = siteNote(url);
   if (note !== null) {
@@ -154,8 +178,9 @@ export const bbPluginPlatform: HostPlatform = {
     installTransport();
     installLinks();
     installSiteLinks((url) => siteNote(url) !== null, openExternal);
+    installPathReports();
   },
-  address: { current, page, resource, appPath, publicOrigin },
+  address: { current, page, resource, appPath, publicOrigin, window: windowAddress },
   history: () =>
     createBrowserHistory({
       parseLocation: () => {
@@ -172,11 +197,12 @@ export const bbPluginPlatform: HostPlatform = {
   files: {
     choose: (accept) => import('../media/uploads.ts').then(({ chooseFilesInBrowser }) => chooseFilesInBrowser(accept)),
     download,
-    printInPlace,
+    // The page is a frame of bb's page, so the print page is a hidden frame of it (web.ts).
+    print: browserPrint(page),
   },
   openExternal,
-  onCommand: () => () => undefined,
-  unsentOnLeave: 'ask',
+  leave: 'browser',
+  session: 'host',
   outdated: 'update-app',
   outdatedCopy: 'Moss Next needs an update to keep editing.',
   socialSignIn: 'device',

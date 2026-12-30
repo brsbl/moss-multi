@@ -1,5 +1,6 @@
 {
-  // The plugin's server, run by bb in Node. Its page (src/app) builds against bb's plugin SDK inside bb.
+  // The plugin's server, run by bb in Node, and its page's address helpers. The page itself (src/app/app.tsx) builds
+  // against bb's plugin SDK inside bb.
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -16,5 +17,5 @@
     "noUnusedParameters": true,
     "noEmit": true
   },
-  "include": ["src/server"]
+  "include": ["src/server", "src/app/address.ts", "src/app/address.test.ts"]
 }

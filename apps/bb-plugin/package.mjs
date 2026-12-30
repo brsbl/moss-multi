@@ -29,7 +29,10 @@ const git = (...args) => {
   return run.stdout.trim();
 };
 const commit = git('rev-parse', 'HEAD');
-if (git('status', '--porcelain') !== '' && !values['allow-dirty']) throw new Error('the working tree has changes: commit them, so the plugin is one commit');
+const dirty = git('status', '--porcelain') !== '';
+if (dirty && !values['allow-dirty']) throw new Error('the working tree has changes: commit them, so the plugin is one commit');
+// A dirty build is marked so, and the plugin refuses to serve it (src/server/pin.ts): it is for looking, not using.
+if (dirty) console.warn('building from a working tree with changes: the plugin will refuse to serve this build');
 
 // Vite's Cloudflare plugin reads the Worker's local vars; the client build needs none, so a throwaway secret stands in.
 const devVars = join(web, '.dev.vars');
@@ -55,7 +58,7 @@ try {
     files[name] = createHash('sha256').update(readFileSync(file)).digest('base64url');
   }
   if (!files['_shell.html']) throw new Error('the build made no page shell');
-  writeFileSync(join(out, 'client.json'), JSON.stringify({ commit, protocol: CLIENT_PROTOCOL, files, frame: { document: HTML_FRAME_DOCUMENT, policy: HTML_FRAME_POLICY } }, null, 2) + '\n');
+  writeFileSync(join(out, 'client.json'), JSON.stringify({ commit, dirty, protocol: CLIENT_PROTOCOL, files, frame: { document: HTML_FRAME_DOCUMENT, policy: HTML_FRAME_POLICY } }, null, 2) + '\n');
 } finally {
   if (ownVars) rmSync(devVars, { force: true });
   rmSync(dist, { recursive: true, force: true });

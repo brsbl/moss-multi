@@ -94,6 +94,8 @@ export interface BrowserHooks {
   origin: string;
   /** A new tab with no opener. */
   open(url: string): void;
+  /** The address that opens an app path in a new window of this app; absent, the path at `origin`. */
+  windowUrl?(path: string): string;
   /** Save as PDF, the host's way (platform/types.ts HostPrint). */
   print: HostPrint;
   /** Saves `body` where the app saves files, and says how it ended. */
@@ -1162,7 +1164,8 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       setImageAltTextMenuEnabled: none,
       // Open in New Window is a browser tab (R4).
       createWindow: async (input: { noteId?: string | null } = {}) => {
-        browser.open(input.noteId ? docUrl(input.noteId) : new URL(withShare('/'), browser.origin).href);
+        const path = withShare(input.noteId ? `/d/${encodeURIComponent(input.noteId)}` : '/');
+        browser.open(browser.windowUrl ? browser.windowUrl(path) : new URL(path, browser.origin).href);
         return { action: 'created' as const, windowId: -1 };
       },
       getWindowContext: async () => ({ windowId: 1, initialNoteId: docIdFromPath(pathname()), launchReason: 'initial-launch' as const, openedFromWindowId: null }),
@@ -1270,6 +1273,7 @@ function windowBrowser(): BrowserHooks {
   return {
     origin: address.publicOrigin(),
     open: (url) => platform.openExternal(url),
+    windowUrl: (path) => address.window(path),
     print: files.print,
     download: (filename, body) => files.download(filename, body),
     // Moss keeps its own back and forward (A§9 navigation), so the address changes without the router: TanStack wraps

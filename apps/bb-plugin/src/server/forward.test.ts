@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { downstreamHeaders, forward, upstreamHeaders, withoutTokens } from './forward.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { AUTH_ANSWER_BYTES, downstreamHeaders, forward, upstreamHeaders, withoutTokens } from './forward.ts';
 import type { PluginKvStorage } from './sdk.ts';
 import { SessionStore } from './session.ts';
 
@@ -48,6 +48,11 @@ describe('downstreamHeaders', () => {
     expect(back.get('content-security-policy')).toMatch(/^sandbox; default-src 'none'/);
     expect(back.get('x-content-type-options')).toBe('nosniff');
   });
+  it('keeps nothing the session read in the browser cache, a picture the site lets cache included', () => {
+    const back = downstreamHeaders(new Headers({ 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, immutable', expires: 'Fri, 01 Jan 2100 00:00:00 GMT' }), SITE, BASE);
+    expect(back.get('cache-control')).toBe('no-store');
+    expect(back.get('expires')).toBeNull();
+  });
   it('keeps a redirect on the plugin, and drops one to anywhere else', () => {
     expect(downstreamHeaders(new Headers({ location: '/login?next=%2F' }), SITE, BASE).get('location')).toBe(`${BASE}/m?p=%2Flogin%3Fnext%3D%252F`);
     expect(downstreamHeaders(new Headers({ location: `${SITE}/api/docs/d/assets/a.png` }), SITE, BASE).get('location')).toBe(`${BASE}/m-api?p=%2Fapi%2Fdocs%2Fd%2Fassets%2Fa.png`);
@@ -75,7 +80,7 @@ describe('forward', () => {
     expect(JSON.parse(text)).toEqual({ user: { id: 'u1', name: 'Ada' } });
     expect(text).not.toContain('abc');
     expect(response.headers.get('set-cookie')).toBeNull();
-    expect(await session.headers()).toEqual({ cookie: 'better-auth.session_token=abc.sig' });
+    expect(await session.headers(SITE)).toEqual({ cookie: 'better-auth.session_token=abc.sig' });
   });
 
   it('keeps a device sign-in\'s token and tells the page only that it worked', async () => {
@@ -83,22 +88,53 @@ describe('forward', () => {
     const text = await response.text();
     expect(text).not.toContain('device-secret');
     expect(JSON.parse(text)).toEqual({ signedIn: true });
-    expect(await session.headers()).toEqual({ authorization: 'Bearer device-secret' });
+    expect(await session.headers(SITE)).toEqual({ authorization: 'Bearer device-secret' });
   });
 
-  it('forgets the session when the site signs out', async () => {
-    const { session } = await run('/api/auth/sign-out', Response.json({ success: true }), { method: 'POST', body: '{}' });
-    await session.absorb(['a=b']);
+  it('forgets the session and every page key when the site signs out', async () => {
+    const ended = vi.fn(async () => undefined);
+    const session = new SessionStore(kv(), ended);
+    await session.absorb(SITE, ['better-auth.session_token=abc']);
     const out = await forward(new Request('https://bb.example/x', { method: 'POST', body: '{}' }), '/api/auth/sign-out', {
       site: SITE, base: BASE, session, log: () => undefined, fetch: (async () => Response.json({ success: true })) as unknown as typeof fetch,
     });
     expect(out.status).toBe(200);
-    expect(await session.headers()).toEqual({});
+    expect(await session.headers(SITE)).toEqual({});
+    expect(ended).toHaveBeenCalled();
+  });
+
+  it('refuses an auth answer past 1 MB instead of holding it', async () => {
+    const { response, logs } = await run('/api/auth/get-session', new Response('x'.repeat(AUTH_ANSWER_BYTES + 1), { headers: { 'content-type': 'application/json' } }));
+    expect(response.status).toBe(502);
+    expect(logs).toEqual(['moss site answer too large or cut off: GET /api/auth/get-session']);
+  });
+
+  it('gives up on a site that stops answering, and keeps a slow transfer going while it moves', async () => {
+    const session = new SessionStore(kv());
+    const stalled = (async (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    })) as unknown as typeof fetch;
+    const logs: string[] = [];
+    const out = await forward(new Request('https://bb.example/x'), '/api/workspace', { site: SITE, base: BASE, session, log: (line) => logs.push(line), fetch: stalled, idleMs: 20 });
+    expect(out.status).toBe(502);
+    expect(logs).toEqual(['moss site did not answer: GET /api/workspace (timed out)']);
+    // A download that sends a chunk every 10 ms outlives a 25 ms idle limit.
+    const slow = (async () => new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (let i = 0; i < 6; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          controller.enqueue(new Uint8Array([i]));
+        }
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'image/png' } })) as unknown as typeof fetch;
+    const picture = await forward(new Request('https://bb.example/x'), '/api/docs/d/assets/a.png', { site: SITE, base: BASE, session, log: () => undefined, fetch: slow, idleMs: 25 });
+    expect([...new Uint8Array(await picture.arrayBuffer())]).toEqual([0, 1, 2, 3, 4, 5]);
   });
 
   it('logs only the route when the site fails, never the query or the session', async () => {
     const session = new SessionStore(kv());
-    await session.absorb(['better-auth.session_token=secret-session']);
+    await session.absorb(SITE, ['better-auth.session_token=secret-session']);
     const logs: string[] = [];
     const response = await forward(new Request('https://bb.example/x'), '/api/share/resolve?token=share-secret', {
       site: SITE, base: BASE, session, log: (line) => logs.push(line),

@@ -30,5 +30,11 @@ export const PAGE_KEY_META = 'moss-next-page-key';
 /** On <html>: the Moss site's origin, where links meant for people point. */
 export const PUBLIC_ORIGIN_ATTR = 'data-moss-public-origin';
 
+/** bb's own page for Moss Next: the navigation panel the plugin's app adds (apps/bb-plugin/src/app). */
+export const PANEL_PATH = `/plugins/${PLUGIN_ID}/notes`;
+
+/** The message the Moss page posts to bb's page with the app path it shows, so bb's address follows the open note. */
+export const PATH_MESSAGE = 'moss-next:path';
+
 /** The device sign-in's client id (better-auth's device authorization); the site admits it beside the CLI's. */
 export const PLUGIN_DEVICE_CLIENT = 'moss-next-bb';

@@ -84,7 +84,8 @@ export function LoginCard({ next, providers: offered, minPasswordLength = null }
   useEffect(() => setAppState('ready'), []);
 
   useEffect(() => {
-    if (!inFrame()) return;
+    // A session the host holds (the bb plugin) needs no cookie in this frame.
+    if (!inFrame() || platform.session === 'host') return;
     setFrameCookies('checking');
     void frameKeepsCookies((input, init) => fetch(input, init)).then((kept) => setFrameCookies(kept ? 'kept' : 'blocked'));
   }, []);

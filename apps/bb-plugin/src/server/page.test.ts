@@ -5,8 +5,9 @@ import { appPage, notice } from './page.ts';
 const SHELL = '<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8" nonce="BUILT"/></head><body><script nonce="BUILT">1</script></body></html>';
 
 it('serves the page with a fresh nonce, its key, and a policy that runs only the pinned build', async () => {
-  const one = appPage(SHELL, 'key-1', 'https://moss.example');
-  const two = appPage(SHELL, 'key-2', 'https://moss.example');
+  const files = 'https://bb.example/api/v1/plugins/moss-next/http/mc/';
+  const one = appPage(SHELL, 'key-1', 'https://moss.example', files);
+  const two = appPage(SHELL, 'key-2', 'https://moss.example', files);
   const html = await one.text();
   const policy = one.headers.get('content-security-policy') ?? '';
   const nonce = /'nonce-([^']+)'/.exec(policy)?.[1];
@@ -16,7 +17,10 @@ it('serves the page with a fresh nonce, its key, and a policy that runs only the
   expect(html).toContain(`<script nonce="${nonce}">`);
   expect(html).toContain(`<meta name="${PAGE_KEY_META}" content="key-1">`);
   expect(html).toContain(`${PUBLIC_ORIGIN_ATTR}="https://moss.example"`);
-  expect(policy).toContain("script-src 'self' 'nonce-");
+  // Scripts and workers only from the pinned build's own path, never anything else bb's address serves.
+  expect(policy).toContain(`script-src ${files} 'nonce-`);
+  expect(policy).toContain(`worker-src ${files} blob:`);
+  expect(policy).not.toMatch(/script-src[^;]*'self'/);
   expect(policy).not.toContain('unsafe-eval');
   expect(policy).toContain("connect-src 'self'");
   expect(policy).toContain("object-src 'none'");

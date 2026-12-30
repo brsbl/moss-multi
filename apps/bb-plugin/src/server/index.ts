@@ -9,19 +9,27 @@
 import { fileURLToPath } from 'node:url';
 import { PAGE_KEY_HEADER, PLUGIN_ID, ROUTES } from './constants.ts';
 import { forward } from './forward.ts';
-import { API_PATH, SOCKET_PATH, crossSite, innerPath, refuseCall, refusePage } from './guard.ts';
+import { API_PATH, SOCKET_PATH, crossSite, innerPath, ownHost, refuseCall, refusePage } from './guard.ts';
 import { PageKeys, Tickets } from './keys.ts';
 import { appPage, frameDocument, notice } from './page.ts';
 import { loadPinnedClient, type PinnedClient } from './pin.ts';
 import type { BbPluginApi, HttpContext } from './sdk.ts';
 import { SessionStore } from './session.ts';
-import { relay } from './sockets.ts';
+import { Queue, RETRY, relay } from './sockets.ts';
 import { SITE_SETTING, parseSite } from './site.ts';
 
 const BASE = `/api/v1/plugins/${PLUGIN_ID}/http`;
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 /** How long the site's answer on whether it still admits this client is kept. */
 const ADMITTED_MS = 60_000;
+
+/** Where the pinned build's files are, as the browser addresses bb: behind bb connect, the forwarded host. */
+function staticBase(request: Request): string {
+  const url = new URL(request.url);
+  const host = ownHost(request.headers) ?? url.host;
+  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || url.protocol.replace(':', '');
+  return `${proto}://${host}${BASE}${ROUTES.static}/`;
+}
 
 const refused = (status: number) => new Response(status === 405 ? 'Method not allowed' : 'Forbidden', { status, headers: { 'cache-control': 'no-store' } });
 
@@ -46,12 +54,13 @@ export default function mossNext(bb: BbPluginApi): void {
     bb.log.error(`the pinned client failed its check, so Moss Next serves nothing: ${error instanceof Error ? error.message : 'unknown'}`);
   }
   if (client === null) {
-    bb.http.route('GET', ROUTES.page, () => notice('Moss Next needs reinstalling', 'This copy of Moss Next does not match the build it was packaged from. Package and install it again.', 500), { auth: 'none' });
+    bb.http.route('GET', ROUTES.page, () => notice('Moss Next needs reinstalling', 'This copy of Moss Next is not a build of one commit, or does not match the build it was packaged from. Package and install it again from a commit.', 500), { auth: 'none' });
     return;
   }
   const pinned = client;
-  const session = new SessionStore(bb.storage.kv);
   const pageKeys = new PageKeys(bb.storage.kv);
+  // Signing out, or the site address changing, ends every page's key with the session.
+  const session = new SessionStore(bb.storage.kv, () => pageKeys.clear());
   const tickets = new Tickets();
   const owner = (context: HttpContext) => bb.http.experimental_caller(context).kind === 'owner';
   const log = (message: string) => bb.log.warn(message);
@@ -88,7 +97,9 @@ export default function mossNext(bb: BbPluginApi): void {
     }
     const origin = parsed.origin;
     if (!(await siteAdmits(origin))) return notice('Moss Next needs an update', 'The Moss site has moved past this copy of Moss Next. Package and install the plugin again from the current commit.');
-    return appPage(pinned.shell, await pageKeys.mint(), origin);
+    // The session goes with the site it was made on: a changed address drops it before a page key is minted.
+    await session.headers(origin);
+    return appPage(pinned.shell, await pageKeys.mint(), origin, staticBase(context.req.raw));
   }, { auth: 'none' });
 
   const api = async (context: HttpContext): Promise<Response> => {
@@ -130,21 +141,21 @@ export default function mossNext(bb: BbPluginApi): void {
     const search = query.toString();
     let handlers: ReturnType<typeof relay> | null = null;
     // What the page sends before the site's socket is set up is passed on once it is.
-    const early: (string | Uint8Array)[] = [];
+    const early = new Queue();
     let ended: { code: number; reason: string } | null = null;
     return {
       async onOpen(socket) {
         const origin = await site();
         if (origin === null) { socket.close(4403, 'refused'); return; }
-        const headers = { origin, ...(await session.headers()) };
+        const headers = { origin, ...(await session.headers(origin)) };
         if (ended) return;
         handlers = relay(`${origin.replace(/^http/, 'ws')}${path}${search ? `?${search}` : ''}`, headers, log);
         handlers.onOpen?.(socket);
-        for (const data of early.splice(0)) void handlers.onMessage?.(socket, data);
+        for (const data of early.drain()) void handlers.onMessage?.(socket, data);
       },
       onMessage: (socket, data) => {
         if (handlers) return handlers.onMessage?.(socket, data);
-        if (early.length < 1000) early.push(data);
+        if (!early.push(data)) socket.close(RETRY, 'backlog');
       },
       onClose: (socket, event) => {
         ended = event;

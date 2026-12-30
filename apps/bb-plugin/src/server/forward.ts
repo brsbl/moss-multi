@@ -48,7 +48,9 @@ export function downstreamHeaders(upstream: Headers, site: string, base: string)
   }
   headers.set('content-security-policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
   headers.set('x-content-type-options', 'nosniff');
-  if (!headers.has('cache-control')) headers.set('cache-control', 'no-store');
+  // Nothing the session reads stays in the browser's cache, a note's pictures included.
+  headers.set('cache-control', 'no-store');
+  headers.delete('expires');
   return headers;
 }
 
@@ -65,6 +67,54 @@ export function withoutTokens(value: unknown): unknown {
 const json = (body: unknown, status: number) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
+/** The most an auth answer may be: they are small, and each is read whole to take its tokens out. */
+export const AUTH_ANSWER_BYTES = 1024 * 1024;
+/** A request to the site is given up once neither side has moved a byte for this long, so a slow upload or download
+ * of a large picture keeps going while it moves. */
+export const IDLE_MS = 60_000;
+
+/** Aborts `controller` once `touch` hasn't been called for `ms`. */
+function idle(controller: AbortController, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const touch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error('idle')), ms);
+    (timer as { unref?: () => void }).unref?.();
+  };
+  touch();
+  return { touch, done: () => clearTimeout(timer) };
+}
+
+/** `body` passed on as it is, each chunk counting as movement; `end` runs when it ends or fails. */
+function moving(body: ReadableStream<Uint8Array>, touch: () => void, end: () => void): ReadableStream<Uint8Array> {
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, out) {
+      touch();
+      out.enqueue(chunk);
+    },
+    flush: end,
+  }));
+}
+
+/** The whole of `body` as text, or null past `limit` bytes. */
+async function readCapped(body: ReadableStream<Uint8Array> | null, limit: number): Promise<string | null> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export interface ForwardDeps {
   site: string;
   /** This plugin's routes on bb, for redirects: /api/v1/plugins/moss-next/http. */
@@ -72,39 +122,57 @@ export interface ForwardDeps {
   session: SessionStore;
   log: (message: string) => void;
   fetch?: typeof fetch;
+  idleMs?: number;
 }
 
 export async function forward(request: Request, inner: string, deps: ForwardDeps): Promise<Response> {
   const method = request.method.toUpperCase();
   const pathname = inner.replace(/\?.*$/, '');
+  const controller = new AbortController();
+  const timer = idle(controller, deps.idleMs ?? IDLE_MS);
   let upstream: Response;
   try {
     upstream = await (deps.fetch ?? fetch)(deps.site + inner, {
       method,
-      headers: upstreamHeaders(request.headers, deps.site, await deps.session.headers()),
-      body: method === 'GET' || method === 'HEAD' ? undefined : request.body,
+      headers: upstreamHeaders(request.headers, deps.site, await deps.session.headers(deps.site)),
+      body: method === 'GET' || method === 'HEAD' || !request.body ? undefined : moving(request.body, timer.touch, () => undefined),
       redirect: 'manual',
       duplex: 'half',
+      signal: controller.signal,
     } as RequestInit);
   } catch (error) {
+    timer.done();
     // Only the route and the kind of failure: the query can carry a share token, and the session is never logged.
-    deps.log(`moss site did not answer: ${method} ${pathname} (${error instanceof Error ? error.name : 'error'})`);
+    const kind = controller.signal.aborted ? 'timed out' : error instanceof Error ? error.name : 'error';
+    deps.log(`moss site did not answer: ${method} ${pathname} (${kind})`);
     return json({ error: 'moss-unreachable' }, 502);
   }
-  await deps.session.absorb(upstream.headers.getSetCookie?.() ?? []);
+  timer.touch();
+  await deps.session.absorb(deps.site, upstream.headers.getSetCookie?.() ?? []);
   if (pathname === SIGN_OUT && upstream.ok) await deps.session.clear();
-  // A device sign-in's token is the session: it stays here, and the page hears only that it worked.
-  if (pathname === DEVICE_TOKEN && upstream.ok) {
-    const body = (await upstream.json().catch(() => null)) as { access_token?: unknown } | null;
-    if (typeof body?.access_token !== 'string') return json({ error: 'device-sign-in-failed' }, 502);
-    await deps.session.setBearer(body.access_token);
-    return json({ signedIn: true }, 200);
-  }
   if (upstream.status >= 500) deps.log(`moss site answered ${upstream.status}: ${method} ${pathname}`);
   const headers = downstreamHeaders(upstream.headers, deps.site, deps.base);
-  if (pathname.startsWith('/api/auth/') && !NO_BODY.has(upstream.status) && method !== 'HEAD') {
-    // Auth answers are small; anything that is not JSON is passed on as text, with no token field to carry.
-    const text = await upstream.text();
+  const hasBody = !NO_BODY.has(upstream.status) && method !== 'HEAD';
+  if (pathname.startsWith('/api/auth/')) {
+    // Auth answers are read whole, at most AUTH_ANSWER_BYTES, so their tokens can be taken out.
+    const text = hasBody ? await readCapped(upstream.body, AUTH_ANSWER_BYTES).catch(() => null) : '';
+    timer.done();
+    if (text === null) {
+      deps.log(`moss site answer too large or cut off: ${method} ${pathname}`);
+      return json({ error: 'moss-unreachable' }, 502);
+    }
+    // A device sign-in's token is the session: it stays here, and the page hears only that it worked.
+    if (pathname === DEVICE_TOKEN && upstream.ok) {
+      let token: unknown;
+      try {
+        token = (JSON.parse(text) as { access_token?: unknown }).access_token;
+      } catch {
+        token = undefined;
+      }
+      if (typeof token !== 'string') return json({ error: 'device-sign-in-failed' }, 502);
+      await deps.session.setBearer(deps.site, token);
+      return json({ signedIn: true }, 200);
+    }
     let body = text;
     try {
       body = JSON.stringify(withoutTokens(JSON.parse(text)));
@@ -112,8 +180,11 @@ export async function forward(request: Request, inner: string, deps: ForwardDeps
       // not JSON
     }
     headers.delete('content-length');
-    return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers });
+    return new Response(hasBody ? body : null, { status: upstream.status, statusText: upstream.statusText, headers });
   }
-  const body = NO_BODY.has(upstream.status) || method === 'HEAD' ? null : upstream.body;
-  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers });
+  if (!hasBody || !upstream.body) {
+    timer.done();
+    return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers });
+  }
+  return new Response(moving(upstream.body, timer.touch, timer.done), { status: upstream.status, statusText: upstream.statusText, headers });
 }

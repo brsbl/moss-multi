@@ -14,6 +14,8 @@ export interface Pin {
   files: Record<string, string>;
   /** The HTML-block frame document and its policy, from the same commit. */
   frame: { document: string; policy: string };
+  /** Built from a working tree with changes (--allow-dirty): never served. */
+  dirty?: boolean;
 }
 
 export interface PinnedClient {
@@ -38,6 +40,7 @@ function walk(root: string, dir = root): string[] {
 /** Reads and checks the build in `dir` (the package root); throws on any difference from its pin. */
 export function loadPinnedClient(dir: string): PinnedClient {
   const pin = JSON.parse(readFileSync(join(dir, 'client.json'), 'utf8')) as Pin;
+  if (pin.dirty !== false) throw new Error('the build is not from one commit (dirty or unmarked)');
   const root = join(dir, 'client');
   const present = walk(root);
   const extra = present.filter((file) => !(file in pin.files));
