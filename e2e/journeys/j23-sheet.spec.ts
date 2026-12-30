@@ -19,6 +19,7 @@ import type { Route } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
 import { APP_STATE_ATTR, PAGE_ATTR, SHEET_TABLE_ATTR } from '../lib/contract.ts';
 import { grantDoc } from '../lib/grants.ts';
+import { SEND_TIMEOUT } from '../lib/unsent.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
 const BIND_TIMEOUT = 15_000;
@@ -716,6 +717,9 @@ test('j23-sheet: words typed offline in an empty cell and a picture dropped ther
   await expect.poll(() => media(ada, docId), { message: 'Ada\'s picture lands', timeout: UPLOAD_TIMEOUT }).toEqual([PNG.name]);
   await ui.waitAcked(ada, docId);
   ben.sever!.restore();
+  // His socket reopens after the outage, as in the other offline journeys, and only then sends what he typed: wait for
+  // the server to ack it, then read both cells.
+  await ui.waitAcked(ben, docId, SEND_TIMEOUT);
   const cell = (actor: Actor) => table(actor, docId).locator('tr').nth(1).locator('td').first().evaluate((element) => ({
     text: (element.textContent ?? '').trim(),
     pictures: element.querySelectorAll('img').length,
@@ -723,7 +727,6 @@ test('j23-sheet: words typed offline in an empty cell and a picture dropped ther
   for (const person of [ada, ben]) {
     await expect.poll(() => cell(person), { message: `${person.label}: both the words and the picture are in the cell`, timeout: PEER_TIMEOUT }).toEqual({ text: 'Typed offline', pictures: 1 });
   }
-  await ui.waitAcked(ben, docId);
 
   // An agent writes under the picture, in its cell, and in the next row.
   const pulled = await content(ada, docId);
