@@ -14,7 +14,8 @@
 //   really gone (checked ANNOUNCE_MS after the removal, so bolding, Enter or turning a block into another kind tells
 //   no one), and only them: the message goes to their own sockets, never to anyone else's.
 // - Each passage is restored at most once: the server records the restore before the words go back, and refuses a
-//   second one, or one whose words are already back in the note. An undone restore can be restored again.
+//   second one, or one whose words are already back in the note. The restore is then tracked by what it put in (its
+//   Yjs items): once those are all gone (an undo), it can be restored again.
 // Notes from before events were recorded have none; nothing is inferred for them.
 import * as Y from 'yjs';
 import { diffText } from '@moss-multi/core/history-diff';
@@ -47,8 +48,8 @@ const SAMPLE_WRITE_MS = 1_000;
 const CHANGED_WRITE_MS = 5_000;
 /** A short passage is only "already back" when this much of its context is beside it too. */
 const BACK_CONTEXT = 20;
-/** A restore recorded this recently is still going in: a second one is refused even before its words arrive. */
-export const RESTORE_GRACE_MS = 15_000;
+/** A restore recorded but not yet told what it put in stands this long: its words may still be on their way. */
+export const RESTORE_CLAIM_MS = 120_000;
 
 export type RemoverKind = 'user' | 'agent';
 
@@ -96,6 +97,33 @@ export interface RemovalRestore {
   by: string;
   byName: string;
   at: number;
+  /** What the restore put in: the restorer's Yjs client and its clocks. It stands while any of them is in the note. */
+  items?: RestoredItems;
+}
+
+export interface RestoredItems {
+  client: number;
+  from: number;
+  to: number;
+}
+
+/** Whether any of items is still in doc; items not arrived yet count as in. */
+export function itemsStand(doc: Y.Doc, items: RestoredItems): boolean {
+  if (Y.getState(doc.store, items.client) < items.to) return true;
+  const structs = doc.store.clients.get(items.client);
+  if (!structs) return false;
+  let index: number;
+  try {
+    index = Y.findIndexSS(structs, items.from);
+  } catch {
+    return false;
+  }
+  for (; index < structs.length; index += 1) {
+    const struct = structs[index]!;
+    if (struct.id.clock >= items.to) break;
+    if (struct instanceof Y.Item && !struct.deleted && struct.countable) return true;
+  }
+  return false;
 }
 
 /** One deletion event, as History lists it. */
@@ -162,6 +190,7 @@ export class RemovalLog {
   /** When each writer's typing times were last written, and the timer that writes the latest once more. */
   readonly #samplesWritten = new Map<number, number>();
   readonly #sampleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  #sampleWrites = 0;
   /** Changed times not yet written, per person, with when each person's was last written. */
   readonly #changedPending = new Map<string, number>();
   readonly #changedWritten = new Map<string, number>();
@@ -178,7 +207,9 @@ export class RemovalLog {
     for (const row of sql.exec<{ client: number; principal: string }>('SELECT client, principal FROM writers').toArray()) {
       this.#writers.set(Number(row.client), row.principal);
     }
-    // Typing times survive a wake: the message to someone typing must not depend on the instance staying up.
+    // Typing times survive a wake: the message to someone typing must not depend on the instance staying up. Only the
+    // last OWN_TYPING_MS are ever read, so older ones go.
+    sql.exec('DELETE FROM writer_times WHERE at < ?', Date.now() - OWN_TYPING_MS);
     for (const row of sql.exec<{ client: number; clock: number; at: number }>('SELECT client, clock, at FROM writer_times ORDER BY client, clock').toArray()) {
       const client = Number(row.client);
       const samples = this.#samples.get(client) ?? [];
@@ -221,6 +252,7 @@ export class RemovalLog {
     try {
       this.sql.exec('INSERT OR REPLACE INTO writer_times (client, clock, at) VALUES (?, ?, ?)', client, last[0], last[1]);
       if (samples.length >= SAMPLES_PER_CLIENT) this.sql.exec('DELETE FROM writer_times WHERE client = ? AND clock < ?', client, samples[0]![0]);
+      if ((this.#sampleWrites += 1) % 100 === 0) this.sql.exec('DELETE FROM writer_times WHERE at < ?', at - OWN_TYPING_MS);
       this.#samplesWritten.set(client, at);
     } catch {
       // A dead storage handle (an evicted instance's timer): the next instance reads what was written.
@@ -317,28 +349,33 @@ export class RemovalLog {
    * Records that a passage of the event id is being restored, before its words go back, so it happens once: 'already'
    * when it was restored and not undone, or when markdown (the note now) already holds its words where they were.
    */
-  restored(id: string, restore: RemovalRestore, markdown?: string): 'ok' | 'missing' | 'already' {
+  restored(id: string, restore: RemovalRestore, doc: Y.Doc, markdown?: string): 'ok' | 'missing' | 'already' {
     const event = this.get(id);
     if (!event || !Number.isInteger(restore.passage) || restore.passage < 0 || restore.passage >= event.passages.length) return 'missing';
     const passage = event.passages[restore.passage]!;
     const had = event.restored.find((entry) => entry.passage === restore.passage);
-    // One recorded and not undone: its words are back, or still on their way.
-    if (had && (markdown === undefined || restore.at - had.at < RESTORE_GRACE_MS || isBack(passage, markdown))) return 'already';
-    if (!had && markdown !== undefined && isBack(passage, markdown)) return 'already';
+    // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
+    if (had && stands(had, doc, restore.at)) return 'already';
+    // The words are back another way: the deleter undid it.
+    if (markdown !== undefined && isBack(passage, markdown)) return 'already';
     const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
     this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
     return 'ok';
   }
 
-  /**
-   * The restores of event that still stand in markdown (the note now): one undone, its words gone again after
-   * RESTORE_GRACE_MS, no longer counts, so History offers Restore again.
-   */
-  standing(event: Pick<RemovalMeta, 'passages' | 'restored'>, markdown: string, now: number): RemovalRestore[] {
-    return event.restored.filter((entry) => {
-      const passage = event.passages[entry.passage];
-      return !passage || now - entry.at < RESTORE_GRACE_MS || isBack(passage, markdown);
-    });
+  /** What the restore of passage by principal put in, told once it is in: the restore stands while that does. */
+  attach(id: string, passage: number, principal: string, items: RestoredItems): boolean {
+    const event = this.get(id);
+    const entry = event?.restored.find((e) => e.passage === passage && e.by === principal);
+    if (!event || !entry) return false;
+    entry.items = items;
+    this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify(event.restored), id);
+    return true;
+  }
+
+  /** The restores of event that still stand: one undone (what it put in is gone) no longer counts, so History offers Restore again. */
+  standing(event: Pick<RemovalMeta, 'restored'>, doc: Y.Doc, now: number): RemovalRestore[] {
+    return event.restored.filter((entry) => stands(entry, doc, now));
   }
 
   /** The restore of passage by principal was undone, or never landed: it can be restored again. */
@@ -404,6 +441,11 @@ export class RemovalLog {
   }
 }
 
+/** A restore stands while what it put in is in the note, or, not told yet, for RESTORE_CLAIM_MS. */
+function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
+  return entry.items ? itemsStand(doc, entry.items) : now - entry.at < RESTORE_CLAIM_MS;
+}
+
 /**
  * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
  * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
@@ -415,7 +457,6 @@ export function isBack(passage: Pick<RemovedPassage, 'markdown' | 'context' | 'c
   const words = norm(passage.markdown).trim();
   if (!words || passage.cut) return false;
   if (!note.includes(words)) return false;
-  if (words.length >= 40) return true;
   const before = norm(passage.context.before.slice(-BACK_CONTEXT)).trimStart();
   const after = norm(passage.context.after.slice(0, BACK_CONTEXT)).trimEnd();
   if (!before && !after) return true;
@@ -710,23 +751,21 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
   const comments = parse<Record<string, unknown>>(before.comments, {});
   const passages: RemovedPassage[] = [];
   let budget = REMOVAL_PASSAGES_MAX;
-  // Lines gone side by side are one span; when it is not all the remover's (someone else deleted the line beside it at
-  // the same time), each line is judged on its own.
+  // Lines gone side by side are one span; when it is not all the remover's (someone else deleted the line, list item
+  // or table row beside it at the same time), each line is judged on its own.
   const spansOf = (rawStart: number, rawEnd: number): { start: number; end: number }[] => {
     let start = rawStart;
     let end = rawEnd;
     while (start < end && before.markdown[start] === '\n') start += 1;
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
     const markdown = before.markdown.slice(start, end);
-    if (!/\n\s*\n/.test(markdown) || evidenced(markdown, bag, scan.embeds)) return [{ start, end }];
+    if (!markdown.includes('\n') || evidenced(markdown, bag, scan.embeds)) return [{ start, end }];
     const parts: { start: number; end: number }[] = [];
-    const blank = /\n\s*\n/g;
     let from = start;
-    for (let match = blank.exec(markdown); match; match = blank.exec(markdown)) {
-      parts.push({ start: from, end: start + match.index });
-      from = start + match.index + match[0].length;
+    for (const line of markdown.split('\n')) {
+      if (line.trim()) parts.push({ start: from, end: from + line.length });
+      from += line.length + 1;
     }
-    parts.push({ start: from, end });
     return parts;
   };
   for (const { start, end } of found.flatMap((span) => spansOf(span.start, span.end))) {

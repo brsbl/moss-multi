@@ -73,3 +73,25 @@ export function struckMarkdown(before: string, passages: StruckPassage[]): strin
 /** The passages alone, struck through, when the note as it was is no longer kept. */
 export const struckPassages = (passages: { markdown: string }[]): string =>
   passages.map((p) => p.markdown.split('\n').map(strikeLine).join('\n')).join('\n\n');
+
+/** Inline marks off: a picture's alt text, a link's words, no emphasis or code marks. */
+const unmarked = (text: string) =>
+  text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt: string) => alt || 'image').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_~`]+/g, '');
+
+/** A passage as plain words, for a list or a label: a table row's cells ("Pears, 5"), code as its text, no Markdown marks. */
+export function plainText(markdown: string): string {
+  const out: string[] = [];
+  let fenced = false;
+  for (const line of markdown.split('\n')) {
+    if (FENCE.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) out.push(line.trim());
+    else if (/^\s*(?::::|===\s)/.test(line)) continue;
+    else if (TABLE_LINE.test(line)) {
+      if (!isTableDivider(line)) out.push(line.split('|').map((cell) => unmarked(cell).trim()).filter(Boolean).join(', '));
+    } else out.push(unmarked(line.slice(linePrefix(line))));
+  }
+  return out.filter((words) => words.trim()).join(' ').replace(/\s+/g, ' ').trim();
+}

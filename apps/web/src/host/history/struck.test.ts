@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { strikeLine, struckMarkdown, struckPassages } from './struck.ts';
+import { strikeLine, struckMarkdown, struckPassages, plainText } from './struck.ts';
 
 describe('the deletion view strikes the removed words inside their own markdown', () => {
   it('keeps each line\'s markers outside the marks', () => {
@@ -20,5 +20,14 @@ describe('the deletion view strikes the removed words inside their own markdown'
 
   it('shows the passages alone when the note as it was is no longer kept', () => {
     expect(struckPassages([{ markdown: 'One line.' }, { markdown: '- a\n- b' }])).toBe('~~One line.~~\n\n- ~~a~~\n- ~~b~~');
+  });
+});
+
+describe('plain words for the history list', () => {
+  it('shows a table row as its cells, code as its text, and no marks', () => {
+    expect(plainText('| Pears | 5 |')).toBe('Pears, 5');
+    expect(plainText('\u0060\u0060\u0060javascript\nconst a = 1;\n\u0060\u0060\u0060')).toBe('const a = 1;');
+    expect(plainText('- **Bold** and [a link](https://example.com) and ~~gone~~')).toBe('Bold and a link and gone');
+    expect(plainText('## A heading')).toBe('A heading');
   });
 });

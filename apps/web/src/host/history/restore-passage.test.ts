@@ -34,6 +34,19 @@ describe('whole lines go back as the blocks they were', () => {
     expect(JSON.stringify(structure?.units)).not.toContain('\uE000');
   });
 
+  for (const [kind, row, cells] of [
+    ['an escaped pipe', '| a \\| b | 5 |', 2],
+    ['no closing pipe', '| Pears | 5', 2],
+  ] as const) {
+    it('a row with no note around it and ' + kind + ' is still a row', () => {
+      const structure = structureOf(passage(row, null), null);
+      expect(structure?.parentType).toBe('table');
+      expect(structure?.units.map((unit) => unit.type)).toEqual(['tablerow']);
+      expect(JSON.stringify(structure?.units.map(types)).match(/tablecell/g)).toHaveLength(cells);
+      expect(JSON.stringify(structure?.units)).not.toMatch(/[\uE000\uE001]/);
+    });
+  }
+
   it('a top-level line is a paragraph of the note', () => {
     const structure = structureOf(passage('End.'), BEFORE);
     expect(structure?.parentType).toBe('root');
