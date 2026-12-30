@@ -194,8 +194,10 @@ test('j05-trash: Ada trashes a note while Ben types; everything in Ben goes iner
   const ahead = locked !== inTrash;
   test.info().annotations.push({ type: 'trash ahead', description: JSON.stringify({ ahead, unsaved: locked.length - inTrash.length }) });
   expect(await ui.pane(ben, docId).getAttribute(SYNC_UNACKED_ATTR), 'the unsaved mark is set exactly when the window is ahead of Trash').toBe(ahead ? '1' : '0');
-  expect(await banner(ben, docId).textContent(), 'the notice says the last change was not saved exactly when it was not')
-    .toBe(ahead ? 'This note was moved to Trash. Your last change was not saved.' : TRASH_COPY.peerTrashed);
+  // Ahead, the words that did not land are also offered back to copy (A§10.6): the notice leads the Recover action.
+  const said = await banner(ben, docId).textContent();
+  if (ahead) expect(said, 'the notice says the last change was not saved exactly when it was not').toMatch(/^This note was moved to Trash\. Your last change was not saved\.(Recover unsaved text \(\d+\))?$/);
+  else expect(said, 'the notice says the last change was not saved exactly when it was not').toBe(TRASH_COPY.peerTrashed);
   const opened = docSockets(ben, docId).length;
   await expectNoKeystrokeLands(ben, docId);
 
