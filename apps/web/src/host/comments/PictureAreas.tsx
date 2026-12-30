@@ -20,6 +20,8 @@ const LINE = 'editor-block-gap-cursor-line moss-picture-area-line rounded-full o
 /** A pointer that moves less than this is a click: the whole picture. */
 const DRAG_SLOP = { mouse: 4, pen: 6, touch: 10 } as Record<string, number>;
 /** Arrow keys move or size an area by a twentieth of the picture, Alt for a hundredth. */
+/** How soon after a press's pointerup its own click comes, at most. */
+const CLICK_AFTER_UP = 100;
 const STEP = 0.05;
 const FINE_STEP = 0.01;
 /** The area the keyboard starts from: the picture's middle third. */
@@ -235,17 +237,20 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
 
 /** Stops the click that follows a press, if one comes soon, before any listener of the page sees it. */
 function swallowNextClick(): void {
+  // Only the press's own click, which the browser sends right after its pointerup: a later click is someone's next.
+  const at = performance.now();
   const stop = (event: MouseEvent) => {
+    done();
+    if (event.timeStamp - at > CLICK_AFTER_UP) return;
     event.stopPropagation();
     event.preventDefault();
-    done();
   };
   const done = () => {
     window.removeEventListener('click', stop, true);
     clearTimeout(timer);
   };
   window.addEventListener('click', stop, true);
-  const timer = setTimeout(done, 400);
+  const timer = setTimeout(done, CLICK_AFTER_UP);
 }
 
 /** Waits on the picture after Add comment: a click is the whole picture, a drag an area; Escape or a press elsewhere stops. */

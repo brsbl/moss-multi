@@ -267,10 +267,9 @@ test('j15-picture-areas: a commenter Tabs to Add comment and picks a part by key
 
   // Tab reaches the picture's Add comment; Enter, arrows, Shift and arrows, Enter: the box opens on that part.
   const addButton = picture(cara, id).locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])');
-  await expect(async () => {
-    await cara.page.keyboard.press('Tab');
-    await expect(addButton).toBeFocused({ timeout: 200 });
-  }, 'Tab reaches Add comment on the picture').toPass({ timeout: PEER_TIMEOUT });
+  const focused = () => addButton.evaluate((button) => button === document.activeElement);
+  for (let presses = 0; presses < 40 && !(await focused()); presses += 1) await cara.page.keyboard.press('Tab');
+  await expect(addButton, 'Tab reaches Add comment on the picture').toBeFocused();
   await cara.page.keyboard.press('Enter');
   await expect(pickLayer, 'Enter waits on the picture, focused').toBeFocused();
   await cara.page.keyboard.press('ArrowRight');
@@ -358,8 +357,10 @@ test("j15-picture-areas: an agent's rename keeps a comment on its picture; a rem
 
   await push(ada, id, stack.baseUrl, (text) => text.replace(/!\[The tile pattern\]\(assets\/pattern\.png\)\n*/, ''));
   await expect.poll(async () => (await rows(ada, id))[0]?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
-  await ui.pane(ada, id).getByRole('button', { name: /^Comments/ }).click();
   const listed = ada.page.getByRole('button', { name: /On the pattern/ });
-  await expect(listed).toBeVisible();
+  await expect(async () => {
+    if (await listed.count() === 0) await ui.pane(ada, id).getByRole('button', { name: /^Comments/ }).click();
+    await expect(listed).toBeVisible({ timeout: 2_000 });
+  }, 'the list opens with the thread').toPass({ timeout: PEER_TIMEOUT });
   await expect(listed.locator('[data-comment-detached]'), 'it names the picture it was on').toHaveText(/Detached · “The pattern”/);
 });
