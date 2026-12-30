@@ -1,0 +1,356 @@
+// The layer over a picture that holds its comments on parts of it (docs/design/comments.md §15). It draws only what
+// moss already draws for a comment: the comment highlight token behind the picture's colors (a multiply blend, so it
+// only darkens) and, on hover or open, moss's two short block lines on the area's top and bottom edges. While Add
+// comment waits for a pick, it takes a click (the whole picture, as today) or a drag (an area), by mouse, pen or
+// touch, or the keyboard. The open comment's author can drag its edges to change it. Nothing here writes the doc.
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
+import { useStore } from 'jotai';
+import { coerceArea, sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
+import {
+  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject,
+} from 'react';
+import { reshapeArea } from './api.ts';
+import { cancelPick, draftOn, finishPick, pickingOn, setAsidePart, subscribeAreas } from './areas.ts';
+import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
+import { myPrincipalId } from './people.ts';
+
+/** moss's block gap line (block-node-primitives.tsx BLOCK_GAP_CURSOR_LINE_CLASSNAME), without its gap hover. */
+const LINE = 'editor-block-gap-cursor-line moss-picture-area-line rounded-full opacity-0 transition-opacity';
+/** A pointer that moves less than this is a click: the whole picture. */
+const DRAG_SLOP = { mouse: 4, pen: 6, touch: 10 } as Record<string, number>;
+/** Arrow keys move or size an area by a twentieth of the picture, Alt for a hundredth. */
+/** How soon after a press's pointerup its own click comes, at most. */
+const CLICK_AFTER_UP = 100;
+const STEP = 0.05;
+const FINE_STEP = 0.01;
+/** The area the keyboard starts from: the picture's middle third. */
+const KEYBOARD_START: PictureArea = { x: 1 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 };
+
+type Edge = 'top' | 'bottom' | 'left' | 'right';
+
+const pct = (area: PictureArea) => ({
+  left: (area.x * 100) + '%', top: (area.y * 100) + '%', width: (area.w * 100) + '%', height: (area.h * 100) + '%',
+});
+
+const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+
+/** The box between two points in 0 to 1 of the layer. */
+function between(a: [number, number], b: [number, number]): PictureArea {
+  const x = clamp(Math.min(a[0], b[0]), 0, 1);
+  const y = clamp(Math.min(a[1], b[1]), 0, 1);
+  return { x, y, w: clamp(Math.max(a[0], b[0]), 0, 1) - x, h: clamp(Math.max(a[1], b[1]), 0, 1) - y };
+}
+
+/** `area` with one edge moved to `to` (0 to 1), never past the opposite edge. */
+function withEdge(area: PictureArea, edge: Edge, to: number): PictureArea {
+  const min = 0.005;
+  const right = area.x + area.w;
+  const bottom = area.y + area.h;
+  if (edge === 'left') { const x = clamp(to, 0, right - min); return { ...area, x, w: right - x }; }
+  if (edge === 'right') return { ...area, w: clamp(to, area.x + min, 1) - area.x };
+  if (edge === 'top') { const y = clamp(to, 0, bottom - min); return { ...area, y, h: bottom - y }; }
+  return { ...area, h: clamp(to, area.y + min, 1) - area.y };
+}
+
+/** An arrow key's move of the keyboard area: Shift sizes it from its far edges, otherwise it moves whole. */
+function stepped(area: PictureArea, key: string, shift: boolean, step: number): PictureArea {
+  const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+  const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+  if (shift) return { ...area, w: clamp(area.w + dx, step, 1 - area.x), h: clamp(area.h + dy, step, 1 - area.y) };
+  return { ...area, x: clamp(area.x + dx, 0, 1 - area.w), y: clamp(area.y + dy, 0, 1 - area.h) };
+}
+
+function useLayerSize(image: RefObject<HTMLImageElement | null>): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const element = image.current;
+    if (!element) return;
+    const measure = () => setHeight(element.offsetHeight || null);
+    measure();
+    element.addEventListener('load', measure);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener('load', measure);
+      observer?.disconnect();
+    };
+  }, [image]);
+  return height;
+}
+
+interface Snapshot {
+  areas: AreaView[];
+  picking: boolean;
+  draft: PictureArea | null;
+}
+
+/**
+ * The comment layer of the picture `nodeKey`, laid over `image` (ImageNode's seam). An editor with no shared doc
+ * has nothing to draw, and the layer stays empty.
+ */
+export function PictureAreas({ nodeKey, image }: { nodeKey: string; image: RefObject<HTMLImageElement | null> }): JSX.Element {
+  const [editor] = useLexicalComposerContext();
+  const read = useCallback(() => JSON.stringify({
+    areas: areasOn(editor, nodeKey),
+    picking: pickingOn(editor) === nodeKey,
+    draft: draftOn(editor, nodeKey),
+  } satisfies Snapshot), [editor, nodeKey]);
+  const json = useSyncExternalStore(subscribeAreas, read, () => '');
+  const state = useMemo<Snapshot>(() => (json ? (JSON.parse(json) as Snapshot) : { areas: [], picking: false, draft: null }), [json]);
+  const height = useLayerSize(image);
+  const layer = useRef<HTMLDivElement>(null);
+  const me = myPrincipalId();
+
+  return (
+    <div
+      ref={layer}
+      data-picture-areas=""
+      className="moss-picture-areas"
+      style={height ? { height: height + 'px' } : { bottom: 0 }}
+    >
+      {state.areas.map((view) => (
+        <AreaBox key={view.id} view={view} layer={layer} editable={view.active && !!me && view.author === me} />
+      ))}
+      {state.draft && !state.picking ? <DraftBox area={state.draft} /> : null}
+      {state.picking ? <PickLayer nodeKey={nodeKey} layer={layer} /> : null}
+    </div>
+  );
+}
+
+function Lines(): JSX.Element {
+  return (
+    <>
+      <span aria-hidden className={LINE} data-edge="top" />
+      <span aria-hidden className={LINE} data-edge="bottom" />
+    </>
+  );
+}
+
+/**
+ * The area being picked or written about: moss's open-comment lines, the class moss keeps showing while its comment
+ * box is open (MarkdownEditor.css hides the hover lines then), with no highlight, as a selection being commented on.
+ */
+function DraftBox({ area }: { area: PictureArea }): JSX.Element {
+  return (
+    <div className="moss-picture-area moss-picture-area-draft comment-highlight-active" data-comment-area-draft="" style={pct(area)}>
+      <Lines />
+    </div>
+  );
+}
+
+/** One comment's area: the highlight at rest, the lines on hover and open, and its edges for its author while open. */
+function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<HTMLDivElement | null>; editable: boolean }): JSX.Element {
+  const [editor] = useLexicalComposerContext();
+  const [shape, setShape] = useState<PictureArea | null>(null);
+  const area = shape ?? view.area;
+  const latest = useRef(area);
+  latest.current = area;
+  const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const commit = useCallback((next: PictureArea) => {
+    const docId = painterOf(editor)?.docId;
+    const area = coerceArea(next);
+    setShape(null);
+    // Only a finished change is saved: a press with no move, or a drag back to where it was, leaves the comment as it
+    // is, "Picture changed" included.
+    if (!docId || !area || sameArea(area, view.area)) return;
+    void reshapeArea(docId, view.id, area).then(() => repaintAll());
+    repaintAll();
+  }, [editor, view.id, view.area]);
+
+  useEffect(() => () => {
+    if (commitTimer.current) clearTimeout(commitTimer.current);
+  }, []);
+
+  const drag = (edge: Edge) => (event: ReactPointerEvent<HTMLElement>) => {
+    const box = layer.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || box.height === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const move = (moved: PointerEvent) => {
+      const to = edge === 'left' || edge === 'right' ? (moved.clientX - box.left) / box.width : (moved.clientY - box.top) / box.height;
+      setShape(withEdge(latest.current, edge, to));
+    };
+    const up = (ended: PointerEvent) => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+      target.removeEventListener('pointercancel', up);
+      // A cancelled drag (the browser took the gesture) puts the part back as it was.
+      if (ended.type === 'pointercancel') setShape(null);
+      else commit(latest.current);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+    target.addEventListener('pointercancel', up);
+  };
+
+  const nudge = (edge: Edge) => (event: ReactKeyboardEvent<HTMLElement>) => {
+    const horizontal = edge === 'left' || edge === 'right';
+    const keys = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = (event.shiftKey ? STEP : FINE_STEP) * (event.key === keys[0] ? -1 : 1);
+    const current = latest.current;
+    const at = edge === 'left' ? current.x : edge === 'right' ? current.x + current.w : edge === 'top' ? current.y : current.y + current.h;
+    const next = withEdge(current, edge, at + step);
+    setShape(next);
+    latest.current = next;
+    if (commitTimer.current) clearTimeout(commitTimer.current);
+    commitTimer.current = setTimeout(() => commit(latest.current), 500);
+  };
+
+  return (
+    <div
+      className={['moss-picture-area', view.hover && 'comment-decorator-hover', view.active && 'comment-highlight-active'].filter(Boolean).join(' ')}
+      data-comment-area={view.id}
+      data-comment-color={view.color}
+      style={pct(area)}
+    >
+      <Lines />
+      {editable
+        ? (['top', 'bottom', 'left', 'right'] as const).map((edge) => (
+          <span
+            key={edge}
+            role="slider"
+            tabIndex={0}
+            aria-label={'The ' + edge + ' edge of the part this comment is on'}
+            aria-orientation={edge === 'left' || edge === 'right' ? 'horizontal' : 'vertical'}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round((edge === 'left' ? area.x : edge === 'right' ? area.x + area.w : edge === 'top' ? area.y : area.y + area.h) * 100)}
+            className="moss-picture-area-edge"
+            data-area-edge={edge}
+            data-comment-entry=""
+            onPointerDown={drag(edge)}
+            onKeyDown={nudge(edge)}
+            onClick={(event) => event.stopPropagation()}
+          />
+        ))
+        : null}
+    </div>
+  );
+}
+
+/** Stops the click that follows a press, if one comes soon, before any listener of the page sees it. */
+function swallowNextClick(): void {
+  // Only the press's own click, which the browser sends right after its pointerup: a later click is someone's next.
+  const at = performance.now();
+  const stop = (event: MouseEvent) => {
+    done();
+    if (event.timeStamp - at > CLICK_AFTER_UP) return;
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  const done = () => {
+    window.removeEventListener('click', stop, true);
+    clearTimeout(timer);
+  };
+  window.addEventListener('click', stop, true);
+  const timer = setTimeout(done, CLICK_AFTER_UP);
+}
+
+/** Waits on the picture after Add comment: a click is the whole picture, a drag an area; Escape or a press elsewhere stops. */
+function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLDivElement | null> }): JSX.Element {
+  const [editor] = useLexicalComposerContext();
+  const pad = useRef<HTMLDivElement>(null);
+  const store = useStore();
+  const words = () => {
+    const noteId = painterOf(editor)?.docId;
+    return noteId ? { store, noteId } : undefined;
+  };
+  const [drawn, setDrawn] = useState<PictureArea | null>(null);
+  // Unsent words set aside on a part: the keyboard pick starts there, so Enter reopens them on their own part.
+  const [keyboard, setKeyboard] = useState<PictureArea | null>(() => setAsidePart(nodeKey));
+
+  useEffect(() => {
+    pad.current?.focus({ preventScroll: true });
+    const away = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !pad.current?.contains(event.target)) cancelPick(editor);
+    };
+    document.addEventListener('pointerdown', away, true);
+    return () => document.removeEventListener('pointerdown', away, true);
+  }, [editor, nodeKey]);
+
+  const at = (event: { clientX: number; clientY: number }, box: DOMRect): [number, number] =>
+    [clamp((event.clientX - box.left) / box.width, 0, 1), clamp((event.clientY - box.top) / box.height, 0, 1)];
+
+  const down = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const box = layer.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || box.height === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const start = at(event, box);
+    const origin = [event.clientX, event.clientY];
+    const slop = DRAG_SLOP[event.pointerType] ?? 6;
+    let dragging = false;
+    let last: PictureArea | null = null;
+    const move = (moved: PointerEvent) => {
+      if (!dragging && Math.hypot(moved.clientX - origin[0]!, moved.clientY - origin[1]!) < slop) return;
+      dragging = true;
+      last = between(start, at(moved, box));
+      setDrawn(last);
+    };
+    const end = (ended: PointerEvent) => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', end);
+      target.removeEventListener('pointercancel', end);
+      if (ended.type === 'pointercancel') {
+        setDrawn(null);
+        return;
+      }
+      const area = dragging && last ? coerceArea(last) : null;
+      // The press's click comes after the layer is gone and would land on the picture, where moss opens a thread
+      // already on it (CommentUIWrapper's click handler on the editor root) over the comment box opening now.
+      swallowNextClick();
+      // A drag too small to hold an area is a click: the whole picture.
+      finishPick(editor, area, words());
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', end);
+    target.addEventListener('pointercancel', end);
+  };
+
+  const key = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelPick(editor);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      finishPick(editor, keyboard ? coerceArea(keyboard) : null, words());
+      return;
+    }
+    if (!event.key.startsWith('Arrow')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setKeyboard((current) => (current ? stepped(current, event.key, event.shiftKey, event.altKey ? FINE_STEP : STEP) : KEYBOARD_START));
+  };
+
+  const shown = drawn ?? keyboard;
+  return (
+    <div
+      ref={pad}
+      role="application"
+      tabIndex={0}
+      aria-label="Comment on this picture: click for the whole picture, or drag over a part. With the keyboard, arrow keys pick a part and Shift and arrow keys size it; Enter comments on the part shown, or on the whole picture when none is. Escape stops."
+      className="moss-picture-area-pick"
+      data-picture-area-pick=""
+      data-comment-entry=""
+      onPointerDown={down}
+      onKeyDown={key}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {shown ? <DraftBox area={shown} /> : null}
+    </div>
+  );
+}

@@ -747,3 +747,50 @@ describe('T9.64 a paired text is edited word by word @p:mean-3', () => {
     }), { numRuns: 200 });
   });
 });
+
+describe('a picture an agent renamed keeps its comments (comments.md §15) @p:mean-1', () => {
+  const NOTE = 'Intro.\n\n![The site](assets/site.png)\n\nTail.';
+  /** The pictures' items, a block of their own or inside a paragraph. */
+  const pictureItems = (doc: Y.Doc): Y.Item[] => {
+    const isPicture = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement && item.content.type.getAttribute('__type') === 'image';
+    return [...blockItems(doc).filter(isPicture), ...inlineItems(doc).filter(isPicture)];
+  };
+  const pictureOf = (doc: Y.Doc) => {
+    const items = pictureItems(doc);
+    expect(items).toHaveLength(1);
+    const element = (items[0]!.content as Y.ContentType).type as Y.XmlElement;
+    return { id: items[0]!.id, src: element.getAttribute('__src'), alt: element.getAttribute('__altText') };
+  };
+
+  it('a new alt text, or a new source, updates the same picture in place', () => {
+    for (const edited of ['Intro.\n\n![The studio site](assets/site.png)\n\nTail.', 'Intro.\n\n![The site](assets/site-2.png)\n\nTail.']) {
+      const live = docOf(NOTE);
+      const before = pictureOf(live);
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      const after = pictureOf(live);
+      expect(after.id, `${edited}: the same item`).toEqual(before.id);
+      expect([after.src, after.alt]).toEqual([pictureOf(target).src, pictureOf(target).alt]);
+    }
+  });
+
+  it('a picture with both its source and its alt text changed is another picture, replaced as before', () => {
+    const live = docOf(NOTE);
+    const before = pictureOf(live);
+    const target = docOf('Intro.\n\n![A new screenshot](assets/other.png)\n\nTail.');
+    expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+    expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+    expect(pictureOf(live).id).not.toEqual(before.id);
+  });
+
+  it('two pictures in one paragraph, one renamed and one added, are not guessed at: neither keeps the old item', () => {
+    const live = docOf('Intro.\n\n![The site](assets/site.png)\n\nTail.');
+    const before = pictureOf(live);
+    const target = docOf('Intro.\n\n![The site](assets/site-2.png) ![The site](assets/site-3.png)\n\nTail.');
+    expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+    expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+    expect(pictureItems(live)).toHaveLength(2);
+    expect(pictureItems(live).some((item) => item.id.client === before.id.client && item.id.clock === before.id.clock)).toBe(false);
+  });
+});

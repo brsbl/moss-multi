@@ -32,7 +32,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  import {
    BlockNodeShell,
    MediaLightbox,
-@@ -31,21 +12,14 @@ import {
+@@ -31,21 +12,16 @@ import {
    useMediaNodeActions
  } from '../components/media-primitives';
  import { ToolbarTextInput } from '../components/ToolbarTextInput';
@@ -57,12 +57,14 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +import { registerNodeView } from './node-views';
 +// moss-multi seam: capabilities (T3.B17): the missing-image fallback's buttons follow the block's edit capability.
 +import { useBlockCanEdit } from '@moss-multi/host/capabilities';
++// moss-multi seam: picture-areas (comments.md §15): comments on part of the picture, over it
++import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 +export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
 +export type { SerializedImageNode } from './ImageNode';
  
  /**
   * Navigation (arrow keys, enter, backspace, delete) is handled by DecoratorBlockPlugin
-@@ -68,6 +42,7 @@ function ImageComponent({
+@@ -68,6 +44,7 @@ function ImageComponent({
    const noteId = useCurrentNoteId();
    const [isSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
    const { handleDelete, handleGapClick } = useMediaNodeActions(nodeKey);
@@ -70,7 +72,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
    const { isFullscreen, enterFullscreen, exitFullscreen } = useMediaFullscreen();
    const [hasError, setHasError] = useState(false);
    const [imageVersion, setImageVersion] = useState(0);
-@@ -186,7 +161,10 @@ function ImageComponent({
+@@ -186,7 +163,10 @@ function ImageComponent({
  
    // Render error state — still selectable and removable: a missing asset must
    // not leave an undeletable block in the note.
@@ -82,7 +84,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      const missingLabel = (obsidianRef || src).trim();
      return (
        <div
-@@ -194,9 +172,10 @@ function ImageComponent({
+@@ -194,9 +174,10 @@ function ImageComponent({
          data-block-decorator-key={nodeKey}
          onClick={handleContainerClick}
        >
@@ -95,7 +97,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -206,8 +185,8 @@ function ImageComponent({
+@@ -206,8 +187,8 @@ function ImageComponent({
              }}
            >
              Retry
@@ -106,7 +108,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -216,7 +195,7 @@ function ImageComponent({
+@@ -216,7 +197,7 @@ function ImageComponent({
              }}
            >
              Remove
@@ -115,7 +117,15 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
          </span>
        </div>
      );
-@@ -319,148 +298,8 @@ function ImageComponent({
+@@ -266,6 +247,7 @@ function ImageComponent({
+               title={imageAltTooltip}
+               className="block h-auto max-h-canvas-image max-w-full cursor-pointer object-contain"
+             />
++            <PictureAreas nodeKey={nodeKey} image={imageRef} />{/* moss-multi seam: picture-areas */}
+ 
+             {isAltTextEditing ? (
+               <div
+@@ -319,148 +301,8 @@ function ImageComponent({
    );
  }
  
@@ -266,7 +276,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      return (
        <ImageComponent
          src={this.__src}
-@@ -470,29 +309,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
+@@ -470,29 +312,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
          commentIds={this.__commentIds}
        />
      );

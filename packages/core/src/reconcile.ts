@@ -519,6 +519,45 @@ function crossesExact(liveFull: readonly string[], targetFull: readonly string[]
   return false;
 }
 
+/** A picture's props an agent's edit may change in place (comments.md §15): its source and its alt text. */
+const PICTURE_FIELDS = ['src', 'altText'] as const;
+
+/**
+ * The one picture in a gap that an edit renamed: the gap's only unpaired picture on each side, alike in every other
+ * prop and in its source or its alt text, placed between the same pairs. It is the same picture, so it is updated in
+ * place and its comments stay on it. Anything less clear is left unpaired, replaced as before: a comment never moves
+ * to another picture.
+ */
+function renamedPicture(
+  gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
+  paired: ReadonlySet<number>, match: ReadonlyMap<number, unknown>, pairs: ReadonlyArray<[number, number]>,
+): [number, number] | null {
+  const lone = gapL.filter((k) => !paired.has(k) && liveOwn[k]!.type === 'image');
+  const wanted = gapT.filter((k) => !match.has(k) && targets[k]!.type === 'image');
+  if (lone.length !== 1 || wanted.length !== 1) return null;
+  const li = lone[0]!;
+  const ti = wanted[0]!;
+  const from = liveOwn[li]!;
+  const to = ownOf(targets[ti]!);
+  const rest = (own: SerializedNode) => {
+    const copy = { ...own };
+    for (const key of PICTURE_FIELDS) delete copy[key];
+    return stableStringify(copy);
+  };
+  if (rest(from) !== rest(to) || !PICTURE_FIELDS.some((key) => from[key] === to[key])) return null;
+  if (pairs.some(([l, t]) => (l < li) !== (t < ti))) return null;
+  return [li, ti];
+}
+
+/** Writes a renamed picture's source and alt text to the same node (ImageNode's setters; it has no updateFromJSON). */
+function $writePicture(node: LexicalNode, own: SerializedNode, target: SerializedNode): boolean {
+  const picture = node as LexicalNode & { setSrc?: (src: string) => void; setAltText?: (alt: string) => void };
+  if (node.getType() !== 'image' || !picture.setSrc || !picture.setAltText) return false;
+  if (typeof target.src === 'string' && own.src !== target.src) picture.setSrc(target.src);
+  if (typeof target.altText === 'string' && own.altText !== target.altText) picture.setAltText(target.altText);
+  return true;
+}
+
 function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], options: ReconcileOptions, pending: PendingText): void {
   const live = parent.getChildren();
 
@@ -549,9 +588,16 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
     if (gapL.length && gapT.length) {
       const gapText = gapT.map((k) => textOfTarget(targets[k]!));
       const weight = (i: number, j: number) => 1 + likeness(liveText[gapL[i]!]!, gapText[j]!);
+      const pairs: [number, number][] = [];
       for (const [gl, gt] of align(gapL.map((k) => liveId[k]!), gapT.map((k) => targetId[k]!), weight)) {
         match.set(gapT[gt]!, { li: gapL[gl]!, exact: false });
         paired.add(gapL[gl]!);
+        pairs.push([gapL[gl]!, gapT[gt]!]);
+      }
+      const picture = renamedPicture(gapL, gapT, liveOwn, targets, paired, match, pairs);
+      if (picture) {
+        match.set(picture[1], { li: picture[0], exact: false });
+        paired.add(picture[0]);
       }
     }
     if (li < live.length && ti < targets.length) {
@@ -608,7 +654,7 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
       const last = splices.pop()!;
       node.updateFromJSON({ ...json, text: applySplice(own.text, last) } as never);
       if (splices.length) pending.push({ key: node.getKey(), splices });
-    } else {
+    } else if (!$writePicture(node, own, target)) {
       node.updateFromJSON(json as never);
     }
   }
