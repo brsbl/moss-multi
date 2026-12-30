@@ -159,7 +159,11 @@ type Due = { doc: string; draft: KeptDraft } | null;
  * of a box replacing any of it not yet written, so a burst of typing is at most one write behind the last key.
  */
 export class KeptDrafts {
-  readonly tab = crypto.randomUUID();
+  #tab: string | null = null;
+  /** This tab's id, made on first use: the server's render loads this module, and a Worker makes no random value then. */
+  get tab(): string {
+    return (this.#tab ??= crypto.randomUUID());
+  }
   /** The newest text of each box this tab holds, by note and key: what a box opened again in this tab shows. */
   readonly #shown = new Map<string, Map<string, KeptDraft>>();
   /** Boxes whose newest text is not stored yet, by row id; null lets the row go. */
