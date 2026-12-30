@@ -645,9 +645,15 @@ export class DocDO extends YServer<SyncEnv> {
     this.#removals = new Removals(new RemovalLog(this.ctx.storage.sql, () => Doc.removalBounds), {
       capture: () => this.#capture(),
       saveBefore: (content, at) => this.#saveBefore(content, at),
-      broadcast: (event) => {
+      // Only to the person told, on their own admitted sockets that may see who is here (A§8): a link alone never
+      // learns who deleted what.
+      tell: (principal, event) => {
         const text = JSON.stringify(event satisfies ServerEvent);
-        for (const connection of this.getConnections()) this.sendCustomMessage(connection, text);
+        for (const connection of this.getConnections()) {
+          const attachment = attachmentOf(connection);
+          if (!attachment || attachment.kind === 'anonymous' || attachment.pending || !attachment.presenceAllowed || attachment.principalId !== principal) continue;
+          this.sendCustomMessage(connection, text);
+        }
       },
     });
     store.load(this.document);
@@ -2272,13 +2278,22 @@ export class DocDO extends YServer<SyncEnv> {
     return { ok: true, version: { ...meta, title: content.title, markdown: content.markdown } };
   }
 
+  /** Events with only the restores that still stand: an undone one no longer counts (the note is read once). */
+  #standing<T extends RemovalMeta>(log: RemovalLog, events: T[]): T[] {
+    if (!events.some((event) => event.restored.length)) return events;
+    const markdown = this.#capture().markdown;
+    const now = Date.now();
+    return events.map((event) => (event.restored.length ? { ...event, restored: log.standing(event, markdown, now) } : event));
+  }
+
   /** The note's deletion events, newest first, for any reader (A§14). */
   async listRemovals(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; removals: RemovalMeta[] } | ReviewRefusal> {
     // Opening History lists the deletions, so it is what marks the note seen by this reader (A§14).
     const result = await this.#review(input, 'viewer', (reviewer) => {
       const log = this.#removals?.log;
       log?.seen(reviewer.id, Date.now());
-      return log?.list() ?? [];
+      const listed = log?.list() ?? [];
+      return log ? this.#standing(log, listed) : listed;
     });
     return Array.isArray(result) ? { ok: true, removals: result } : result;
   }
@@ -2288,19 +2303,32 @@ export class DocDO extends YServer<SyncEnv> {
     // Restore pressed in the message while its run is still going: the run ends now, so the words come back at once.
     const result = await this.#review(input, 'viewer', () => {
       this.#removals?.settleById(input.id);
-      return this.#removals?.log.get(input.id) ?? null;
+      const log = this.#removals?.log;
+      const event = log?.get(input.id) ?? null;
+      return log && event ? this.#standing(log, [event])[0]! : event;
     });
     if (result === null) return { ok: false, status: 404, reason: 'not-found' };
     if ('ok' in result) return result;
     return { ok: true, removal: result };
   }
 
-  /** An editor restored passage of the deletion event id with an ordinary edit of their own: History says so. */
-  async removalRestored(input: { id: string; passage: number; byName: string; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true } | ReviewRefusal> {
-    const result = await this.#review(input, 'editor', (reviewer) =>
-      this.#removals?.log.restored(input.id, { passage: input.passage, by: reviewer.id, byName: input.byName, at: Date.now() }) ?? false);
-    if (result === false) return { ok: false, status: 404, reason: 'not-found' };
-    if (result !== true) return result;
+  /**
+   * An editor is restoring passage of the deletion event id with an ordinary edit of their own, which goes in only once
+   * this answers ok: the server decides once, so two people (or a double click) never paste it twice, and words already
+   * back in the note are not pasted again (409 already-restored). With undo, their restore was undone or never
+   * landed, and it can be restored again. History says who restored it.
+   */
+  async removalRestored(input: { id: string; passage: number; byName: string; undo?: boolean; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true } | ReviewRefusal> {
+    const result = await this.#review(input, 'editor', (reviewer) => {
+      const log = this.#removals?.log;
+      if (!log) return 'missing' as const;
+      if (input.undo) return log.release(input.id, input.passage, reviewer.id) ? 'ok' as const : 'missing' as const;
+      this.#removals?.settleById(input.id);
+      return log.restored(input.id, { passage: input.passage, by: reviewer.id, byName: input.byName, at: Date.now() }, this.#capture().markdown);
+    });
+    if (result === 'missing') return { ok: false, status: 404, reason: 'not-found' };
+    if (result === 'already') return { ok: false, status: 409, reason: 'already-restored' };
+    if (result !== 'ok') return result;
     return { ok: true };
   }
 
@@ -2328,6 +2356,8 @@ export class DocDO extends YServer<SyncEnv> {
     const versions = this.#versions;
     const store = this.#store;
     if (!versions || !store || this.#versionUpdates === 0) return;
+    // At the auto versions' own pace: a run of deletions every few seconds must not push the older versions out.
+    if (at - Number(store.meta('version-auto-at') ?? 0) < ACTIVITY_MS) return;
     const authorIds = [...this.#versionAuthors];
     try {
       const prepared = versions.stage(versions.prepare(content));

@@ -32,6 +32,7 @@ import { diffStats, diffText } from './diff.ts';
 import { markHistorySeen } from './history-dot.ts';
 import { restoreRemoval } from './removal-notice.ts';
 import { RESTORE_LABEL, type RestorablePassage } from './restore-passage.ts';
+import { struckMarkdown, struckPassages } from './struck.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
@@ -465,56 +466,69 @@ function VersionReader({ docId, id, text }: { docId: string; id: string; text: V
   );
 }
 
+/** A passage's first words, for its own Restore when an event has several. */
+const passageSnippet = (markdown: string) => {
+  const plain = markdown.replace(/[#>*_~`|[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain.length > 80 ? plain.slice(0, 79) + '…' : plain;
+};
+
 /**
- * A deletion event: the note just before it, as Compare with current shows text (markdown, the removed passage struck
- * through where it was), scrolled to the passage. With several passages each has its own Restore. When the note as it
- * was is no longer kept, the passages alone.
+ * A deletion event: the note just before it in Moss's own read-only editor, as a version shows, with the removed
+ * passages struck through where they were, scrolled to the first. With several passages each has its own Restore.
+ * When the note as it was is no longer kept, the passages alone.
  */
-function RemovalReader({ text, me, canRestore, onRestore }: { text: RemovalText; me: string | null; canRestore: boolean; onRestore: (passage: number) => void }): ReactNode {
-  const first = useRef<HTMLElement | null>(null);
+function RemovalReader({ docId, text, me, canRestore, onRestore }: { docId: string; text: RemovalText; me: string | null; canRestore: boolean; onRestore: (passage: number) => void }): ReactNode {
+  const box = useRef<HTMLDivElement | null>(null);
+  const body = useMemo(
+    () => bodyOf(text.before !== null ? struckMarkdown(text.before, text.passages) : struckPassages(text.passages)),
+    [text.id, text.before],
+  );
+  // The struck words are the passages: marked for tests and scrolled to once the editor shows them.
   useEffect(() => {
-    first.current?.scrollIntoView({ block: 'center' });
-  }, [text.id]);
+    let frames = 0;
+    let handle = 0;
+    const find = () => {
+      const marks = [...(box.current?.querySelectorAll<HTMLElement>('.moss-strikethrough') ?? [])];
+      if (!marks.length && frames++ < 60) {
+        handle = requestAnimationFrame(find);
+        return;
+      }
+      marks.forEach((mark) => mark.setAttribute(REMOVED_PASSAGE_ATTR, ''));
+      marks[0]?.scrollIntoView({ block: 'center' });
+    };
+    handle = requestAnimationFrame(find);
+    return () => cancelAnimationFrame(handle);
+  }, [text.id, body]);
   const restored = new Map(text.restored.map((entry) => [entry.passage, entry]));
   const many = text.passages.length > 1;
   const order = text.passages.map((p, i) => ({ p, i })).sort((a, b) => a.p.start - b.p.start);
-  const mark = (p: RemovedPassage, i: number, firstShown: boolean): ReactNode => (
-    <span key={'p' + i}>
-      <del ref={firstShown ? (el) => { first.current = el; } : undefined} {...{ [REMOVED_PASSAGE_ATTR]: String(i) }} className="text-ink-faint">{p.markdown}</del>
-      {many && canRestore && !restored.has(i) ? (
-        <button type="button" className={INLINE_ACTION} onClick={() => onRestore(i)}>{RESTORE_LABEL}</button>
-      ) : null}
-    </span>
-  );
   const restoredBy = [...new Set(text.restored.map((entry) => whoOf(entry.by, entry.byName, me)))];
   const comments = text.passages.reduce((sum, p) => sum + p.comments.length, 0);
   const said = [
     text.before !== null ? 'The note just before this deletion, the deleted words struck through.' : 'The note as it was is no longer kept. The deleted words:',
+    text.passages.some((p) => p.cut) ? 'Only the first part was kept: the rest was too long.' : '',
     restoredBy.length ? 'Restored by ' + restoredBy.join(', ') + '.' : '',
     comments ? (comments === 1 ? 'A comment was on them.' : comments + ' comments were on them.') : '',
   ].filter(Boolean).join(' ');
-  const pieces: ReactNode[] = [];
-  if (text.before !== null) {
-    let at = 0;
-    order.forEach(({ p, i }, n) => {
-      if (p.start < at) return;
-      pieces.push(<span key={'e' + i}>{text.before!.slice(at, p.start)}</span>);
-      pieces.push(mark(p, i, n === 0));
-      at = p.end;
-    });
-    pieces.push(<span key="rest">{text.before.slice(at)}</span>);
-  }
   return (
     <div className="mx-auto w-full max-w-canvas-prose">
       <p className="mb-4 text-xs text-ink-muted">{said}</p>
+      {many ? (
+        <ul className="mb-4 flex flex-col gap-1">
+          {order.map(({ p, i }) => (
+            <li key={i} className="flex min-w-0 items-center gap-2 text-xs text-ink-muted">
+              <span className="min-w-0 truncate line-through">{passageSnippet(p.markdown)}</span>
+              {canRestore && !restored.has(i) ? (
+                <button type="button" className={INLINE_ACTION} onClick={() => onRestore(i)}>{RESTORE_LABEL}</button>
+              ) : restored.has(i) ? <span className="shrink-0">Restored</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <p {...{ [VERSION_TITLE_ATTR]: '' }} className="mb-1 break-words text-h1 font-semibold tracking-title text-ink-default">{displayTitle(text.title)}</p>
-      {text.before !== null ? (
-        <pre className="m-0 whitespace-pre-wrap break-words font-sans text-base leading-relaxed text-ink-default">{pieces}</pre>
-      ) : (
-        order.map(({ p, i }, n) => (
-          <pre key={i} className="m-0 mb-3 whitespace-pre-wrap break-words font-sans text-base leading-relaxed text-ink-default">{mark(p, i, n === 0)}</pre>
-        ))
-      )}
+      <div ref={box}>
+        <MarkdownEditor key={'removal-' + text.id} noteId={versionPreviewNoteId(docId, 'removal-' + text.id)} value={body} readOnly onChange={() => undefined} placeholder="" />
+      </div>
     </div>
   );
 }
@@ -539,7 +553,8 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const [naming, setNaming] = useState(false);
-  const [narrowList, setNarrowList] = useState(false);
+  // Narrower than md History opens on its list; choosing an entry shows it in the list's place.
+  const [narrowList, setNarrowList] = useState(true);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const [texts, setTexts] = useState<Record<string, Loaded<VersionText>>>({});
   const [textRound, setTextRound] = useState(0);
@@ -894,6 +909,7 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
                   ) : (
                     <div {...{ [VERSION_CONTENT_ATTR]: 'removal' }}>
                       <RemovalReader
+                        docId={docId}
                         text={{ ...removalText.value, restored: removal.restored }}
                         me={me}
                         canRestore={editor}

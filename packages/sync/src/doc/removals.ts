@@ -10,6 +10,11 @@
 //   note then are the event: an undo inside the run, or a block turned into another kind of block, leaves nothing
 //   gone, so it leaves no event.
 // - An agent's push is one act: every passage it removes is one event.
+// - Someone whose words in the place were typed within TYPING_NOW_MS is told who removed them, once the words are
+//   really gone (checked ANNOUNCE_MS after the removal, so bolding, Enter or turning a block into another kind tells
+//   no one), and only them: the message goes to their own sockets, never to anyone else's.
+// - Each passage is restored at most once: the server records the restore before the words go back, and refuses a
+//   second one, or one whose words are already back in the note. An undone restore can be restored again.
 // Notes from before events were recorded have none; nothing is inferred for them.
 import * as Y from 'yjs';
 import { diffText } from '@moss-multi/core/history-diff';
@@ -34,6 +39,16 @@ export const REMOVAL_PASSAGES_MAX = 512 * 1024;
 const CONTEXT_CHARS = 200;
 /** How many clock checkpoints are kept per writer, to tell when an item was typed. */
 const SAMPLES_PER_CLIENT = 400;
+/** The message waits this long to see that the words are really gone. */
+export const ANNOUNCE_MS = 700;
+/** Typing times are written to storage at most this often per writer (and once more after), so a wake keeps them. */
+const SAMPLE_WRITE_MS = 1_000;
+/** History's changed time is written at most this often per person (and once more after). */
+const CHANGED_WRITE_MS = 5_000;
+/** A short passage is only "already back" when this much of its context is beside it too. */
+const BACK_CONTEXT = 20;
+/** A restore recorded this recently is still going in: a second one is refused even before its words arrive. */
+export const RESTORE_GRACE_MS = 15_000;
 
 export type RemoverKind = 'user' | 'agent';
 
@@ -144,6 +159,13 @@ export const REMOVAL_BOUNDS: RemovalBounds = { kept: REMOVALS_KEPT, bytes: REMOV
 export class RemovalLog {
   readonly #writers = new Map<number, string>();
   readonly #samples = new Map<number, [clock: number, at: number][]>();
+  /** When each writer's typing times were last written, and the timer that writes the latest once more. */
+  readonly #samplesWritten = new Map<number, number>();
+  readonly #sampleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Changed times not yet written, per person, with when each person's was last written. */
+  readonly #changedPending = new Map<string, number>();
+  readonly #changedWritten = new Map<string, number>();
+  #changedTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly sql: SqlStorage, private readonly bounds: () => RemovalBounds = () => REMOVAL_BOUNDS) {
     sql.exec('CREATE TABLE IF NOT EXISTS writers (client INTEGER PRIMARY KEY, principal TEXT NOT NULL)');
@@ -152,8 +174,16 @@ export class RemovalLog {
       + 'title TEXT NOT NULL, before TEXT, bytes INTEGER NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS history_seen (principal TEXT PRIMARY KEY, at INTEGER NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS history_changed (principal TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS writer_times (client INTEGER NOT NULL, clock INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (client, clock))');
     for (const row of sql.exec<{ client: number; principal: string }>('SELECT client, principal FROM writers').toArray()) {
       this.#writers.set(Number(row.client), row.principal);
+    }
+    // Typing times survive a wake: the message to someone typing must not depend on the instance staying up.
+    for (const row of sql.exec<{ client: number; clock: number; at: number }>('SELECT client, clock, at FROM writer_times ORDER BY client, clock').toArray()) {
+      const client = Number(row.client);
+      const samples = this.#samples.get(client) ?? [];
+      samples.push([Number(row.clock), Number(row.at)]);
+      this.#samples.set(client, samples);
     }
   }
 
@@ -173,6 +203,28 @@ export class RemovalLog {
     else samples.push([clock, at]);
     if (samples.length > SAMPLES_PER_CLIENT) samples.shift();
     this.#samples.set(client, samples);
+    const written = this.#samplesWritten.get(client);
+    if (written === undefined || at - written >= SAMPLE_WRITE_MS) this.#writeSamples(client, at);
+    else if (!this.#sampleTimers.has(client)) {
+      this.#sampleTimers.set(client, setTimeout(() => this.#writeSamples(client, at + SAMPLE_WRITE_MS), SAMPLE_WRITE_MS));
+    }
+  }
+
+  /** Writes client's latest typing time, and drops the stored ones memory no longer keeps. */
+  #writeSamples(client: number, at: number): void {
+    const timer = this.#sampleTimers.get(client);
+    if (timer) clearTimeout(timer);
+    this.#sampleTimers.delete(client);
+    const samples = this.#samples.get(client);
+    const last = samples?.[samples.length - 1];
+    if (!samples || !last) return;
+    try {
+      this.sql.exec('INSERT OR REPLACE INTO writer_times (client, clock, at) VALUES (?, ?, ?)', client, last[0], last[1]);
+      if (samples.length >= SAMPLES_PER_CLIENT) this.sql.exec('DELETE FROM writer_times WHERE client = ? AND clock < ?', client, samples[0]![0]);
+      this.#samplesWritten.set(client, at);
+    } catch {
+      // A dead storage handle (an evicted instance's timer): the next instance reads what was written.
+    }
   }
 
   /** Who wrote client, or null when unknown (before this was recorded, or seen from two principals). */
@@ -261,18 +313,75 @@ export class RemovalLog {
     return row ? { ...this.#meta(row), title: row.title, before: row.before } : null;
   }
 
-  /** A passage of the event id was restored; false when there is no such event or passage. */
-  restored(id: string, restore: RemovalRestore): boolean {
+  /**
+   * Records that a passage of the event id is being restored, before its words go back, so it happens once: 'already'
+   * when it was restored and not undone, or when markdown (the note now) already holds its words where they were.
+   */
+  restored(id: string, restore: RemovalRestore, markdown?: string): 'ok' | 'missing' | 'already' {
     const event = this.get(id);
-    if (!event || !Number.isInteger(restore.passage) || restore.passage < 0 || restore.passage >= event.passages.length) return false;
-    this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...event.restored, restore]), id);
+    if (!event || !Number.isInteger(restore.passage) || restore.passage < 0 || restore.passage >= event.passages.length) return 'missing';
+    const passage = event.passages[restore.passage]!;
+    const had = event.restored.find((entry) => entry.passage === restore.passage);
+    // One recorded and not undone: its words are back, or still on their way.
+    if (had && (markdown === undefined || restore.at - had.at < RESTORE_GRACE_MS || isBack(passage, markdown))) return 'already';
+    if (!had && markdown !== undefined && isBack(passage, markdown)) return 'already';
+    const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
+    this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
+    return 'ok';
+  }
+
+  /**
+   * The restores of event that still stand in markdown (the note now): one undone, its words gone again after
+   * RESTORE_GRACE_MS, no longer counts, so History offers Restore again.
+   */
+  standing(event: Pick<RemovalMeta, 'passages' | 'restored'>, markdown: string, now: number): RemovalRestore[] {
+    return event.restored.filter((entry) => {
+      const passage = event.passages[entry.passage];
+      return !passage || now - entry.at < RESTORE_GRACE_MS || isBack(passage, markdown);
+    });
+  }
+
+  /** The restore of passage by principal was undone, or never landed: it can be restored again. */
+  release(id: string, passage: number, principal: string): boolean {
+    const event = this.get(id);
+    if (!event) return false;
+    const kept = event.restored.filter((entry) => !(entry.passage === passage && entry.by === principal));
+    if (kept.length === event.restored.length) return false;
+    this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify(kept), id);
     return true;
   }
 
-  /** principal changed the note at at; written at most once every few seconds per person. */
+  /**
+   * principal changed the note at at. Written at most every CHANGED_WRITE_MS per person, the latest time once more
+   * after that, and read with what is not written yet, so a later seen time never hides a change.
+   */
   changed(principal: string, at: number): void {
-    // Always the latest time: a throttled, older time could fall before someone's seen time and hide the change.
-    this.sql.exec('INSERT OR REPLACE INTO history_changed (principal, at) VALUES (?, ?)', principal, at);
+    const written = this.#changedWritten.get(principal);
+    if (written === undefined || at - written >= CHANGED_WRITE_MS) {
+      this.#changedPending.delete(principal);
+      this.#writeChanged(principal, at);
+      return;
+    }
+    this.#changedPending.set(principal, at);
+    this.#changedTimer ??= setTimeout(() => this.flushChanged(), CHANGED_WRITE_MS);
+  }
+
+  #writeChanged(principal: string, at: number): void {
+    try {
+      this.sql.exec('INSERT OR REPLACE INTO history_changed (principal, at) VALUES (?, ?)', principal, at);
+      this.#changedWritten.set(principal, at);
+    } catch {
+      // A dead storage handle (an evicted instance's timer).
+    }
+  }
+
+  /** Writes every changed time not written yet. */
+  flushChanged(): void {
+    if (this.#changedTimer) clearTimeout(this.#changedTimer);
+    this.#changedTimer = null;
+    const pending = [...this.#changedPending];
+    this.#changedPending.clear();
+    for (const [principal, at] of pending) this.#writeChanged(principal, at);
   }
 
   /** principal saw the note as it is at at: History opened, or their last socket left. */
@@ -289,34 +398,60 @@ export class RemovalLog {
   unseen(principal: string): boolean {
     const [seen] = this.sql.exec<{ at: number }>('SELECT at FROM history_seen WHERE principal = ?', principal).toArray();
     const since = seen ? Number(seen.at) : 0;
+    for (const [who, at] of this.#changedPending) if (who !== principal && at > since) return true;
     const [row] = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM history_changed WHERE principal != ? AND at > ?', principal, since).toArray();
     return Number(row?.n ?? 0) > 0;
   }
 }
 
+/**
+ * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
+ * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
+ */
+export function isBack(passage: Pick<RemovedPassage, 'markdown' | 'context' | 'cut'>, markdown: string): boolean {
+  // Spacing aside: a table row comes back padded as the export pads it.
+  const norm = (text: string) => text.replace(/\s+/g, ' ');
+  const note = norm(markdown);
+  const words = norm(passage.markdown).trim();
+  if (!words || passage.cut) return false;
+  if (!note.includes(words)) return false;
+  if (words.length >= 40) return true;
+  const before = norm(passage.context.before.slice(-BACK_CONTEXT)).trimStart();
+  const after = norm(passage.context.after.slice(0, BACK_CONTEXT)).trimEnd();
+  if (!before && !after) return true;
+  return (before.length > 0 && note.includes(norm(before + passage.markdown).trimStart())) || (after.length > 0 && note.includes(norm(passage.markdown + after).trimEnd()));
+}
+
 /** One stretch of removed content inside one top-level block. */
 export interface Group {
+  /** The top-level block's item id. */
+  key: string;
   topIndex: number;
   whole: boolean;
   /** The removed characters in it. */
   text: string;
-  /** The block's characters before the write, when it is a text block: all of them gone is a line emptied. */
-  size?: number;
+  /** How deep the place's parent is under the root: a list item's place is in its list (1), its words' in it (2). */
+  depth: number;
   place: RemovedPlace;
 }
 
-/** The characters a block holds, counting what this write deleted too (a deleted item still has its content). */
-function charsIn(type: Y.AbstractType<unknown>): number {
-  let count = 0;
-  for (let item = type._start; item; item = item.right) {
-    if (item.content instanceof Y.ContentString) count += item.content.str.length;
-    else if (item.content instanceof Y.ContentType) count += charsIn(item.content.type);
-  }
-  return count;
-}
+/** Lines whole passages take, for the message's noun ("this line", "these lines"). */
+export const linesOfPassages = (passages: Pick<RemovedPassage, 'markdown' | 'whole'>[]): number =>
+  passages.filter((passage) => passage.whole).reduce((sum, passage) => sum + passage.markdown.split('\n').filter((line) => line.trim()).length, 0);
 
-/** Lines a scan removes whole or empties, for the message's noun ("this line", "these lines"). */
-export const linesOf = (groups: Group[]): number => groups.filter((group) => group.whole || (group.size !== undefined && group.size > 0 && group.text.length >= group.size)).length;
+/** Lines groups remove whole, when the passages are not worked out (a note past REMOVAL_SNAPSHOT_MAX). */
+export const linesOf = (groups: Group[]): number => groups.filter((group) => group.whole).length;
+
+/** How many types lie between type and the root. */
+function depthOf(type: Y.AbstractType<unknown>, root: Y.AbstractType<unknown>): number {
+  let depth = 0;
+  let current: Y.AbstractType<unknown> | null = type;
+  while (current && current !== root) {
+    depth += 1;
+    current = (current._item?.parent as Y.AbstractType<unknown> | undefined) ?? null;
+  }
+  return depth;
+}
 
 /** What one write removes from the note. */
 export interface Scan {
@@ -440,14 +575,16 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         let group = groups.get(key);
         if (!group) {
           const topIndex = indexIn(root, top, 0);
-          const block = top.content instanceof Y.ContentType ? charsIn(top.content.type) : undefined;
-          group = { topIndex, whole, text: '', firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) }, ...(typeof block === 'number' ? { size: block } : {}) };
+          group = { key, topIndex, whole, text: '', depth: Infinity, firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) } };
           groups.set(key, group);
         }
         if (inside) {
-          // The earliest removed point in the block is where its words go back.
+          // The shallowest removed point in the block is where its content goes back: a list item's place in its list
+          // (or a table row's in its table), not the words inside it, which go with it. Among those, the earliest.
+          const depth = depthOf(parent, root);
           const at = indexIn(parent, struct, from);
-          if (at < group.firstAt) {
+          if (depth < group.depth || (depth === group.depth && at < group.firstAt)) {
+            group.depth = depth;
             group.firstAt = at;
             group.place = { ...group.place, inline: relJSON(parent, at) };
           }
@@ -459,7 +596,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
   if (!any) return null;
   for (const group of groups.values()) {
     scan.text += group.text;
-    scan.groups.push({ topIndex: group.topIndex, whole: group.whole, text: group.text, place: group.place, ...(group.size !== undefined ? { size: group.size } : {}) });
+    scan.groups.push({ key: group.key, topIndex: group.topIndex, whole: group.whole, text: group.text, depth: group.depth, place: group.place });
   }
   scan.groups.sort((a, b) => a.topIndex - b.topIndex);
   if (charsOf(scan.text).length === 0 && scan.embeds === 0) scan.ownFresh = true;
@@ -488,7 +625,7 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
     if (writer && writer !== remover) scan.others = true;
     const typed = log.typedAt(struct.id.client, struct.id.clock);
     if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && content instanceof Y.ContentString) scan.typingNow.add(writer);
-    if (top && content instanceof Y.ContentType && top === struct) scan.groups.push({ topIndex: -1, whole: true, text: '', place: { inline: null, root: null } });
+    if (top && content instanceof Y.ContentType && top === struct) scan.groups.push({ key: idOf(top), topIndex: -1, whole: true, text: '', depth: 0, place: { inline: null, root: null } });
   });
   return any ? scan : null;
 }
@@ -589,7 +726,9 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
         best = group;
       }
     }
-    const place: RemovedPlace = best ? (whole ? { inline: null, root: best.place.root } : best.place) : { inline: null, root: null };
+    // Whole lines inside a list, a table, a tab or a callout keep their place in that block (inline), so they go back
+    // into it as an item, a row or a line of their own; whole top-level lines have only their place in the root.
+    const place: RemovedPlace = best ? best.place : { inline: null, root: null };
     const plain = markdown.toLowerCase();
     const onIt: RemovedComment[] = [];
     for (const [id, span] of Object.entries(beforeAnchors)) {
@@ -619,31 +758,69 @@ interface Burst {
   startedAt: number;
   lastAt: number;
   before: VersionContent;
+  /** The note is past REMOVAL_SNAPSHOT_MAX: it is exported once, at the start, and passages come from the scan. */
+  large: boolean;
   scan: BurstScan;
   blocks: Set<string>;
   typingNow: Set<string>;
-  announced: boolean;
+  /** People typing there who are still to be told, once the words are really gone; and those already told. */
+  tell: Set<string>;
+  told: Set<string>;
   timer: ReturnType<typeof setTimeout> | null;
+  announceTimer: ReturnType<typeof setTimeout> | null;
 }
-
 
 export interface RemovalHooks {
   /** The note as it is now. */
   capture(): VersionContent;
   /** A version of the note as it was, saved before words someone else wrote are removed. */
   saveBefore(content: VersionContent, at: number): void;
-  /** Tells every socket of the note. */
-  broadcast(event: RemovalBroadcast): void;
+  /** Tells principal, on their own sockets only. */
+  tell(principal: string, event: RemovalBroadcast): void;
 }
 
-const mergeScan = (into: BurstScan, scan: Scan) => {
+const mergeScan = (into: BurstScan, scan: Pick<Scan, 'text' | 'embeds' | 'groups' | 'authors' | 'unknown'>) => {
   into.text += scan.text;
   into.embeds += scan.embeds;
-  into.groups.push(...scan.groups);
+  for (const group of scan.groups) {
+    // One group per top-level block across the run: removing a list item's words, then the item, is one place.
+    const had = into.groups.find((g) => g.key === group.key && g.topIndex >= 0);
+    if (!had || group.topIndex < 0) {
+      into.groups.push({ ...group });
+      continue;
+    }
+    had.text += group.text;
+    had.whole ||= group.whole;
+    if (group.depth < had.depth) {
+      had.depth = group.depth;
+      had.place = group.place;
+    }
+  }
   into.groups.sort((a, b) => a.topIndex - b.topIndex);
   for (const author of scan.authors) into.authors.add(author);
   into.unknown ||= scan.unknown;
 };
+
+const bytesOfNote = (content: VersionContent) => bytesOf(content.markdown);
+
+/** Passages from what a scan saw, without comparing the note before and after: a note past REMOVAL_SNAPSHOT_MAX. */
+function passagesOfScan(scan: BurstScan): RemovedPassage[] {
+  const passages: RemovedPassage[] = [];
+  let budget = REMOVAL_PASSAGES_MAX;
+  for (const group of scan.groups) {
+    const markdown = group.text.trim();
+    if (!markdown) continue;
+    const base = { start: 0, end: 0, whole: group.whole, place: group.place, comments: [], context: { before: '', after: '' } };
+    const size = bytesOf(markdown);
+    if (size > budget) {
+      passages.push({ ...base, markdown: markdown.slice(0, Math.max(0, budget)), cut: true });
+      break;
+    }
+    budget -= size;
+    passages.push({ ...base, markdown });
+  }
+  return passages;
+}
 
 /** The note's open runs of removals, one per principal, and how each becomes an event. */
 export class Removals {
@@ -669,9 +846,9 @@ export class Removals {
       const before = this.hooks.capture();
       if (scan.others) this.hooks.saveBefore(before, now);
       burst = {
-        id: crypto.randomUUID(), who, startedAt: now, lastAt: now, before,
+        id: crypto.randomUUID(), who, startedAt: now, lastAt: now, before, large: bytesOfNote(before) > REMOVAL_SNAPSHOT_MAX,
         scan: { text: '', embeds: 0, groups: [], authors: new Set(), unknown: false },
-        blocks: new Set(), typingNow: new Set(), announced: false, timer: null,
+        blocks: new Set(), typingNow: new Set(), tell: new Set(), told: new Set(), timer: null, announceTimer: null,
       };
       this.#bursts.set(who.id, burst);
     }
@@ -679,17 +856,35 @@ export class Removals {
     mergeScan(open.scan, scan);
     for (const block of scan.blocks) open.blocks.add(block);
     open.lastAt = now;
-    const fresh = [...scan.typingNow].filter((id) => !open.typingNow.has(id));
-    for (const id of fresh) open.typingNow.add(id);
-    if (fresh.length) {
-      open.announced = true;
-      this.hooks.broadcast({
-        t: 'removal', id: open.id, by: who.id, name: who.name, kind: who.kind, typing: fresh,
-        whole: linesOf(scan.groups) > 0, lines: linesOf(scan.groups),
-      });
+    for (const id of scan.typingNow) {
+      if (open.typingNow.has(id)) continue;
+      open.typingNow.add(id);
+      open.tell.add(id);
+    }
+    if (open.tell.size) {
+      // A note past REMOVAL_SNAPSHOT_MAX is not exported again to check: they are told at once.
+      if (open.large) this.#announce(open, null);
+      else open.announceTimer ??= setTimeout(() => this.#check(open), ANNOUNCE_MS);
     }
     if (open.timer) clearTimeout(open.timer);
     open.timer = setTimeout(() => this.settle(who.id), REMOVAL_SETTLE_MS);
+  }
+
+  /** ANNOUNCE_MS after a removal in someone's typing: tells them if words are really gone, else waits for more. */
+  #check(open: Burst): void {
+    open.announceTimer = null;
+    if (this.#bursts.get(open.who.id) !== open || open.tell.size === 0) return;
+    const passages = passagesOf(open.before, this.hooks.capture(), open.scan);
+    if (passages.length) this.#announce(open, passages);
+  }
+
+  #announce(open: Burst, passages: RemovedPassage[] | null): void {
+    const lines = passages ? linesOfPassages(passages) : linesOf(open.scan.groups);
+    for (const principal of open.tell) {
+      open.told.add(principal);
+      this.hooks.tell(principal, { t: 'removal', id: open.id, by: open.who.id, name: open.who.name, kind: open.who.kind, typing: [principal], whole: lines > 0, lines });
+    }
+    open.tell.clear();
   }
 
   /** Whether principal has a run open. */
@@ -703,8 +898,10 @@ export class Removals {
     if (!burst) return null;
     this.#bursts.delete(principal);
     if (burst.timer) clearTimeout(burst.timer);
-    const event = this.#store(burst.id, burst.who, burst.startedAt, burst.before, this.hooks.capture(), burst.scan);
-    if (burst.announced) this.hooks.broadcast({ t: 'removal-settled', id: burst.id, kept: event !== null });
+    if (burst.announceTimer) clearTimeout(burst.announceTimer);
+    const event = this.#store(burst.id, burst.who, burst.startedAt, burst.before, burst.large ? null : this.hooks.capture(), burst.scan);
+    if (event && burst.tell.size) this.#announce(burst, event.passages);
+    for (const told of burst.told) this.hooks.tell(told, { t: 'removal-settled', id: burst.id, kept: event !== null });
     return event;
   }
 
@@ -722,16 +919,16 @@ export class Removals {
   serverWrite<T>(who: Remover, doc: Y.Doc, origin: unknown, run: () => T): T {
     this.settleAll();
     const before = this.hooks.capture();
-    const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string>; whole: boolean; lines: number } = {
-      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(), whole: false, lines: 0,
+    const large = bytesOfNote(before) > REMOVAL_SNAPSHOT_MAX;
+    const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string> } = {
+      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(),
     };
     const listen = (transaction: Y.Transaction) => {
       if (transaction.origin !== origin) return;
       const scan = scanTransaction(transaction, who.id, this.log, this.now());
       if (!scan) return;
-      found.whole ||= scan.groups.length > 0;
-      found.lines += scan.groups.length;
       mergeScan(found, { ...scan, groups: [] });
+      found.groups.push(...scan.groups);
       found.others ||= scan.others;
       for (const id of scan.typingNow) found.typingNow.add(id);
       found.any = true;
@@ -747,22 +944,28 @@ export class Removals {
       const at = this.now();
       if (found.others) this.hooks.saveBefore(before, at);
       const id = crypto.randomUUID();
-      const event = this.#store(id, who, at, before, this.hooks.capture(), found);
+      const scan: BurstScan = large
+        ? { ...found, groups: [{ key: id, topIndex: 0, whole: found.groups.length > 0, text: found.text, depth: 0, place: { inline: null, root: null } }] }
+        : found;
+      const event = this.#store(id, who, at, before, large ? null : this.hooks.capture(), scan);
       // Whoever was typing in what the write removed is told, as for a person's removal; the act is already whole.
-      if (event && found.typingNow.size) {
-        this.hooks.broadcast({ t: 'removal', id, by: who.id, name: who.name, kind: who.kind, typing: [...found.typingNow], whole: found.whole, lines: found.lines });
-        this.hooks.broadcast({ t: 'removal-settled', id, kept: true });
+      if (event) {
+        const lines = linesOfPassages(event.passages);
+        for (const principal of found.typingNow) {
+          this.hooks.tell(principal, { t: 'removal', id, by: who.id, name: who.name, kind: who.kind, typing: [principal], whole: lines > 0, lines });
+          this.hooks.tell(principal, { t: 'removal-settled', id, kept: true });
+        }
       }
     }
     return result;
   }
 
-  #store(id: string, who: Remover, at: number, before: VersionContent, after: VersionContent, scan: BurstScan): RemovalEvent | null {
-    const passages = passagesOf(before, after, scan);
+  #store(id: string, who: Remover, at: number, before: VersionContent, after: VersionContent | null, scan: BurstScan): RemovalEvent | null {
+    const passages = after ? passagesOf(before, after, scan) : passagesOfScan(scan);
     if (passages.length === 0) return null;
     const event: RemovalEvent = {
       id, at, by: who.id, byName: who.name, byKind: who.kind, authorIds: [...scan.authors],
-      passages, restored: [], hasBefore: true, title: before.title, before: before.markdown,
+      passages, restored: [], hasBefore: after !== null, title: before.title, before: after ? before.markdown : null,
     };
     this.log.insert(event);
     return event;

@@ -36,6 +36,7 @@ interface RemovalShape {
   id: string;
   passages: (RestorablePassage & { restoredBy?: string })[];
   restored: { passage: number }[];
+  before: string | null;
 }
 
 async function fetchRemoval(docId: string, id: string): Promise<RemovalShape | null> {
@@ -45,40 +46,80 @@ async function fetchRemoval(docId: string, id: string): Promise<RemovalShape | n
   return json.removal ?? null;
 }
 
-/** Records on the server that passage index of event id was restored, so History says so. */
-export async function noteRestored(docId: string, id: string, passage: number): Promise<void> {
-  await sessionFetch(docUrl(docId) + '/removals/' + encodeURIComponent(id) + '/restored', {
+const restoredUrl = (docId: string, id: string) => docUrl(docId) + '/removals/' + encodeURIComponent(id) + '/restored';
+
+/**
+ * Asks the server to record that passage of event id is being restored, before its words go back: it decides once, so
+ * a second press, a second person or words already back in the note get 'already' and nothing is pasted.
+ */
+export async function claimRestore(docId: string, id: string, passage: number): Promise<'ok' | 'already' | 'failed'> {
+  const response = await sessionFetch(restoredUrl(docId, id), {
     method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ passage }),
+  }).catch(() => null);
+  if (!response) return 'failed';
+  if (response.ok) return 'ok';
+  return response.status === 409 ? 'already' : 'failed';
+}
+
+/** A claimed restore that could not go in: it can be restored again. */
+export async function releaseRestore(docId: string, id: string, passage: number): Promise<void> {
+  await sessionFetch(restoredUrl(docId, id), {
+    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ passage, undo: true }),
   }).catch(() => undefined);
 }
 
+/** Restores in flight, per note and event: a second press while one runs does nothing. */
+const restoring = new Set<string>();
+
+/** What the pill says once Restore is done. */
+export const ALREADY_RESTORED = 'Already restored';
+export const RESTORED_PART = 'Restored the first part. The rest was too long to keep.';
+
 /**
  * Restores the passages of event id that are not restored yet (only passage, when given) into the open note's live
- * editor, then confirms in the pill with Undo. False when there is no live editor or no such event.
+ * editor, each once the server has recorded it, then confirms in the pill with Undo. False when there is no live
+ * editor or no such event, when nothing went in, or while the same restore is already running.
  */
 export async function restoreRemoval(docId: string, id: string, only?: number): Promise<boolean> {
-  const editor = liveEditorOf(docId);
-  const removal = editor ? await fetchRemoval(docId, id) : null;
-  if (!editor || !removal) {
-    showActionFeedback(docId, { type: 'error', message: 'This could not be restored.' });
-    return false;
+  const key = docId + '\n' + id;
+  if (restoring.has(key)) return false;
+  restoring.add(key);
+  try {
+    const editor = liveEditorOf(docId);
+    const removal = editor ? await fetchRemoval(docId, id) : null;
+    if (!editor || !removal) {
+      showActionFeedback(docId, { type: 'error', message: 'This could not be restored.' });
+      return false;
+    }
+    const done = new Set(removal.restored.map((entry) => entry.passage));
+    const indexes = removal.passages.map((_, index) => index).filter((index) => (only === undefined ? !done.has(index) : index === only));
+    // Last first, so each one's place is still where the note says it was.
+    let any = false;
+    let already = indexes.length === 0 ? 1 : 0;
+    let cut = false;
+    for (const index of [...indexes].reverse()) {
+      const claim = await claimRestore(docId, id, index);
+      if (claim === 'already') already += 1;
+      if (claim !== 'ok') continue;
+      const passage = removal.passages[index]!;
+      if (!restorePassage(editor, passage, removal.before)) {
+        void releaseRestore(docId, id, index);
+        continue;
+      }
+      any = true;
+      cut ||= passage.cut === true;
+    }
+    if (!any) {
+      showActionFeedback(docId, already ? { type: 'success', message: ALREADY_RESTORED } : { type: 'error', message: 'This could not be restored.' });
+      return false;
+    }
+    showActionFeedback(docId, { type: 'success', message: cut ? RESTORED_PART : 'Restored', action: { label: 'Undo', onClick: () => undoIn(editor) } });
+    return true;
+  } finally {
+    restoring.delete(key);
   }
-  const done = new Set(removal.restored.map((entry) => entry.passage));
-  const indexes = removal.passages.map((_, index) => index).filter((index) => (only === undefined ? !done.has(index) : index === only));
-  // Last first, so each one's place is still where the note says it was.
-  let any = false;
-  for (const index of [...indexes].reverse()) {
-    if (!restorePassage(editor, removal.passages[index]!)) continue;
-    any = true;
-    void noteRestored(docId, id, index);
-  }
-  if (!any) {
-    showActionFeedback(docId, { type: 'error', message: 'This could not be restored.' });
-    return false;
-  }
-  showActionFeedback(docId, { type: 'success', message: 'Restored', action: { label: 'Undo', onClick: () => undoIn(editor) } });
-  return true;
 }
 
 /** A removal broadcast for docId, as this tab hears it. */
