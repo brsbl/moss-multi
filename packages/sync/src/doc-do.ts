@@ -17,7 +17,7 @@ import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import {
   bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
-  type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
+  type AnchorMove, type DocLimit, type PictureFollow, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
   attachmentFrom, classifySync, connectCode, deletesCovered, EVERYONE, parseFrame, revocationCode, stateBytesAfter, windowed, WriteRate, type Attachment, type DeleteSet,
@@ -1012,6 +1012,10 @@ export class DocDO extends YServer<SyncEnv> {
       if (roleAtLeast(attachment.role, 'editor')) this.#moves.set(connection, frame.moves);
       return;
     }
+    if (frame.kind === 'follow') {
+      if (roleAtLeast(attachment.role, 'editor') && !this.isReadOnly(connection)) this.#follow(connection, store, frame.follows);
+      return;
+    }
     if (frame.kind === 'awareness') {
       if (!awarenessTooLarge(frame.bytes, this.#limits.awarenessMaxBytes)) receivePresence(this.document.awareness, connection, message, [...this.getConnections()], (id) => this.#botClient(id));
       return;
@@ -1099,6 +1103,18 @@ export class DocDO extends YServer<SyncEnv> {
       if (ranges.length > WRITTEN_RANGES) ranges.shift();
       written.set(client, ranges);
     }
+  }
+
+  /**
+   * Comments a picture's removal detached follow a copy of it this socket put in (comments.md §15). DocComments checks
+   * each: the removal's token, a picture with the same source, and an item this socket's own writes added.
+   */
+  #follow(connection: Connection, store: DocStore, follows: PictureFollow[]): void {
+    const comments = this.#comments;
+    const written = this.#written.get(connection);
+    if (!comments || !written || holdsOf(store).size > 0 || store.meta('deleted') === '1') return;
+    const own = (item: Y.Item) => !!written.get(item.id.client)?.some(([from, to]) => item.id.clock >= from && item.id.clock < to);
+    for (const [id, position, token] of follows) comments.follow(id, position, token, own);
   }
 
   /**

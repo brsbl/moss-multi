@@ -11,7 +11,7 @@ import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
-  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeMovesFrame, encodeSyncFrame, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
+  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeFollowFrame, encodeMovesFrame, encodeSyncFrame, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import { attachPayloadDocs, namedPayloadIds, PayloadDocs, PayloadSync } from '@moss-multi/sync/payload-docs';
 import { applyDeletes, deletesUpdate, landedWhole, PasteWatch, rollBackPaste, withoutDeletes, type PasteRecord, type PayloadSpan, type Ranges } from '@moss-multi/sync/paste-rollback';
@@ -20,7 +20,7 @@ import YProvider from 'y-partyserver/provider';
 import * as Y from 'yjs';
 import { knownRole, startRoleRead, supersedeRoleReads } from '../access.ts';
 import { onOutdated } from '../client-protocol.ts';
-import { existingModel } from '../comments/model.ts';
+import { existingModel, setFollowSender } from '../comments/model.ts';
 import { heldRead } from '../leave.ts';
 import { leaveTo } from '../navigation.ts';
 import { refuseInput, settleRefusal } from '../refusal.ts';
@@ -552,6 +552,16 @@ export class DocSession {
     });
     broadcastAwarenessOnUpdate(this.provider);
     closeNormally(this.provider, () => this.#lingering);
+    // A cut or moved picture's comments follow the copy this socket put in (comments.md §15). Sent a turn later, so
+    // the frame that put it in has gone first and the DocDO counts it as this socket's.
+    setFollowSender(this.doc, (follows) => {
+      const ws = this.provider.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;
+      setTimeout(() => {
+        if (this.provider.ws === ws && ws.readyState === WebSocket.OPEN) ws.send(encodeFollowFrame(follows));
+      }, 0);
+      return true;
+    });
     this.#replay = new Replay((update) => {
       const ws = this.provider.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;

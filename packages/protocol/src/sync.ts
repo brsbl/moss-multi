@@ -274,6 +274,49 @@ export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
   }
 }
 
+/**
+ * A picture this socket put in that the comments on a cut or moved copy of it may follow (comments.md §15):
+ * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position, token], …]]`, the position naming the new picture's
+ * embed and the token the one the DocDO wrote on the comment's anchor when that picture's removal detached it.
+ */
+export const FOLLOW_MESSAGE = 9;
+export const FOLLOW_MAX = 64;
+const FOLLOW_MAX_BYTES = 32 * 1024;
+
+export type PictureFollow = [id: string, position: string, token: string];
+
+export function encodeFollowFrame(follows: PictureFollow[]): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify(follows.slice(0, FOLLOW_MAX)));
+  const head = [FOLLOW_MESSAGE];
+  writeVarUint(head, body.length);
+  const frame = new Uint8Array(head.length + body.length);
+  frame.set(head);
+  frame.set(body, head.length);
+  return frame;
+}
+
+/** The follows a frame names, or null when it is not a well-formed follow frame. */
+export function decodeFollowFrame(bytes: Uint8Array): PictureFollow[] | null {
+  if (bytes[0] !== FOLLOW_MESSAGE || bytes.length > FOLLOW_MAX_BYTES) return null;
+  let at = 1;
+  let size = 0;
+  for (let scale = 1; ; scale *= 0x80) {
+    if (at >= bytes.length || scale > 2 ** 28) return null;
+    const byte = bytes[at++];
+    size += (byte & 0x7f) * scale;
+    if (byte < 0x80) break;
+  }
+  if (at + size !== bytes.length) return null;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
+    if (!Array.isArray(parsed) || parsed.length > FOLLOW_MAX) return null;
+    const ok = parsed.every((one) => Array.isArray(one) && one.length === 3 && one.every((part) => typeof part === 'string' && part.length <= 200));
+    return ok ? (parsed as PictureFollow[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Headers the Worker sets after stripping every client `x-moss-*` and `x-partykit-*` header. */
 export const TRUSTED = {
   principal: 'x-moss-principal',

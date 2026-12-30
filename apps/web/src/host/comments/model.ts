@@ -4,7 +4,10 @@
 //   so an anchor follows a bold or an Enter in the same frame instead of waiting for the server's re-mint;
 // - pending comments, keyed by the id the composer proposed, shown until the server's record arrives.
 import { AnchorEngine, type Anchor } from '@moss-multi/core/anchor-frame';
-import { fromBase64 } from '@moss-multi/core/tree-anchor';
+import { pictureOf } from '@moss-multi/core/picture-comment';
+import { fromBase64, toBase64 } from '@moss-multi/core/tree-anchor';
+import { pictureKey } from '@moss-multi/protocol/picture-area';
+import type { PictureFollow } from '@moss-multi/protocol/sync';
 import * as Y from 'yjs';
 
 export type CommentSource = 'user' | 'agent' | 'external';
@@ -46,6 +49,23 @@ export function liveItem(doc: Y.Doc, value: string): Y.Item | null {
 
 const isLive = (doc: Y.Doc, anchor: Anchor) => liveItem(doc, anchor.start) !== null && liveItem(doc, anchor.end) !== null;
 
+/** How long a picture this tab put in may take the comments of a cut or moved copy of it (comments.md §15). */
+const PLACED_MS = 2 * 60_000;
+
+/** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
+const itemPosition = (id: Y.ID): string =>
+  toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: id.client, clock: id.clock }, assoc: 0 })));
+
+/** Sends a doc's follows on its socket; false when it cannot now (the next change tries again). */
+type FollowSender = (follows: PictureFollow[]) => boolean;
+const followSenders = new WeakMap<Y.Doc, FollowSender>();
+
+/** The doc session's socket, for the follows its comments model names. */
+export function setFollowSender(doc: Y.Doc, send: FollowSender | null): void {
+  if (send) followSenders.set(doc, send);
+  else followSenders.delete(doc);
+}
+
 export class CommentsModel {
   readonly #records = new Map<string, CommentRecord>();
   readonly #anchors = new Map<string, Anchor>();
@@ -53,6 +73,10 @@ export class CommentsModel {
   readonly #listeners = new Set<() => void>();
   readonly #engine: AnchorEngine;
   readonly #map: Y.Map<unknown>;
+  /** Pictures this tab put in lately, by the key of their source (comments.md §15). */
+  #placed: { position: string; key: string; at: number }[] = [];
+  /** Follows already sent, by comment and token, so each is named once. */
+  readonly #asked = new Set<string>();
 
   constructor(readonly doc: Y.Doc) {
     this.#map = doc.getMap('comments');
@@ -146,13 +170,57 @@ export class CommentsModel {
   }
 
   readonly #onMap = (event: Y.YMapEvent<unknown>): void => {
-    for (const key of event.keysChanged) this.#take(key, this.#map.get(key));
+    let follow = false;
+    for (const key of event.keysChanged) {
+      const value = this.#map.get(key);
+      this.#take(key, value);
+      follow ||= key.startsWith('a:') && !!(value as Anchor | undefined)?.follow;
+    }
+    if (follow) this.#follow();
     this.#changed();
   };
+
+  /**
+   * The pictures a transaction of this tab put in (a paste, a moved cell, a restored line): the comments a cut or move
+   * detached from a picture with the same source may follow one, once the server's anchor names that removal.
+   */
+  #notePlaced(txn: Y.Transaction): void {
+    const client = this.doc.clientID;
+    const from = txn.beforeState.get(client) ?? 0;
+    const structs = this.doc.store.clients.get(client) ?? [];
+    const now = Date.now();
+    const placed = this.#placed.filter((one) => now - one.at < PLACED_MS);
+    const before = placed.length;
+    for (let i = structs.length - 1; i >= 0 && structs[i]!.id.clock + structs[i]!.length > from; i -= 1) {
+      const struct = structs[i]!;
+      if (!(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentType)) continue;
+      const picture = pictureOf(struct.content.type);
+      if (picture) placed.push({ position: itemPosition(struct.id), key: pictureKey(picture.src), at: now });
+    }
+    this.#placed = placed;
+    if (placed.length > before) this.#follow();
+  }
+
+  /** Names, once each, a picture this tab put in for every detached comment whose removal took one like it. */
+  #follow(): void {
+    const send = followSenders.get(this.doc);
+    if (!send || this.#placed.length === 0) return;
+    const out: PictureFollow[] = [];
+    for (const [key, value] of this.#map) {
+      if (!key.startsWith('a:')) continue;
+      const follow = (value as Anchor | undefined)?.status === 'orphaned' ? (value as Anchor).follow : undefined;
+      const id = key.slice(2);
+      if (!follow || this.#asked.has(`${id}:${follow.token}`)) continue;
+      const placed = this.#placed.find((one) => one.key === follow.picture && liveItem(this.doc, one.position));
+      if (placed) out.push([id, placed.position, follow.token]);
+    }
+    if (out.length > 0 && send(out)) for (const [id, , token] of out) this.#asked.add(`${id}:${token}`);
+  }
 
   readonly #onTransaction = (txn: Y.Transaction): void => {
     // The first sync builds the whole doc in one transaction; there is nothing to follow yet.
     if (txn.beforeState.size === 0 || this.#anchors.size === 0) return;
+    if (txn.local) this.#notePlaced(txn);
     let changes: Map<string, Anchor>;
     try {
       changes = this.#engine.frame(txn);

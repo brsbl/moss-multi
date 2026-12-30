@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
 import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, toBase64, type TextQuote } from '@moss-multi/core/tree-anchor';
-import { pictureOn, picturesWithSource } from '@moss-multi/core/picture-comment';
+import { pictureItemAt, pictureOf, pictureOn, pictureRemoved, picturesWithSource } from '@moss-multi/core/picture-comment';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
 import type { ImportedMarks } from '../server-doc.ts';
@@ -148,7 +148,7 @@ export class DocComments {
     doc.on('afterTransaction', (txn: Y.Transaction) => {
       if (ENGINE_SKIPPED_ORIGINS.has(txn.origin)) return;
       try {
-        for (const [id, anchor] of this.#engine.frame(txn, this.#moves)) this.#pending.set(id, anchor);
+        for (const [id, anchor] of this.#engine.frame(txn, this.#moves)) this.#pending.set(id, this.#withFollow(id, anchor));
       } catch (error) {
         // The frame has applied; a forged shape the engine cannot read must not stop it persisting.
         console.error('comment anchor engine failed on a frame', error);
@@ -158,6 +158,44 @@ export class DocComments {
 
   get client(): number {
     return this.#writer.client;
+  }
+
+  /**
+   * A comment this frame detached from a picture it removed carries a token for that removal and the picture's key, so
+   * it can follow the picture when the remover puts a copy back in (follow); an anchored one carries none. Read before
+   * garbage collection, while the removed picture's fields are still there (comments.md §15).
+   */
+  #withFollow(id: string, anchor: Anchor): Anchor {
+    if (anchor.status === 'anchored') {
+      if (!anchor.follow) return anchor;
+      const { follow: _gone, ...rest } = anchor;
+      return rest;
+    }
+    const before = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
+    if (before?.status !== 'anchored' || before.kind !== 'block') return anchor;
+    const picture = pictureRemoved(this.doc, before.start);
+    return picture ? { ...anchor, follow: { token: followToken(), picture: pictureKey(picture.src) } } : anchor;
+  }
+
+  /**
+   * Puts a root that a picture's removal detached on a copy of that picture (comments.md §15): only while its anchor
+   * still carries that removal's `token` (so never one deleted, or attached anywhere, since), onto a live picture with
+   * the same source that `own` says the caller's socket put in. True when it moved.
+   */
+  follow(id: string, position: string, token: string, own: (item: Y.Item) => boolean): boolean {
+    if (!ID.test(id) || this.#pending.has(id)) return false;
+    const comments = this.doc.getMap<unknown>('comments');
+    const record = comments.get(`c:${id}`) as CommentRecord | undefined;
+    const anchor = comments.get(`a:${id}`) as Anchor | undefined;
+    if (!record || record.parentId !== undefined || anchor?.status !== 'orphaned' || !anchor.follow || anchor.follow.token !== token) return false;
+    const item = pictureItemAt(this.doc, position);
+    const picture = item ? pictureOf((item.content as Y.ContentType).type) : null;
+    if (!item || !picture || !own(item) || pictureKey(picture.src) !== anchor.follow.picture) return false;
+    const placed = this.#place({ kind: 'block', start: position, end: position });
+    if ('error' in placed) return false;
+    this.#writer.write((map) => map.set(`a:${id}`, placed.anchor));
+    this.#engine.set(id, placed.anchor);
+    return true;
   }
 
   /** The places the next client frame names for the comments it moved, or none. */
@@ -641,6 +679,12 @@ function safeItem(value: string): Y.ID | null {
   } catch {
     return null;
   }
+}
+
+/** A removal's token: unguessable, so only a socket that read the detached anchor can name it. */
+function followToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return toBase64(bytes).replace(/=+$/, '');
 }
 
 /** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
