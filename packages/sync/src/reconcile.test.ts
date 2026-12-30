@@ -775,6 +775,24 @@ describe('a picture an agent renamed keeps its comments (comments.md §15) @p:me
     }
   });
 
+  it('a picture whose file is found once before the edit and once after it is the same picture, whatever changed around it', () => {
+    for (const edited of [
+      // A new alt text and a caption added right below it.
+      'Intro.\n\n![The studio site](assets/site.png)\n\nThe site, as it opened in May.\n\nTail.',
+      // A new alt text, a caption above, the words after it rewritten and another picture added.
+      'A caption above.\n\nIntro.\n\n![The studio site](assets/site.png)\n\n![A plan](assets/plan.png)\n\nOther words.',
+    ]) {
+      const live = docOf(NOTE);
+      const before = pictureOf(live).id;
+      const target = docOf(edited);
+      expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
+      expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
+      const kept = pictureItems(live).find((item) => ((item.content as Y.ContentType).type as Y.XmlElement).getAttribute('__src') === 'assets/site.png')!;
+      expect(kept.id, `${edited}: the same item`).toEqual(before);
+      expect(((kept.content as Y.ContentType).type as Y.XmlElement).getAttribute('__altText')).toBe('The studio site');
+    }
+  });
+
   it('a picture with both its source and its alt text changed is another picture, replaced as before', () => {
     const live = docOf(NOTE);
     const before = pictureOf(live);

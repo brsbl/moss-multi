@@ -798,7 +798,59 @@ export class AnchorEngine {
         if (changed) out.set(id, changed);
       }
     }
+    this.#followPictures(txn, hits, out);
     return out;
+  }
+
+  /**
+   * A block comment on a picture this frame deleted follows it to the one picture the frame made with the same file
+   * (comments.md §15): the file was found once in the note before the frame and once after it, so it is the same
+   * picture, moved to another parent (a table cell) or rewritten, whatever changed around it or in its alt text.
+   */
+  #followPictures(txn: Y.Transaction, hits: ReadonlySet<string>, out: Map<string, Anchor>): void {
+    const lost = new Map<string, string[]>();
+    for (const id of hits) {
+      const was = this.get(id);
+      if (out.get(id)?.status !== 'orphaned' || was?.status !== 'anchored' || was.kind !== 'block') continue;
+      const item = itemOf(this.doc, was.start);
+      const src = item?.deleted ? removedPicture(item) : null;
+      if (src) lost.set(src, [...(lost.get(src) ?? []), id]);
+    }
+    if (!lost.size) return;
+    const gone = new Map<string, number>();
+    Y.iterateDeletedStructs(txn, txn.deleteSet, (struct) => {
+      const src = struct instanceof Y.Item ? removedPicture(struct) : null;
+      if (src && lost.has(src)) gone.set(src, (gone.get(src) ?? 0) + 1);
+    });
+    const made = new Map<string, Y.Item[]>();
+    for (const [client, after] of txn.afterState) {
+      const before = txn.beforeState.get(client) ?? 0;
+      const structs = this.doc.store.clients.get(client);
+      if (after <= before || !structs) continue;
+      for (let i = Y.findIndexSS(structs, before); i < structs.length && structs[i]!.id.clock < after; i += 1) {
+        const struct = structs[i]!;
+        if (!(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentType)) continue;
+        const src = livePicture(struct.content.type);
+        if (src && lost.has(src)) made.set(src, [...(made.get(src) ?? []), struct]);
+      }
+    }
+    for (const [src, ids] of lost) {
+      const fresh = made.get(src);
+      if (gone.get(src) !== 1 || fresh?.length !== 1) continue;
+      // Once after the frame: no other live picture has the file.
+      let all = 0;
+      const visit = (type: Y.AbstractType<unknown>): void => {
+        for (let at = type._start; at && all < 2; at = at.right) {
+          if (at.deleted || !(at.content instanceof Y.ContentType)) continue;
+          if (livePicture(at.content.type) === src) all += 1;
+          visit(at.content.type);
+        }
+      };
+      visit(this.doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
+      if (all !== 1) continue;
+      const at = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: fresh[0]!.id.client, clock: fresh[0]!.id.clock }, assoc: 0 })));
+      for (const id of ids) out.set(id, { kind: 'block', start: at, end: at, status: 'anchored', quote: this.get(id)!.quote });
+    }
   }
 
   #anchored(view: View, anchor: Anchor, id: string): Anchor | null {
@@ -1338,4 +1390,36 @@ export function anchorText(doc: Y.Doc, anchor: Anchor): string | null {
     if (error instanceof OverBudget) return null;
     throw error;
   }
+}
+
+/** The item a b64 RelativePosition names, live or deleted, or null. */
+function itemOf(doc: Y.Doc, position: string): Y.Item | null {
+  try {
+    const id = Y.decodeRelativePosition(fromBase64(position)).item;
+    if (!id || id.clock >= Y.getState(doc.store, id.client)) return null;
+    const item = Y.getItem(doc.store, id);
+    return item instanceof Y.Item ? item : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A live picture decorator's file (ImageNode's `__type` and `__src` attributes), or null. */
+function livePicture(type: Y.AbstractType<unknown>): string | null {
+  if (!(type instanceof Y.XmlElement) || type.getAttribute('__type') !== 'image') return null;
+  const src: unknown = type.getAttribute('__src');
+  return typeof src === 'string' ? src : null;
+}
+
+/** The file of a picture decorator deleted in this frame, read before garbage collection, or null. */
+function removedPicture(item: Y.Item): string | null {
+  if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) return null;
+  const map = item.content.type._map;
+  const read = (key: string): unknown => {
+    const at = map.get(key);
+    const values = at ? at.content.getContent() : [];
+    return values[values.length - 1];
+  };
+  const src = read('__src');
+  return read('__type') === 'image' && typeof src === 'string' ? src : null;
 }
