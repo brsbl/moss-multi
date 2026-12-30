@@ -10,6 +10,8 @@ import { pictureKey } from '@moss-multi/protocol/picture-area';
 import { createEditor } from 'lexical';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import { buildCommentMetadata } from '@moss-desktop/renderer/editor/utils/comment-export';
+import { hydrateComments } from '@moss-desktop/renderer/editor/utils/comment-import';
 import { setPictureAreasSource } from './areas-switch.ts';
 import { areasOn, bindCommentPaint, painterOf } from './paint.ts';
 
@@ -135,4 +137,18 @@ it('comments on part of a picture stay readable and unchanged with the switch of
   expect(after['c:reply']?.text).toBe('The left one?');
   expect(after['c:cuff'], 'the comment nobody touched is as it was').toEqual(stored['c:cuff']);
   stop();
+});
+
+it("a file-backed note's comments keep their part and picture name through moss's read and save @p:mean-1", () => {
+  const area = { ...PART, picture: pictureKey(SRC[0]!) };
+  const read = hydrateComments({
+    part: { text: 'This collar.', createdAt: 1, updatedAt: 1, source: 'user', area, pictureLabel: 'Shirt collar' },
+    whole: { text: 'All of it.', createdAt: 2, updatedAt: 2, source: 'user', pictureLabel: 'Coat cuff' },
+  });
+  // moss edits a comment by copying it with new words, as its thread view does.
+  const edited = { ...read, part: { ...read.part!, text: 'This collar, the soft roll.', updatedAt: 3 } };
+  const saved = buildCommentMetadata(edited);
+  expect(saved.part).toMatchObject({ text: 'This collar, the soft roll.', area, pictureLabel: 'Shirt collar' });
+  expect(saved.whole).toMatchObject({ pictureLabel: 'Coat cuff' });
+  expect(saved.whole).not.toHaveProperty('area');
 });

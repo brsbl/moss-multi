@@ -524,13 +524,14 @@ const PICTURE_FIELDS = ['src', 'altText'] as const;
 
 /**
  * The one picture in a gap that an edit renamed: the gap's only unpaired picture on each side, alike in every other
- * prop and in its source or its alt text, placed between the same pairs. It is the same picture, so it is updated in
- * place and its comments stay on it. Anything less clear is left unpaired, replaced as before: a comment never moves
- * to another picture.
+ * prop and in its source or its alt text, in the same place: its neighbours on each side (or the parent's edge, as in
+ * a table cell) are the same on both sides. It is the same picture, so it is updated in place and its comments stay on
+ * it. Anything less clear is left unpaired, replaced as before: a comment never moves to another picture.
  */
 function renamedPicture(
   gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
-  paired: ReadonlySet<number>, match: ReadonlyMap<number, unknown>, pairs: ReadonlyArray<[number, number]>,
+  paired: ReadonlySet<number>, match: ReadonlyMap<number, { li: number }>, pairs: ReadonlyArray<[number, number]>,
+  end: readonly [number, number],
 ): [number, number] | null {
   const lone = gapL.filter((k) => !paired.has(k) && liveOwn[k]!.type === 'image');
   const wanted = gapT.filter((k) => !match.has(k) && targets[k]!.type === 'image');
@@ -546,6 +547,11 @@ function renamedPicture(
   };
   if (rest(from) !== rest(to) || !PICTURE_FIELDS.some((key) => from[key] === to[key])) return null;
   if (pairs.some(([l, t]) => (l < li) !== (t < ti))) return null;
+  // Its neighbours: both the parent's start or end, the pair that closes the gap, or a pair made before it.
+  const together = (l: number, t: number) =>
+    (l === -1 && t === -1) || (l === liveOwn.length && t === targets.length) || (l === end[0] && t === end[1]) ||
+    match.get(t)?.li === l || pairs.some(([a, b]) => a === l && b === t);
+  if (!together(li - 1, ti - 1) || !together(li + 1, ti + 1)) return null;
   return [li, ti];
 }
 
@@ -621,7 +627,9 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
         paired.add(gapL[gl]!);
         pairs.push([gapL[gl]!, gapT[gt]!]);
       }
-      const picture = renamedPicture(gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs);
+      const picture = renamedPicture(
+        gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs, [li, ti],
+      );
       if (picture) {
         match.set(picture[1], { li: picture[0], exact: false });
         paired.add(picture[0]);
