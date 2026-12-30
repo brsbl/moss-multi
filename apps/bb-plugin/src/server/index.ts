@@ -7,9 +7,9 @@
 //   POST /m-ticket   a single-use socket ticket (owner, same-origin, page key)
 //   WS   /m-socket   a socket, admitted by its ticket
 import { fileURLToPath } from 'node:url';
-import { PAGE_KEY_HEADER, PLUGIN_ID, ROUTES } from './constants.ts';
+import { PAGE_ENDED_HEADER, PAGE_KEY_HEADER, PLUGIN_ID, ROUTES } from './constants.ts';
 import { forward } from './forward.ts';
-import { API_PATH, SOCKET_PATH, crossSite, innerPath, ownHost, refuseCall, refusePage } from './guard.ts';
+import { API_PATH, SOCKET_PATH, crossSite, innerPath, ownHost, refuseCall, refusePage, type Refusal } from './guard.ts';
 import { PageKeys, Tickets } from './keys.ts';
 import { appPage, frameDocument, notice } from './page.ts';
 import { loadPinnedClient, type PinnedClient } from './pin.ts';
@@ -22,6 +22,8 @@ const BASE = `/api/v1/plugins/${PLUGIN_ID}/http`;
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 /** How long the site's answer on whether it still admits this client is kept. */
 const ADMITTED_MS = 60_000;
+/** The site's version check is given up after this, and the page loads as it would for an unreachable site. */
+const VERSION_CHECK_MS = 10_000;
 
 /** Where the pinned build's files are, as the browser addresses bb: behind bb connect, the forwarded host. */
 function staticBase(request: Request): string {
@@ -32,6 +34,12 @@ function staticBase(request: Request): string {
 }
 
 const refused = (status: number) => new Response(status === 405 ? 'Method not allowed' : 'Forbidden', { status, headers: { 'cache-control': 'no-store' } });
+/** A refused call; one from a page whose key has ended says so, and the page loads again for a new key. */
+function refusedCall(refusal: Refusal): Response {
+  const response = refused(refusal.status);
+  if (refusal.reason === 'page-ended') response.headers.set(PAGE_ENDED_HEADER, '1');
+  return response;
+}
 
 export default function mossNext(bb: BbPluginApi): void {
   const settings = bb.settings.define({
@@ -71,11 +79,15 @@ export default function mossNext(bb: BbPluginApi): void {
     if (admitted && admitted.site === origin && Date.now() - admitted.at < ADMITTED_MS) return admitted.ok;
     let ok: boolean;
     try {
-      const response = await fetch(`${origin}/api/workspace`, { headers: { 'x-moss-client-protocol': String(pinned.pin.protocol) }, redirect: 'manual' });
+      const response = await fetch(`${origin}/api/workspace`, {
+        headers: { 'x-moss-client-protocol': String(pinned.pin.protocol) },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(VERSION_CHECK_MS),
+      });
       ok = response.status !== 426;
       await response.body?.cancel();
     } catch {
-      ok = true; // an unreachable site is the app's to show, as on the web
+      ok = true; // an unreachable or slow site is the app's to show, as on the web
     }
     admitted = { site: origin, at: Date.now(), ok };
     return ok;
@@ -106,7 +118,7 @@ export default function mossNext(bb: BbPluginApi): void {
     const request = context.req.raw;
     const inner = innerPath(new URL(request.url).searchParams.get('p'), API_PATH);
     const refusal = refuseCall(request.method, request.headers, owner(context), await pageKeys.valid(request.headers.get(PAGE_KEY_HEADER)), inner);
-    if (refusal) return refused(refusal.status);
+    if (refusal) return refusedCall(refusal);
     const origin = await site();
     if (origin === null) return new Response(JSON.stringify({ error: 'moss-site-unset' }), { status: 503, headers: { 'content-type': 'application/json' } });
     if (inner === null) return new Response('Not found', { status: 404 });
@@ -123,7 +135,7 @@ export default function mossNext(bb: BbPluginApi): void {
   bb.http.route('POST', ROUTES.ticket, async (context) => {
     const request = context.req.raw;
     const refusal = refuseCall('POST', request.headers, owner(context), await pageKeys.valid(request.headers.get(PAGE_KEY_HEADER)), null);
-    if (refusal) return refused(refusal.status);
+    if (refusal) return refusedCall(refusal);
     const body = (await request.json().catch(() => null)) as { p?: unknown } | null;
     const path = innerPath(typeof body?.p === 'string' ? body.p : null, SOCKET_PATH);
     if (path === null) return new Response('Not found', { status: 404 });

@@ -33,6 +33,9 @@ export const PUBLIC_ORIGIN_ATTR = 'data-moss-public-origin';
 /** bb's own page for Moss Next: the navigation panel the plugin's app adds (apps/bb-plugin/src/app). */
 export const PANEL_PATH = `/plugins/${PLUGIN_ID}/notes`;
 
+/** Set on a refusal of a page whose key has ended (a sign-out): the page loads again, keeping unsent words. */
+export const PAGE_ENDED_HEADER = 'x-moss-next-page-ended';
+
 /** The message the Moss page posts to bb's page with the app path it shows, so bb's address follows the open note. */
 export const PATH_MESSAGE = 'moss-next:path';
 

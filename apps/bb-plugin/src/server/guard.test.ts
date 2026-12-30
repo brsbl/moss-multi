@@ -40,6 +40,11 @@ describe('refuseCall', () => {
     expect(refuseCall('GET', h({ origin: 'null' }), true, true, '/api/workspace')?.reason).toBe('cross-site');
     expect(refuseCall('POST', own, true, false, '/api/workspace')?.reason).toBe('no-page-key');
   });
+  it('says when the key a page sent has ended, so the page loads again for a new one', () => {
+    const sent = h({ 'sec-fetch-site': 'same-origin', 'x-moss-next-page': 'ended-key' });
+    expect(refuseCall('GET', sent, true, false, '/api/workspace')).toEqual({ status: 403, reason: 'page-ended' });
+    expect(refuseCall('GET', sent, false, false, '/api/workspace')?.reason, 'only to the owner').toBe('not-owner');
+  });
   it('lets the page show a note\'s picture without a key, and nothing else', () => {
     const image = h({ 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'image' });
     expect(refuseCall('GET', image, true, false, '/api/docs/d1/assets/a.png')).toBeNull();

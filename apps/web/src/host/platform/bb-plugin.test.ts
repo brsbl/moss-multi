@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // The bb plugin's page as a frame of bb's page: what it tells bb's address, and how it opens links to site notes.
-import { PATH_MESSAGE, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
+import { PAGE_ENDED_HEADER, PAGE_KEY_HEADER, PATH_MESSAGE, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const { openDoc } = vi.hoisted(() => ({ openDoc: vi.fn() }));
+const { openDoc, reloadUnlessUnacked } = vi.hoisted(() => ({ openDoc: vi.fn(), reloadUnlessUnacked: vi.fn() }));
+vi.mock('../reload-guard.ts', () => ({ reloadUnlessUnacked }));
 vi.mock('../navigation.ts', () => ({ openDoc }));
 vi.mock('./index.ts', async () => {
   const { bbPluginPlatform } = await import('./bb-plugin.ts');
@@ -19,8 +20,9 @@ Object.defineProperty(window, 'parent', { value: parent, configurable: true });
 document.documentElement.setAttribute(PUBLIC_ORIGIN_ATTR, 'https://moss.example');
 const pageOf = (path: string) => `${PLUGIN_ROUTES.page}?p=${encodeURIComponent(path)}`;
 window.history.replaceState(null, '', pageOf('/d/a'));
-// The page's fetch is wrapped by install.
-window.fetch ??= (async () => new Response('')) as typeof fetch;
+// The page's fetch, as install wraps it.
+const native = vi.fn<typeof fetch>(async () => new Response('{}'));
+window.fetch = native;
 // In client.tsx's order: the platform, then the note Back and Forward moss handles.
 bbPluginPlatform.install({ command: () => undefined, mayLeave: async () => true });
 installNotePopState();
@@ -64,4 +66,23 @@ it("opens a site note in place, and a shared one with its share link, never in M
   shared.querySelector<HTMLElement>('.text')!.click();
   expect(moss, 'Moss never sees either press').not.toHaveBeenCalled();
   expect(openDoc).toHaveBeenCalledTimes(1);
+});
+
+it('leaves a refusal that is not an ended key to Moss', async () => {
+  native.mockResolvedValueOnce(new Response('Forbidden', { status: 403 }));
+  expect((await window.fetch('/api/workspace')).status).toBe(403);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reloadUnlessUnacked).not.toHaveBeenCalled();
+});
+
+it('loads again for a new key once its key has ended, keeping unsent words, and only once', async () => {
+  // Another tab or device signed out: every call this page makes is refused, saying its key has ended.
+  native.mockResolvedValue(new Response('Forbidden', { status: 403, headers: { [PAGE_ENDED_HEADER]: '1' } }));
+  await window.fetch('/api/workspace');
+  await window.fetch('/api/docs/d1');
+  await vi.waitFor(() => expect(reloadUnlessUnacked).toHaveBeenCalledTimes(1));
+  const [target, init] = native.mock.calls[0];
+  expect(String(target)).toContain(PLUGIN_ROUTES.api);
+  expect(new Headers(init?.headers).has(PAGE_KEY_HEADER)).toBe(true);
+  native.mockResolvedValue(new Response('{}'));
 });

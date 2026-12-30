@@ -47,10 +47,12 @@ Every request but the pinned build's files must come from bb's owner. What else 
   or frame (never for a script's fetch), and every API call and socket ticket must carry it. A note's pictures, which
   load as elements and can't carry a header, are admitted without it only when the browser says they are a same-origin
   image, video or audio load (`guard.ts`).
-- **Signing out ends every page's key**, so each open page must load again.
+- **Signing out ends every page's key**, so each open page must load again. A page whose key has ended is told so,
+  and loads again once its unsent words are stored on the device (or asks first, as Reload does), showing her
+  signed out, or signed in if she has signed back in.
 - **Bounded work for the site**: auth answers are capped at 1 MB, a socket holds at most 8 MB waiting for the other
   side, and a request is given up once nothing has moved for a minute, so a slow upload of a large picture still
-  finishes.
+  finishes. The site's version check is given up after 10 seconds.
 - **Sockets need single-use tickets.** bb doesn't say who opened a plugin socket, so the page first asks for a ticket
   (page key required), good for one socket, to one path, for 20 seconds (`keys.ts`).
 - **Cross-site requests are refused**: any `Origin` other than bb's, `Origin: null` (an HTML block's sandboxed frame),
@@ -71,6 +73,9 @@ Every request but the pinned build's files must come from bb's owner. What else 
 
 Anything that holds a bb owner sign-in counts as the person signed in to Moss: another browser signed in to bb, the
 bb app on another device, and agents and scripts acting as bb's owner can all use Moss Next as she would.
+
+bb doesn't say how much is waiting on the socket to the page, so what the site sends a slow page is capped only per
+message (8 MB), not in total.
 
 Signing out drops the session on the bb server, but it can't clear Moss's local data on bb's address (the sealed
 unsent words and caches in the browser's storage), since that storage belongs to bb's address as a whole.

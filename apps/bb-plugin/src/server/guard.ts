@@ -2,6 +2,8 @@
 // bb's owner, from a page on bb's own address, and every call but an element's picture load carries the page key the
 // plugin minted for the Moss page. These are plain functions of the request, so each refusal has a test.
 
+import { PAGE_KEY_HEADER } from './constants.ts';
+
 export type Refusal = { status: 403 | 405 | 415; reason: string };
 
 /** bb's address as the browser used it: behind bb connect the forwarded host, else Host. */
@@ -51,7 +53,8 @@ export function refuseCall(method: string, headers: Headers, owner: boolean, key
   // A note's picture as an <img>: the browser says it is same-origin and an element load, which no script can claim.
   const elementLoad = method === 'GET' && headers.get('sec-fetch-site') === 'same-origin' && ELEMENT_DESTS.has(headers.get('sec-fetch-dest') ?? '');
   if (elementLoad && innerPath !== null && ASSET.test(innerPath)) return null;
-  return { status: 403, reason: 'no-page-key' };
+  // A key that was this page's and has ended (a sign-out): the page loads again for a new one.
+  return { status: 403, reason: headers.get(PAGE_KEY_HEADER) ? 'page-ended' : 'no-page-key' };
 }
 
 /** The app path a ?p= carries, when it is a root path on the Moss site matching `allowed`. */

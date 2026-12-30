@@ -5,7 +5,7 @@
 // Moss session on the bb server; the page never sees it. Every call the page makes carries the page key the plugin
 // minted when it served this page, so a request from anything else on bb's address is refused (apps/bb-plugin).
 import { createBrowserHistory } from '@tanstack/react-router';
-import { PAGE_KEY_HEADER, PAGE_KEY_META, PANEL_PATH, PATH_MESSAGE, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
+import { PAGE_ENDED_HEADER, PAGE_KEY_HEADER, PAGE_KEY_META, PANEL_PATH, PATH_MESSAGE, PLUGIN_ROUTES, PUBLIC_ORIGIN_ATTR } from '@moss-multi/protocol/bb-plugin';
 import { installSiteLinks } from '../embeds/site-links.ts';
 import type { HostPlatform } from './types.ts';
 import { browserPrint, download } from './web.ts';
@@ -75,6 +75,20 @@ function publicOrigin(): string {
   return window.location.origin;
 }
 
+let ending = false;
+
+/**
+ * The page's key has ended: she signed out, here or in another tab or device. Its calls are refused from now on, so
+ * the page loads again for a new key, signed out or, if she has signed back in, signed in. It goes once every unsent
+ * word is stored on the device, and asks first if anything would be lost (reload-guard.ts), as the outdated banner's
+ * Reload does.
+ */
+function pageEnded(): void {
+  if (ending) return;
+  ending = true;
+  void import('../reload-guard.ts').then(({ reloadUnlessUnacked }) => reloadUnlessUnacked());
+}
+
 /** The page's own requests: the app's API paths go to the forwarding route, each with the page key. */
 function installTransport(): void {
   const native = window.fetch.bind(window);
@@ -88,7 +102,10 @@ function installTransport(): void {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(PAGE_KEY_HEADER, pageKey);
     const target = new URL(mapped, window.location.origin).href;
-    return native(input instanceof Request ? new Request(target, input) : target, { ...init, headers });
+    return native(input instanceof Request ? new Request(target, input) : target, { ...init, headers }).then((response) => {
+      if (response.status === 403 && response.headers.has(PAGE_ENDED_HEADER)) pageEnded();
+      return response;
+    });
   };
 }
 

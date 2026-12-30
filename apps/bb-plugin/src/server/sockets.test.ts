@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
-import { Queue, RETRY, closeForPage } from './sockets.ts';
+import { expect, it, vi } from 'vitest';
+import type { PluginSocket } from './sdk.ts';
+import { QUEUE_BYTES, Queue, RETRY, closeForPage, relay } from './sockets.ts';
 
 it("relays every failure as Moss's own retryable close, which bb's remote connection keeps", () => {
   for (const code of [1001, 1006, 1011, 1012, 1013, 1015]) expect(closeForPage(code)).toBe(RETRY);
@@ -18,4 +19,24 @@ it('holds at most its limit waiting for the other side', () => {
   expect(queue.drain()).toHaveLength(2);
   expect(queue.push('é'.repeat(5)), 'counted in bytes, not characters').toBe(true);
   expect(queue.push('x')).toBe(false);
+});
+
+it('passes the site\'s messages to the page, and closes for a retry on one past the cap', () => {
+  const sites: { onmessage?: (event: { data: unknown }) => void; close: ReturnType<typeof vi.fn> }[] = [];
+  vi.stubGlobal('WebSocket', class {
+    readyState = 1;
+    close = vi.fn();
+    constructor() {
+      sites.push(this as never);
+    }
+  });
+  const page = { send: vi.fn(), close: vi.fn(), readyState: 1 } satisfies PluginSocket;
+  relay('ws://moss.example/parties/doc-d-o/d1', {}, () => undefined).onOpen?.(page);
+  sites[0].onmessage?.({ data: 'update' });
+  expect(page.send).toHaveBeenCalledWith('update');
+  sites[0].onmessage?.({ data: new ArrayBuffer(QUEUE_BYTES + 1) });
+  expect(page.send).toHaveBeenCalledTimes(1);
+  expect(page.close).toHaveBeenCalledWith(RETRY, 'too large');
+  expect(sites[0].close).toHaveBeenCalled();
+  vi.unstubAllGlobals();
 });

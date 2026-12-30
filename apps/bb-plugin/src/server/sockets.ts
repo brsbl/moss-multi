@@ -69,8 +69,11 @@ export function relay(target: string, headers: Record<string, string>, log: (mes
         for (const message of pending.drain()) ws.send(message);
       };
       ws.onmessage = (event) => {
-        if (socket.readyState !== 1) return;
-        socket.send(typeof event.data === 'string' ? event.data : new Uint8Array(event.data as ArrayBuffer));
+        if (closed || socket.readyState !== 1) return;
+        const data = typeof event.data === 'string' ? event.data : new Uint8Array(event.data as ArrayBuffer);
+        // bb doesn't say how much is waiting on the page's socket, so each message from the site is held to the cap.
+        if (size(data) > QUEUE_BYTES) return fail('too large');
+        socket.send(data);
       };
       ws.onclose = (event) => {
         if (closed) return;
