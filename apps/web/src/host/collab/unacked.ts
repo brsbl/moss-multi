@@ -71,6 +71,8 @@ export function markUnacked(session: object, unacked: boolean): void {
 }
 
 export const hasUnacked = (): boolean => holding.size > 0;
+/** What holds unacked edits now: doc sessions and landing pastes (the reload guard asks each whether it keeps them). */
+export const unackedHolders = (): object[] => [...holding];
 const openSessions = new Set<object>();
 export function markSession(session: object, open: boolean): void {
   if (open) openSessions.add(session);

@@ -62,6 +62,8 @@ export interface DocClient {
   acked(): Promise<void>;
   /** Appends one paragraph per text, through the binding, in one update. */
   paragraphs(texts: string[]): void;
+  /** Removes the first top-level block whose text starts with `start`, through the binding; false when none does. */
+  removeBlock(start: string): boolean;
   /** Idempotent. */
   close(): void;
 }
@@ -144,6 +146,17 @@ export async function openDocClient(baseUrl: string, docId: string, cookie: stri
         const root = $getRoot();
         for (const text of texts) root.append($createParagraphNode().append($createTextNode(text)));
       }, { discrete: true });
+    },
+    removeBlock: (start) => {
+      flush();
+      let removed = false;
+      editor.update(() => {
+        const block = $getRoot().getChildren().find((node) => node.getTextContent().startsWith(start));
+        if (!block) return;
+        block.remove();
+        removed = true;
+      }, { discrete: true });
+      return removed;
     },
     close: () => {
       if (closed) return;
