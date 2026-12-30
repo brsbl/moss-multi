@@ -115,9 +115,9 @@ async function drag(actor: Actor, pick: Locator, [x0, y0, x1, y1]: [number, numb
   await actor.page.mouse.up();
 }
 
-/** Opens the thread `commentId` from its gutter icon, once its part is painted. */
-async function openFromIcon(actor: Actor, id: string, commentId: string): Promise<Locator> {
-  await expect(picture(actor, id).locator(`[data-comment-area="${commentId}"]`), `${actor.label}: the part is painted`).toHaveCount(1, { timeout: PEER_TIMEOUT });
+/** Opens the thread `commentId` from its gutter icon, once its part is painted (a whole-picture comment has none). */
+async function openFromIcon(actor: Actor, id: string, commentId: string, part = true): Promise<Locator> {
+  if (part) await expect(picture(actor, id).locator(`[data-comment-area="${commentId}"]`), `${actor.label}: the part is painted`).toHaveCount(1, { timeout: PEER_TIMEOUT });
   const icon = actor.page.locator(`[data-comment-gutter-id="${commentId}"]`);
   const card = actor.page.locator('.moss-comment-popover');
   await expect(async () => {
@@ -328,7 +328,7 @@ test("j15-picture-areas: an edge press that changes nothing saves nothing; only 
   const lines = area.locator('.moss-picture-area-line');
 
   // The whole picture's thread open: the part's lines stay dark.
-  await openFromIcon(ada, id, whole.id);
+  await openFromIcon(ada, id, whole.id, false);
   await expect.poll(() => lines.evaluateAll((els) => els.map((el) => getComputedStyle(el).opacity)), { message: "another comment's lines stay dark" }).toEqual(['0', '0']);
   await ada.page.keyboard.press('Escape');
 
