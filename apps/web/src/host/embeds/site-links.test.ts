@@ -8,7 +8,7 @@ function pill(url: string): HTMLElement {
   const node = document.createElement('span');
   node.setAttribute('data-embed-pill-url', url);
   node.innerHTML = '<span role="button"><button aria-label="Copy link"></button><span class="text">label</span></span>';
-  document.body.append(node);
+  document.body.appendChild(node);
   return node;
 }
 
