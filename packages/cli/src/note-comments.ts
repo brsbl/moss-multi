@@ -193,7 +193,7 @@ function placedRanges(marked: string, clean: string, ids: ReadonlySet<string>): 
 }
 
 /** A body in the form both sides compare: LF line ends and no trailing blank space, so a final newline never matters. */
-const normal = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+const normal = (text: string) => text.replace(/\r\n?/g, '\n').trimEnd();
 
 /** `ranges` on `from` carried onto `to`; a range none of whose text is left is dropped. */
 function remapRanges(ranges: MarkerRange[], from: string, to: string): MarkerRange[] {
@@ -363,10 +363,12 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   };
   for (const id of ids(local)) {
     const row = server.get(id);
-    const base = state.agreed[id];
-    if (!row || !base) continue;
+    if (!row) continue;
     const mine = localAgreed(local[id]!);
     const theirs = serverAgreed(row);
+    // Met for the first time: the doc's words, and a resolve on either side, count as the change.
+    state.agreed[id] ??= { parentId: theirs.parentId, text: mine.text, resolved: mine.resolved && theirs.resolved };
+    const base = state.agreed[id]!;
     if (mine.parentId !== base.parentId) continue;
     const resolve = row.parentId === null && mine.resolved !== base.resolved && theirs.resolved === base.resolved;
     const words = mine.text !== base.text && mine.text !== theirs.text && mine.text.trim() !== '';
@@ -501,7 +503,7 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       }
       state.gone[id] = true;
       const words = (entry.text as string).length > 200 ? (entry.text as string).slice(0, 200) + '…' : (entry.text as string);
-      say(id, 'failed', 'it was deleted in Moss Next after this file changed its words to "' + words + '"; they stay in ' + sidecarRel + ', marked deleted, and are not synced');
+      say(id, 'failed', 'Moss Next no longer has it, and this file had changed its words to "' + words + '"; they stay in ' + sidecarRel + ', marked deleted, and are not synced');
     } else if (usable(entry)) {
       delete next[id];
       sidecarChanged = true;

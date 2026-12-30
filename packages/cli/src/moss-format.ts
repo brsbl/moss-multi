@@ -106,7 +106,7 @@ export interface MarkerToken {
   block: boolean;
 }
 
-const TOKEN = /^%%m:\s*([A-Za-z0-9_,\-\s]+?)\s*:(start|end)%%$/;
+const TOKEN = /^%%m:([A-Za-z0-9_,\-\s]+):(start|end)%%$/;
 
 /** The ids and side of a marker token, or null for one that names none. */
 export function tokenIds(token: string): { ids: string[]; open: boolean } | null {

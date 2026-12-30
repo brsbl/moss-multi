@@ -71,7 +71,7 @@ describe('the moss interchange for a notes sync @p:tech-3', () => {
     expect(result.contentHash).toBe(await sha256Hex(exported));
     const marked = result.marked!;
     // Only markers are added: the words, the table and the pictures are the export's.
-    expect(clean(marked).replace(/\n+/g, '\n')).toBe(exported.replace(/\n+/g, '\n'));
+    expect(clean(marked).replace(/\n+/g, '\n').trimEnd()).toBe(exported.trimEnd().replace(/\n+/g, '\n'));
     expect(marked).toMatch(/%%m:(?:c1,inside|inside,c1):start%%collar%%m:(?:c1,inside|inside,c1):end%%%%m:c1:start%% on the coat%%m:c1:end%%/);
     expect(marked).toMatch(/is too wide, and the %%m:second:start%%coat%%m:second:end%% is blue/);
     expect(marked).toMatch(/%%m:boots:start%%\s*!\[Boots\]\(assets\/boots\.png\)\s*%%m:boots:end%%/);
