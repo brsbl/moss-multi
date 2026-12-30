@@ -2,7 +2,7 @@
 // removed markdown itself; none for fixing your own typing, for an undo inside the act, or for turning a block into
 // another kind; an agent's push is one event however many passages it removes. A version is saved just before words
 // someone else wrote are removed. History's dot: someone else changed the note since you last saw it, never you.
-import { $createParagraphNode, $createTextNode, $getRoot, type ElementNode, type LexicalNode, type TextNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, type ElementNode, type LexicalNode, type TextNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { REMOVAL_SETTLE_MS, type RemovalMeta } from '../../src/doc/removals.ts';
@@ -89,6 +89,18 @@ describe('deletion events @p:mean-3', () => {
     expect(listed.versions.map((v) => v.kind)).toEqual(['auto']);
     const saved = await opened.dobj.getVersion({ id: listed.versions[0]!.id, reviewer: ADA });
     expect(saved.ok && saved.version.markdown).toContain('Second line Ada typed.');
+  });
+
+  it('makes no event when Enter splits someone else\'s line: the words moved, none went', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ben, () => {
+      $text($last()).select(7, 7);
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.insertParagraph();
+    });
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    expect(await removals(opened)).toEqual([]);
   });
 
   it('makes one event of a run of deletions in one place, with only the letters that went', async () => {
