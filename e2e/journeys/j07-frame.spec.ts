@@ -13,7 +13,10 @@ import { authHeadroom } from '../lib/auth-pace.ts';
 import { cookieHeader } from '../lib/doc-client.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import type { BrowserContext, FrameLocator, Page } from '@playwright/test';
-import { APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR } from '../lib/contract.ts';
+import { APP_STATE_ATTR, BODY_BINDING_ATTR, CONNECTION_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR, UNSENT_DEVICE_ATTR } from '../lib/contract.ts';
+import { makeSeverable } from '../lib/sever.ts';
+import { count, serverText } from '../lib/unsent.ts';
+import { UNSENT_DB, UNSENT_STORE } from '../../packages/protocol/src/unsent.ts';
 import { InfraBlocked } from '../lib/infra.ts';
 import { expect, test } from '../lib/test.ts';
 
@@ -345,6 +348,85 @@ test('j07-frame: on a 390 px phone, inside a frame on a listed site, sign in, ty
     await expect(gutter, 'the comment icon is in the frame').toBeInViewport({ ratio: 1 });
     await gutter.tap();
     await expect(frame.getByText('Is this the right picture?').last(), 'the comment opens').toBeVisible();
+  } finally {
+    await context.close();
+    await closeServer(server);
+  }
+});
+
+/** How many unsent edits the app's frame on `page› keeps in its (partitioned) IndexedDB. */
+async function framePending(page: Page, appOrigin: string): Promise<number> {
+  const frame = page.frames().find((candidate) => candidate.url().startsWith(appOrigin));
+  if (!frame) return 0;
+  return frame.evaluate(({ name, store }) => new Promise<number>((resolve) => {
+    const request = indexedDB.open(name);
+    request.onerror = () => resolve(0);
+    request.onsuccess = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(store)) {
+        db.close();
+        resolve(0);
+        return;
+      }
+      const all = db.transaction(store).objectStore(store).getAll();
+      all.onsuccess = () => {
+        db.close();
+        resolve((all.result as { state: string }[]).filter((row) => row.state === 'pending').length);
+      };
+      all.onerror = () => resolve(0);
+    };
+  }), { name: UNSENT_DB, store: UNSENT_STORE });
+}
+
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
+test('j07-frame: words typed offline inside the frame outlive the closed page and arrive once when the note opens in the frame again @local-only @p:ppl-1', async ({ actors, browser, browserName, stack }) => {
+  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no session in the frame, so the app runs in its own tab (j03-unsent covers that)');
+  actors.solo('one person uses the app inside another site; nobody else is in the note');
+  const person = await actors.principal('ada');
+  const docId = await noteOf(stack.baseUrl, person);
+  const server = await servePage(FRAMING_ORIGIN);
+  const context = await browser.newContext();
+  const words = ` typed offline in the frame ${Date.now()}`;
+  try {
+    const sever = await makeSeverable(context);
+    const url = embedderUrl(FRAMING_ORIGIN, `${stack.baseUrl}/d/${docId}`);
+    const page = await context.newPage();
+    await page.goto(url);
+    const frame = page.frameLocator('iframe[title="Moss"]');
+    await signInOnCard(frame, person, 'the frame');
+    const live = async (root: FrameLocator, where: string) => {
+      const pane = root.locator(paneSelector(docId));
+      await expect(pane, `${where}: the note goes live`).toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+      await expect(pane.locator(`[${BODY_BINDING_ATTR}]`), `${where}: its body binds`).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+      return pane;
+    };
+    const pane = await live(frame, 'the frame');
+    // This engine keeps a frame's storage, partitioned under the framing site: the words are saved on this device.
+    await expect(pane.locator(`[${CONNECTION_ATTR}]`).first(), 'unacked edits are kept on the device').toHaveAttribute(UNSENT_DEVICE_ATTR, 'kept', { timeout: 15_000 });
+
+    // Offline: every frame the page sends waits undelivered, and is lost when the page closes.
+    sever.hold(docId);
+    const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
+    await expect(async () => {
+      await body.click();
+      expect(await body.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+    }).toPass({ timeout: 10_000 });
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type(words);
+    await expect(pane, 'the words are unacked').toHaveAttribute(SYNC_UNACKED_ATTR, '1');
+    await expect.poll(() => framePending(page, stack.baseUrl), { message: 'the frame keeps them on the device', timeout: 10_000 }).toBeGreaterThan(0);
+    await page.waitForTimeout(500);
+    await page.close();
+    sever.dropHeld();
+    expect(count((await serverText(stack, person, docId)).body, words.trim()), 'nothing reached the server').toBe(0);
+
+    // The next time the other site's page opens, the frame sends them through the note's normal merge.
+    const again = await context.newPage();
+    await again.goto(url);
+    const reopened = await live(again.frameLocator('iframe[title="Moss"]'), 'the frame again');
+    await expect(reopened.locator(`[${BODY_BINDING_ATTR}]`), 'the words are in the note').toContainText(words.trim(), { timeout: BOOT_TIMEOUT });
+    await expect.poll(async () => count((await serverText(stack, person, docId)).body, words.trim()), { message: 'the server holds them once', timeout: BOOT_TIMEOUT }).toBe(1);
+    await expect.poll(() => framePending(again, stack.baseUrl), { message: 'nothing is left on the device', timeout: BOOT_TIMEOUT }).toBe(0);
   } finally {
     await context.close();
     await closeServer(server);
