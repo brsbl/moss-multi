@@ -43,7 +43,7 @@ it('a suggestion that changes two separate places of one paragraph previews and 
   const opened = await seeded('Dinner at Taberna da Rua Flores, 8:30 pm with Ana.\n\nLast line.');
   const id = await suggest(opened, (text) => text.replace('Taberna da Rua Flores, 8:30 pm with Ana.', 'Ramiro, 8:30 pm with Ana (Ana booked it).'));
   expect(await accept(opened, id)).toMatchObject({ ok: true });
-  expect(await opened.dobj.exportMarkdown()).toBe('Dinner at Ramiro, 8:30 pm with Ana (Ana booked it).\n\nLast line.\n');
+  expect(await opened.dobj.exportMarkdown()).toBe('Dinner at Ramiro, 8:30 pm with Ana (Ana booked it).\n\nLast line.');
 });
 
 it('typing inside or against the words a suggestion replaces makes it outdated; her words stay as typed', async () => {
@@ -59,7 +59,7 @@ it('typing inside or against the words a suggestion replaces makes it outdated; 
     const result = seed.replace(from, typed);
     expect(await opened.dobj.previewSuggestion({ id, reviewer: ADA }), typed).toMatchObject({ ok: false, reason: 'outdated' });
     expect(await accept(opened, id)).toMatchObject({ ok: false });
-    expect(await opened.dobj.exportMarkdown()).toBe(`${result}\n`);
+    expect(await opened.dobj.exportMarkdown()).toBe(result);
   }
 });
 
@@ -73,7 +73,7 @@ it('typing elsewhere on the same line leaves the suggestion valid, and accepting
     const id = await suggest(opened, (text) => text.replace(from, to));
     await edit(opened, (text) => text.replace(before, typed));
     expect(await accept(opened, id), seed).toMatchObject({ ok: true });
-    expect(await opened.dobj.exportMarkdown()).toBe(`${seed.replace(before, typed).replace(from, to)}\n`);
+    expect(await opened.dobj.exportMarkdown()).toBe(seed.replace(before, typed).replace(from, to));
   }
 });
 
@@ -82,7 +82,7 @@ it('a suggestion on a word someone shortened before the pull stays valid', async
   await edit(opened, (text) => text.replace('bookings', 'booking'));
   const id = await suggest(opened, (text) => text.replace('booking', 'book'));
   expect(await accept(opened, id)).toMatchObject({ ok: true });
-  expect(await opened.dobj.exportMarkdown()).toBe('Two book today.\n');
+  expect(await opened.dobj.exportMarkdown()).toBe('Two book today.');
 });
 
 it('a suggestion that removes a paragraph is outdated once someone adds to it; her sentence stays', async () => {
@@ -91,7 +91,7 @@ it('a suggestion that removes a paragraph is outdated once someone adds to it; h
   await edit(opened, (text) => text.replace('Drop this line.', 'Drop this line. I added this.'));
   expect(await opened.dobj.previewSuggestion({ id, reviewer: ADA })).toMatchObject({ ok: false, reason: 'outdated' });
   expect(await accept(opened, id)).toMatchObject({ ok: false });
-  expect(await opened.dobj.exportMarkdown()).toBe('Keep this.\n\nDrop this line. I added this.\n\nTail.\n');
+  expect(await opened.dobj.exportMarkdown()).toBe('Keep this.\n\nDrop this line. I added this.\n\nTail.');
 });
 
 it('a suggestion that changes two separate words of one code block previews and accepts', async () => {

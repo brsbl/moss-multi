@@ -226,7 +226,18 @@ function mismatch(expected: string, actual: string, current: string): string {
 }
 
 /** Blocks are split at blank lines; a run of them (a push's extra blank lines) holds no words and is one break. */
-const textBlocks = (text: string): string[] => text.split(/\n(?:[ \t]*\n)+/).filter((block) => block.trim() !== '');
+function textBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let lines: string[] = [];
+  for (const line of [...text.split('\n'), '']) {
+    if (/[^ \t]/.test(line)) lines.push(line);
+    else if (lines.length) {
+      blocks.push(lines.join('\n'));
+      lines = [];
+    }
+  }
+  return blocks;
+}
 
 /**
  * `text` without ASCII spaces and punctuation, where Markdown's own marks live: its words, and every other character

@@ -899,7 +899,7 @@ function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<stri
         const key = spot[0];
         const root = typeof key === 'string' && key.startsWith('#') ? t.doc.share.get(key.slice(1)) : undefined;
         const block = root ? null : charAt(store, key);
-        const type = root ?? (block?.item.content instanceof Y.ContentType ? block.item.content.type : null);
+        const type = (root ?? (block?.item.content instanceof Y.ContentType ? block.item.content.type : null)) as Y.AbstractType<unknown> | null;
         if (!type || !allRemoved(type, new SpanIndex(t.groups.flatMap((group) => group.spans)))) return false;
         continue;
       }
