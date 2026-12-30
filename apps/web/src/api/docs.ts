@@ -23,7 +23,7 @@ import {
   resolveFolderAccess, writeActor, writeActorArgs, type WriteActor,
 } from './access.ts';
 import { admitDuplicateMedia, copyMedia } from './assets.ts';
-import { createComment, deleteComment, editComment, listDocComments, reactComment, resolveComment } from './comments.ts';
+import { createComment, deleteComment, editComment, importComments, listDocComments, reactComment, resolveComment } from './comments.ts';
 import { admitWorkingExport, handleSuggestion, listSuggestions, SUGGESTION_ROUTE, SUGGESTIONS_ROUTE, workingRateLimited } from './suggestions.ts';
 import { folderNotFound, liveIn, moveDoc, upFrom, vaultOf } from './folders.ts';
 import { handleInviteLinks } from './invites.ts';
@@ -45,6 +45,7 @@ const LINKS = /^\/api\/docs\/([^/]+)\/links(?:\/([^/]+))?$/;
 const INSTANCE = /^\/api\/docs\/([^/]+)\/instance$/;
 const CONTENT = /^\/api\/docs\/([^/]+)\/content$/;
 const COMMENTS = /^\/api\/docs\/([^/]+)\/comments$/;
+const COMMENT_IMPORT = /^\/api\/docs\/([^/]+)\/comment-import$/;
 const RESOLVE = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)\/resolve$/;
 const COMMENT = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)$/;
 const REACTIONS = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)\/reactions$/;
@@ -367,6 +368,8 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
     if (request.method === 'GET') return listDocComments(request, env, comments[1]);
     return only('POST', request, () => createComment(request, env, comments[1]));
   }
+  const imports = COMMENT_IMPORT.exec(pathname);
+  if (imports) return only('POST', request, () => importComments(request, env, imports[1]));
   const resolve = RESOLVE.exec(pathname);
   if (resolve) return only('POST', request, () => resolveComment(request, env, resolve[1], resolve[2]));
   const reactions = REACTIONS.exec(pathname);

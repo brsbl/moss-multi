@@ -299,13 +299,20 @@ export class DocComments {
   /**
    * Marker import (comments.md §13), right after the import's tree diff in the same turn: each sidecar root whose
    * markers were found gets one anchor from its first marker to its last, a root without markers but with a `quote`
-   * gets one search, and replies follow only an anchored root, as moss prunes them.
+   * gets one search, and replies follow only an anchored root, as moss prunes them. An id the doc already holds is
+   * left as it is, and a reply may also follow a root the doc already holds (a file's new comments, §13). Answers the
+   * ids written.
    *
    * Cost is bounded per import, not per entry: one projection, at most MAX_IMPORT_SEARCHES searches, one ordinal
    * walk and one unit walk. Records are admitted earliest first while their bytes, quotes included, fit `room`.
    */
-  importSidecar(sidecar: Record<string, unknown>, marks: ImportedMarks, author: string, maxRecords = COMMENTS_PER_DOC, room = Number.POSITIVE_INFINITY): void {
-    const entries = coerceSidecar(sidecar);
+  importSidecar(sidecar: Record<string, unknown>, marks: ImportedMarks, author: string, maxRecords = COMMENTS_PER_DOC, room = Number.POSITIVE_INFINITY): string[] {
+    const held = this.doc.getMap<unknown>('comments');
+    const entries = coerceSidecar(sidecar).filter(([id]) => !held.has(`c:${id}`) && !held.has(`a:${id}`));
+    const heldRoot = (id: string) => {
+      const record = held.get(`c:${id}`) as CommentRecord | undefined;
+      return Boolean(record && typeof record === 'object' && record.parentId === undefined);
+    };
     const aligned = marks.ranges.size > 0 && unitText(this.doc) === marks.text;
     if (marks.ranges.size > 0 && !aligned) console.error('comment import: the imported tree does not match the live units; markers dropped');
     const byTime = [...entries].sort((a, b) => a[1].createdAt - b[1].createdAt);
@@ -360,20 +367,26 @@ export class DocComments {
       records.set(id, record);
     }
     for (const [id, entry] of byTime) {
-      if (entry.parentId === undefined || !roots.has(entry.parentId) || records.size >= maxRecords) continue;
+      if (entry.parentId === undefined || !(roots.has(entry.parentId) || heldRoot(entry.parentId)) || records.size >= maxRecords) continue;
       const record = { ...toRecord(entry, author, seq.get(id)!), parentId: entry.parentId };
       const bytes = entryBytes(`c:${id}`, record);
       if (bytes > left) continue;
       left -= bytes;
       records.set(id, record);
     }
-    if (!records.size) return;
+    if (!records.size) return [];
     this.#seq += byTime.length;
     this.#writer.write((map) => {
       for (const [id, record] of records) map.set(`c:${id}`, record);
       for (const [id, anchor] of roots) map.set(`a:${id}`, anchor);
     });
     for (const [id, anchor] of roots) this.#engine.set(id, anchor);
+    return [...records.keys()];
+  }
+
+  /** Comment and reply records the doc holds. */
+  get count(): number {
+    return this.#count();
   }
 
   /**
@@ -613,17 +626,54 @@ function toRecord(entry: SidecarEntry, author: string, seq: number): CommentReco
   };
 }
 
+/** Where an anchored thread sits: its first and last unit in the doc's text-mode order, and whether it is on one decorator. */
+export interface CommentSpan {
+  id: string;
+  first: number;
+  last: number;
+  block: boolean;
+}
+
+/** Every anchored thread's span, for the moss interchange export that puts its markers back (comments.md §13). */
+export function commentSpans(doc: Y.Doc): CommentSpan[] {
+  const map = doc.getMap<unknown>('comments');
+  const ends: [string, Y.ID, Y.ID, boolean][] = [];
+  for (const [key, value] of map) {
+    if (!key.startsWith('a:')) continue;
+    const id = key.slice(2);
+    const anchor = value as Partial<Anchor> | undefined;
+    const record = map.get(`c:${id}`) as CommentRecord | undefined;
+    if (anchor?.status !== 'anchored' || !record || typeof record !== 'object' || record.parentId !== undefined) continue;
+    const s = typeof anchor.start === 'string' ? safeItem(anchor.start) : null;
+    const e = typeof anchor.end === 'string' ? safeItem(anchor.end) : null;
+    if (s && e) ends.push([id, s, e, anchor.kind === 'block']);
+  }
+  if (!ends.length) return [];
+  const ordinals = ordinalsOf(doc, ends.flatMap(([, s, e]) => [s, e]));
+  return ends.flatMap(([id, s, e, block]) => {
+    const first = ordinals.get(idKey(s));
+    const last = ordinals.get(idKey(e));
+    return first !== undefined && last !== undefined && first <= last ? [{ id, first, last, block: block && first === last }] : [];
+  });
+}
+
 /** One comment as the CLI's `comments` lists it (A§17): a thread's root, then its replies. Times in ms. */
 export interface CommentListing {
   id: string;
   parentId: string | null;
   author: string;
+  /** Who wrote it as moss records it: a person in the app, an agent in the app, or a writer outside it. */
+  source: CommentSource;
   text: string;
   /** The passage a root is anchored on; null for a reply. */
   quote: string | null;
   status: 'anchored' | 'orphaned' | null;
   resolved: boolean;
   createdAt: number;
+  updatedAt: number;
+  /** A root's resolution, as moss's comments.json keeps it; null while open and on a reply. */
+  resolvedAt: number | null;
+  resolvedBy: CommentSource | null;
 }
 
 /** Every comment in the doc, threads ordered by when they started, each root followed by its replies. */
@@ -644,11 +694,15 @@ export function listComments(doc: Y.Doc): CommentListing[] {
       id,
       parentId: root ? null : (record.parentId ?? null),
       author: record.author,
+      source: isSource(record.source) ? record.source : 'user',
       text: record.text,
       quote: typeof anchor?.quote === 'string' ? anchor.quote : null,
       status: anchor?.status === 'anchored' || anchor?.status === 'orphaned' ? anchor.status : null,
       resolved: typeof record.resolvedAt === 'number',
       createdAt: (record.createdAt ?? 0) * 1000,
+      updatedAt: (record.updatedAt ?? record.createdAt ?? 0) * 1000,
+      resolvedAt: root && typeof record.resolvedAt === 'number' ? record.resolvedAt * 1000 : null,
+      resolvedBy: root && typeof record.resolvedAt === 'number' && isSource(record.resolvedBy) ? record.resolvedBy : null,
     };
   };
   const replies = new Map<string, [string, CommentRecord][]>();

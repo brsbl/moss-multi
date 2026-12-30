@@ -5,7 +5,7 @@
 // a user whose live access gates the row's own insert, never the actor and never an agent.
 import { getServerByName } from 'partyserver';
 import { MAX_QUOTE } from '@moss-multi/core/anchor-frame';
-import { COMMENT_OP_RATE, COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
+import { COMMENT_OP_RATE, COMMENT_TEXT_MAX, CREATE_BODY_MAX_BYTES } from '@moss-multi/protocol/limits';
 import type { CommentActor, CommentDeleteScope, CommentListing, CommentResult } from '@moss-multi/sync';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
 import { DOC_LIMIT_NOTICE } from '@moss-multi/protocol/sync';
@@ -49,11 +49,11 @@ function actorOf(principal: Actor, request: Request): CommentActor {
 }
 
 /** Resolves the caller as a commenter or above on `docId` and reads the body; the DocDO re-checks it at the write. */
-async function admit(request: Request, env: DocsEnv, docId: string): Promise<{ principal: Actor; actor: CommentActor; body: Record<string, unknown> } | Response> {
+async function admit(request: Request, env: DocsEnv, docId: string, max = COMMENT_BODY_MAX_BYTES): Promise<{ principal: Actor; actor: CommentActor; body: Record<string, unknown> } | Response> {
   const principal = await resolvePrincipal(request, env);
   if (!principal || principal.type === 'anonymous') return json({ error: 'unauthenticated', message: 'Sign in to comment' }, 401, NO_STORE);
   // The body is read before access resolves, so a stalled body cannot outlive a revocation or a trash.
-  const body: Record<string, unknown> = request.method === 'DELETE' ? {} : ((await readJsonObject(request, COMMENT_BODY_MAX_BYTES)) ?? {});
+  const body: Record<string, unknown> = request.method === 'DELETE' ? {} : ((await readJsonObject(request, max)) ?? {});
   const access = await resolveDocAccess(createDb(env.DB), principal, docId, shareTokenOf(request));
   if (!access || access.deleted) return notFound();
   if (!roleAtLeast(access.role, 'commenter')) return json({ error: 'forbidden', message: "You can't comment on this note." }, 403, NO_STORE);
@@ -222,7 +222,9 @@ async function authorsOf(db: Db, ids: string[]): Promise<Map<string, { id: strin
 
 /**
  * GET /api/docs/:id/comments (A§17 `comments`): every comment thread for any reader, each root followed by its
- * replies, with authors named; the DocDO re-authorizes the reader in its serialized turn (A§8).
+ * replies, with authors named, and `contentHash`, the sha256 of the export they go with; the DocDO re-authorizes the
+ * reader in its serialized turn (A§8). `?markers=1` adds `marked`: that export with moss's `%%m:` markers around
+ * each anchored thread, or null when they cannot be placed (comments.md §13).
  */
 export async function listDocComments(request: Request, env: DocsEnv, docId: string): Promise<Response> {
   const principal = await resolvePrincipal(request, env);
@@ -232,13 +234,36 @@ export async function listDocComments(request: Request, env: DocsEnv, docId: str
   if (!access || access.deleted) return notFound();
   if (principal.type === 'anonymous') return json({ error: 'unauthenticated', message: 'Sign in to read comments' }, 401, NO_STORE);
   const stub = await getServerByName(env.DocDO, docId);
-  const result = (await stub.listComments({ reviewer: { id: principal.id, role: access.role }, actor: actorOf(principal, request) })) as
-    { ok: true; comments: CommentListing[] } | { ok: false; status: number; reason: string };
+  const marked = new URL(request.url).searchParams.get('markers') === '1';
+  const result = (await stub.listComments({ reviewer: { id: principal.id, role: access.role }, actor: actorOf(principal, request), ...(marked ? { marked } : {}) })) as
+    { ok: true; comments: CommentListing[]; contentHash: string; marked?: string | null } | { ok: false; status: number; reason: string };
   if (!result.ok) return result.status === 404 ? notFound() : json({ error: result.reason }, result.status, NO_STORE);
   const names = await authorsOf(db, [...new Set(result.comments.map((comment) => comment.author))]);
   const comments = result.comments.map((comment) => ({
     ...comment,
     author: names.get(comment.author) ?? { id: comment.author, name: 'Someone', type: 'user' as const },
   }));
-  return json({ comments }, 200, NO_STORE);
+  return json({ comments, contentHash: result.contentHash, ...(result.marked !== undefined ? { marked: result.marked } : {}) }, 200, NO_STORE);
+}
+
+/**
+ * POST /api/docs/:id/comment-import `{comments, markdown?}` (comments.md §13): a commenter or above adds a file's new
+ * comments, moss's comments.json entries for them, each root anchored from its `%%m:` markers in `markdown` when
+ * that body is the doc's. The caller is the author of each; one comment token per call.
+ */
+export async function importComments(request: Request, env: DocsEnv, docId: string): Promise<Response> {
+  // A note's body and its sidecar, as a create carries them.
+  const admitted = await admit(request, env, docId, CREATE_BODY_MAX_BYTES);
+  if (admitted instanceof Response) return admitted;
+  const { principal, actor, body } = admitted;
+  const { comments, markdown } = body;
+  if (!comments || typeof comments !== 'object' || Array.isArray(comments) || (markdown !== undefined && typeof markdown !== 'string')) return bad();
+  const limited = await takeToken(env, principal);
+  if (limited) return limited;
+  const stub = await getServerByName(env.DocDO, docId);
+  const result = (await stub.importComments({
+    actor, author: principal.id, comments: comments as Record<string, unknown>, ...(markdown !== undefined ? { markdown: markdown as string } : {}),
+  })) as { ok: true; imported: string[] } | CommentResult;
+  if (!result.ok) return refused(result);
+  return json({ imported: 'imported' in result ? result.imported : [] }, 200, NO_STORE);
 }

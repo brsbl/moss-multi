@@ -39,6 +39,21 @@ export interface CommentRow {
   status: 'anchored' | 'orphaned' | null;
   resolved: boolean;
   createdAt: number;
+  /** From a server that lists them: who wrote it as moss records it, and its last change and resolution, in ms. */
+  source?: 'user' | 'agent' | 'external';
+  updatedAt?: number;
+  resolvedAt?: number | null;
+  resolvedBy?: 'user' | 'agent' | 'external' | null;
+  /** A root on a picture, from a server with comments on part of a picture: its source and the part it covers. */
+  picture?: { src: string; alt: string };
+  area?: { x: number; y: number; w: number; h: number };
+}
+
+/** The doc's comments with the sha256 of the export they go with, and with `markers`, that export with moss's markers. */
+export interface CommentsView {
+  comments: CommentRow[];
+  contentHash?: string;
+  marked?: string | null;
 }
 
 export interface SuggestionRow {
@@ -243,6 +258,15 @@ export function createApi(options: ApiOptions) {
     comment: async (id: string, input: { id: string; text: string; parentId?: string; anchor?: { quote: string } }) =>
       (await json<{ comment: { id: string; quote: string | null } }>(`${doc(id)}/comments`, { method: 'POST', body: body(input) })).comment,
     comments: async (id: string) => (await json<{ comments: CommentRow[] }>(`${doc(id)}/comments`)).comments,
+    /** The comments, the hash of the export they go with, and with `markers` that export with moss's markers. */
+    commentsView: async (id: string, markers = false) => json<CommentsView>(`${doc(id)}/comments${markers ? '?markers=1' : ''}`),
+    /** A file's new comments (moss's comments.json entries), roots anchored from their markers in `markdown`. */
+    importComments: async (id: string, input: { comments: Record<string, unknown>; markdown?: string }) =>
+      (await json<{ imported: string[] }>(`${doc(id)}/comment-import`, { method: 'POST', body: body(input) })).imported,
+    resolveComment: async (id: string, commentId: string, resolved: boolean) =>
+      json<{ comment: { id: string; resolved: boolean } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}/resolve`, { method: 'POST', body: body({ resolved }) }),
+    editComment: async (id: string, commentId: string, text: string) =>
+      json<{ comment: { id: string } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: body({ text }) }),
     suggestions: async (id: string) => (await json<{ suggestions: SuggestionRow[] }>(`${doc(id)}/suggestions`)).suggestions,
     share: async (id: string, input: { email: string; role: string } | { agentId: string; role: string }) =>
       json<{ shared?: { email?: unknown; role?: unknown } }>(`${doc(id)}/members`, { method: 'POST', body: body(input) }),

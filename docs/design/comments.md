@@ -396,6 +396,12 @@ A per-pane observer projects `Y.Map('comments')` into moss's `noteCommentsMapAto
 
 **Export** (default, CLI pull, Copy markdown) is clean by construction; as defense in depth, `exportDocMarkdown`'s mirror unwraps any MarkNode and clears any `__commentIds`. L1 asserts zero `%%m:` and zero `{%c:` across the corpus.
 
+**Interchange for a notes sync.** A sync that keeps moss's own files (comments.json and markers) reads and writes comments through three additions, none of which changes the clean export:
+
+- `GET .../comments` also answers `contentHash`, the sha256 of the export the list goes with, and each row's `source`, `updatedAt`, `resolvedAt` and `resolvedBy`. With `?markers=1` it adds `marked`: the export with `%%m:` markers around each anchored thread, read in the same turn from a copy (`exportMarkedMarkdown`). Text runs that the same threads cover become one MarkNode each and a block thread's ids go on its decorator, so moss's own exporter writes the markers. A decorator is never inside a text marker, and a picture in a table cell is never marked, because moss's import splits the paragraph or the table around such a marker. `marked` is null when the tree's units do not line up with the doc's.
+- `POST .../comment-import {comments, markdown?}` adds a file's new comments as one comment write: roots are anchored from their markers in `markdown` when its units are the doc's (the alignment check of import), and replies may follow a root the doc already holds. Ids the doc holds are left alone, and the caller is the author of each record.
+- The CLI's `noteComments` (`packages/cli/src/note-comments.ts`) runs one pass for one note. It compares each comment with what both sides last agreed on, which is kept outside the notes folder, so a change goes one way once. The server wins when both sides changed the same comment. Markers are only placed or removed while the file's body is the doc's. A thread whose words are gone stays in comments.json with `detached: true` and `quote`. A thread on a picture in a table keeps no marker; its entry names the picture when the list does. Today's Moss ignores the fields it doesn't know and drops them when it saves the note.
+
 ## 14. Owner decisions recorded (under delegation, for confirmation at the M4 hand-off)
 
 1. Cmd+Z does not undo creating a comment; Delete in its popover removes it. PRODUCT says programmatic writes create no undo step.

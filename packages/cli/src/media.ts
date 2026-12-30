@@ -2,13 +2,15 @@
 // beside the note file as moss keeps them. The server binds a name in a doc to one set of bytes for good, so a file is
 // uploaded under a name the doc does not hold yet, downloaded when it is missing here, and neither side is ever
 // overwritten: a name the server stores under another name (another note's file holds it in the folder) moves the
-// note's reference to that name, and a local file that differs from the doc's bytes for its name is reported.
+// note's reference to that name. A file replaced here (the record held the doc's bytes for it) goes up under a free
+// name, and a doc's file whose name another file holds here comes down under a free one; the note follows either.
 // Uploads fail closed (T7.S9): a file goes up only from the note's own assets/, under a name no text the server ever
 // showed in that folder could name (the workspace's folder taint store), when no other note in the folder holds or
 // references it.
-import { type Dirent, lstatSync, readdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { type Dirent, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
-import { ASSET_DIR, MEDIA_CAP_BYTES, mediaTypeOf } from '@moss-multi/protocol/media';
+import { ASSET_DIR, MEDIA_CAP_BYTES, mediaTypeOf, suffixedFilename } from '@moss-multi/protocol/media';
 import type { Api } from './api.ts';
 import { CliError } from './errors.ts';
 import type { SyncResult } from './sync.ts';
@@ -48,6 +50,35 @@ export interface MediaContext {
   reads?: (rel: string) => boolean;
   /** The volume folds case, so names that differ only in case are one file. */
   folds?: boolean;
+  /**
+   * Where a sync that keeps its state outside the notes folder keeps each doc's media record (<stateDir>/<docId>/
+   * media.json); without it a workspace keeps it in its state directory.
+   */
+  stateDir?: string;
+}
+
+/** A doc's media record kept in `stateDir`; empty when there is none or it is unreadable. */
+function readRecordAt(stateDir: string, docId: string): Record<string, MediaState> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(stateDir, docId, 'media.json'), 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, MediaState> : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Written whole or not at all. */
+function writeRecordAt(stateDir: string, docId: string, record: Record<string, MediaState>): void {
+  const path = join(stateDir, docId, 'media.json');
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = path + '.' + randomBytes(6).toString('hex') + '.tmp';
+  try {
+    writeFileSync(temp, JSON.stringify(record, null, 2) + '\n');
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
 }
 
 export interface MediaStep {
@@ -122,8 +153,15 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const original = readConfined(root, file);
   const text = original.toString('utf8');
   const tracked = isWorkspace(root);
-  const record = tracked ? readMediaRecord(root, docId) : {};
+  if (ctx.stateDir && !/^[A-Za-z0-9_-]+$/.test(docId)) throw new CliError(1, 'not a doc id: ' + docId);
+  const record = ctx.stateDir ? readRecordAt(ctx.stateDir, docId) : tracked ? readMediaRecord(root, docId) : {};
+  const keeps = ctx.stateDir !== undefined || tracked;
   const before = JSON.stringify(record);
+  const save = () => {
+    if (!keeps || JSON.stringify(record) === before) return;
+    if (ctx.stateDir) writeRecordAt(ctx.stateDir, docId, record);
+    else writeMediaRecord(root, docId, record);
+  };
   const note = confined(root, file);
   const dir = join(dirname(note), ASSET_DIR);
   const seen = new Set<string>();
@@ -157,13 +195,28 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           record[name] = state(hash);
           continue;
         }
-        if (remote !== null) {
-          failed(`${rel} is not the file the doc holds under that name, and a name on the server keeps its file; it was left as it is here and there. Save it under a new name to upload it`);
+        // Replaced here: this note's file under a name the doc already holds, last synced as the doc's bytes. A name on
+        // the server keeps its bytes, so the new ones go up under a free name and the note follows it.
+        const replaced = remote !== null && known?.hash === remote;
+        if (remote !== null && !replaced) {
+          // Another file holds the name here (one the doc never had from this folder): the doc's comes down beside it.
+          if (!ctx.download || !ctx.upload) {
+            failed(`${rel} is not the file the doc holds under that name, and a name on the server keeps its file; it was left as it is here and there. Save it under a new name to upload it`);
+            continue;
+          }
+          const moved = await downloadBeside(ctx, docId, dir, name, remote, text);
+          if (typeof moved === 'string') {
+            failed(moved);
+            continue;
+          }
+          record[moved.name] = moved.state;
+          renames.set(name, moved.name);
+          results.push({ docId, file: join(dir, moved.name), action: 'downloaded', message: `${rel} here is another file, so the doc's ${name} came down as ${moved.name} and the note now references it` });
           continue;
         }
         if (!ctx.upload) continue;
         served ??= tracked ? taintCheck(root) : () => null;
-        const why = served(note, name);
+        const why = replaced ? null : served(note, name);
         if (why !== null) {
           failed(`${rel} was not uploaded: ${why}`);
           continue;
@@ -179,8 +232,14 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           failed(capMessage(type.kind));
           continue;
         }
+        // A replaced file goes up under a name free here and in the doc, so the note can follow it.
+        const target = replaced ? await freeName(ctx, docId, dir, name, text, hash) : name;
+        if (target === null) {
+          failed(`${rel} was replaced, but no free name was found beside it to upload it under; it was left as it is`);
+          continue;
+        }
         if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
-        const stored = await client.uploadAsset(docId, name, bytes, type.contentType);
+        const stored = await client.uploadAsset(docId, target, bytes, type.contentType);
         if (stored === name) {
           record[name] = state(hash);
           results.push({ docId, file: rel, action: 'uploaded' });
@@ -216,13 +275,13 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       results.push({ docId, file: rel, action: 'downloaded' });
     } catch (error) {
       if (ctx.signal?.aborted || (error instanceof CliError && error.status === 429)) {
-        if (tracked && JSON.stringify(record) !== before) writeMediaRecord(root, docId, record);
+        save();
         throw error;
       }
       failed(failure(error));
     }
   }
-  if (tracked && JSON.stringify(record) !== before) writeMediaRecord(root, docId, record);
+  save();
   if (renames.size > 0) {
     try {
       // The names the server gave are the server's: recorded before the note references them.
@@ -236,6 +295,50 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
     }
   }
   return { results, renames };
+}
+
+/** How many free names are tried beside a taken one before giving up. */
+const FREE_NAMES = 50;
+
+/**
+ * The doc's file `name`, whose name another file holds in this assets folder, written beside it under the first
+ * `-n` name free here, in the doc and in the note's text, and bound in the doc to the same bytes so the moved
+ * reference resolves there too. Answers the name and its record, or why it could not.
+ */
+async function downloadBeside(ctx: MediaContext, docId: string, dir: string, name: string, remote: string, text: string): Promise<{ name: string; state: MediaState } | string> {
+  const { root, client } = ctx;
+  const free = await freeName(ctx, docId, dir, name, text, remote);
+  if (free === null) return `${join(dir, name)} here is another file, and no free name was found beside it for the doc's ${name}; it was left as it is`;
+  const bytes = await client.asset(docId, name);
+  if (sha256Hex(bytes) !== remote) return `the download of ${name} was incomplete; it is tried again on the next sync`;
+  const type = mediaTypeOf(free);
+  if (!type) return `${free} is not a media name`;
+  if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
+  const stored = await client.uploadAsset(docId, free, bytes, type.contentType);
+  const rel = join(dir, stored);
+  if (ctx.denies?.(rel) || (localFile(root, rel) && sha256Hex(readConfined(root, rel)) !== remote)) {
+    return `the doc's ${name} is stored as ${stored} too, but ${rel} here holds another file; it was left as it is`;
+  }
+  if (!localFile(root, rel)) writeConfined(root, rel, bytes, null);
+  const written = localFile(root, rel)!;
+  return { name: stored, state: { hash: remote, size: written.size, mtimeMs: written.mtimeMs } };
+}
+
+/**
+ * The first `-n` name beside `name` that this note does not reference, whose file here is missing or holds the bytes
+ * `hash` names (a copy an earlier pass made), and that the doc binds to nothing or to those bytes. Null past FREE_NAMES.
+ */
+async function freeName(ctx: MediaContext, docId: string, dir: string, name: string, text: string, hash: string): Promise<string | null> {
+  const named = new Set(mediaRefs(text).map((ref) => ref.name));
+  for (let n = 2; n <= FREE_NAMES + 1; n += 1) {
+    const candidate = suffixedFilename(name, n);
+    const rel = join(dir, candidate);
+    if (named.has(candidate) || ctx.denies?.(rel)) continue;
+    if (localFile(ctx.root, rel) && sha256Hex(readConfined(ctx.root, rel)) !== hash) continue;
+    const held = await ctx.client.assetHash(docId, candidate);
+    if (held === null || held === hash) return candidate;
+  }
+  return null;
 }
 
 /** The size and mtime of a regular file at `rel`, or null when there is none; a link or a path outside is refused. */

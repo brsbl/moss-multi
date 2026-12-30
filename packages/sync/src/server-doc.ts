@@ -3,6 +3,7 @@
 // the vendored converter modules through src/moss-modules.d.ts.
 import { createYjsBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Binding, type Provider } from '@lexical/yjs';
 import { registerList } from '@lexical/list';
+import { $createMarkNode, $isMarkNode } from '@lexical/mark';
 import { $normalizeFormatWhitespace } from '@moss-desktop/renderer/editor/markdown/format-whitespace';
 import { refusingSpentImports } from '@moss-desktop/renderer/editor/markdown/linear-import';
 import {
@@ -10,6 +11,7 @@ import {
   type ElementNode, type LexicalEditor, type LexicalNode,
 } from 'lexical';
 import * as Y from 'yjs';
+import { unitText } from '@moss-multi/core/comment-units';
 import { readField } from '@moss-multi/core/doc-fields';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
 import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
@@ -352,6 +354,128 @@ function $stripCommentMarks(): ImportedMarks {
     mark.remove();
   }
   return { ranges, text: parts.join('') };
+}
+
+/**
+ * The comment ranges `markdown`'s `%%m:` markers name for the ids in `comments`, read as an import would read them,
+ * on a scratch doc: what a file's new comments are anchored from when its body is the doc's (comments.md §13).
+ */
+export function readMarks(markdown: string, comments: Record<string, unknown>): ImportedMarks {
+  const scratch = new Y.Doc();
+  const mirror = mirrorOf(scratch);
+  let marks: ImportedMarks = { ranges: new Map(), text: '' };
+  try {
+    mirror.editor.update(() => {
+      refusingSpentImports(() => $importNoteBody(markdown, { comments: comments as never }));
+      marks = $stripCommentMarks();
+    }, { discrete: true });
+  } finally {
+    mirror.dispose();
+    scratch.destroy();
+  }
+  return marks;
+}
+
+/** An anchored thread's units in the doc's text-mode order (doc/comments.ts `commentSpans`). */
+export interface MarkSpan {
+  id: string;
+  first: number;
+  last: number;
+  block: boolean;
+}
+
+/**
+ * Puts each span's comment back in the tree as moss holds one: every run of text the same threads cover in one
+ * MarkNode with their ids, and a block span's ids on its decorator. A decorator is never wrapped in a text span, and
+ * one in a table cell is never marked: moss's import splits the paragraph or the table around such a marker, so a
+ * thread on a picture in a table keeps no marker. False when the tree's units are not `expected` (the doc's unit text).
+ */
+function $markSpans(spans: MarkSpan[], expected: string): boolean {
+  const texts: { node: TextNode; at: number }[] = [];
+  const decorators: { node: LexicalNode; at: number }[] = [];
+  const parts: string[] = [];
+  let at = 0;
+  const visit = (node: LexicalNode) => {
+    if ($isTextNode(node)) {
+      const text = node.getTextContent();
+      if (text.length) texts.push({ node, at });
+      parts.push(text);
+      at += text.length;
+      return;
+    }
+    if ($isDecoratorNode(node)) {
+      decorators.push({ node, at });
+      parts.push(BLOCK_CHAR);
+      at += 1;
+      return;
+    }
+    if ($isElementNode(node)) for (const child of node.getChildren()) visit(child);
+  };
+  visit($getRoot());
+  if (parts.join('') !== expected) return false;
+  const inText = spans.filter((span) => !span.block);
+  const covering = (from: number, to: number) => inText.filter((span) => span.first <= from && span.last >= to).map((span) => span.id);
+  const wrap = (node: LexicalNode, ids: string[]) => {
+    const before = node.getPreviousSibling();
+    if ($isMarkNode(before) && before.getIDs().join(',') === ids.join(',')) {
+      before.append(node);
+      return;
+    }
+    const mark = $createMarkNode(ids);
+    node.insertBefore(mark);
+    mark.append(node);
+  };
+  const runs: { node: LexicalNode; at: number; size: number }[] = [];
+  for (const { node, at: start } of texts) {
+    const end = start + node.getTextContentSize();
+    const touching = inText.filter((span) => span.first < end && span.last >= start);
+    if (!touching.length) continue;
+    const cuts = new Set<number>();
+    for (const span of touching) {
+      if (span.first > start) cuts.add(span.first - start);
+      if (span.last + 1 < end) cuts.add(span.last + 1 - start);
+    }
+    const pieces = cuts.size ? node.splitText(...[...cuts].sort((a, b) => a - b)) : [node];
+    let off = start;
+    for (const piece of pieces) {
+      runs.push({ node: piece, at: off, size: piece.getTextContentSize() });
+      off += piece.getTextContentSize();
+    }
+  }
+  for (const { node, at: unit } of decorators) {
+    const own = spans.filter((span) => span.block && span.first === unit).map((span) => span.id);
+    if (!own.length || !isCommentable(node) || node.getParents().some((parent) => parent.getType() === 'tablecell')) continue;
+    node.setCommentIds([...node.getCommentIds(), ...own]);
+  }
+  for (const run of runs.sort((a, b) => a.at - b.at)) {
+    const ids = covering(run.at, run.at + run.size - 1);
+    if (ids.length) wrap(run.node, ids);
+  }
+  return true;
+}
+
+/**
+ * The `.md` file with moss's `%%m:` markers around each span, as moss itself exports a note with comments: the moss
+ * interchange export (comments.md §13), for a sync that keeps a note's comments in moss's own files. Read from a copy
+ * or a view as any export is, so the doc is unchanged. Null when the tree's units do not line up with the doc's.
+ */
+export function exportMarkedMarkdown(live: Y.Doc, spans: MarkSpan[], noteId = live.guid): string | null {
+  const expected = unitText(live);
+  const read = (view: View): string | null => {
+    try {
+      let aligned = false;
+      view.editor.update(() => {
+        $stripCommentMarks();
+        aligned = $markSpans(spans, expected);
+        $recomputeExportFormulas(noteId);
+      }, { discrete: true });
+      return aligned ? composeFrontmatter(readField(live, 'frontmatter'), exportMarkdown(view.editor)) : null;
+    } finally {
+      view.dispose();
+    }
+  };
+  if (clientEditorReads(live)) return read(mirrorOf(live));
+  return refusingWrites(live, () => read(viewOf(live)));
 }
 
 /** What importBody throws, writing nothing, for a body whose nodes alone would pass the structure guard. */

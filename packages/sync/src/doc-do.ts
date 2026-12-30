@@ -27,7 +27,7 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import {
-  coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
+  coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, commentSpans, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
 } from './doc/comments.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
@@ -48,7 +48,7 @@ import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork }
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
-  attachPayloadSource, exportDocMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, readMarks, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -1618,7 +1618,7 @@ export class DocDO extends YServer<SyncEnv> {
    * after with no await between. A reader or actor revoked while the actor was read is refused with no kick needed.
    * A check that cannot answer refuses. With no access check installed (the Node harness), writes apply as frames do.
    */
-  async #commentWrite(actor: CommentActor | undefined, write: (store: DocStore, comments: DocComments) => CommentResult): Promise<CommentResult> {
+  async #commentWrite<R = CommentResult>(actor: CommentActor | undefined, write: (store: DocStore, comments: DocComments) => R | CommentResult): Promise<R | CommentResult> {
     const store = await this.#ready();
     const comments = this.#comments;
     if (!comments) throw new Error('DocDO started without comments');
@@ -2247,10 +2247,55 @@ export class DocDO extends YServer<SyncEnv> {
     return this.#working;
   }
 
-  /** The doc's comment threads, for any reader (A§17 `comments`). */
-  async listComments(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; comments: CommentListing[] } | ReviewRefusal> {
-    const result = await this.#review(input, 'viewer', () => listComments(this.document));
-    return Array.isArray(result) ? { ok: true, comments: result } : result;
+  /**
+   * The doc's comment threads, for any reader (A§17 `comments`), with the sha256 of the doc's export they go with. With
+   * `marked`, also that export with moss's `%%m:` markers around each anchored thread (comments.md §13), read in the
+   * same turn, or null when it cannot be placed: what a sync that keeps moss's files writes markers from.
+   */
+  async listComments(input: { reviewer: Reviewer; actor?: CommentActor; marked?: boolean }): Promise<
+    { ok: true; comments: CommentListing[]; contentHash: string; marked?: string | null } | ReviewRefusal
+  > {
+    const result = await this.#review(input, 'viewer', () => {
+      const comments = listComments(this.document);
+      this.#exported ??= this.#export();
+      const markdown = this.#exported;
+      const spans = input.marked ? commentSpans(this.document) : [];
+      const marked = input.marked ? (spans.length ? exportMarkedMarkdown(this.document, spans, this.name) : markdown) : undefined;
+      return { comments, markdown, marked };
+    });
+    if ('ok' in result) return result;
+    return { ok: true, comments: result.comments, contentHash: await sha256Hex(result.markdown), ...(result.marked !== undefined ? { marked: result.marked } : {}) };
+  }
+
+  /**
+   * A file's new comments (comments.md §13): `comments` is moss's comments.json for them, and `markdown`, the note's
+   * body with their `%%m:` markers, anchors each root when its units are the doc's. Replies may follow a root the doc
+   * already holds. Ids the doc holds are left alone; answers the ids written, authored by `author` as the sidecar's
+   * `source` says.
+   */
+  importComments(input: { author: string; markdown?: string; comments: Record<string, unknown>; actor?: CommentActor }): Promise<
+    { ok: true; imported: string[] } | CommentResult
+  > {
+    return this.#commentWrite(input.actor, (store, comments) => {
+      const sidecar = Object.fromEntries(coerceSidecar(input.comments));
+      const wanted = Object.keys(sidecar).length;
+      if (!wanted) return { ok: true as const, imported: [] };
+      const limit = this.#commentLimit(COMMENT_STRUCTS * wanted);
+      if (limit) return limit;
+      let marks: ReturnType<typeof readMarks> = { ranges: new Map(), text: '' };
+      if (input.markdown) {
+        const parts = splitFrontmatter(input.markdown);
+        try {
+          marks = readMarks(parts.hasFrontmatter && !parts.error ? parts.body : input.markdown, sidecar);
+        } catch (error) {
+          console.error('comment import: the markdown could not be read', error);
+        }
+      }
+      const records = Math.max(0, this.#limits.maxComments - comments.count);
+      const imported = comments.importSidecar(sidecar, marks, input.author, records, this.#commentRoom(store.stateBytes));
+      comments.flush();
+      return { ok: true as const, imported };
+    });
   }
 
   /** The doc's open suggestions, oldest first, for any reader (A§17 `suggestions`). */
