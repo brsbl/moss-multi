@@ -28,9 +28,13 @@ function set(docId: string, value: boolean): void {
 }
 
 /** Asks the DocDO whether someone else changed docId since this person last saw it. */
-export async function refreshHistoryDot(docId: string): Promise<void> {
-  // Only a signed-in person has a last visit to compare with; a link without an account has no dot.
-  if (!myPrincipalId()) return;
+export async function refreshHistoryDot(docId: string, tries = 10): Promise<void> {
+  // Only a signed-in person has a last visit to compare with; a link without an account has no dot. The pane names
+  // its person as the note binds, which can come just after this first ask.
+  if (!myPrincipalId()) {
+    if (tries > 0) setTimeout(() => void refreshHistoryDot(docId, tries - 1), 500);
+    return;
+  }
   // A role that comes from a share link travels with the call, as History's own do.
   const share = new URLSearchParams(window.location.search).get('share');
   try {

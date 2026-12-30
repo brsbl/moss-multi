@@ -480,7 +480,17 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
 /** Whether a passage's letters are what the removals took (at least 60% of them), or an embed the removals took. */
 function evidenced(markdown: string, removed: Map<string, number>, embeds: number): boolean {
   const chars = charsOf(markdown.replace(/\]\([^)]*\)/g, ']'));
-  if (chars.length === 0) return embeds > 0 && /!\[|<|\{\{/.test(markdown);
+  if (chars.length === 0) {
+    if (embeds > 0 && /!\[|<|\{\{/.test(markdown)) return true;
+    // Punctuation alone ("!!", "---") is evidenced by the same marks among what went.
+    const marks = [...markdown.replace(/\s+/g, '')];
+    const left = new Map(removed);
+    return marks.length > 0 && marks.every((mark) => {
+      const n = left.get(mark) ?? 0;
+      left.set(mark, n - 1);
+      return n > 0;
+    });
+  }
   const bag = new Map(removed);
   let found = 0;
   for (const char of chars) {
@@ -512,7 +522,8 @@ const anchorsOf = (json: string): Record<string, [number, number, string, string
  */
 export function passagesOf(before: VersionContent, after: VersionContent, scan: { text: string; embeds: number; groups: Group[] }): RemovedPassage[] {
   const bag = new Map<string, number>();
-  for (const char of charsOf(scan.text)) bag.set(char, (bag.get(char) ?? 0) + 1);
+  // Every mark that went, letters and punctuation alike; letters are matched case-blind.
+  for (const char of scan.text.toLowerCase().replace(/\s+/g, '')) bag.set(char, (bag.get(char) ?? 0) + 1);
   const spans = diffText(before.markdown, after.markdown);
   const found: { start: number; end: number }[] = [];
   let at = 0;

@@ -116,11 +116,11 @@ describe('deletion events @p:mean-3', () => {
     });
     await syncAll(ben, ada);
     await vi.advanceTimersByTimeAsync(REMOVAL_SETTLE_MS + 1_000);
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       update(ben, () => {
-        // As a Backspace at the end of the line does it.
+        // As Backspace does it, from just before the full stop: "typed." becomes "ty.".
         const text = $text($last());
-        text.spliceText(text.getTextContent().length - 1, 1, '');
+        text.spliceText(text.getTextContent().length - 2, 1, '');
       });
       await syncAll(ben, ada);
       const listed = await opened.dobj.listVersions({ reviewer: ADA });
@@ -133,7 +133,7 @@ describe('deletion events @p:mean-3', () => {
     expect(events).toHaveLength(1);
     const full = await opened.dobj.getRemoval({ id: events[0]!.id, reviewer: ADA });
     const shown = trail.join(' | ') + ' || ' + (full.ok ? JSON.stringify(full.removal, (key, value) => (key === 'comments' || key === 'anchors' ? undefined : value)).slice(0, 900) : 'refused');
-    expect(events[0]!.passages.map((p) => [p.markdown, p.whole]), shown).toEqual([['yped.', false]]);
+    expect(events[0]!.passages.map((p) => [p.markdown, p.whole]), shown).toEqual([['ped', false]]);
   });
 
   it('makes no event when you fix your own typing as you go', async () => {
