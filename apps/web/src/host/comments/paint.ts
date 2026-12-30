@@ -60,6 +60,23 @@ class Painter {
   set painted(next: Map<string, Painted>) {
     this.#painted = next;
     this.#boxes = null;
+    this.#areas = null;
+  }
+
+  #areas: Map<string, string[]> | null = null;
+
+  /** The roots painted on parts of each picture, by its node key: built once per paint, read by every picture's layer. */
+  areaIds(nodeKey: string): string[] {
+    if (!this.#areas) {
+      this.#areas = new Map();
+      for (const [id, entry] of this.#painted) {
+        if (!entry.area) continue;
+        const ids = this.#areas.get(entry.key);
+        if (ids) ids.push(id);
+        else this.#areas.set(entry.key, [id]);
+      }
+    }
+    return this.#areas.get(nodeKey) ?? [];
   }
 
   /** Layout moved (a scroll, a resize): the cached boxes are stale. */
@@ -430,8 +447,9 @@ export function areasOn(editor: LexicalEditor, nodeKey: string): AreaView[] {
   const painter = painters.get(editor);
   if (!painter) return [];
   const out: AreaView[] = [];
-  for (const [id, entry] of painter.painted) {
-    if (!entry.area || entry.key !== nodeKey) continue;
+  for (const id of painter.areaIds(nodeKey)) {
+    const entry = painter.painted.get(id);
+    if (!entry?.area) continue;
     out.push({
       id, area: entry.area, color: entry.color, hover: painter.hover === id, active: painter.active === id,
       author: entry.author ?? '', changed: entry.changed === true,

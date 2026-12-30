@@ -2,8 +2,12 @@
 // which picture is waiting for a drag after its bar's Add comment, the area being written about while the composer is
 // open, and an area its author is reshaping until the server's record has it. Nothing here reaches the doc: the area
 // is sent with the comment, and the DocDO writes it into the record.
+import { commentDraftAtom, type CommentDraft } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
+import type { getDefaultStore } from 'jotai';
 import type { LexicalEditor } from 'lexical';
-import type { PictureArea } from '@moss-multi/protocol/picture-area';
+import { sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
+
+type Store = ReturnType<typeof getDefaultStore>;
 
 /** The picture key a pending comment's area carries until the server's record names the picture it was drawn on. */
 export const PENDING_PICTURE = 'pending';
@@ -61,14 +65,54 @@ export function cancelPick(editor: LexicalEditor): void {
  * The pick ends: with an area, the comment box opens on it and the area shows while the box is open; with none, the
  * box opens on the whole picture, as today.
  */
-export function finishPick(editor: LexicalEditor, area: PictureArea | null): void {
+export function finishPick(editor: LexicalEditor, area: PictureArea | null, words?: { store: Store; noteId: string }): void {
   const pick = picks.get(editor);
   if (!pick) return;
   picks.delete(editor);
+  if (words) keepWordsWithTheirPart(words.store, words.noteId, pick.nodeKey, area);
   if (area) holdDraft(editor, pick.nodeKey, area);
   else drafts.delete(editor);
   notifyAreas();
   pick.open();
+}
+
+// ---- Unsent words, each with its own part ----
+
+/**
+ * moss keeps a closed box's unsent words per block (`<note>:node:<key>`, CommentPlugin's getDraftKey under the
+ * note's id in CommentInputPopover), so on a picture they
+ * would come back on whatever part is picked next. Each part keeps its own: before the box opens on `area`, the words
+ * moss holds for another part are set aside with that part, and any set aside for this one come back.
+ */
+const wordsPart = new Map<string, PictureArea | null>();
+const setAside = new Map<string, { area: PictureArea | null; draft: CommentDraft }[]>();
+
+function keepWordsWithTheirPart(store: Store, noteId: string, nodeKey: string, area: PictureArea | null): void {
+  const key = `${noteId}:node:${nodeKey}`;
+  const held = store.get(commentDraftAtom);
+  const current = held.get(key);
+  const owner = wordsPart.get(nodeKey) ?? null;
+  const aside = setAside.get(nodeKey) ?? [];
+  const next = new Map(held);
+  if (current && !sameArea(owner, area)) {
+    aside.push({ area: owner, draft: current });
+    next.delete(key);
+  }
+  if (!next.has(key)) {
+    const at = aside.findIndex((entry) => sameArea(entry.area, area));
+    if (at >= 0) next.set(key, aside.splice(at, 1)[0]!.draft);
+  }
+  if (aside.length > 0) setAside.set(nodeKey, aside);
+  else setAside.delete(nodeKey);
+  wordsPart.set(nodeKey, area);
+  if (next.get(key) !== current || next.size !== held.size) store.set(commentDraftAtom, next);
+}
+
+/** The part whose unsent words were set aside last on `nodeKey`: the pick starts on it, so Enter brings them back. */
+export function setAsidePart(nodeKey: string): PictureArea | null {
+  const aside = setAside.get(nodeKey);
+  for (let i = (aside?.length ?? 0) - 1; i >= 0; i -= 1) if (aside![i]!.area) return aside![i]!.area;
+  return null;
 }
 
 // ---- The area the open comment box is about ----

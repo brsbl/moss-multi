@@ -166,6 +166,25 @@ export function commentsOnDecorator(editor: LexicalEditor, nodeKey: string, at?:
   return on.filter(([, entry]) => !entry.area).map(([id]) => id);
 }
 
+/** About how wide moss's thread card opens (CommentPopover), to tell whether it would cover a part of a picture. */
+const CARD_WIDTH = 360;
+/** The least room under a part for the card to open there rather than where moss puts it. */
+const CARD_ROOM = 220;
+
+/**
+ * Where a gutter icon's thread card opens (CommentUIWrapper): moss's place, under the icon, unless that covers the
+ * part of the picture the comment is on, as in a narrow panel or on a phone; then just below the part, when there is
+ * room for the card there (comments.md §15).
+ */
+export function clearOfArea(editor: LexicalEditor, id: string, icon: DOMRect): DOMRect {
+  const entry = painterOf(editor)?.painted.get(id);
+  const rect = entry?.area && entry.block ? areaRect(entry.block, entry.area) : null;
+  if (!rect || typeof window === 'undefined') return icon;
+  const covers = icon.right - CARD_WIDTH < rect.right && icon.bottom < rect.bottom;
+  const room = window.innerHeight - rect.bottom >= CARD_ROOM;
+  return covers && room ? new DOMRect(icon.x, rect.bottom + 4, icon.width, 0) : icon;
+}
+
 /** A detached thread has no place in the text; its popover opens at the top of the note's text column. */
 export function detachedRect(editor: LexicalEditor): { x: number; y: number; width: number; height: number } | null {
   const root = editor.getRootElement();
