@@ -27,7 +27,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
  import { $postImportNormalize, unescapeHtmlEntities } from './normalize';
  import { HIGHLIGHT_COLOR_VARIABLES, HIGHLIGHT_YELLOW_VALUE, HIGHLIGHT_YELLOW_VAR, SERIF_FONT_FAMILY_MARKDOWN_STYLE_PATTERN, getSerifFontFamilyMarkdownStyleAttribute, highlightColorNameFromStyle, isSerifFontFamilyValue, markdownStyleAttributeHasSerifFontFamily, setTextNodeFontFamily, unescapeInlineMarkdownText, wrapSerifFontFamilyMarkdownSpan } from './text-style';
 +// moss-multi seam: formula-ids, line-loss, import-selection (A§12; S-conv B9, §1.2; SP2)
-+import { $importSheetWidths, $rejectLine, $selectEndOutsideDocumentImport, $sheetWidthsComment, importFormulaId } from './fixes';
++import { $rejectLine, $selectEndOutsideDocumentImport, $sheetWidthsComment, importFormulaId } from './fixes';
 +// moss-multi seam: linear-match (A§12; SP2)
 +import { absorbedLength, chargeTablePadding, linearRegExp, mapTableRowCells, mergeWikiLinkCells, oddBackslashesBefore, recordAbsorbed, repairBacktickWrappedCells, TABLE_ABSORB_CHARS, tableMayWiden, withLinearRegExps } from './linear-match';
 +// moss-multi seam: linear-import (A§12; SP2)
@@ -251,15 +251,16 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
  
      const nextSibling = sibling.getNextSibling();
      appendTableRow(table, cells);
-@@ -1672,6 +1672,7 @@ const GFM_TABLE_MULTILINE_TRANSFORMER: MultilineElementTransformer = {
+@@ -1672,7 +1672,7 @@ const GFM_TABLE_MULTILINE_TRANSFORMER: MultilineElementTransformer = {
          const normalizedManualColWidths = normalizeTableColumnWidths(manualColWidths, maxCells);
          if (normalizedManualColWidths) {
            table.setColWidths(normalizedManualColWidths);
-+          $importSheetWidths(table, normalizedManualColWidths); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
-         }
+-        }
++            }
        }
      }
-@@ -1692,6 +1693,7 @@ const GFM_TABLE_MULTILINE_TRANSFORMER: MultilineElementTransformer = {
+ 
+@@ -1692,6 +1692,7 @@ const GFM_TABLE_MULTILINE_TRANSFORMER: MultilineElementTransformer = {
        if (rowCells == null || rowCells.length < 2) {
          break;
        }
@@ -267,7 +268,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
  
        maxCells = appendTableRow(table, rowCells);
        endLineIndex = lineIndex;
-@@ -1719,12 +1721,14 @@ const tryAbsorbTableContinuationRow = (table: TableNode, continuationCell: Table
+@@ -1719,12 +1720,14 @@ const tryAbsorbTableContinuationRow = (table: TableNode, continuationCell: Table
      return false;
    }
  
@@ -282,7 +283,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
    lastCell.clear();
    $convertFromMarkdownString(mergedCellMarkdown, TABLE_TRANSFORMERS, lastCell);
    return true;
-@@ -1738,6 +1742,9 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1738,6 +1741,9 @@ const TABLE_TRANSFORMER: ElementTransformer = {
      }
  
      const output: string[] = [];
@@ -292,7 +293,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
  
      for (const row of node.getChildren()) {
        const rowOutput: string[] = [];
-@@ -1770,7 +1777,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1770,7 +1776,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
      return output.join('\n');
    },
    regExp: TABLE_ROW_REG_EXP,
@@ -301,7 +302,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
      // Handle divider row - marks previous row as header
      if (isTableDividerRow(match[0])) {
        const nextSibling = parentNode.getNextSibling();
-@@ -1780,12 +1787,12 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1780,12 +1786,12 @@ const TABLE_TRANSFORMER: ElementTransformer = {
        if (!table) {
          const previousText = getSingleParagraphTextChild(previousSibling);
          if (!previousText || !isTableBodyRowCandidate(previousText.getTextContent())) {
@@ -316,7 +317,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
          }
  
          table = $createTableNode();
-@@ -1823,14 +1830,14 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1823,14 +1829,14 @@ const TABLE_TRANSFORMER: ElementTransformer = {
          isTableDividerRow(nextSiblingText.getTextContent());
  
        if (!$isTableNode(previousSibling) && !nextIsDivider) {
@@ -333,7 +334,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
      }
  
      const immediatePrevious = parentNode.getPreviousSibling();
-@@ -1885,10 +1892,12 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1885,6 +1891,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
        }
      }
  
@@ -341,12 +342,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
      const table = $createTableNode();
      const normalizedManualColWidths = normalizeTableColumnWidths(manualColWidths, maxCells);
      if (normalizedManualColWidths) {
-       table.setColWidths(normalizedManualColWidths);
-+      $importSheetWidths(table, normalizedManualColWidths); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
-     }
- 
-     for (const cells of rows) {
-@@ -1914,7 +1923,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
+@@ -1914,7 +1921,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
        parentNode.replace(table);
      }
  
@@ -355,7 +351,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
    },
    type: 'element'
  };
-@@ -2207,10 +2216,10 @@ const IMAGE_TRANSFORMER: ElementTransformer = {
+@@ -2207,10 +2214,10 @@ const IMAGE_TRANSFORMER: ElementTransformer = {
    // Match whole candidate markdown image lines and parse with a balanced parser.
    // Matching only `![` can truncate content before replace() runs.
    regExp: /^!\[.*\]\(.*\)\s*$/,
@@ -368,7 +364,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
      }
      parentNode.replace(mediaNode);
    },
-@@ -2611,7 +2620,8 @@ const CHECK_LIST_WITH_OPTIONAL_TRAILING_SPACE: ElementTransformer = {
+@@ -2611,7 +2618,8 @@ const CHECK_LIST_WITH_OPTIONAL_TRAILING_SPACE: ElementTransformer = {
    regExp: /^(\s*)(?:[-*+]\s)?\s?(\[(\s|x)?\])(?:\s|$)/i
  };
  
@@ -378,7 +374,7 @@ diff --git a/packages/desktop/src/renderer/editor/markdown/transformers.ts b/pac
    // Custom element transformers for block-level content
    // Obsidian embed must come before standard image so ![[ref]] is matched first
    OBSIDIAN_EMBED_TRANSFORMER,
-@@ -2657,7 +2667,7 @@ export const MARKDOWN_EDITOR_TRANSFORMERS: Transformer[] = [
+@@ -2657,7 +2665,7 @@ export const MARKDOWN_EDITOR_TRANSFORMERS: Transformer[] = [
    HIGHLIGHT_TRANSFORMER,
    UNDERLINE_TRANSFORMER,
    FONT_FAMILY_TRANSFORMER

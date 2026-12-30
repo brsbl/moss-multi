@@ -1,10 +1,10 @@
 // Two editors wired as the vendored collaboration plugin wires them (A§10.2), on a Sheet (docs/design/sheet-page.md):
-// a Sheet's column widths are shared and an ordinary note's are not, and a column moved or deleted while the other
-// person types in it loses none of the words the mover had not seen, sent late or after coming back online.
+// a Sheet's column widths are shared, column by column, and an ordinary note's are not; an undo takes a resize back.
+// Typing in a column someone deletes behaves as on any table (known; kept words cover it), so it is not asserted here.
 // @p:col-1 @p:R11 @p:note-8
 import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
 import {
-  $createTableNodeWithDimensions, $deleteTableColumn, $isTableCellNode, $isTableNode, $isTableRowNode, type TableCellNode, type TableNode,
+  $createTableNodeWithDimensions, $isTableCellNode, $isTableNode, $isTableRowNode, type TableCellNode, type TableNode,
 } from '@lexical/table';
 import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type TextNode } from 'lexical';
 import { describe, expect, it } from 'vitest';
@@ -14,8 +14,8 @@ import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
 import { bindRegisters } from '@moss-multi/sync/registers';
 import { publishBinding } from '../collab/binding-registry.ts';
 import { isOwnOrigin, syncUnderOrigin } from '../collab/origins.ts';
-import { bindColumnForwarding } from './forward.ts';
-import { $moveColumnAtSelection } from './move.ts';
+import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
+import { createBindingUndoManager } from '../collab/undo.ts';
 import { registerSheetWidths } from './widths.ts';
 
 const noop = () => {};
@@ -28,7 +28,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 function peer(seed: Y.Doc | undefined, sheet: boolean) {
   const doc = new Y.Doc(); const editor = createConverterEditor();
   const binding = createBinding(editor, provider, 'root', doc, new Map([['root', doc]]), excludedPropertiesFor(editor));
-  const stops = [bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, () => sheet), bindColumnForwarding(editor, binding)];
+  const stops = [bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop];
   stops.push(editor.registerUpdateListener(({ prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags }) => {
     syncUnderOrigin(binding, tags, () => syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags));
   }));
@@ -41,7 +41,7 @@ function peer(seed: Y.Doc | undefined, sheet: boolean) {
   editor.update(noop, { discrete: true });
   const edit = (fn: () => void) => editor.update(fn, { discrete: true });
   const read = <T>(fn: () => T): T => editor.getEditorState().read(fn);
-  return { doc, editor, edit, read, dispose: () => { for (const stop of stops) stop(); root.unobserveDeep(observer); doc.destroy(); } };
+  return { doc, editor, binding, edit, read, dispose: () => { for (const stop of stops) stop(); root.unobserveDeep(observer); doc.destroy(); } };
 }
 type Peer = ReturnType<typeof peer>;
 
@@ -86,11 +86,6 @@ async function pair(rows: string[][], sheet = true) {
   return { ada, ben, dispose: () => { ada.dispose(); ben.dispose(); seeder.dispose(); } };
 }
 
-/** Ada moves the column at `column` one place in `direction`, from a caret in its first body cell. */
-const moveColumn = (column: number, direction: -1 | 1) => () => {
-  $leaf(1, column).select(0, 0);
-  expect($moveColumnAtSelection(direction)).toBe(true);
-};
 const typeAt = (row: number, column: number, offset: number, text: string) => () => $leaf(row, column).spliceText(offset, 0, text);
 
 async function expectBoth(ada: Peer, ben: Peer, rows: string[][]) {
@@ -119,6 +114,56 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
     } finally { dispose(); }
   });
 
+  it('two people resizing different columns at once both keep theirs', async () => {
+    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
+    try {
+      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      await exchange(ada, ben);
+      ada.edit(() => $table().setColWidths([500, 200, 300]));
+      ben.edit(() => $table().setColWidths([400, 200, 100]));
+      await exchange(ada, ben);
+      expect(ada.read(() => $table().getColWidths())).toEqual([500, 200, 100]);
+      expect(ben.read(() => $table().getColWidths())).toEqual([500, 200, 100]);
+    } finally { dispose(); }
+  });
+
+  it('an undo takes a resize back for both, to no widths after the first, and a redo brings it back', async () => {
+    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
+    const undo = createBindingUndoManager(ada.binding);
+    try {
+      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      undo.stopCapturing();
+      ada.edit(() => $table().setColWidths([400, 500, 300]));
+      await exchange(ada, ben);
+      undo.undo();
+      await exchange(ada, ben);
+      expect(ben.read(() => $table().getColWidths())).toEqual([400, 200, 300]);
+      undo.undo();
+      await exchange(ada, ben);
+      expect(ada.read(() => $table().getColWidths()), 'no widths: the columns are equal').toBeUndefined();
+      expect(ben.read(() => $table().getColWidths())).toBeUndefined();
+      undo.redo();
+      await exchange(ada, ben);
+      expect(ben.read(() => $table().getColWidths())).toEqual([400, 200, 300]);
+    } finally { undo.destroy(); dispose(); }
+  });
+
+  it('a width that is missing or not a number falls back to the others, and with none the columns are equal', async () => {
+    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
+    try {
+      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      await exchange(ada, ben);
+      const ids = ada.read(() => $columnIds(ada.binding, $table()));
+      const map = sheetWidthsMap(ada.doc);
+      ada.doc.transact(() => { map.set(ids[1]!, 'wide'); map.delete(ids[2]!); });
+      await exchange(ada, ben);
+      expect(ben.read(() => $table().getColWidths())).toEqual([400, 400, 400]);
+      ada.doc.transact(() => { map.set(ids[0]!, -3); });
+      await exchange(ada, ben);
+      expect(ben.read(() => $table().getColWidths())).toBeUndefined();
+    } finally { dispose(); }
+  });
+
   it('an ordinary note keeps each person\'s own widths', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']], false);
     try {
@@ -129,77 +174,7 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
   });
 });
 
-describe('Move left and Move right keep the words of someone typing in the column @p:col-1', () => {
-  it('moves a column for both people', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
-    try {
-      ada.edit(moveColumn(1, 1));
-      await expectBoth(ada, ben, [['Picture', 'Notes', 'Type'], ['a', 'c', 'b']]);
-      ben.edit(moveColumn(2, -1));
-      await expectBoth(ada, ben, [TITLES, ['a', 'b', 'c']]);
-    } finally { dispose(); }
-  });
-
-  it('typing not yet sent when the column moves lands in the moved cell', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'serif', 'c']]);
-    try {
-      ben.edit(typeAt(1, 1, 5, ' line'));
-      ada.edit(moveColumn(1, 1));
-      await expectBoth(ada, ben, [['Picture', 'Notes', 'Type'], ['a', 'c', 'serif line']]);
-    } finally { dispose(); }
-  });
-
-  it('typing in the middle of the text lands at the same place', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'one serif', 'c']]);
-    try {
-      ben.edit(typeAt(1, 1, 3, ' huge'));
-      ada.edit(moveColumn(1, -1));
-      await expectBoth(ada, ben, [['Type', 'Picture', 'Notes'], ['one huge serif', 'a', 'c']]);
-    } finally { dispose(); }
-  });
-
-  it('a new line typed in the cell lands in the moved cell', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
-    try {
-      ben.edit(() => $cell(1, 1).append($createParagraphNode().append($createTextNode('second'))));
-      ada.edit(moveColumn(1, 1));
-      await expectBoth(ada, ben, [['Picture', 'Notes', 'Type'], ['a', 'c', 'b/second']]);
-    } finally { dispose(); }
-  });
-
-  it('words the mover had already seen are not doubled', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
-    try {
-      ben.edit(typeAt(1, 1, 1, 'X'));
-      await exchange(ada, ben);
-      ada.edit(moveColumn(1, 1));
-      await expectBoth(ada, ben, [['Picture', 'Notes', 'Type'], ['a', 'c', 'bX']]);
-    } finally { dispose(); }
-  });
-
-  it('coming back from offline after two moves, the words follow the column', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
-    try {
-      ben.edit(typeAt(1, 1, 1, 'Y'));
-      ben.edit(typeAt(1, 1, 2, 'Z'));
-      ada.edit(moveColumn(1, 1));
-      ada.edit(moveColumn(2, -1));
-      ada.edit(moveColumn(1, -1));
-      await expectBoth(ada, ben, [['Type', 'Picture', 'Notes'], ['bYZ', 'a', 'c']]);
-    } finally { dispose(); }
-  });
-
-  it('a column deleted while someone types in it converges for both', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
-    try {
-      ben.edit(typeAt(1, 1, 1, 'W'));
-      ada.edit(() => $deleteTableColumn($table(), 1));
-      await exchange(ada, ben);
-      expect(ada.read($rows)).toEqual(ben.read($rows));
-      expect(ben.read($rows)).toEqual([['Picture', 'Notes'], ['a', 'c']]);
-    } finally { dispose(); }
-  });
-
+describe('people typing in a Sheet\'s cells @p:col-1', () => {
   it('two people editing the same cell keep both their words', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'serif', 'c']]);
     try {

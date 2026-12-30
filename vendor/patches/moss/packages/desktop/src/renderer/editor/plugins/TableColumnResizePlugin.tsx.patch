@@ -1,0 +1,22 @@
+diff --git a/packages/desktop/src/renderer/editor/plugins/TableColumnResizePlugin.tsx b/packages/desktop/src/renderer/editor/plugins/TableColumnResizePlugin.tsx
+--- a/packages/desktop/src/renderer/editor/plugins/TableColumnResizePlugin.tsx
++++ b/packages/desktop/src/renderer/editor/plugins/TableColumnResizePlugin.tsx
+@@ -26,6 +26,8 @@ import {
+ } from './tableUiState';
+ import { getTableUiOwnerId } from './tableUiOwner';
+ import { TABLE_MIN_COLUMN_WIDTH_PX } from './TableColumnLayoutPlugin';
++// moss-multi seam: sheet-stack (docs/design/sheet-page.md)
++import { isStackedSheetTable } from '@moss-multi/host/sheet/fit';
+ 
+ const HANDLE_HITBOX_WIDTH_PX = 24;
+ const HANDLE_GRIP_HEIGHT_PX = 48;
+@@ -303,7 +305,8 @@ export function TableColumnResizePlugin(): JSX.Element | null {
+       }
+ 
+       const tableElement = resolveTableElement(editor.getElementByKey(tableKey));
+-      if (!tableElement) {
++      // moss-multi seam: sheet-stack (docs/design/sheet-page.md): a stacked Sheet has one column and no edges to drag
++      if (!tableElement || isStackedSheetTable(tableElement)) {
+         clearVisibleHandles();
+         return;
+       }

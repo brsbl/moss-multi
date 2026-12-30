@@ -10,20 +10,33 @@ Markdown.
 "+ Note" has a menu (the chevron at its right end) with Note and Sheet. Sheet creates a note whose Markdown is the
 frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`).
 
-## Several pictures at once
+## Pictures
 
-Moss places several dropped, pasted or chosen media where one goes. On a Sheet's table (`host/sheet/fill.ts`) the first
-still goes where moss puts it; each next one goes into the next empty body cell, in reading order and in the order
-given, with rows added at the end as needed. They land in one editor update, so one undo takes them all back. A failed
-upload keeps its cell empty, so the others neither shift nor drop. Seams: `MediaDropPlugin` (drop),
-`VideoPastePlugin` (paste) and the slash menu's "From computer" (`registry.ts`, with `host/media/pick-slots.ts` keeping
-a failed pick's slot).
+Moss places several dropped, pasted or chosen media where one goes. On a Sheet's table (`host/sheet/fill.ts`) they go
+one per cell. Where they go is held when she drops, pastes or opens the picker, not read when the uploads end: the
+first goes where moss puts it, in the cell she chose, while that cell holds what it held then; each next one goes into
+the next empty body cell, in reading order and in the order given, with rows added at the end as needed. A cell that is
+gone, or that someone has written in or put a picture in meanwhile, is passed over: its picture takes the next empty
+cell. So nothing lands over words, and two people dropping on the same cell at once each get cells of their own. They
+land in one editor update, so one undo takes them all back. A failed upload keeps its cell empty, so the others neither
+shift nor drop. Until they land, leaving the page asks first, as for edits not yet saved (`host/collab/unacked.ts`).
+Seams: `MediaDropPlugin` (drop), `VideoPastePlugin` (paste) and the slash menu's "From computer" (`registry.ts`, which
+holds the place before the picker opens, with `host/media/pick-slots.ts` keeping a failed pick's slot). Moss's upload
+code is unchanged.
+
+A picture is drawn as moss draws it, at most its cell's width and moss's picture height. The table lays out at fixed
+column widths, so a cell's width never depends on its pictures.
 
 ## Shared column widths
 
-A table's `__colWidths` never rides the wire: on an ordinary note each person keeps their own widths, as before. On a
-Sheet's table they are mirrored into the table's node state `mossSheetWidths` (`host/sheet/widths.ts`), which syncs:
-a resize writes the state, and a peer's resize, an undo or a restored local layout reads it back.
+A table's `__colWidths` never rides the wire: on an ordinary note each person keeps their own widths, as before. A
+Sheet's widths live beside the body, in the doc's `sheetWidths` map (`packages/sync/src/sheet-widths.ts`): one entry
+per column, keyed by the Yjs identity of the column's title cell. A resize writes only the columns it changed
+(`host/sheet/widths.ts`), so two people resizing different columns both keep theirs; a resize measured in one window
+is written in the map's own scale, so windows of different widths agree on the proportions. The table takes the shared
+widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
+or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
+the table has no widths and its columns are equal.
 
 In the file, a Sheet's widths are moss's own comment line before the table:
 
@@ -32,27 +45,31 @@ In the file, a Sheet's widths are moss's own comment line before the table:
 | Picture | Type | Notes |
 ```
 
-The converter reads and writes that comment only inside `withSheetWidths(true)` (`vendor/extract/moss/markdown/fixes.ts`),
-which the server enters when the note's frontmatter (or a pushed file's) says `page: sheet`: an import, an export
-and a push. An ordinary note's export stays free of it. Widths render as proportions of the page width
+Moss reads that comment into a table's widths on any note. The server's editors take a Sheet's shared widths into its
+table when they read the doc, and after a write (an import, a push, a restore) the widths it gave the table become the
+shared ones; the converter writes the comment only inside `withSheetWidths(true)`
+(`vendor/extract/moss/markdown/fixes.ts`), which the server enters when the note's frontmatter (or a pushed file's)
+says `page: sheet`. An ordinary note's export stays free of it. Widths render as proportions of the page width
 (`host/sheet/fit.ts`, through `TableColumnLayoutPlugin`).
 
-## Moving a column
+Because the widths are not in the body, a server that does not know them compares and keeps a Sheet's table as it does
+any table: going back to such a server loses the shared widths, and no word, picture or comment
+(`scripts/ci/sheet-way-back.mjs`).
 
-The column menu (`TableActionMenuPlugin`) has Move left and Move right, using Lexical's `$moveTableColumn`, disabled
-at the table's edges. Yjs has no move: the moved cells are deleted and created again, so words someone types into such
-a cell before hearing of the move would land in a deleted cell. Each move records, on the table's node state
-`mossColumnMoves`, the mover's state vector (`host/sheet/move.ts`; the last eight moves are kept). When a peer's
-transaction deletes a cell holding this client's words (`host/sheet/forward.ts`), the cell's text is read before the
-delete reaches the editor; once it has, the words the move had not seen go back into the cell where the column went, at
-the same place in its text, or as a paragraph of their own. Each client puts back only its own words, so nothing is
-doubled, whether the words were sent late or after time offline. A column delete records no move and puts nothing
-back.
+## Columns
+
+Columns are added and deleted as on any table. There is no column move: a table's cells are drawn, walked by the arrow
+keys, copied and written to the file in their order in the tree, and Yjs has no move, so a moved column's cells would
+be deleted and made again, taking with them words someone was typing into them and the comments on them. Typing into a
+column someone deletes behaves as on any table: the words go with the column, and kept words offer them back.
 
 ## Narrow panes
 
-At a canvas width of 600 px or less (a side panel, a phone) the rows stack into one column and each cell shows its
-column's title above it (`host/sheet/paint.ts` writes the title onto each cell; `sheet.css` shows it).
+At a canvas width of 600 px or less (a side panel, bb's panel, a phone) the rows stack into one column. The column
+titles stay the header row's own cells, so they are edited where they are: each sits over its column's cell in the
+first row, and every later cell shows its column's title above it (`host/sheet/paint.ts` writes the title onto each
+cell; `sheet.css` shows it and orders the cells). Stacked, the table has one column and no column edges to drag
+(`TableColumnResizePlugin`).
 
 ## Spacing
 
@@ -64,11 +81,12 @@ Every Sheet spacing, column-title and divider value is a custom property at the 
 | `--sheet-row-gap` | 48px | below each row |
 | `--sheet-media-gap` | 8px | below a picture in a cell |
 | `--sheet-paragraph-gap` | 4px | below each paragraph in a cell |
-| `--sheet-title-font-size`, `-line-height`, `-font-weight`, `-color` | 12px, 1.4, 400, `--ink-muted` | column titles |
+| `--sheet-title-font-size`, `-line-height`, `-font-weight`, `-color` | 12px, 1.4, 500, `--ink-muted` | column titles |
 | `--sheet-title-to-divider` | 12px | from a title to its line |
 | `--sheet-divider-width`, `-color` | 1px, `--border-subtle` | the line under each title; 0 hides it |
 | `--sheet-divider-to-content` | 16px | from the line to the cell's content |
 | `--sheet-stack-cell-gap` | 40px | below each cell when rows stack |
+| `--sheet-stack-title-to-divider`, `--sheet-stack-divider-to-content` | 8px, 12px | a title's line gaps when rows stack |
 
 ## Blocks inside a cell
 

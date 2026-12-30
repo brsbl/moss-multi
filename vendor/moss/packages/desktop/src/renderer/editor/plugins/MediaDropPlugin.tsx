@@ -25,7 +25,7 @@ import { EDITOR_CHROME_COLORS } from '../colors';
 // moss-multi seam: web-assets (A§16)
 import { AnnouncedRefusal } from '@moss-multi/host/refusal';
 // moss-multi seam: sheet-fill (docs/design/sheet-page.md)
-import { sheetMediaFill } from '@moss-multi/host/sheet/fill';
+import { holdSheetFill } from '@moss-multi/host/sheet/fill';
 import {
   extractAltFromUrl,
   isHttpsImageUrl,
@@ -561,12 +561,11 @@ export function registerMediaDrop(
           ? parseLocalMediaReference(dataTransfer.getData('text/plain'))
           : null;
 
-        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several files dropped on a Sheet's table go one per
-        // cell, in order, landing together once every upload is done; a failed one keeps its cell
-        const sheet = sheetMediaFill(
+        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): files dropped on a Sheet's table go one per cell, in
+        // order, from the cell they were dropped on, landing together once every upload is done; a failed one keeps its cell
+        const sheet = holdSheetFill(
           editor,
-          dropTarget ? (dropTarget.kind === 'after-node' ? dropTarget.nodeKey : dropTarget.cellKey) : null,
-          mediaFiles.length
+          dropTarget ? (dropTarget.kind === 'after-node' ? dropTarget.nodeKey : dropTarget.cellKey) : null
         );
 
         // Process files async

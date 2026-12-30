@@ -1,13 +1,15 @@
 // j23-sheet (docs/design/sheet-page.md): a Sheet is an ordinary note with `page: sheet` and a table that fills the
 // page. "+ Note" offers it; several pictures dropped or pasted at once go one per cell in the order given, a failed
-// upload keeping its cell, in one undo step; its column widths are shared and written to the file, while an ordinary
-// note's stay each person's own; Move left and Move right in the column menu keep the words of someone typing in the
-// column, sent late or after time offline; at a side panel's or a phone's width the rows stack, each cell under its
-// column title; and an agent's pull and push get the file back as written.
+// upload keeping its cell, in one undo step, each decoded and drawn at its cell's width; where they go is held from the
+// drop, so words typed meanwhile are never covered and two people dropping at once get cells of their own; gifs,
+// videos and tall pictures go the same way, and a cell copies into a note and back; its column widths are shared and
+// written to the file, while an ordinary note's stay each person's own; a Sheet of sixty pictures types as quickly as
+// a small one; at a side panel's, a bb panel's or a phone's width the rows stack, each cell under its column title,
+// the titles still editable and no column edges to drag; and an agent's pull and push get the file back as written.
 //
-// Notes are declared setup through the docs API, and Ben's grant through the members API; the moves, drops and pastes
-// are the browser's own.
-// journey-legs: 4
+// Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
+// and typing are the browser's own.
+// journey-legs: 6
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Actor, Actors } from '../lib/actors.ts';
@@ -20,6 +22,7 @@ const UPLOAD_TIMEOUT = 20_000;
 const PEER_TIMEOUT = 10_000;
 const DESKTOP = { width: 1440, height: 1000 };
 const PANEL = { width: 440, height: 900 };
+const BB_PANEL = { width: 640, height: 900 };
 const PHONE = { width: 390, height: 844, mobile: true };
 
 interface Fixture { name: string; type: string }
@@ -28,9 +31,15 @@ const PNG: Fixture = { name: 'pattern.png', type: 'image/png' };
 const GIF: Fixture = { name: 'pattern.gif', type: 'image/gif' };
 const JPG: Fixture = { name: 'pattern.jpg', type: 'image/jpeg' };
 const WEBP: Fixture = { name: 'pattern.webp', type: 'image/webp' };
-const payload = (files: Fixture[]) => files.map((file) => ({ ...file, base64: readFileSync(new URL(file.name, FIXTURES)).toString('base64') }));
+const MP4: Fixture = { name: 'clip.mp4', type: 'video/mp4' };
+/** A picture far taller than wide, drawn in the page: Moss caps a picture's height. */
+const TALL = { name: 'tall.png', type: 'image/png', tall: true } as const;
+type Media = Fixture | typeof TALL;
+const payload = (files: Media[]) => files.map((file) => ({ ...file, base64: 'tall' in file ? '' : readFileSync(new URL(file.name, FIXTURES)).toString('base64') }));
+
 
 const TITLES = ['Picture', 'Type', 'Notes'];
+const PICTURES = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif |  |', '|  |  |  |', ''].join('\n');
 const BOARD = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
 const PLAIN = ['| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', ''].join('\n');
 
@@ -60,8 +69,9 @@ const table = (actor: Actor, docId: string) => ui.body(actor, docId).locator(`ta
 /** Each row's cells: an image cell as its file name, else its text. */
 const cells = (actor: Actor, docId: string) => table(actor, docId).evaluate((element) => [...(element as HTMLTableElement).rows].map((row) =>
   [...row.cells].map((cell) => {
-    const image = cell.querySelector('img');
-    return image ? /[^/?#]+(?=[?#]|$)/.exec(image.getAttribute('src') ?? '')?.[0] ?? '' : (cell.textContent ?? '').trim();
+    const media = cell.querySelector('img, video');
+    const src = media?.getAttribute('src') ?? media?.querySelector('source')?.getAttribute('src') ?? '';
+    return media ? /[^/?#]+(?=[?#]|$)/.exec(src)?.[0] ?? '' : (cell.textContent ?? '').trim();
   })));
 
 /** Inside the body's editor: puts the caret at the end of the text in row `row`, column `column` of the first table. */
@@ -81,21 +91,117 @@ async function caretInCell(actor: Actor, docId: string, row: number, column: num
   await actor.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
-/** A browser file drop at `target`: dragenter, dragover, then drop, carrying `files`. */
-async function drop(actor: Actor, docId: string, files: Fixture[], target: { row: number; column: number }): Promise<boolean> {
+/**
+ * A file drag onto the cell at `target`: the pointer moves over the cell, and dragenter, dragover and drop reach the
+ * element under it, carrying `files`, as a drag from the desktop does. Whether the editor took the drop.
+ */
+async function drop(actor: Actor, docId: string, files: Media[], target: { row: number; column: number }): Promise<boolean> {
   const cell = table(actor, docId).locator('tr').nth(target.row).locator('td, th').nth(target.column);
   const box = await cell.boundingBox();
   if (!box) throw new Error(`${actor.label}: the cell has no box`);
-  return ui.body(actor, docId).evaluate((root, { files, x, y }) => {
+  const x = box.x + Math.min(24, box.width / 2);
+  const y = box.y + Math.min(12, box.height / 2);
+  await actor.page.mouse.move(x, y);
+  return actor.page.evaluate(async ({ files, x, y }) => {
+    const toFile = async (file: { name: string; type: string; base64: string; tall?: boolean }): Promise<File> => {
+      if (!file.tall) return new File([Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))], file.name, { type: file.type });
+      // A picture far taller than wide, drawn here.
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 1400;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#c84';
+      context.fillRect(0, 0, 240, 1400);
+      context.fillStyle = '#248';
+      context.fillRect(20, 20, 200, 1360);
+      const blob = await new Promise<Blob>((done) => canvas.toBlob((made) => done(made!), 'image/png'));
+      return new File([blob], file.name, { type: file.type });
+    };
     const data = new DataTransfer();
-    for (const file of files) data.items.add(new File([Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))], file.name, { type: file.type }));
-    const init = { dataTransfer: data, clientX: x, clientY: y, bubbles: true, cancelable: true };
-    root.dispatchEvent(new DragEvent('dragenter', init));
-    root.dispatchEvent(new DragEvent('dragover', init));
+    for (const file of files) data.items.add(await toFile(file));
+    const under = document.elementFromPoint(x, y);
+    if (!under) throw new Error('nothing under the pointer');
+    const init = { dataTransfer: data, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true };
+    under.dispatchEvent(new DragEvent('dragenter', init));
+    under.dispatchEvent(new DragEvent('dragover', init));
     const event = new DragEvent('drop', init);
-    root.dispatchEvent(event);
+    under.dispatchEvent(event);
     return event.defaultPrevented;
-  }, { files: payload(files), x: box.x + Math.min(24, box.width / 2), y: box.y + Math.min(12, box.height / 2) });
+  }, { files: payload(files), x, y });
+}
+
+/**
+ * Every picture in the Sheet's table that is not decoded and drawn: no pixels, no box, a shape other than its own, or
+ * narrower than its cell (or its own width, if smaller) without being held to Moss's height cap.
+ */
+const undrawn = (actor: Actor, docId: string) => table(actor, docId).evaluate(async (element) => {
+  const problems: string[] = [];
+  for (const image of [...element.querySelectorAll('img')]) {
+    const name = /[^/?#]+(?=[?#]|$)/.exec(image.getAttribute('src') ?? '')?.[0] ?? '?';
+    image.loading = 'eager';
+    try { await image.decode(); } catch { problems.push(`${name}: does not decode`); continue; }
+    const cell = image.closest('td, th');
+    if (!cell) continue;
+    const style = getComputedStyle(cell);
+    const room = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const box = image.getBoundingClientRect();
+    if (image.naturalWidth === 0 || image.naturalHeight === 0) { problems.push(`${name}: no pixels`); continue; }
+    if (box.width < 1 || box.height < 1) { problems.push(`${name}: drawn at ${box.width}×${box.height}`); continue; }
+    if (Math.abs(box.width / box.height - image.naturalWidth / image.naturalHeight) > 0.02) problems.push(`${name}: not its own shape`);
+    const cap = parseFloat(getComputedStyle(image).maxHeight);
+    const capped = Number.isFinite(cap) && Math.abs(box.height - cap) <= 2;
+    if (!capped && Math.abs(box.width - Math.min(room, image.naturalWidth)) > 2) problems.push(`${name}: ${Math.round(box.width)}px wide in a ${Math.round(room)}px cell`);
+  }
+  return problems;
+});
+
+/** The cell's blocks, copied as the browser copies a selection: Lexical's own copy handler fills the clipboard. */
+async function copyCell(actor: Actor, docId: string, row: number, column: number): Promise<Record<string, string>> {
+  await ui.body(actor, docId).evaluate((element, { row, column }) => {
+    const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    editor.update(() => {
+      type Node = { getType(): string; getChildren(): Node[]; getChildAtIndex(i: number): Node | null; select(a: number, b: number): { anchor: unknown; focus: { set(key: string, offset: number, type: 'element'): void } }; getKey(): string; getChildrenSize(): number };
+      const root = editor.getEditorState()._nodeMap.get('root') as unknown as Node;
+      const cell = root.getChildren().find((node) => node.getType() === 'table')?.getChildAtIndex(row)?.getChildAtIndex(column);
+      if (!cell) throw new Error(`no cell ${row}:${column}`);
+      const selection = cell.select(0, 0);
+      selection.focus.set(cell.getKey(), cell.getChildrenSize(), 'element');
+    }, { discrete: true });
+  }, { row, column });
+  return ui.body(actor, docId).evaluate((root) => {
+    const data = new DataTransfer();
+    root.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+    return Object.fromEntries(data.types.map((type) => [type, data.getData(type)]));
+  });
+}
+
+/** A paste of what `copyCell` copied, at the caret. */
+const pasteCopied = (actor: Actor, docId: string, copied: Record<string, string>) => ui.body(actor, docId).evaluate((root, copied) => {
+  const data = new DataTransfer();
+  for (const [type, value] of Object.entries(copied)) data.setData(type, value);
+  const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+  root.dispatchEvent(event);
+  return event.defaultPrevented;
+}, copied);
+
+/** The first empty cell below the column titles. */
+function firstEmpty(rows: string[][]): { row: number; column: number } {
+  for (let row = 1; row < rows.length; row += 1) {
+    const column = rows[row]!.indexOf('');
+    if (column >= 0) return { row, column };
+  }
+  throw new Error('no empty cell');
+}
+
+/** Holds every upload of `actor`'s until the returned release runs: the slow upload a drop waits on. */
+async function holdUploads(actor: Actor): Promise<() => Promise<void>> {
+  const held: (() => void)[] = [];
+  const pattern = /\/api\/docs\/[^/]+\/assets/;
+  await actor.page.route(pattern, (route) => { held.push(() => void route.continue()); });
+  return async () => {
+    await actor.page.unroute(pattern);
+    for (const release of held.splice(0)) release();
+  };
 }
 
 /** A clipboard paste of `files` at the caret. */
@@ -107,16 +213,6 @@ async function paste(actor: Actor, docId: string, files: Fixture[]): Promise<boo
     root.dispatchEvent(event);
     return event.defaultPrevented;
   }, payload(files));
-}
-
-/** The column menu on the cell holding `text` (or at a row and column), then one of its entries. */
-async function columnMenu(actor: Actor, docId: string, at: string | { row: number; column: number }, entry: 'Move left' | 'Move right' | 'Delete column'): Promise<void> {
-  const cell = typeof at === 'string' ? table(actor, docId).getByText(at, { exact: true }) : table(actor, docId).locator('tr').nth(at.row).locator('td, th').nth(at.column);
-  await cell.click();
-  await actor.page.getByRole('button', { name: 'Table actions', exact: true }).click();
-  const menu = actor.page.getByRole('menu', { name: 'Table controls' });
-  await expect(menu).toBeVisible();
-  await menu.getByRole('menuitem', { name: entry, exact: true }).click();
 }
 
 /** The widths the Sheet's table shows, as shares of the whole: its columns' set widths (WebKit gives a col no box). */
@@ -179,17 +275,29 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
     [JPG.name, WEBP.name, ''],
   ]);
   await ada.page.unroute(/\/api\/docs\/[^/]+\/assets\?filename=pattern\.gif/);
+  await expect.poll(() => undrawn(ada, docId), { message: 'each picture is decoded and drawn at its cell\'s width', timeout: UPLOAD_TIMEOUT }).toEqual([]);
   await actors.checkpoint('sheet-desktop');
+
+  // Beside the table, its column edges can be dragged.
+  await table(ada, docId).getByText('Serif', { exact: true }).click();
+  await expect.poll(() => ada.page.locator('[data-moss-table-resize-visible-handle]').count(), { message: 'the columns have edges to drag', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
 
   // One undo takes the whole drop back.
   await ui.waitAcked(ada, docId);
   await caretInCell(ada, docId, 1, 1);
   await ui.body(ada, docId).press('ControlOrMeta+z');
-  await expect.poll(() => cells(ada, docId), { message: 'one undo takes back every dropped picture', timeout: PEER_TIMEOUT }).toEqual([
+  const undone = [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.']];
+  await expect.poll(() => cells(ada, docId), { message: 'one undo takes back every dropped picture', timeout: PEER_TIMEOUT }).toEqual(undone);
+  // One redo puts them all back, and an undo takes them away again.
+  await ui.body(ada, docId).press('ControlOrMeta+Shift+z');
+  await expect.poll(() => cells(ada, docId), { message: 'one redo puts every picture back', timeout: PEER_TIMEOUT }).toEqual([
     TITLES,
-    ['', 'Serif', 'Like one huge serif line.'],
+    [PNG.name, 'Serif', 'Like one huge serif line.'],
     ['', 'Sans', 'Wide and quiet.'],
+    [JPG.name, WEBP.name, ''],
   ]);
+  await ui.body(ada, docId).press('ControlOrMeta+z');
+  await expect.poll(() => cells(ada, docId), { timeout: PEER_TIMEOUT }).toEqual(undone);
 
   // Two pictures pasted into an empty cell fill it and the next empty one.
   await caretInCell(ada, docId, 2, 0);
@@ -240,78 +348,118 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await expect.poll(() => shares(ben, docId), { message: 'Ben sees the pushed widths', timeout: PEER_TIMEOUT }).toEqual([40, 30, 30]);
 });
 
-test('j23-sheet: Move left and Move right keep the words of someone typing in the column, in flight or offline @p:col-1', async ({ actors }) => {
+test('j23-sheet: where pictures go is held from the drop: never over words typed meanwhile, two people dropping at once each get their own cells; gifs, videos and tall pictures; a cell copies into a note and back @p:note-8 @p:col-1 @evidence', async ({ actors }) => {
   const ada = await openShell(actors, 'ada');
-  const docId = await noteFrom(ada, 'Moves', BOARD);
-  const benPrincipal = await actors.principal('ben');
-  await grantDoc(ada, docId, benPrincipal, 'editor');
+  const docId = await noteFrom(ada, 'Pictures', PICTURES);
   await ui.openNote(ada, docId);
   await ui.waitBodyLive(ada, docId);
-  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, severable: true, path: `/d/${docId}` });
+  const benPrincipal = await actors.principal('ben');
+  await grantDoc(ada, docId, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}` });
   await ui.waitBodyLive(ben, docId);
-  const sever = ben.sever!;
 
-  // Ben types in the Type column while Ada moves it right: his words are in flight until after the move lands.
-  ben.expectReconnects(1, docId);
-  sever.hold(docId);
-  await caretInCell(ben, docId, 1, 1);
-  await ben.page.keyboard.type(' slab');
-  ben.typed({ docId, field: 'body', text: ' slab', ordered: false });
-  await columnMenu(ada, docId, 'Serif', 'Move right');
-  await expect.poll(() => cells(ada, docId), { timeout: PEER_TIMEOUT }).toEqual([
-    ['Picture', 'Notes', 'Type'],
-    ['', 'Like one huge serif line.', 'Serif'],
-    ['', 'Wide and quiet.', 'Sans'],
+  // Ada drops two pictures; while they upload, Ben writes in the cell the second would have taken.
+  const release = await holdUploads(ada);
+  expect(await drop(ada, docId, [PNG, JPG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
+  await ui.body(ben, docId).focus();
+  await caretInCell(ben, docId, 1, 2);
+  await ben.page.keyboard.type('Ben was here');
+  await expect.poll(() => cells(ada, docId), { message: 'Ada sees Ben\'s words', timeout: PEER_TIMEOUT }).toEqual([TITLES, ['', 'Serif', 'Ben was here'], ['', '', '']]);
+  await release();
+  await expect.poll(() => cells(ben, docId), { message: 'the pictures pass over Ben\'s words', timeout: UPLOAD_TIMEOUT }).toEqual([
+    TITLES, [PNG.name, 'Serif', 'Ben was here'], [JPG.name, '', ''],
   ]);
-  sever.deliverHeld();
-  for (const actor of [ada, ben]) {
-    await expect.poll(() => cells(actor, docId), { message: `${actor.label}: Ben's words follow the column`, timeout: PEER_TIMEOUT }).toEqual([
-      ['Picture', 'Notes', 'Type'],
-      ['', 'Like one huge serif line.', 'Serif slab'],
-      ['', 'Wide and quiet.', 'Sans'],
-    ]);
-  }
 
-  // Ben goes offline and types in the Notes column; Ada moves it left; Ben comes back.
-  ben.expectReconnects(1, docId);
-  sever.blackhole();
-  await caretInCell(ben, docId, 2, 1);
-  await ben.page.keyboard.type(' Even.');
-  ben.typed({ docId, field: 'body', text: ' Even.', ordered: false });
-  await columnMenu(ada, docId, 'Wide and quiet.', 'Move left');
-  sever.restore();
-  for (const actor of [ada, ben]) {
-    await expect.poll(() => cells(actor, docId), { message: `${actor.label}: words typed offline follow the column`, timeout: 30_000 }).toEqual([
-      ['Notes', 'Picture', 'Type'],
-      ['Like one huge serif line.', '', 'Serif slab'],
-      ['Wide and quiet. Even.', '', 'Sans'],
-    ]);
-  }
+  // Both drop two pictures on the same empty cell at once: each gets cells of their own, and every word stays.
+  const [adaTook, benTook] = await Promise.all([
+    drop(ada, docId, [GIF, WEBP], { row: 2, column: 1 }),
+    drop(ben, docId, [PNG, JPG], { row: 2, column: 1 }),
+  ]);
+  expect([adaTook, benTook], 'both editors take their drops').toEqual([true, true]);
+  const both = async () => (await cells(ada, docId)).slice(2).flat().filter(Boolean).sort();
+  await expect.poll(both, { message: 'all four pictures land, one per cell', timeout: UPLOAD_TIMEOUT }).toEqual([GIF.name, JPG.name, JPG.name, PNG.name, WEBP.name].sort());
+  const rows = await cells(ada, docId);
+  expect(rows.slice(0, 2), 'the words and the first pictures are as they were').toEqual([TITLES, [PNG.name, 'Serif', 'Ben was here']]);
+  await expect.poll(() => cells(ben, docId), { message: 'both see the same table', timeout: PEER_TIMEOUT }).toEqual(rows);
+  expect(await table(ada, docId).evaluate((element) => Math.max(...[...element.querySelectorAll('td')].map((cell) => cell.querySelectorAll('img, video').length))), 'no cell holds two pictures').toBe(1);
 
-  // A column deleted while Ben types in another one: both keep the same table, and his words.
-  sever.hold(docId);
-  await caretInCell(ben, docId, 1, 0);
-  await ben.page.keyboard.type(' Bold.');
-  ben.typed({ docId, field: 'body', text: ' Bold.', ordered: false });
-  await columnMenu(ada, docId, { row: 1, column: 1 }, 'Delete column');
-  sever.deliverHeld();
-  for (const actor of [ada, ben]) {
-    await expect.poll(() => cells(actor, docId), { message: `${actor.label}: the delete and Ben's words both land`, timeout: PEER_TIMEOUT }).toEqual([
-      ['Notes', 'Type'],
-      ['Like one huge serif line. Bold.', 'Serif slab'],
-      ['Wide and quiet. Even.', 'Sans'],
-    ]);
+  // A gif, a video and a tall picture go one per cell too, each drawn as it is.
+  const spot = firstEmpty(rows);
+  expect(await drop(ada, docId, [GIF, MP4, TALL], spot), 'the editor takes the drop').toBe(true);
+  await expect.poll(async () => (await cells(ada, docId)).flat().filter((name) => [MP4.name, TALL.name].includes(name)).sort(), { message: 'the video and the tall picture land', timeout: UPLOAD_TIMEOUT }).toEqual([MP4.name, TALL.name]);
+  await expect(table(ada, docId).locator('video'), 'the video plays in its cell').toHaveCount(1);
+  for (const person of [ada, ben]) {
+    await expect.poll(() => undrawn(person, docId), { message: `${person.label}: every picture is decoded and drawn`, timeout: UPLOAD_TIMEOUT }).toEqual([]);
   }
-  expect(await content(ada, docId)).toContain('| Like one huge serif line. Bold. |');
+  const tall = await table(ada, docId).locator('img[src*="tall.png"]').evaluate((image) => ({ height: image.getBoundingClientRect().height, cap: parseFloat(getComputedStyle(image).maxHeight) }));
+  expect(tall.height, 'a tall picture is held to Moss\'s height').toBeLessThanOrEqual(tall.cap + 1);
+  await actors.checkpoint('sheet-pictures');
 
-  // A second window of Ada's sees the same table.
-  const ada2 = await actors.sameAs(ada, { viewport: DESKTOP, path: `/d/${docId}` });
-  await ui.waitBodyLive(ada2, docId);
-  await expect.poll(() => cells(ada2, docId), { timeout: PEER_TIMEOUT }).toEqual(await cells(ada, docId));
+  // A cell copies into an ordinary note, and a note's picture and words copy into an empty cell.
+  const plain = await noteFrom(ada, 'Plain note', 'Above the paste.\n');
+  const copied = await copyCell(ada, docId, 1, 0);
+  expect(Object.keys(copied), 'the copy carries the cell').not.toHaveLength(0);
+  await ui.openNote(ada, plain);
+  await ui.waitBodyLive(ada, plain);
+  await ui.body(ada, plain).evaluate((element) => {
+    const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    editor.update(() => (editor.getEditorState()._nodeMap.get('root') as unknown as { selectEnd(): void }).selectEnd(), { discrete: true });
+  });
+  expect(await pasteCopied(ada, plain, copied), 'the note takes the paste').toBe(true);
+  await expect(ui.body(ada, plain).locator(`img[src*="${PNG.name}"]`), 'the picture is in the note').toHaveCount(1);
+  await expect.poll(() => content(ada, plain), { timeout: PEER_TIMEOUT }).toContain(PNG.name);
+  await ui.waitAcked(ada, plain);
+  // Back: the whole note, its words and the picture, into an empty cell of the Sheet.
+  await ui.body(ada, plain).evaluate((element) => {
+    const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+    editor.update(() => {
+      const root = editor.getEditorState()._nodeMap.get('root') as unknown as { selectStart(): { focus: { set(key: string, offset: number, type: 'element'): void } }; getChildrenSize(): number };
+      root.selectStart().focus.set('root', root.getChildrenSize(), 'element');
+    }, { discrete: true });
+  });
+  const fromNote = await ui.body(ada, plain).evaluate((root) => {
+    const data = new DataTransfer();
+    root.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+    return Object.fromEntries(data.types.map((type) => [type, data.getData(type)]));
+  });
+  const empty = firstEmpty(await cells(ben, docId));
+  await caretInCell(ben, docId, empty.row, empty.column);
+  expect(await pasteCopied(ben, docId, fromNote), 'the Sheet takes the paste').toBe(true);
+  await expect.poll(async () => (await cells(ben, docId))[empty.row]![empty.column], { message: 'the note\'s picture lands in the empty cell', timeout: PEER_TIMEOUT }).toBe(PNG.name);
+  expect(await content(ben, docId), 'and its words with it').toContain('Above the paste.');
 });
 
-for (const [name, viewport] of [['side panel', PANEL], ['phone', PHONE]] as const) {
-  test(`j23-sheet: at a ${name}'s width the rows stack, each cell under its column title @p:tech-9 @p:note-8 @evidence`, async ({ actors }) => {
+test('j23-sheet: a Sheet of sixty pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
+  actors.solo('typing speed is one person\'s; sharing is the first leg\'s');
+  const ada = await openShell(actors, 'ada');
+  // One uploaded picture, referenced sixty times as an agent would write the file.
+  const seed = await noteFrom(ada, 'Seed', PICTURES);
+  await ui.openNote(ada, seed);
+  await ui.waitBodyLive(ada, seed);
+  expect(await drop(ada, seed, [JPG], { row: 1, column: 0 })).toBe(true);
+  await expect.poll(async () => /!\[[^\]]*\]\([^)]+\)/.exec(await content(ada, seed))?.[0] ?? '', { timeout: UPLOAD_TIMEOUT }).not.toBe('');
+  const picture = /!\[[^\]]*\]\([^)]+\)/.exec(await content(ada, seed))![0];
+  const sheetOf = (rows: number) => ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |',
+    ...Array.from({ length: rows }, (_, row) => `| ${[0, 1, 2].map((column) => `${picture}\\n\\nNote ${row * 3 + column}`).join(' | ')} |`), ''].join('\n');
+  const timeTyping = async (docId: string, rows: number) => {
+    await ui.openNote(ada, docId);
+    await ui.waitBodyLive(ada, docId);
+    await expect(table(ada, docId).locator('img'), 'every picture is there').toHaveCount(rows * 3);
+    await ui.body(ada, docId).focus();
+    await caretInCell(ada, docId, rows, 2);
+    const words = ' and a quick brown fox jumps over the lazy dog';
+    const started = Date.now();
+    await ada.page.keyboard.type(words);
+    await expect(table(ada, docId).locator('tr').nth(rows)).toContainText(words.trim());
+    return Date.now() - started;
+  };
+  const small = await timeTyping(await noteFrom(ada, 'Small', sheetOf(1)), 1);
+  const large = await timeTyping(await noteFrom(ada, 'Large', sheetOf(20)), 20);
+  expect(large, `sixty pictures type in ${large} ms against ${small} ms for three`).toBeLessThan(small * 2 + 1_000);
+});
+
+for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {
+  test(`j23-sheet: at a ${name}'s width the rows stack, each cell under its column title, the titles editable and no edges to drag @p:tech-9 @p:note-8 @evidence`, async ({ actors }) => {
     actors.solo('a stacked layout is one viewer\'s paint; sharing is the first leg\'s');
     const ada = await openShell(actors, 'ada', { viewport });
     const docId = await noteFrom(ada, 'Mood board', BOARD);
@@ -325,9 +473,24 @@ for (const [name, viewport] of [['side panel', PANEL], ['phone', PHONE]] as cons
     })));
     const width = Math.round((await table(ada, docId).boundingBox())!.width);
     expect(stacked.map((cell) => cell.display), 'each cell is a row of its own').toEqual(stacked.map(() => 'block'));
-    expect(stacked.map((cell) => cell.title), 'each cell shows its column title').toEqual(['"Picture"', '"Type"', '"Notes"', '"Picture"', '"Type"', '"Notes"']);
+    expect(stacked.map((cell) => cell.title), 'the first row sits under the titles themselves; later cells show theirs').toEqual(['none', 'none', 'none', '"Picture"', '"Type"', '"Notes"']);
     for (const cell of stacked) expect(Math.abs(cell.width - width), 'a stacked cell takes the whole width').toBeLessThanOrEqual(2);
-    await expect(table(ada, docId).locator('th').first(), 'the title row gives way to the titles over each cell').toBeHidden();
+    // Each title is its own cell, over the first row's cell in its column.
+    const order = await table(ada, docId).evaluate((element) => [...element.querySelectorAll('th, td')]
+      .map((cell) => ({ text: (cell.textContent ?? '').trim(), y: Math.round(cell.getBoundingClientRect().top) }))
+      .sort((a, b) => a.y - b.y).map((cell) => cell.text).slice(0, 6));
+    expect(order, 'each title over its column\'s first cell').toEqual(['Picture', '', 'Type', 'Serif', 'Notes', 'Like one huge serif line.']);
     await actors.checkpoint(`sheet-${viewport.width}`);
+
+    // A title is edited where it is.
+    await table(ada, docId).locator('th').nth(1).click();
+    await ada.page.keyboard.press('End');
+    await ada.page.keyboard.type(' face');
+    await expect.poll(() => content(ada, docId), { message: 'the edited title is in the file', timeout: PEER_TIMEOUT }).toContain('| Picture | Type face | Notes |');
+
+    // In one column there are no column edges to drag.
+    await table(ada, docId).getByText('Serif', { exact: true }).click();
+    await ada.page.waitForTimeout(500);
+    await expect(ada.page.locator('[data-moss-table-resize-visible-handle]'), 'no column edges to drag').toHaveCount(0);
   });
 }
