@@ -4,11 +4,19 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./client-protocol": "./src/client-protocol.ts",
     "./dom-contract": "./src/dom-contract.ts",
+    "./html-frame": "./src/html-frame.ts",
     "./limits": "./src/limits.ts",
+    "./media": "./src/media.ts",
+    "./presence": "./src/presence.ts",
+    "./push": "./src/push.ts",
     "./retention": "./src/retention.ts",
     "./roles": "./src/roles.ts",
+    "./suggest": "./src/suggest.ts",
     "./sync": "./src/sync.ts",
+    "./title-line": "./src/title-line.ts",
+    "./unsent": "./src/unsent.ts",
     "./workspace": "./src/workspace.ts"
   }
 }

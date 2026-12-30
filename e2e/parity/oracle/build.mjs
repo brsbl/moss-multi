@@ -5,7 +5,7 @@
 // Needs `pnpm install --frozen-lockfile --ignore-workspace` in e2e/parity/oracle first.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -47,6 +47,21 @@ function main(out) {
   writeFileSync(componentsPath, withPreamble(readFileSync(componentsPath, 'utf8'), fonts));
   // This story renders moss's packages/web, which is not vendored (A§2.1); no target uses it.
   rmSync(join(TREE, UNVENDORED_STORY));
+  // The node-family parity story (A§20) and the note it renders; oracle-only, never vendored.
+  copyFileSync(join(HERE, 'DemoNote.stories.tsx'), join(TREE, 'packages/desktop/stories/DemoNote.stories.tsx'));
+  copyFileSync(join(REPO, 'e2e/fixtures/demo-note.md'), join(TREE, 'packages/desktop/stories/demo-note.md'));
+  // The comment parity story (T4.3) and its note with one thread; oracle-only, never vendored.
+  copyFileSync(join(HERE, 'CommentNote.stories.tsx'), join(TREE, 'packages/desktop/stories/CommentNote.stories.tsx'));
+  for (const file of ['comment-note.md', 'comment-note.comments.json']) copyFileSync(join(REPO, 'e2e/fixtures', file), join(TREE, 'packages/desktop/stories', file));
+  // The History reference (T6.B3): glyphdown's history page in moss's DS, and the versions it shows; oracle-only.
+  copyFileSync(join(HERE, 'HistoryPage.stories.tsx'), join(TREE, 'packages/desktop/stories/HistoryPage.stories.tsx'));
+  copyFileSync(join(REPO, 'e2e/fixtures/history.json'), join(TREE, 'packages/desktop/stories/history.json'));
+  // The arrow-below-the-last-block probe (T9.2): a trailing callout and a trailing table; oracle-only.
+  copyFileSync(join(HERE, 'TrailingBlock.stories.tsx'), join(TREE, 'packages/desktop/stories/TrailingBlock.stories.tsx'));
+  // The undo-step probe (T9.13): a note holding one paragraph; oracle-only.
+  copyFileSync(join(HERE, 'UndoNote.stories.tsx'), join(TREE, 'packages/desktop/stories/UndoNote.stories.tsx'));
+  // The first-click-into-a-new-table probe (T9.21): one empty note; oracle-only.
+  copyFileSync(join(HERE, 'NewTable.stories.tsx'), join(TREE, 'packages/desktop/stories/NewTable.stories.tsx'));
   const outDir = resolve(out);
   // Ladle joins --outDir onto its cwd.
   const viteConfig = join(HERE, 'vite.oracle.mjs');

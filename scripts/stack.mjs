@@ -2,7 +2,7 @@
 // The one stack launcher, for local work and CI (A§20, S-test §4.1–4.2): `wrangler dev --local` on built bytes,
 // in its own process group, at most MAX_STACKS (5; MOSS_MAX_STACKS overrides) live stacks per machine, orphans reaped. Every run records host state
 // (load, a bb dev stack or Nightly running) so a local death can be classed as infrastructure (L§5.1).
-//   start      [--run-id ID] [--port P] [--prebuilt DIST] [--hooks] [--expect-commit SHA] [--expect-bundle HASH] [--state-dir DIR] [--json]
+//   start      [--run-id ID] [--port P] [--prebuilt DIST] [--hooks] [--framing] [--expect-commit SHA] [--expect-bundle HASH] [--state-dir DIR] [--json]
 //   restart    --run-id ID                same bytes, storage, secrets and port
 //   stop       --run-id ID [--purge]      --purge deletes state/ but never shots/
 //   pause|resume --run-id ID              SIGSTOP / SIGCONT the group
@@ -18,8 +18,9 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { FRAMING_ORIGIN } from './framing.mjs';
 import { readProvenance } from './provenance.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -34,7 +35,7 @@ const BLANK_VARS = ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GOOGLE_CLIENT_I
   'EMAIL_FROM', 'POSTHOG_KEY', 'POSTHOG_HOST'];
 const LABELS = ['ada', 'ben', 'cy', 'dee', 'eve', 'fay', 'gus', 'hal'];
 const ENDED = new Set(['stopped', 'failed', 'reaped']);
-const RUN_PATH = /(\S*\/\.local-stack\/runs\/([A-Za-z0-9._-]+))\/state(?:\s|$)/;
+const RUN_PATH = /(?<!\S)(\S*\/\.local-stack\/runs\/([A-Za-z0-9._-]+))\/state(?:\s|$)/;
 
 const bin = (path) => join(WEB, 'node_modules', path); // apps/web's own vite and wrangler
 
@@ -75,7 +76,7 @@ export function persistDirFor(runDir, runId, stateDir) {
 
 export function parsePs(text) {
   return text.split('\n').flatMap((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+((?:\S.*)?)$/.exec(line);
     return match ? [{ pid: Number(match[1]), pgid: Number(match[2]), age: parseEtime(match[3]), command: match[4] }] : [];
   });
 }
@@ -129,9 +130,11 @@ async function killGroup(pgid) {
 
 // A live leader must name this run's state dir. A dead leader whose group still has members is ours:
 // a pgid cannot be reused while its group exists.
+const namesPersistDir = (command, persistDir) => command.includes(`--persist-to ${persistDir}`);
+
 function ownsGroup(run, list = processes()) {
   const leader = list.find((p) => p.pid === run.state.pgid);
-  if (leader) return leader.pgid === run.state.pgid && leader.command.includes(`--persist-to ${run.state.persistDir}`);
+  if (leader) return leader.pgid === run.state.pgid && namesPersistDir(leader.command, run.state.persistDir);
   return groupMembers(run.state.pgid, list).length > 0;
 }
 
@@ -236,7 +239,7 @@ async function fetchText(url, init) {
   return { status: response.status, type: response.headers.get('content-type') ?? '', headers: response.headers, text: await response.text() };
 }
 
-const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1].toLowerCase(), m[2]]));
+const attrs = (tag) => Object.fromEntries([...tag.matchAll(/(?<![\w-])([\w-]+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1].toLowerCase(), m[2]]));
 
 /** Problems with what the stack serves; empty when it serves exactly `expected`. */
 export async function servingProblems(baseUrl, expected) {
@@ -292,18 +295,37 @@ async function waitServing(baseUrl, expected, alive) {
 
 // ---------- start, restart, stop ----------
 
-function wranglerArgs(state, secrets) {
+/** The run's 0600 env file of secret bindings, beside secrets.json. */
+export const secretEnvPath = (state) => join(dirname(state.secretsPath), 'secrets.env');
+
+export function removeSecretEnv(state) {
+  if (state.secretsPath) rmSync(secretEnvPath(state), { force: true });
+}
+
+/**
+ * wrangler's argv for the run. Secrets go in the run's private env file, rewritten on every launch, since an argv
+ * shows in any process listing; the other vars stay --var.
+ */
+export function wranglerArgs(state, secrets) {
   const wrangler = bin('wrangler/bin/wrangler.js');
-  const vars = {
+  const secretVars = {
     BETTER_AUTH_SECRET: secrets.betterAuthSecret,
+    ...(state.hooks ? { MOSS_TEST_HOOKS_SECRET: secrets.testHooksSecret } : {}),
+  };
+  const envFile = secretEnvPath(state);
+  writeFileSync(envFile, Object.entries(secretVars).map(([name, value]) => `${name}=${value}\n`).join(''), { mode: 0o600 });
+  chmodSync(envFile, 0o600);
+  const vars = {
     BETTER_AUTH_URL: state.baseUrl,
-    ...(state.hooks ? { MOSS_TEST_HOOKS: '1', MOSS_TEST_HOOKS_SECRET: secrets.testHooksSecret } : {}),
+    ...(state.hooks ? { MOSS_TEST_HOOKS: '1' } : {}),
+    // Only j07-frame's stacks list its other site; every other stack keeps the default, framed by no other site.
+    ...(state.framing ? { MOSS_FRAME_ANCESTORS: FRAMING_ORIGIN } : {}),
     ...Object.fromEntries(BLANK_VARS.map((name) => [name, ''])),
   };
   return [
     wrangler, 'dev', '--config', join(state.buildDir, 'server/wrangler.json'), '--local', '--ip', '127.0.0.1',
     '--port', String(state.port), '--inspector-port', String(state.port + 1000), '--persist-to', state.persistDir,
-    '--show-interactive-dev-session=false', '--log-level', 'info',
+    '--show-interactive-dev-session=false', '--log-level', 'info', '--env-file', envFile,
     ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
   ];
 }
@@ -337,6 +359,7 @@ async function launch(run, event) {
   if (problems.length > 0) {
     await killGroup(child.pid);
     unregister(run);
+    removeSecretEnv(run.state);
     saveState(run, { status: 'failed', problems });
     fail(`run ${run.id} never served the expected build:\n  ${problems.join('\n  ')}\n--- ${run.state.logPath} (tail)\n${logTail(run.state.logPath)}`);
   }
@@ -372,7 +395,7 @@ async function start(opts) {
     writePrivate(secretsPath, { betterAuthSecret: randomBytes(32).toString('hex'), testHooksSecret: randomBytes(24).toString('hex') });
   }
   run.state = {
-    runId, repo: REPO, status: 'new', port, baseUrl: `http://127.0.0.1:${port}`, buildDir, hooks: Boolean(opts.hooks),
+    runId, repo: REPO, status: 'new', port, baseUrl: `http://127.0.0.1:${port}`, buildDir, hooks: Boolean(opts.hooks), framing: Boolean(opts.framing),
     expected: provenance, persistDir, logPath: join(run.dir, 'wrangler.log'), secretsPath,
     statePath: run.statePath,
   };
@@ -384,6 +407,7 @@ async function start(opts) {
 async function stop(run, { purge = false } = {}) {
   if (run.state.pgid && ownsGroup(run)) await killGroup(run.state.pgid);
   unregister(run);
+  removeSecretEnv(run.state);
   recordHost(run, 'stop');
   saveState(run, { status: 'stopped', stoppedAt: new Date().toISOString() });
   if (purge) rmSync(run.state.persistDir, { recursive: true, force: true });
@@ -413,11 +437,12 @@ function ttlSeconds(text) {
 
 /**
  * Why a process group attributed to `runDir` should be reaped, or null to keep it. A group is ours only while
- * its leader names the run's state dir; a leaderless group is an orphan. Not ours: `{ ours: false }`.
+ * its leader names the run's recorded state dir (default storage or --state-dir); a leaderless group is an orphan.
+ * Not ours: `{ ours: false }`.
  */
 export function judgeGroup({ pgid, runDir, state, list, maxAge, now = Date.now() }) {
   const leader = list.find((p) => p.pid === pgid);
-  if (leader && !leader.command.includes(`${runDir}/state`)) return { ours: false, why: null };
+  if (leader && !namesPersistDir(leader.command, state?.persistDir ?? join(runDir, 'state'))) return { ours: false, why: null };
   const age = state?.startedAt ? (now - Date.parse(state.startedAt)) / 1000 : (leader?.age ?? 0);
   let why = null;
   if (!state) why = 'state.json missing';
@@ -464,7 +489,11 @@ export async function reap({ ttl = '4h', dryRun = false, quiet = false, purgeSho
     for (const { pgid, runDir } of reaped) {
       await killGroup(pgid);
       const statePath = join(runDir, 'state.json');
-      if (existsSync(statePath)) writePrivate(statePath, { ...readJson(statePath), status: 'reaped', reapedAt: new Date().toISOString() });
+      if (existsSync(statePath)) {
+        const state = readJson(statePath);
+        removeSecretEnv(state);
+        writePrivate(statePath, { ...state, status: 'reaped', reapedAt: new Date().toISOString() });
+      }
       for (const entry of registryEntries()) if (entry.pgid === pgid || entry.runDir === runDir) rmSync(entry.path, { force: true });
     }
     pruneRuns(new Set(kept.map((k) => k.runDir)), purgeShots);

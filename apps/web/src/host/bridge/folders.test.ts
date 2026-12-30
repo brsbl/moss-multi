@@ -117,8 +117,10 @@ it('creates a note in the active folder, and reports each folder’s role for th
   const server = fakeServer();
   const bridge = createBridge({ pathname: () => '/', fetch: server.fetch });
   await bridge.notes.getAll();
-  await bridge.notes.create('Untitled', 'Notes/Plans');
+  const created = await bridge.notes.create('Untitled', 'Notes/Plans');
   expect(server.calls).toContainEqual({ method: 'POST', path: '/api/docs', body: { folderId: 'f-plans' } });
+  // The answer names the folder by id; moss reads the new note's folder from the record, so it is the one asked for.
+  expect(created.folderPath, 'the new note is in the folder it was made in (T3.B17)').toBe('Notes/Plans');
   expect(bridge[WORKSPACE].folderRole('Notes/Plans')).toBe('owner');
   expect(bridge[WORKSPACE].folderRole('Notes')).toBe('owner');
   server.state.vaultRole = 'viewer';
@@ -127,4 +129,20 @@ it('creates a note in the active folder, and reports each folder’s role for th
   expect(bridge[WORKSPACE].folderRole('Notes')).toBe('viewer');
   expect(bridge[WORKSPACE].folderRole('Notes/Plans')).toBe('viewer');
   expect(bridge[WORKSPACE].folderRole('Notes/Nowhere')).toBeNull();
+});
+
+it('lets go of a rename the ended session cut off, with the banner’s sentence and no "Try again" (T9.17)', async () => {
+  const server = fakeServer();
+  let end!: () => void;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  // The session-aware fetch holds the 401 that ended the session: the PATCH never answers.
+  const fetch = vi.fn<typeof globalThis.fetch>((input, init) =>
+    init?.method === 'PATCH' ? new Promise<Response>(() => undefined) : server.fetch(input, init));
+  const bridge = createBridge({ pathname: () => '/', fetch, sessionEnded: () => ended });
+  await bridge.notes.getAll();
+  const outcome = bridge.folders.rename({ currentPath: 'Notes/Plans', newName: 'Trips' })
+    .then(() => 'renamed', (error: Error) => error.message);
+  end();
+  const settled = await Promise.race([outcome, new Promise((done) => setTimeout(() => done('pending'), 50))]);
+  expect(settled, 'the rename settles, so its input and dialog let go').toBe('Your session has ended. Sign in again to continue.');
 });

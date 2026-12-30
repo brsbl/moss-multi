@@ -6,8 +6,9 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection';
 import { Undo2, Redo2, Eraser, Check, X, CopyPlus, Minus, Pen, Type, StickyNote } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@moss/shared/components/ui/tooltip';
-// moss-multi seam: hide-registry (A§9)
-import { hidden } from '@moss-multi/host/affordances';
+// moss-multi seam: register payloads (A§10.10): peer strokes reach an open canvas; local writes carry their base.
+import { useSketchPeerSync, type Rebase } from '@moss-multi/host/collab/sketch-sync';
+import { useMapRegisterWritable } from '@moss-multi/host/collab/register-input';
 // moss-multi seam: converter-split (A§12; S-conv §2.3)
 import { OPEN_BLOCK_COMMENT_COMMAND } from '../commands';
 import { EDITOR_CHROME_COLORS } from '../colors';
@@ -16,6 +17,9 @@ import {
   BLOCK_SURFACE_CLASSNAME,
   BlockNodeShell
 } from '../components/block-node-primitives';
+// moss-multi seam: read-only-decorators (T3.8)
+import { useIsEditorEditable } from '../components/media-primitives';
+import { useBlockCanComment } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments (T4.B3)
 import { insertParagraphAdjacentToBlock } from '../utils/block-node-insertion';
 import {
   registerDecoratorDraftFlusher,
@@ -331,6 +335,7 @@ function SketchSurface({
   grid,
   labels,
   isEditing,
+  editable,
   toolMode,
   onToolModeChange,
   onGridChange,
@@ -339,6 +344,7 @@ function SketchSurface({
   grid: boolean[];
   labels: TextLabel[];
   isEditing: boolean;
+  editable: boolean; // moss-multi seam: read-only-decorators (T4.B3): a read-only body holds nothing focusable
   toolMode: 'draw' | 'erase' | 'label';
   onToolModeChange: (mode: 'draw' | 'erase' | 'label') => void;
   onGridChange: (newGrid: boolean[]) => void;
@@ -775,7 +781,7 @@ function SketchSurface({
           overflow: 'hidden'
         }}
         onKeyDown={handleOverlayKeyDown}
-        tabIndex={isEditing ? 0 : -1}
+        tabIndex={isEditing ? 0 : editable ? -1 : undefined /* moss-multi seam: read-only-decorators (T4.B3) */}
       >
         {labels.map(label => {
           const isEditingThis = editingLabelId === label.id;
@@ -959,8 +965,11 @@ function SketchWrapper({
 
   // Check if grid is empty to auto-enter edit mode
   const isInitialEmpty = initialGrid.every((v) => !v);
+  // moss-multi seam: register payloads (A§10.10): a canvas whose payload has not arrived only looks empty; it is
+  // read-only until then, as a text field is, so no stroke is drawn against nothing.
+  const payloadWritable = useMapRegisterWritable(editor, nodeKey);
 
-  const [isEditing, setIsEditing] = useState(isInitialEmpty);
+  const [isEditing, setIsEditing] = useState(isInitialEmpty && payloadWritable);
   const [grid, setGrid] = useState<boolean[]>(initialGrid);
   const [labels, setLabels] = useState<TextLabel[]>(initialLabels);
   const [undoStack, setUndoStack] = useState<SketchSnapshot[]>([]);
@@ -980,6 +989,9 @@ function SketchWrapper({
   redoRef.current = redoStack;
 
   const isGridEmpty = grid.every((v) => !v);
+  // moss-multi seam: read-only-decorators (T3.8): a read-only canvas offers no Draw, Duplicate, comment or gap.
+  const editable = useIsEditorEditable() && payloadWritable;
+  const canAddComment = useBlockCanComment(editor, editable); // moss-multi seam: comments (T4.B3)
 
   const handleEditClick = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -1008,11 +1020,29 @@ function SketchWrapper({
     [isSelected, setSelected, clearSelection]
   );
 
+  // moss-multi seam: register payloads (A§10.10)
+  const applyPeerChange = useCallback((rebase: Rebase) => {
+    const local = rebase({ grid: gridRef.current, labels: labelsRef.current });
+    gridRef.current = local.grid;
+    labelsRef.current = local.labels;
+    setGrid(local.grid);
+    setLabels(local.labels);
+    const baseline = rebase({ grid: editBaselineGridRef.current, labels: editBaselineLabelsRef.current });
+    editBaselineGridRef.current = baseline.grid;
+    editBaselineLabelsRef.current = baseline.labels;
+    const moveSnapshot = (snapshot: SketchSnapshot) => ({ ...snapshot, grid: rebase({ grid: snapshot.grid, labels: [] as TextLabel[] }).grid });
+    undoRef.current = undoRef.current.map(moveSnapshot);
+    redoRef.current = redoRef.current.map(moveSnapshot);
+    setUndoStack(undoRef.current);
+    setRedoStack(redoRef.current);
+  }, []);
+  const peerSync = useSketchPeerSync(nodeKey, initialGrid, initialLabels, applyPeerChange);
+
   const persistSketchDraft = useCallback(
-    (nextGrid: boolean[], nextLabels: TextLabel[] = labelsRef.current) => {
-      commitSketchDraftToNode(editor, nodeKey, nextGrid, nextLabels);
+    (nextGrid: boolean[], nextLabels: TextLabel[] = labelsRef.current, base = { grid: gridRef.current, labels: labelsRef.current }) => {
+      peerSync.write(() => commitSketchDraftToNode(editor, nodeKey, nextGrid, nextLabels, base));
     },
-    [editor, nodeKey]
+    [editor, nodeKey, peerSync]
   );
 
   const handleDone = useCallback(() => {
@@ -1055,6 +1085,7 @@ function SketchWrapper({
   }, [editor._key, handleDone, isEditing, nodeKey]);
 
   const handleCancel = useCallback(() => {
+    const base = { grid: gridRef.current, labels: labelsRef.current };
     const baselineGrid = editBaselineGridRef.current;
     const baselineLabels = editBaselineLabelsRef.current;
     setGrid(baselineGrid);
@@ -1063,7 +1094,7 @@ function SketchWrapper({
     labelsRef.current = baselineLabels;
     setUndoStack([]);
     setRedoStack([]);
-    persistSketchDraft(baselineGrid, baselineLabels);
+    persistSketchDraft(baselineGrid, baselineLabels, base);
     setIsEditing(false);
   }, [persistSketchDraft]);
 
@@ -1073,40 +1104,44 @@ function SketchWrapper({
   // depend on the toolbar Done path.
   // Undo/redo is grid-only — labels are not part of the undo history.
   const handleGridChange = useCallback((newGrid: boolean[]) => {
+    const base = { grid: gridRef.current, labels: labelsRef.current };
     setUndoStack([...undoRef.current.slice(-49), { grid: gridRef.current }]);
     setRedoStack([]);
     setGrid(newGrid);
     gridRef.current = newGrid;
-    persistSketchDraft(newGrid);
+    persistSketchDraft(newGrid, labelsRef.current, base);
   }, [persistSketchDraft]);
 
   const handleUndo = useCallback(() => {
     const stack = undoRef.current;
     if (stack.length === 0) return;
     const snapshot = stack[stack.length - 1];
+    const base = { grid: gridRef.current, labels: labelsRef.current };
     setRedoStack([...redoRef.current, { grid: gridRef.current }]);
     setGrid(snapshot.grid);
     setUndoStack(stack.slice(0, -1));
     gridRef.current = snapshot.grid;
-    persistSketchDraft(snapshot.grid);
+    persistSketchDraft(snapshot.grid, labelsRef.current, base);
   }, [persistSketchDraft]);
 
   const handleRedo = useCallback(() => {
     const stack = redoRef.current;
     if (stack.length === 0) return;
     const snapshot = stack[stack.length - 1];
+    const base = { grid: gridRef.current, labels: labelsRef.current };
     setUndoStack([...undoRef.current, { grid: gridRef.current }]);
     setGrid(snapshot.grid);
     setRedoStack(stack.slice(0, -1));
     gridRef.current = snapshot.grid;
-    persistSketchDraft(snapshot.grid);
+    persistSketchDraft(snapshot.grid, labelsRef.current, base);
   }, [persistSketchDraft]);
 
   const handleLabelsChange = useCallback(
     (nextLabels: TextLabel[]) => {
+      const base = { grid: gridRef.current, labels: labelsRef.current };
       setLabels(nextLabels);
       labelsRef.current = nextLabels;
-      persistSketchDraft(gridRef.current, nextLabels);
+      persistSketchDraft(gridRef.current, nextLabels, base);
     },
     [persistSketchDraft]
   );
@@ -1169,11 +1204,11 @@ function SketchWrapper({
       selected={isSelected}
       beforeLabel="Insert paragraph before canvas"
       afterLabel="Insert paragraph after canvas"
-      onGapClick={handleGapClick}
+      onGapClick={editable ? handleGapClick : undefined /* moss-multi seam: read-only-decorators (T3.8) */}
       className="my-6 outline-none"
       data-block-decorator-key={nodeKey}
       onClick={handleContainerClick}
-      tabIndex={-1}
+      tabIndex={editable ? -1 : undefined /* moss-multi seam: read-only-decorators (T3.8) */}
     >
       <div
         className={`outline-none transition-colors ${BLOCK_SURFACE_CLASSNAME}`}
@@ -1291,9 +1326,11 @@ function SketchWrapper({
                   </Tooltip>
                 </div>
               </TooltipProvider>
-            ) : (
+            ) : !editable && !canAddComment ? null /* moss-multi seam: read-only-decorators (T3.8) */ : (
               <TooltipProvider delayDuration={200}>
                 <div className="flex items-center gap-1">
+                  {/* moss-multi seam: read-only-decorators (T3.8): a read-only body offers no Duplicate or Draw */}
+                  {!editable ? null : (<>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -1320,8 +1357,9 @@ function SketchWrapper({
                     </TooltipTrigger>
                     <TooltipContent side="bottom"><p>Edit canvas</p></TooltipContent>
                   </Tooltip>
-                  {/* moss-multi seam: hide-registry (A§9) */}
-                  {hidden('comments') ? null : (
+                  </>)}
+                  {/* moss-multi seam: comments (T4.B3): Add comment follows the comment capability, so a commenter has it */}
+                  {!canAddComment ? null : (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -1330,6 +1368,7 @@ function SketchWrapper({
                           e.stopPropagation();
                           editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey });
                         }}
+                        data-comment-entry="" /* moss-multi seam: comments (T4.B3) */
                         className="flex h-6 w-6 items-center justify-center rounded border border-surface-panel bg-surface-raised-control text-ink-muted shadow-sm hover:bg-surface-canvas hover:text-ink-default"
                       >
                         <StickyNote className="h-3 w-3" />
@@ -1350,6 +1389,7 @@ function SketchWrapper({
             grid={grid}
             labels={labels}
             isEditing={isEditing}
+            editable={editable}
             toolMode={toolMode}
             onToolModeChange={setToolMode}
             onGridChange={handleGridChange}
@@ -1366,7 +1406,8 @@ export function commitSketchDraftToNode(
   editor: LexicalEditor,
   nodeKey: NodeKey,
   grid: boolean[],
-  labels: TextLabel[]
+  labels: TextLabel[],
+  base?: { grid: boolean[]; labels: TextLabel[] }
 ): void {
   // Commit synchronously: note-switch cleanup saves immediately after flushing
   // decorator drafts. A non-discrete update can defer dirty notification until
@@ -1375,8 +1416,8 @@ export function commitSketchDraftToNode(
     () => {
       const node = $getNodeByKey(nodeKey);
       if (node && $isSketchNode(node)) {
-        node.setGrid(grid);
-        node.setLabels(labels);
+        node.setGrid(grid, base?.grid);
+        node.setLabels(labels, base?.labels);
       }
     },
     { discrete: true }
@@ -1385,5 +1426,5 @@ export function commitSketchDraftToNode(
 
 // moss-multi seam: node-views (A§12)
 registerNodeView(SketchNode.getType(), function decorate(this: SketchNode): JSX.Element {
-    return <SketchWrapper grid={this.__grid} labels={this.__labels} nodeKey={this.__key} commentIds={this.__commentIds} />;
+    return <SketchWrapper grid={this.getGrid()} labels={this.getLabels()} nodeKey={this.__key} commentIds={this.__commentIds} />;
   });

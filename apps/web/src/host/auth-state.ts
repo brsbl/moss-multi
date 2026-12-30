@@ -15,9 +15,20 @@ export type AuthState =
   | { status: 'degraded'; attempts: number }
   | { status: 'signed-in'; user: SessionUser }
   | { status: 'signing-out'; user: SessionUser }
-  | { status: 'signed-out' };
+  /** `ended`: the session ended under this open tab (an API answered 401 and the lookup agreed); it stays in place. */
+  | { status: 'signed-out'; ended?: true };
 
 export type SocialProviderId = 'github' | 'google';
+
+/** What /login knows about this deployment; a minimum of null (the lookup failed) is left unsaid. */
+export interface LoginOptions {
+  providers: SocialProviderId[];
+  minPasswordLength: number | null;
+}
+
+export interface PasswordPolicy {
+  minPasswordLength?: number | null;
+}
 
 export type AuthOutcome = { ok: true; user: SessionUser } | { ok: false; message: string };
 export type SignOutOutcome = { ok: true } | { ok: false; message: string };
@@ -39,6 +50,8 @@ export interface AuthDeps {
   setAppState: (state: 'booting' | 'degraded') => void;
   /** Waits before the next lookup; resolves early when `wake` fires. */
   sleep?: (ms: number, wake: Promise<void>) => Promise<void>;
+  /** A call the ended session cut off is held: whatever its action was holding lets go (session-fetch.ts). */
+  onHeld?: () => void;
 }
 
 /** Waits between failed lookups: 1 s, 2 s, 4 s, 8 s, then every 15 s. */
@@ -54,6 +67,26 @@ export const SIGN_IN_PATH = '/api/auth/sign-in/email';
 export const SIGN_UP_PATH = '/api/auth/sign-up/email';
 export const SIGN_OUT_PATH = '/api/auth/sign-out';
 export const LOGIN_PATH = '/login';
+/** Marks a sign-in, sign-up or sign-out from a page framed by another site (auth/frame.ts). */
+export const FRAME_HEADER = 'moss-frame';
+export const FRAME_CHECK_PATH = '/api/frame-check';
+
+/**
+ * Whether this browser keeps the framed session's partitioned cookie here (auth/frame.ts). Only a definite "no"
+ * answers false: a failed check leaves the card to say what is wrong when the person signs in.
+ */
+export async function frameKeepsCookies(fetcher: typeof fetch): Promise<boolean> {
+  try {
+    const ask = async () => {
+      const response = await fetcher(FRAME_CHECK_PATH, { credentials: 'same-origin', cache: 'no-store' });
+      return response.ok ? ((await response.json()) as { kept?: unknown }).kept : undefined;
+    };
+    if ((await ask()) === true) return true;
+    return (await ask()) !== false;
+  } catch {
+    return true;
+  }
+}
 
 const isUser = (value: unknown): value is SessionUser => {
   const user = value as Partial<SessionUser> | null;
@@ -92,11 +125,30 @@ export function safeNext(value: unknown): string {
   }
 }
 
+/** The login card's tagline when next is an invite (PRODUCT ruling 19): it never names the email the invite is for. */
+export const INVITED_TAGLINE =
+  'You’ve been invited. Sign in or create an account with the email address this invite is for. If you’re not sure which, ask the person who invited you.';
+
+/** "Back to the note" (or folder) when `next`, already checked by safeNext, is a share link; otherwise null. */
+export function backToLabel(next: string): string | null {
+  const url = new URL(next, 'https://moss.invalid');
+  if (!url.searchParams.get('share')) return null;
+  if (url.pathname.startsWith('/d/')) return 'Back to the note';
+  if (url.pathname.startsWith('/f/')) return 'Back to the folder';
+  return null;
+}
+
+/** The shape the card asks for before calling the server: one @, no spaces, a dot inside the domain. */
+export function looksLikeEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value);
+}
+
 const MISMATCH = 'That email and password don’t match an account.';
 const EXISTS = 'An account with that email already exists. Sign in instead.';
 const TOO_MANY = 'Too many attempts just now. Wait a moment and try again.';
 export const UNREACHABLE = 'Couldn’t reach the server. Check your connection and try again.';
 const GENERIC = 'Something went wrong. Try again.';
+export const NOT_AN_EMAIL = 'That doesn’t look like an email address.';
 
 const BY_CODE: Record<string, string> = {
   INVALID_EMAIL_OR_PASSWORD: MISMATCH,
@@ -106,14 +158,20 @@ const BY_CODE: Record<string, string> = {
   USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: EXISTS,
   PASSWORD_TOO_SHORT: 'That password is too short. Choose a longer one.',
   PASSWORD_TOO_LONG: 'That password is too long. Choose a shorter one.',
-  INVALID_EMAIL: 'That doesn’t look like an email address.',
+  INVALID_EMAIL: NOT_AN_EMAIL,
+  TOO_MANY_SIGN_UPS: 'Too many sign-ups from this network today. Try again tomorrow.',
+  SIGN_UP_NOT_ALLOWED: 'Sign-up here is invite-only. Ask the owner to add your email address.',
 };
 
 const BY_STATUS: Record<number, string> = { 401: MISMATCH, 422: EXISTS, 429: TOO_MANY };
 
 /** better-auth's refusal as a sentence a person can act on; never empty, never a raw code. */
-export function refusalMessage(body: unknown, status: number): string {
+export function refusalMessage(body: unknown, status: number, { minPasswordLength }: PasswordPolicy = {}): string {
   const code = (body as { code?: unknown } | null)?.code;
+  if (code === 'PASSWORD_TOO_SHORT' && minPasswordLength) return `That password is too short. Use at least ${minPasswordLength} characters.`;
+  // better-call's schema refusal names each rejected field as `[body.<field>]`.
+  const detail = (body as { message?: unknown } | null)?.message;
+  if (code === 'VALIDATION_ERROR' && typeof detail === 'string' && detail.includes('[body.email]')) return NOT_AN_EMAIL;
   return (typeof code === 'string' && BY_CODE[code]) || BY_STATUS[status] || GENERIC;
 }
 
@@ -200,7 +258,7 @@ export function createAuthStore(deps: AuthDeps) {
     return answer.user;
   }
 
-  async function credentialRequest(path: string, body: Record<string, string>): Promise<AuthOutcome & { session?: boolean }> {
+  async function credentialRequest(path: string, body: Record<string, string>, policy?: PasswordPolicy): Promise<AuthOutcome & { session?: boolean }> {
     let response: Response;
     try {
       response = await deps.fetch(path, {
@@ -213,15 +271,15 @@ export function createAuthStore(deps: AuthDeps) {
       return { ok: false, message: UNREACHABLE };
     }
     const payload = await readJson(response);
-    if (!response.ok) return { ok: false, message: refusalMessage(payload, response.status) };
+    if (!response.ok) return { ok: false, message: refusalMessage(payload, response.status, policy) };
     const { user, token } = (payload ?? {}) as { user?: unknown; token?: unknown };
     if (!isUser(user)) return { ok: false, message: GENERIC };
     return { ok: true, user: { id: user.id, name: user.name, email: user.email }, session: token !== null };
   }
 
-  function signedOut(): SignOutOutcome {
+  function signedOut(destination: string): SignOutOutcome {
     write({ status: 'signed-out' });
-    deps.leave(LOGIN_PATH);
+    deps.leave(destination);
     return { ok: true };
   }
 
@@ -232,8 +290,45 @@ export function createAuthStore(deps: AuthDeps) {
     return { ok: true, user: outcome.user };
   }
 
+  let confirming: Promise<boolean> | null = null;
+
+  /** One lookup after a 401 in a tab that believes it is signed in; true only when the server says signed out. */
+  function confirmSession(): Promise<boolean> {
+    if (state.status === 'signed-out') return Promise.resolve(state.ended === true);
+    if (state.status !== 'signed-in') return Promise.resolve(false);
+    confirming ??= (async () => {
+      const never = new Promise<void>(() => undefined);
+      const answer = await Promise.race([ask(), sleep(LOOKUP_TIMEOUT_MS, never).then(() => UNAVAILABLE)]);
+      // An unanswered or failed lookup changes nothing (R10); a sign-out begun meanwhile goes its own way.
+      if (answer.kind !== 'signed-out' || state.status !== 'signed-in') return false;
+      write({ status: 'signed-out', ended: true });
+      return true;
+    })().finally(() => {
+      confirming = null;
+    });
+    return confirming;
+  }
+
   return {
     get: (): AuthState => state,
+
+    confirmSession,
+
+    /**
+     * `fetcher` for a signed-in tab's API calls: a 401 is checked once against the session. When the session has
+     * ended the tab ends in place (the auth state says so, its notes go terminal) and the call never settles, so the
+     * action's own failure message is not shown. Any other answer, a 5xx, and a network failure pass through as they are.
+     */
+    sessionAware(fetcher: typeof fetch): typeof fetch {
+      return async (input, init) => {
+        const response = await fetcher(input, init);
+        if (response.status === 401 && await confirmSession()) {
+          deps.onHeld?.();
+          return new Promise<never>(() => undefined);
+        }
+        return response;
+      };
+    },
 
     subscribe(listener: (state: AuthState) => void): () => void {
       listeners.add(listener);
@@ -260,9 +355,9 @@ export function createAuthStore(deps: AuthDeps) {
     signIn,
 
     /** Open sign-up (P:People); better-auth signs the new account in. A blank name becomes the email's local part. */
-    async signUp({ email, password, name }: Credentials): Promise<AuthOutcome> {
+    async signUp({ email, password, name }: Credentials, policy?: PasswordPolicy): Promise<AuthOutcome> {
       const display = name?.trim() || email.split('@')[0] || email;
-      const created = await credentialRequest(SIGN_UP_PATH, { email, password, name: display });
+      const created = await credentialRequest(SIGN_UP_PATH, { email, password, name: display }, policy);
       if (!created.ok) return created;
       // A sign-up that set no session (auto sign-in off) still has to end signed in.
       if (!created.session) return signIn({ email, password });
@@ -270,8 +365,8 @@ export function createAuthStore(deps: AuthDeps) {
       return { ok: true, user: created.user };
     },
 
-    /** Posts JSON `{}` (better-auth 415s without it), then leaves for the login card. A refusal changes nothing. */
-    async signOut(): Promise<SignOutOutcome> {
+    /** Posts JSON `{}` (better-auth 415s without it), then leaves for `destination`. A refusal changes nothing. */
+    async signOut(destination: string = LOGIN_PATH): Promise<SignOutOutcome> {
       if (state.status !== 'signed-in') return { ok: false, message: GENERIC };
       const { user } = state;
       write({ status: 'signing-out', user });
@@ -291,7 +386,7 @@ export function createAuthStore(deps: AuthDeps) {
         // A lost response may hide a sign-out that happened: ask the server before keeping the session.
         const never = new Promise<void>(() => undefined);
         const answer = await Promise.race([ask(), sleep(LOOKUP_TIMEOUT_MS, never).then(() => UNAVAILABLE)]);
-        if (answer.kind === 'signed-out') return signedOut();
+        if (answer.kind === 'signed-out') return signedOut(destination);
         write({ status: 'signed-in', user });
         return { ok: false, message: UNREACHABLE };
       }
@@ -299,7 +394,7 @@ export function createAuthStore(deps: AuthDeps) {
         write({ status: 'signed-in', user });
         return { ok: false, message: 'Couldn’t sign you out. Try again.' };
       }
-      return signedOut();
+      return signedOut(destination);
     },
   };
 }

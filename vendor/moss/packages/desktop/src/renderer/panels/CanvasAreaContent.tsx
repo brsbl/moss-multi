@@ -166,10 +166,16 @@ import { isQuitProfilingEnabled } from '../utils/renderer-env';
 // moss-multi seam: hide-registry (A§9)
 import { hidden } from '@moss-multi/host/affordances';
 // moss-multi seam: bound-pane (A§2.2, A§10.3): the one hook for the doc binding, its gate and the pane's attributes
-import { useMossMultiPane } from '@moss-multi/host/collab/pane';
+import { startsBinding, useMossMultiPane, type PaneShown } from '@moss-multi/host/collab/pane';
+// moss-multi seam: reselect (T9.91): a press on the open note's row
+import { onReselect } from '@moss-multi/host/reselect';
 // moss-multi seam: trash (T2.3): only the owner trashes or restores; trash copy comes from the one module
 import { TRASH_COPY } from '@moss-multi/host/retention';
 import { canTrashNote } from '@moss-multi/host/trash';
+// moss-multi seam: action-feedback (T9.4): host actions confirm themselves in this pane's feedback pill
+import { subscribeActionFeedback } from '@moss-multi/host/collab/feedback';
+// moss-multi seam: history-dot (A§14): someone else changed the note since this person last saw it
+import { HistoryDot } from '@moss-multi/host/history/HistoryDot';
 
 const TRASH_RETENTION_DAYS = 30;
 const MS_IN_DAY = 24 * 60 * 60 * 1000;
@@ -575,7 +581,7 @@ function CommentsMenuButton({
                   </TooltipTrigger>
                   <TooltipContent side="bottom" sideOffset={6}>Search comments</TooltipContent>
                 </Tooltip>
-                {rootThreadCount > 0 && (
+                {rootThreadCount > 0 && !hidden('ai-run-action') /* moss-multi seam: hide-registry (A§9) */ && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -638,6 +644,12 @@ function CommentsMenuButton({
                             : <CommentTextContent text={item.text} mentionMaxLength={24} />
                           : 'No text'}
                       </p>
+                      {/* moss-multi seam: comments (comments.md §6): a detached thread shows the text it was left on */}
+                      {(commentsMap[item.rootId] as { detached?: boolean } | undefined)?.detached ? (
+                        <p className="mt-0.5 truncate text-micro text-ink-faint" data-comment-detached>
+                          Detached · “{(commentsMap[item.rootId] as { quote?: string }).quote ?? ''}”
+                        </p>
+                      ) : null}
                     </div>
                   </button>
                 ))
@@ -1439,18 +1451,21 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
   }, [contentHydratedForNoteId]);
 
   // Helper to show action feedback with auto-clear timeout
-  const showActionFeedback = useCallback((feedback: { type: 'success' | 'error'; message: string; position?: 'top' | 'bottom'; action?: { label: string; onClick: () => void } }) => {
+  const showActionFeedback = useCallback((feedback: { type: 'success' | 'error'; message: string; position?: 'top' | 'bottom'; action?: { label: string; onClick: () => void }; durationMs?: number }) => {
     // Clear any existing timeout
     if (actionFeedbackTimeoutRef.current) {
       clearTimeout(actionFeedbackTimeoutRef.current);
     }
     setActionFeedback(feedback);
-    const duration = feedback.type === 'success' ? ACTION_FEEDBACK_DISMISS_MS : ACTION_ERROR_DISMISS_MS;
+    // moss-multi seam: action-feedback (A§14): a pill that names who removed your words stays long enough to act on
+    const duration = feedback.durationMs ?? (feedback.type === 'success' ? ACTION_FEEDBACK_DISMISS_MS : ACTION_ERROR_DISMISS_MS);
     actionFeedbackTimeoutRef.current = setTimeout(() => {
       setActionFeedback(null);
       actionFeedbackTimeoutRef.current = null;
     }, duration);
   }, []);
+  // moss-multi seam: action-feedback (T9.4)
+  useEffect(() => (note?.id ? subscribeActionFeedback(note.id, showActionFeedback, (message) => setActionFeedback((current) => (current?.message === message ? null : current))) : undefined), [note?.id, showActionFeedback]);
 
   // Show a copy toast when a note/anchor link is copied from inside the editor
   // (e.g. the collapsible-heading context menu). The event bubbles from the
@@ -1657,6 +1672,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
   }, []);
 
   const previousNoteIdRef = useRef<string | null>(null);
+
+  // moss-multi seam: reselect (T9.91, deviation 46): a press on the note's row while the pane shows its load error reads it again.
+  const [readAgain, setReadAgain] = useState(0);
 
   // =========================================================================
   // Note Initialization Effect
@@ -1960,9 +1978,32 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
     hydrateFetchedNoteRecord,
     note?.id,
     note?.updatedAt,
+    readAgain, // moss-multi seam: reselect (T9.91)
     resetPendingAutosaveWindow,
     store
   ]);
+
+  // moss-multi seam: reselect (T9.91, deviation 46): an unbound pane that shows a load error reads its note again on a
+  // press on its row; Moss's own effect then runs its own read, behind its load state as on a first open.
+  useEffect(() => {
+    if (!note?.id || mossMultiPane.bound || !contentLoadError) return;
+    return onReselect(note.id, () => {
+      setContentHydratedForNoteId(null);
+      setReadAgain((count) => count + 1);
+    });
+  }, [note?.id, mossMultiPane.bound, contentLoadError]);
+
+  // moss-multi seam: bound-pane (A§2.2): a pane that starts binding the note it showed unbound (a restore from Trash)
+  // drops that unbound read: one still on its way never lands, and a load state it left clears (T9.91).
+  const shownRef = useRef<PaneShown>({ noteId: null, bound: false });
+  useLayoutEffect(() => {
+    const was = shownRef.current;
+    shownRef.current = { noteId: note?.id ?? null, bound: mossMultiPane.bound };
+    if (!note?.id || !startsBinding(was, shownRef.current)) return;
+    latestNoteContentFetchTokenRef.current = null;
+    setContentLoadError(null);
+    setContentHydratedForNoteId(note.id);
+  }, [note?.id, mossMultiPane.bound]);
 
   const getEditorBodyMarkdown = useCallback((forceFresh = false): EditorBodyMarkdownCache | null => {
     if (!editorInstanceRef.current || !note?.id) {
@@ -4566,7 +4607,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
               data-note-tab-title="true"
             >
-              <div className="flex min-w-0 flex-1 items-center overflow-hidden">
+              <div className="flex min-w-0 flex-1 items-center overflow-hidden max-[479px]:hidden" /* moss-multi seam: phone-shell (T9.30): too narrow to read, the location yields to the note's own title */>
                 <NoteBreadcrumb note={note} onNavigate={isNotesPanelHidden ? onExpandNotesPanel : undefined} />
                 {(note.folderPath === 'Notes' || !note.folderPath) && (
                   <span
@@ -4592,7 +4633,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               )}
             </div>
           ) : (
-            <div className={cn('flex min-w-0 items-center overflow-hidden', offWhileSearching)} style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+            <div className={cn('flex min-w-0 items-center overflow-hidden max-[479px]:hidden', offWhileSearching)} /* moss-multi seam: phone-shell (T9.30): too narrow to read, the location yields to the note's own title */ style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
               <NoteBreadcrumb note={note} onNavigate={isNotesPanelHidden ? onExpandNotesPanel : undefined} />
               {note.folderPath === 'Notes' && note.title !== 'Untitled' && (
                 <span className="cursor-default truncate text-xs text-ink-faint opacity-50">{note.title}</span>
@@ -4605,7 +4646,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
       {/* Right: metadata toggle + find bar + copy + more + panel toggle */}
       {hideRightControls ? <div className="flex-1" /> : (
       <div className={cn('flex shrink-0 items-center gap-1.5', showFocusedSearchBar && 'max-sm:min-w-0 max-sm:flex-1')} style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-        <div className={cn('contents', offWhileSearching)}>{mossMultiPane.topBarCollab /* moss-multi seam: bound-pane (A§2.2): Share, connection, face pile, bell */}</div>
+        <div className={cn('contents', offWhileSearching)}>{mossMultiPane.topBarCollab /* moss-multi seam: bound-pane (A§2.2): people, unread and open-suggestion cues (T9.30) */}</div>
         {!showFocusedSearchBar && onOpenSearch ? (
           <TooltipProvider>
             <Tooltip>
@@ -4613,7 +4654,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                 <button
                   type="button"
                   onClick={onOpenSearch}
-                  className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none sm:flex" // moss-multi seam: phone-shell (T2.7): folds into More actions below 640 px
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none"
                   aria-label="Search in note"
                 >
                   <Search aria-hidden className="h-3.5 w-3.5" />
@@ -4633,7 +4674,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
             <div className="mx-0.5 hidden h-5 w-px bg-border-subtle sm:block" />
           </>
         ) : null}
-        {!showFocusedSearchBar && <div className="mx-0.5 hidden h-5 w-px bg-border-subtle sm:block" /* moss-multi seam: phone-shell (T2.7) */ />}
+        {!showFocusedSearchBar && <div className="mx-0.5 h-5 w-px bg-border-subtle" />}
         {/* Copy note link */}
         <TooltipProvider>
           <Tooltip>
@@ -4642,7 +4683,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                 type="button"
                 onMouseDown={preserveEditorSelectionOnMouseDown}
                 onClick={() => { void handleCopyNoteLink(); }}
-                className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none sm:flex" // moss-multi seam: phone-shell (T2.7): folds into More actions below 640 px
+                className={cn('flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none', offWhileSearching)} // moss-multi seam: phone-shell (T2.7): an open search takes the row below 640 px
                 aria-label="Copy note link"
               >
                 <Link aria-hidden className="h-3.5 w-3.5" />
@@ -4695,10 +4736,11 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none"
+                    className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none" // moss-multi seam: history-dot (A§14)
                     aria-label="More actions"
                   >
                     <EllipsisVertical aria-hidden className="h-4 w-4" />
+                    <HistoryDot docId={note?.id} /* moss-multi seam: history-dot (A§14) */ />
                   </button>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
@@ -4710,18 +4752,6 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
             </Tooltip>
           </TooltipProvider>
           <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="min-w-0 w-max">
-            {/* moss-multi seam: phone-shell (T2.7): below 640 px, search and copy link live here */}
-            {!showFocusedSearchBar && onOpenSearch ? (
-              <DropdownMenuItem className="gap-2 text-xs sm:hidden" onSelect={onOpenSearch}>
-                <Search aria-hidden className="h-3.5 w-3.5" />
-                Search in note
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuItem className="gap-2 text-xs sm:hidden" onSelect={() => { void handleCopyNoteLink(); }}>
-              <Link aria-hidden className="h-3.5 w-3.5" />
-              Copy note link
-            </DropdownMenuItem>
-            <DropdownMenuSeparator className="sm:hidden" />
             {/* Copy */}
             <DropdownMenuItem className="gap-2 text-xs" onSelect={handleCopyMarkdown}>
               <FileText aria-hidden className="h-3.5 w-3.5" />
@@ -4729,8 +4759,6 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {/* Export group */}
-            {/* moss-multi seam: hide-registry (A§9) */}
-            {hidden('save-as-pdf') ? null : (
             <DropdownMenuItem
               className="gap-2 text-xs"
               onSelect={handleSaveAsPdf}
@@ -4739,8 +4767,6 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               <FileDown aria-hidden className="h-3.5 w-3.5" />
               Save as PDF
             </DropdownMenuItem>
-            )}
-            {hidden('save-as-markdown') ? null : (
             <DropdownMenuItem
               className="gap-2 text-xs"
               onSelect={handleSaveAsMarkdown}
@@ -4749,13 +4775,13 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
               <FileCode aria-hidden className="h-3.5 w-3.5" />
               {isSavingMarkdown ? 'Saving...' : 'Save as Markdown'}
             </DropdownMenuItem>
-            )}
-            {hidden('save-as-pdf') && hidden('save-as-markdown') ? null : <DropdownMenuSeparator />}
+            <DropdownMenuSeparator />
             {/* Stats */}
             <DropdownMenuItem className="gap-2 text-xs" onSelect={() => { requestAnimationFrame(() => setShowNoteStats(true)); }}>
               <FileDigit aria-hidden className="h-3.5 w-3.5" />
               Note stats
             </DropdownMenuItem>
+            {mossMultiPane.noteMenuItems /* moss-multi seam: note-menu (T9.30): Share, Suggestions, Suggest changes, Version history */}
             {/* moss-multi seam: trash (T2.3): Trash and Restore note are the owner's (A§8) */}
             {!isExternal && !canTrashNote(note?.id ?? '') ? null : (<>
             <DropdownMenuSeparator />
@@ -4853,15 +4879,14 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
         </Dialog.Root>
         {canShowActionsPanelToggle ? (
           <>
-            {/* moss-multi seam: phone-shell (T2.7): ActionsPanelWrapper renders only from md up, so neither does its toggle */}
-            <div className="mx-0.5 hidden h-5 w-px bg-border-subtle md:block" />
+            <div className={cn('mx-0.5 h-5 w-px bg-border-subtle', offWhileSearching)} /* moss-multi seam: phone-shell (T2.7) */ />
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
                     onClick={onExpandActionsPanel}
-                    className="relative hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none md:flex"
+                    className={cn('relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-ink-faint transition-colors hover:text-ink-muted hover:bg-surface-note-hover/40 focus-visible:outline-none', offWhileSearching)} // moss-multi seam: phone-shell (T2.7): below md the panel overlays the note
                     aria-label="Show actions panel"
                   >
                     <PanelRight className="h-4 w-4" strokeWidth={1.5} aria-hidden />
@@ -4905,8 +4930,9 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
     >
       {!hideTopBar && staticTopBar}
       {mossMultiPane.noticeBand /* moss-multi seam: connection notices in flow below the top bar */}
+      {mossMultiPane.history /* moss-multi seam: history (A§14): the History view occupies the pane; the editor stays mounted */}
       <CanvasArea
-        className="relative min-w-0 flex-1"
+        className={cn('relative min-w-0 flex-1', mossMultiPane.history ? 'hidden' : undefined)}
         responsiveLayout
         wideContent={isFocusMode}
         innerClassName="flex w-full flex-col gap-1"
@@ -4961,6 +4987,8 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
                   void commitTitleChange();
                 }}
                 onKeyDown={(event) => {
+                  // moss-multi seam: bound-pane (A§2.2): an IME composition owns Enter and arrows until compositionend
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (handleTitleEmojiKeyDown(event)) {
                     return;
                   }
@@ -5127,9 +5155,15 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
             <div data-retention-notice="" /* moss-multi seam: trash-copy (T2.3) */ className="pointer-events-auto flex items-center gap-2 rounded-lg border border-border-subtle/50 bg-surface-raised-card px-4 py-2.5 shadow-floating backdrop-blur-sm">
               <AlertTriangle aria-hidden className="h-4 w-4 shrink-0 text-accent-terracotta/80" />
               <span className="text-xs text-ink-muted">{trashCountdownMessage}</span>
+              {/* moss-multi seam: trash (T9.43): Restore where the note says it is in Trash, for whoever may restore it, in the action recipe of Moss's bottom notice */}
+              {note && canTrashNote(note.id) ? (
+                <button type="button" onClick={handleRestoreClick} className="text-xs text-ink-muted underline underline-offset-2 opacity-70 hover:opacity-100">
+                  Restore
+                </button>
+              ) : null}
             </div>
           </div>
-        ) : null}
+        ) : mossMultiPane.bottomBand /* moss-multi seam: review-band (T9.1): one band in this slot, the Trash notice first */}
         {statusLabel ? (
           <div
             className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2"
@@ -5140,6 +5174,7 @@ export const CanvasAreaContent = forwardRef<CanvasAreaContentHandle, CanvasAreaC
         ) : null}
         {actionFeedback ? (
           <div
+            data-action-feedback="" // moss-multi seam: action-feedback (T9.4, the floating detector's allowlist)
             className={cn(
               'absolute left-1/2 -translate-x-1/2 z-50',
               actionFeedback.position === 'bottom' ? 'bottom-8' : 'top-14',

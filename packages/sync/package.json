@@ -7,11 +7,21 @@
     ".": "./src/index.ts",
     "./converter": "./src/converter/index.ts",
     "./excluded-properties": "./src/excluded-properties.ts",
+    "./lean-defaults": "./src/lean-defaults.ts",
+    "./note-size": "./src/note-size.ts",
     "./payload-docs": "./src/payload-docs.ts",
     "./projections": "./src/doc/projections.ts",
     "./fanout": "./src/fanout.ts",
     "./access-epoch": "./src/access-epoch.ts",
-    "./registers": "./src/registers.ts"
+    "./registers": "./src/registers.ts",
+    "./restore-base": "./src/restore-base.ts",
+    "./search": "./src/search-core.ts",
+    "./title-line": "./src/title-line.ts",
+    "./paste-rollback": "./src/paste-rollback.ts",
+    "./suggest/client": "./src/suggest/client.ts",
+    "./suggest/forks": "./src/suggest/forks.ts",
+    "./suggest/records": "./src/suggest/records.ts",
+    "./update-pieces": "./src/update-pieces.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.converter.json"

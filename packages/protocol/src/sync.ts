@@ -1,6 +1,7 @@
 // The doc socket's wire vocabulary (A§4.1, A§5.1, A§10.5): close codes and what a client does on each, the server's
 // unicast events and the trusted headers the Worker sets on a party request.
 import type { TerminalReason } from './dom-contract.ts';
+import type { SuggestReply } from './suggest.ts';
 
 /** Close codes, defined once. 1001, 1006, 1011-1013, 4408 and 4420 are transient; the 44xx below are designed. */
 export const CLOSE = {
@@ -13,6 +14,8 @@ export const CLOSE = {
   writeRefused: 4409,
   deleted: 4410,
   writeRate: 4420,
+  /** The bundle's client protocol is older than the server admits (client-protocol.ts): reload to update. */
+  outdated: 4426,
   connectionLimit: 4429,
 } as const;
 export type CloseCode = (typeof CLOSE)[keyof typeof CLOSE];
@@ -30,7 +33,10 @@ export type CloseAction =
   /** 4409: the write-refused reason arrived just before; the local doc cannot be delivered. */
   | { kind: 'refused' };
 
-export function closeAction(code: number): CloseAction {
+/** The reason a 4429 carries when it is a suggestion cooldown (A§5.1): it ends by itself, unlike the connection limit. */
+export const SUGGEST_COOLDOWN_REASON = 'suggest-cooldown';
+
+export function closeAction(code: number, reason?: string): CloseAction {
   switch (code) {
     case CLOSE.normal:
       return { kind: 'normal' };
@@ -42,7 +48,9 @@ export function closeAction(code: number): CloseAction {
     case CLOSE.deleted:
       return { kind: 'terminal', reason: 'deleted' };
     case CLOSE.connectionLimit:
-      return { kind: 'terminal', reason: 'conn-limit' };
+      return { kind: 'terminal', reason: reason === SUGGEST_COOLDOWN_REASON ? 'suggest-cooldown' : 'conn-limit' };
+    case CLOSE.outdated:
+      return { kind: 'terminal', reason: 'outdated' };
     case CLOSE.revoked:
       return { kind: 'reask' };
     case CLOSE.writeRefused:
@@ -55,18 +63,82 @@ export function closeAction(code: number): CloseAction {
 /** Unicast events travel as `__YPS:<json>`, the envelope the provider delivers as `custom-message`. */
 export const CUSTOM_PREFIX = '__YPS:';
 
-export type WriteRefusalReason = 'role' | 'doc-cap' | 'suggest';
+/** `protected-type`: the frame writes `comments`, `suggestions` or a leased suggestion client id (A§5.1 steps 2b and 4). */
+export type WriteRefusalReason = 'role' | 'doc-cap' | 'suggest' | 'unresolved' | 'protected-type';
+
+/**
+ * Which of a note's limits a `doc-cap` refusal met (A§5.1): its text (TEXT_CHAR_CAP), its structure (STRUCT_CAP), or its
+ * stored bytes (STATE_CAP_BYTES, which a note within the other two never meets first). Absent means bytes, as before.
+ */
+export type DocLimit = 'text' | 'structure' | 'state';
+
+/** What the refusal band, REST and the CLI say when a write meets the text or structure limit (A§5.1). */
+export const DOC_LIMIT_NOTICE: Record<Exclude<DocLimit, 'state'>, string> = {
+  text: 'This note has reached its size limit (1.02 million characters).',
+  structure: 'This note is too big to add to: it has too many separate lines, cells or past edits. Continue in a new note.',
+};
+
+const DOC_CAP = /^(?:DocCapError: )?doc-cap(?::(text|structure))?$/;
+
+/**
+ * The DocDO's DocCapError, also as DO RPC delivers it to the Worker: an Error whose message is `DocCapError: doc-cap`,
+ * or `doc-cap:text` and `doc-cap:structure` for those limits.
+ */
+export const isDocCapError = (error: unknown): boolean => error instanceof Error && DOC_CAP.test(error.message);
+
+/** The limit a DocCapError met; null for any other error. */
+export const docLimitOf = (error: unknown): DocLimit | null => {
+  const match = error instanceof Error ? DOC_CAP.exec(error.message) : null;
+  return match ? ((match[1] as DocLimit | undefined) ?? 'state') : null;
+};
+
+/**
+ * Why the DocDO refused a REST rename in its own serialized turn: the doc is in Trash or held closed (`deleted`), or the
+ * caller can no longer edit it (`revoked`).
+ */
+export type RenameRefusal = 'deleted' | 'revoked';
+
+/** The DocDO's RenameRefusedError's reason, also as DO RPC delivers it; null for any other error. */
+export const renameRefusalOf = (error: unknown): RenameRefusal | null => {
+  const match = error instanceof Error ? /^(?:RenameRefusedError: )?rename-(deleted|revoked)$/.exec(error.message) : null;
+  return match ? (match[1] as RenameRefusal) : null;
+};
 
 export type ServerEvent =
   /** A write that did not land; the close follows. */
-  | { t: 'write-refused'; reason: WriteRefusalReason }
+  | { t: 'write-refused'; reason: WriteRefusalReason; limit?: DocLimit }
   /**
    * The server state vector (base64) after persisting this connection's writes, and the deletes those frames
    * carried (base64 `Y.encodeSnapshot` of a snapshot with an empty state vector): a delete never moves a state
    * vector, so `sv` alone cannot say a delete has landed.
    */
-  | { t: 'ack'; sv: string; ds?: string; p?: Record<string, PayloadAck> }
-  | { t: 'doc-deleted' };
+  | { t: 'ack'; sv: string; ds?: string; p?: Record<string, PayloadAck>; pb?: number }
+  /**
+   * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
+   * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads
+   * its tree names, so it adds this, not its own, to its cap estimate (T3.S6). Sent only when there are any; an ack
+   * without `pb` means none.
+   */
+  | { t: 'usage'; pb: number }
+  | { t: 'doc-deleted' }
+  /**
+   * A restore landed (T9.4): every socket of the note hears it after the restore's update, named by who restored and
+   * the restore point that holds the note as it was. Undo stacks of the note clear on it; older clients ignore it.
+   */
+  | { t: 'restored'; by: string; point: string | null }
+  | RemovalBroadcast
+  /** On connect, to a signed-in socket: someone else changed the note since this person last saw it (A§14). */
+  | { t: 'history-dot'; unseen: boolean }
+  | SuggestReply;
+
+/**
+ * A removal of words someone was typing just now (A§14): every socket hears it as it starts, and only the people in
+ * `typing` are told who removed them; `removal-settled` says whether it became a deletion event in History (none
+ * when the words came back within the run, as an undo does). Older clients ignore both.
+ */
+export type RemovalBroadcast =
+  | { t: 'removal'; id: string; by: string; name: string; kind: 'user' | 'agent'; typing: string[]; whole: boolean; lines?: number }
+  | { t: 'removal-settled'; id: string; kept: boolean };
 
 /** The same coverage for one payload doc (A§10.10), keyed by its block id in the ack's `p`. */
 export interface PayloadAck {
@@ -158,6 +230,50 @@ export function decodePayloadFrame(bytes: Uint8Array): PayloadFrame | null {
   }
 }
 
+/**
+ * Where a finished large paste moved commented text, sent just before the sync frame that sends the paste's held-back
+ * deletes (T4.W): `[MOVES_MESSAGE, length, UTF-8 JSON [[commentId, start, end], …]]`, each pair an anchor's b64
+ * RelativePositions. The DocDO reads it only for that next frame, and only for a comment the frame would detach,
+ * onto text that reads exactly as the comment's did.
+ */
+export const MOVES_MESSAGE = 8;
+export const MOVES_MAX = 256;
+const MOVES_MAX_BYTES = 128 * 1024;
+
+export type AnchorMove = [id: string, start: string, end: string];
+
+export function encodeMovesFrame(moves: AnchorMove[]): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify(moves.slice(0, MOVES_MAX)));
+  const head = [MOVES_MESSAGE];
+  writeVarUint(head, body.length);
+  const frame = new Uint8Array(head.length + body.length);
+  frame.set(head);
+  frame.set(body, head.length);
+  return frame;
+}
+
+/** The moves a frame names, or null when it is not a well-formed moves frame. */
+export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
+  if (bytes[0] !== MOVES_MESSAGE || bytes.length > MOVES_MAX_BYTES) return null;
+  let at = 1;
+  let size = 0;
+  for (let scale = 1; ; scale *= 0x80) {
+    if (at >= bytes.length || scale > 2 ** 28) return null;
+    const byte = bytes[at++];
+    size += (byte & 0x7f) * scale;
+    if (byte < 0x80) break;
+  }
+  if (at + size !== bytes.length) return null;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
+    if (!Array.isArray(parsed) || parsed.length > MOVES_MAX) return null;
+    const ok = parsed.every((move) => Array.isArray(move) && move.length === 3 && move.every((part) => typeof part === 'string' && part.length <= 200));
+    return ok ? (parsed as AnchorMove[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Headers the Worker sets after stripping every client `x-moss-*` and `x-partykit-*` header. */
 export const TRUSTED = {
   principal: 'x-moss-principal',
@@ -169,6 +285,8 @@ export const TRUSTED = {
   resolvedAt: 'x-moss-resolved-at',
   /** The doc's access epoch, read before the role was resolved: a DocDO re-resolves a socket admitted under an older one. */
   epoch: 'x-moss-epoch',
+  /** An anonymous socket's client address bucket at upgrade (A§7): its answer budget and socket cap are per link and address. */
+  address: 'x-moss-address',
 } as const;
 
 export const PRINCIPAL_KINDS = ['user', 'agent', 'anonymous'] as const;
@@ -206,4 +324,25 @@ export function base64ToBytes(base64: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+const POSITION_KEYS = new Set(['type', 'tname', 'item', 'assoc']);
+const isPositionId = (value: unknown): boolean => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { client, clock, ...rest } = value as Record<string, unknown>;
+  return Object.keys(rest).length === 0 && Number.isSafeInteger(client) && (client as number) >= 0 && Number.isSafeInteger(clock) && (clock as number) >= 0;
+};
+/**
+ * A presence `anchorPos`/`focusPos`: absent, null, or a Yjs relative position as JSON, nulls kept (Lexical's
+ * RelativePosition through JSON.stringify) or omitted (Y.relativePositionToJSON). Anything else makes Yjs throw.
+ */
+export function isRelativePositionJSON(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'object' || Array.isArray(value)) return false;
+  const position = value as Record<string, unknown>;
+  if (Object.keys(position).some(key => !POSITION_KEYS.has(key))) return false;
+  const { type = null, tname = null, item = null, assoc = 0 } = position;
+  if ((type !== null && !isPositionId(type)) || (item !== null && !isPositionId(item))) return false;
+  if ((tname !== null && typeof tname !== 'string') || !Number.isSafeInteger(assoc)) return false;
+  return type !== null || tname !== null || item !== null;
 }

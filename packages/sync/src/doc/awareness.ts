@@ -4,6 +4,7 @@ import * as encoding from 'lib0/encoding';
 import { applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates, type Awareness } from 'y-protocols/awareness';
 import type { Connection } from 'partyserver';
 import { isRole } from '@moss-multi/protocol/roles';
+import { isRelativePositionJSON } from '@moss-multi/protocol/sync';
 import type { Attachment } from './admission.ts';
 
 type State = Record<string, unknown>;
@@ -28,6 +29,9 @@ export const awarenessTooLarge = (bytes: number, maxBytes: number): boolean => b
 function clientId(connection: Connection): number | undefined {
   return (connection.state as { presenceClientId?: number } | null)?.presenceClientId;
 }
+
+/** Whether the socket showed presence (a pane's caret): a session with no pane never does. */
+export const hasPresence = (connection: Connection): boolean => clientId(connection) !== undefined;
 function admittedClock(connection: Connection): number {
   return (connection.state as { presenceClock?: number } | null)?.presenceClock ?? -1;
 }
@@ -46,8 +50,11 @@ export function sendPresence(connections: Iterable<Connection>, frame: Uint8Arra
     try { connection.send(frame); } catch { /* A closing peer must not interrupt delivery to the others. */ }
   }
 }
-/** One awareness id per socket, persisted across hibernation; malformed or forged frames have no effect. */
-export function receivePresence(awareness: Awareness, connection: Connection, message: ArrayBuffer | ArrayBufferView, connections: Connection[]): void {
+/**
+ * One awareness id per socket, persisted across hibernation; malformed or forged frames have no effect. `reserved` ids
+ * belong to the server (an agent shown after its push) and no socket may write them.
+ */
+export function receivePresence(awareness: Awareness, connection: Connection, message: ArrayBuffer | ArrayBufferView, connections: Connection[], reserved: (id: number) => boolean = () => false): void {
   const identity = attachmentOf(connection);
   if (!identity?.presenceAllowed || superseded(connection)) return;
   try {
@@ -62,11 +69,13 @@ export function receivePresence(awareness: Awareness, connection: Connection, me
     const clock = decoding.readVarUint(decoder);
     const state = JSON.parse(decoding.readVarString(decoder));
     if (decoding.hasContent(decoder)) return;
+    if (reserved(id)) return;
     const owned = clientId(connection);
     if (owned !== undefined && owned !== id) return;
     if (state !== null) {
       const user = state.user;
       if (!user || !(user.principalId === identity.principalId && user.name === identity.name && user.isAgent === (identity.kind === 'agent') && state.name === identity.name) || state.color !== user.color || typeof user.color !== 'string' || user.color.length > 100 || typeof user.colorSettled !== 'boolean') return;
+      if (!isRelativePositionJSON(state.anchorPos) || !isRelativePositionJSON(state.focusPos)) return;
     } else if (owned !== id) return;
     const previousOwners = connections.filter(peer => peer !== connection && !superseded(peer) && clientId(peer) === id);
     if (previousOwners.some(peer => {

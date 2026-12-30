@@ -13,12 +13,20 @@ export const TRASH_COPY = {
   trashedNote: `This note is in Trash. You can restore it ${restorable}.`,
   /** A collaborator's open copy of a note its owner moved to Trash. */
   peerTrashed: 'This note was moved to Trash.',
-  /** Confirming a folder's trash. */
-  trashFolder: (name: string) => `Move "${name}" and all its notes to Trash? You can restore them ${restorable}.`,
+  /** The same, when that copy holds writes the server never acknowledged. */
+  peerTrashedUnsaved: 'This note was moved to Trash. Your last change was not saved.',
+  /** Confirming a folder's trash: its notes come back to the top of its vault, never into the trashed folder. */
+  trashFolder: (name: string, vault: string | null) => `Move “${name}” and all its notes to Trash? You can restore the notes ${restorable}. `
+    + `They go back to ${vault === null ? 'the top of their vault' : `“${vault}”`}, not into this folder.`,
+  /** Confirming a vault's trash: each of its notes restores alone, and the first brings the vault row back. */
+  trashVault: (vault: string) => 'Every note and folder in this vault moves to Trash with it, and everyone it’s shared with loses access. '
+    + `You can restore its notes one at a time ${restorable}. Restoring one brings “${vault}” back without its folders.`,
   /** The bounded wait for acks ran out before a trash (A§10.6). */
   unsyncedTitle: 'Some edits haven’t synced',
   unsyncedBody: 'Moving to Trash now will discard edits in this window that haven’t reached the server. Cancel to keep editing and wait for the connection to return.',
   unsyncedConfirm: 'Move to Trash anyway',
+  /** The CLI's `rm` (A§17). */
+  cliTrashed: `moved to Trash — you can restore it ${restorable}`,
 } as const;
 
 /** What every trash request answers besides its ids: the CLI's JSON action and the API's DELETE bodies. */

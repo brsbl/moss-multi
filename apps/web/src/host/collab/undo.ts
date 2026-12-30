@@ -1,26 +1,138 @@
 // Seam (a) of the vendored plugin (A§10.2, A§10.8): the body's one Cmd+Z stack over the note's UndoManager, which
 // tracks only this client's binding, and one UndoManager per held payload doc, which tracks this client's field
-// edits (A§10.10). Cmd+Z never undoes a peer's or the server's writes, and one typing burst is one step.
-import { UNDO_COMMAND, REDO_COMMAND, type LexicalEditor } from 'lexical';
+// edits (A§10.10). Cmd+Z never undoes a peer's or the server's writes. A step ends where Moss's own history (Lexical's
+// HistoryPlugin) would start a new entry (T9.13), and otherwise after a pause of the capture window.
+import { createEmptyHistoryState, registerHistory } from '@lexical/history';
+import {
+  COLLABORATION_TAG, UNDO_COMMAND, REDO_COMMAND, type EditorState, type LexicalEditor, type NodeKey,
+} from 'lexical';
 import type { Binding } from '@lexical/yjs';
 import {
-  ContentString, ContentType, Item, Map as YMap, UndoManager, XmlText, findIndexSS, getItem, isDeleted, type AbstractType, type Transaction,
+  ContentString, ContentType, Item, Map as YMap, UndoManager, XmlText, findIndexSS, getItem, isDeleted, type AbstractType, type Doc, type Transaction,
 } from 'yjs';
+import { keepLeanDefault } from '@moss-multi/sync/lean-defaults';
 import { BodyUndo, lexicalAction, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 
 import { REGISTER_LOCAL_ORIGIN } from '@moss-multi/sync/registers';
+import { bindingCarets, noteCaretBefore } from './undo-caret.ts';
 
 export const UNDO_CAPTURE_TIMEOUT_MS = 1_000;
+/** The merge window of Moss's HistoryPlugin: @lexical/react's useHistory default. */
+export const MOSS_HISTORY_DELAY_MS = 1_000;
+/** Copy-list entries read, written or compared; tests hold a large undo to O(K log K). */
+export const copyBookkeeping = { work: 0 };
 type StackItem = UndoManager['undoStack'][number];
+
+/**
+ * The undo stacks bound to each note's Y.Doc: the body's (its block fields with it) and the title's. A restore clears
+ * them (T9.4): their steps describe items the restore replaced, so replaying one would write text in no version.
+ */
+const undoStacks = new WeakMap<Doc, Set<() => void>>();
+
+/** Registers a stack's clear for the doc's restores; returns the unregistration. */
+export function registerUndoClear(doc: Doc, clear: () => void): () => void {
+  const set = undoStacks.get(doc) ?? new Set<() => void>();
+  undoStacks.set(doc, set);
+  set.add(clear);
+  return () => { set.delete(clear); };
+}
+
+/** Empties every undo and redo stack bound to the doc. */
+export function clearUndoOf(doc: Doc): void {
+  for (const clear of [...(undoStacks.get(doc) ?? [])]) clear();
+}
 
 /** The plugin drives it as it would the root UndoManager: undo, redo, clear, the stacks' lengths and their events. */
 export function createBindingUndoManager(binding: Binding): UndoManager {
   // A setter and an attribute written in one Lexical update undo together.
   const stack = new BodyUndo(createRootUndoManager(binding), binding.editor ? lexicalAction(binding.editor) : undefined);
+  if (binding.editor) {
+    stepRules.set(binding, { stack, rule: lexicalStepRule(binding.editor) });
+    stack.carets = bindingCarets(binding);
+  }
+  const unregister = registerUndoClear(binding.doc, () => stack.clear());
+  const destroy = stack.destroy.bind(stack);
+  stack.destroy = () => {
+    unregister();
+    if (stepRules.get(binding)?.stack === stack) stepRules.delete(binding);
+    destroy();
+  };
   const payloads = payloadDocsFor(binding.doc);
   for (const doc of payloads.docs.values()) stack.trackPayload(doc, REGISTER_LOCAL_ORIGIN, UNDO_CAPTURE_TIMEOUT_MS);
   payloads.onHold((_id, doc) => { stack.trackPayload(doc, REGISTER_LOCAL_ORIGIN, UNDO_CAPTURE_TIMEOUT_MS); });
   return stack as unknown as UndoManager;
+}
+
+/** A committed Lexical update, as an update listener receives it. */
+export interface LexicalUpdate {
+  prevEditorState: EditorState;
+  editorState: EditorState;
+  dirtyLeaves: Set<NodeKey>;
+  dirtyElements: Map<NodeKey, boolean>;
+  tags: Set<string>;
+}
+
+const noop = () => {};
+const stepRules = new WeakMap<Binding, { stack: BodyUndo; rule: (update: LexicalUpdate) => 'push' | 'merge' | 'none' }>();
+
+/**
+ * Lexical's own history rule, imported rather than copied: registerHistory runs on a stand-in editor that hands back
+ * its update listener and ignores its commands, over a history of its own. Each update it pushes for is where Moss's
+ * Cmd+Z stack starts a new entry; one it merges joins the entry before it. Its stacks are dropped as they grow.
+ */
+function lexicalStepRule(editor: LexicalEditor): (update: LexicalUpdate) => 'push' | 'merge' | 'none' {
+  const history = createEmptyHistoryState();
+  let listener: ((update: LexicalUpdate) => void) | null = null;
+  const standIn = {
+    registerCommand: () => noop,
+    registerUpdateListener: (next: (update: LexicalUpdate) => void) => { listener = next; return noop; },
+    dispatchCommand: () => false,
+    isComposing: () => editor.isComposing(),
+  } as unknown as LexicalEditor;
+  registerHistory(standIn, history, MOSS_HISTORY_DELAY_MS);
+  return (update) => {
+    const before = history.current;
+    listener?.(update);
+    const pushed = history.undoStack.length > 0 || before === null;
+    history.undoStack.length = 0;
+    history.redoStack.length = 0;
+    if (history.current === before) return 'none';
+    return pushed ? 'push' : 'merge';
+  };
+}
+
+/**
+ * Editors suggesting (suggest/routing.ts): their steps stay bursts within the capture window. A strike's undo and redo
+ * count on the binding step its native edit makes joining the keys around it (routing's `native`, `depth`), and Moss
+ * has no Suggest mode to follow.
+ */
+const suggesting = new WeakMap<LexicalEditor, number>();
+export function keepCaptureSteps(editor: LexicalEditor): () => void {
+  suggesting.set(editor, (suggesting.get(editor) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const left = (suggesting.get(editor) ?? 1) - 1;
+    if (left > 0) suggesting.set(editor, left); else suggesting.delete(editor);
+  };
+}
+
+/**
+ * Called by the binding before it writes a local update to the note (seam a): an update Moss's history would push
+ * starts a new undo step. A peer's update reaches the editor tagged as collaboration and leaves the rule as it was, so
+ * typing around a peer's keystrokes stays one step, as it would alone.
+ */
+export function markUndoStep(binding: Binding, update: LexicalUpdate): void {
+  if (update.tags.has(COLLABORATION_TAG)) return;
+  const entry = stepRules.get(binding);
+  if (!entry) return;
+  // The caret a step starting with this update returns to on undo (T9.14).
+  noteCaretBefore(binding, update);
+  if (suggesting.has(binding.editor)) return;
+  const kind = entry.rule(update);
+  // A selection change merges in Lexical and writes nothing, so it holds no step open.
+  if (kind === 'push' || (kind === 'merge' && (update.dirtyLeaves.size > 0 || update.dirtyElements.size > 0))) entry.stack.boundary(kind);
 }
 
 /**
@@ -42,14 +154,24 @@ function createRootUndoManager(binding: Binding): UndoManager {
     if (!trackedOrigins.has(transaction.origin)) return;
     transaction.afterState.forEach((clock, client) => { if ((transaction.beforeState.get(client) ?? 0) < clock) own.add(client); });
   };
-  // Restored copies: id ranges of this client's items whose characters another client wrote.
-  const copies = new Map<number, { clock: number; len: number; author: number }[]>();
+  // Restored copies: id ranges of this client's items whose characters another client wrote, sorted by clock.
+  type Copy = { clock: number; len: number; author: number };
+  const copies = new Map<number, Copy[]>();
   const authorsOf = (client: number, clock: number, len: number) => {
     const known = copies.get(client);
     if (!known) return [{ clock, len, author: client }];
-    const found: { clock: number; len: number; author: number }[] = [];
+    // The first copy ending after `clock`.
+    let low = 0; let high = known.length;
+    while (low < high) {
+      copyBookkeeping.work++;
+      const mid = (low + high) >>> 1;
+      if (known[mid]!.clock + known[mid]!.len <= clock) low = mid + 1; else high = mid;
+    }
+    const found: Copy[] = [];
     let at = clock;
-    for (const copy of known) {
+    for (let i = low; i < known.length && known[i]!.clock < clock + len; i++) {
+      copyBookkeeping.work++;
+      const copy = known[i]!;
       const from = Math.max(at, copy.clock); const to = Math.min(clock + len, copy.clock + copy.len);
       if (from >= to) continue;
       if (from > at) found.push({ clock: at, len: from - at, author: client });
@@ -85,15 +207,35 @@ function createRootUndoManager(binding: Binding): UndoManager {
   });
   // Each deleted item a step restored points (`redone`) at its copy; the copy keeps the original's author.
   const rememberCopies = (step: StackItem) => {
-    const found: [number, { clock: number; len: number; author: number }][] = [];
+    const found = new Map<number, Copy[]>();
     eachItem(step.deletions, original => {
       const { redone } = original;
       if (!redone) return;
       for (const part of authorsOf(original.id.client, original.id.clock, original.length)) {
-        if (part.author !== redone.client) found.push([redone.client, { ...part, clock: redone.clock + part.clock - original.id.clock }]);
+        if (part.author === redone.client) continue;
+        let group = found.get(redone.client);
+        if (!group) found.set(redone.client, group = []);
+        group.push({ ...part, clock: redone.clock + part.clock - original.id.clock });
       }
     });
-    for (const [client, copy] of found) copies.set(client, [...copies.get(client) ?? [], copy].sort((a, b) => a.clock - b.clock));
+    for (const [client, group] of found) {
+      group.sort((a, b) => { copyBookkeeping.work++; return a.clock - b.clock; });
+      const known = copies.get(client);
+      if (!known) { copies.set(client, group); continue; }
+      const last = known.at(-1)!;
+      // Copies take fresh clocks, so a step's copies usually follow the earlier ones; otherwise merge the two.
+      if (last.clock + last.len <= group[0]!.clock) {
+        for (const copy of group) { copyBookkeeping.work++; known.push(copy); }
+        continue;
+      }
+      const merged: Copy[] = [];
+      let i = 0; let j = 0;
+      while (i < known.length || j < group.length) {
+        copyBookkeeping.work++;
+        merged.push(j >= group.length || (i < known.length && known[i]!.clock <= group[j]!.clock) ? known[i++]! : group[j++]!);
+      }
+      copies.set(client, merged);
+    }
   };
   // The containers a step created, as they are now: undoing a delete replaced some of them with restored copies.
   const createdBy = (step: StackItem) => {
@@ -143,14 +285,15 @@ function createRootUndoManager(binding: Binding): UndoManager {
     // A property goes with its container: kept while the container the step created is kept.
     const owner = (item.parent as AbstractType<unknown>)._item;
     if (owner && created?.has(owner)) return !keeps(owner);
-    // A first assignment goes: the key was absent before the step (an optional property such as a callout's level).
-    // Yjs links a key's next value after its tombstones, so a value undone earlier, or a peer's concurrent value,
-    // proves nothing: the step replaced a value only if it deleted one it did not write itself.
+    // A first assignment goes: the key was absent before the step (a lean doc's property at its default, A§10.11, or an
+    // optional one such as a callout's level). Yjs links a key's next value after its tombstones, so a value undone
+    // earlier, or a peer's concurrent value, proves nothing: the step replaced a value only if it deleted one it did
+    // not write itself. A lean default takes its place, so a client on the earlier binding reads no empty key.
     let replaced = false;
     for (let left = item.left; left && step && !replaced; left = left.left) {
       replaced = isDeleted(step.deletions, left.id) && !isDeleted(step.insertions, left.id);
     }
-    if (!replaced) return true;
+    if (!replaced) { keepLeanDefault(binding, item); return true; }
     // Yjs has already restored the value the step replaced, where it could. When a peer rewrote the key meanwhile it
     // cannot, and deleting the step's value would leave the key empty: Lexical hands every peer `undefined` for a
     // property its node never allows to be unset (a formula's `__commentIds`, which Lexical rewrites on every clone).

@@ -98,7 +98,34 @@ export class Backing {
   /** The scheduled alarm, which outlives an eviction; a test fires it by calling the instance's alarm(). */
   alarm: number | null = null;
 
+  /**
+   * The meta rows as of the last confirmed write. A model of the meta table only: a reset (resetInstance) loses the
+   * meta rows written since, and keeps every other table as it is.
+   */
+  private confirmed: [string, string][] | null = null;
+
   constructor(readonly docId = `doc-${(backings += 1)}`) {}
+
+  private hasMeta(): boolean {
+    return this.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
+  }
+
+  /** Confirms what is stored, as the end of a turn or `storage.sync()` does. */
+  commit(): void {
+    this.confirmed = this.hasMeta() ? this.query<{ key: string; value: string }>('SELECT key, value FROM meta').map((row) => [row.key, row.value]) : [];
+  }
+
+  /** A meta row as of the last commit. */
+  committedMeta(key: string): string | null {
+    return this.confirmed?.find(([name]) => name === key)?.[1] ?? null;
+  }
+
+  /** Puts the meta rows back to the last commit (a reset dropped what was written since). */
+  restoreMeta(): void {
+    if (!this.confirmed || !this.hasMeta()) return;
+    this.db.exec('DELETE FROM meta');
+    for (const [key, value] of this.confirmed) this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run(key, value);
+  }
 
   /** Rows of one query, straight from SQLite. */
   query<T = Record<string, SqlValue>>(sql: string, ...bindings: unknown[]): T[] {
@@ -119,6 +146,7 @@ export class FakeState {
     getAlarm(): Promise<number | null>;
     setAlarm(at: number | Date): Promise<void>;
     deleteAlarm(): Promise<void>;
+    sync(): Promise<void>;
   };
 
   constructor(readonly backing: Backing) {
@@ -178,6 +206,10 @@ export class FakeState {
       deleteAlarm: async () => {
         live();
         backing.alarm = null;
+      },
+      sync: async () => {
+        live();
+        backing.commit();
       },
     };
   }

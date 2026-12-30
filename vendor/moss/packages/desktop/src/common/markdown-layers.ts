@@ -1,6 +1,7 @@
 // ported-from: packages/desktop/src/common/markdown-layers.ts @ 762abb777
 import jsYaml from 'js-yaml';
 import { extractLeadingH1 } from './markdown-utils';
+import { commentMarkersOf, removeCommentMarkers } from './comment-markers';
 
 // ---------------------------------------------------------------------------
 // Frontmatter
@@ -27,6 +28,50 @@ function normalizeFrontmatterDates(value: unknown): unknown {
   return normalized;
 }
 
+// moss-multi seam: frontmatter-aliases (A§10.4): YAML aliases share one parsed node, so a few bytes can name an
+// exponential or cyclic tree, or many copies of one long string (js-yaml even joins aliases into a string inside load
+// when a flow sequence is a key). The load counts what each alias names as it reads it, and the result is walked once
+// more, each node 1 and each string or key its length: past 65,536 plus 4 per character of the YAML, or on a cycle,
+// the frontmatter is refused (packages/core/src/frontmatter.ts holds the same bound).
+export const FRONTMATTER_EXPANSION_ERROR = 'Frontmatter expands past its budget';
+
+function spendExpansion(value: unknown, budget: { left: number }, refuseCycles: boolean): void {
+  const path = new Set<object>();
+  const stack: { value: unknown; leave?: boolean }[] = [{ value }];
+  while (stack.length > 0) {
+    const { value: next, leave } = stack.pop()!;
+    if (leave) {
+      path.delete(next as object);
+      continue;
+    }
+    budget.left -= typeof next === 'string' ? 1 + next.length : 1;
+    if (budget.left < 0) throw new Error(FRONTMATTER_EXPANSION_ERROR);
+    if (!next || typeof next !== 'object' || next instanceof Date) continue;
+    if (path.has(next)) {
+      if (refuseCycles) throw new Error(FRONTMATTER_EXPANSION_ERROR);
+      continue;
+    }
+    path.add(next);
+    stack.push({ value: next, leave: true });
+    for (const [key, entry] of Object.entries(next)) {
+      budget.left -= key.length;
+      stack.push({ value: entry });
+    }
+  }
+}
+
+function loadWithinBudget(yaml: string): unknown {
+  const aliases = { left: 65_536 + 4 * yaml.length };
+  const parsed = jsYaml.load(yaml, {
+    // An alias closes with no kind of its own and the node it names as its result.
+    listener: (event, state) => {
+      if (event === 'close' && (state.kind as string | null) === null && state.result !== null) spendExpansion(state.result, aliases, false);
+    },
+  });
+  spendExpansion(parsed, { left: 65_536 + 4 * yaml.length }, true);
+  return parsed;
+}
+
 export interface FrontmatterSplitResult {
   data: Record<string, unknown> | null;
   body: string;
@@ -45,7 +90,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
   const body = raw.slice(match[0].length);
 
   try {
-    const parsed = jsYaml.load(rawYaml);
+    const parsed = loadWithinBudget(rawYaml);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return {
         data: normalizeFrontmatterDates(parsed) as Record<string, unknown>,
@@ -292,15 +337,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
   return parseCommentFooter(markdown).strippedContent !== markdown;
 }
 
+// moss-multi seam: linear-markers (T9.48c): containsCommentAnchors, extractCommentAnchorIds and stripCommentAnchors
+// find moss's markers with commentMarkersOf (comment-markers.ts), not the regexes, which are cubic in a run of blanks
+// after an opener.
 export function containsCommentAnchors(markdown: string): boolean {
-  return LEGACY_COMMENT_OPEN_MARKER.test(markdown) || MODERN_COMMENT_OPEN_MARKER.test(markdown);
+  return (
+    commentMarkersOf(markdown, '{%', ['legacy-open']).length > 0 ||
+    commentMarkersOf(markdown, '%%m:', ['open']).length > 0
+  );
 }
 
-const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>): void => {
-  const re = new RegExp(pattern.source, pattern.flags + 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(value)) !== null) {
-    for (const id of match[1].split(',').map((entry) => entry.trim()).filter(Boolean)) {
+const collectMarkerIds = (value: string, prefix: '{%' | '%%m:', kind: 'legacy-open' | 'open', result: Set<string>): void => {
+  for (const match of commentMarkersOf(value, prefix, [kind])) {
+    for (const id of (match.ids as string).split(',').map((entry) => entry.trim()).filter(Boolean)) {
       result.add(id);
     }
   }
@@ -308,8 +357,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>): 
 
 export function extractCommentAnchorIds(markdown: string): Set<string> {
   const result = new Set<string>();
-  collectMarkerIds(markdown, LEGACY_COMMENT_OPEN_MARKER, result);
-  collectMarkerIds(markdown, MODERN_COMMENT_OPEN_MARKER, result);
+  collectMarkerIds(markdown, '{%', 'legacy-open', result);
+  collectMarkerIds(markdown, '%%m:', 'open', result);
   return result;
 }
 
@@ -380,11 +429,13 @@ export function collectReachableCommentThreadIds(
 }
 
 export function stripCommentAnchors(markdown: string): string {
-  return markdown
-    .replace(new RegExp(LEGACY_COMMENT_OPEN_MARKER.source, 'g'), '')
-    .replace(new RegExp(LEGACY_COMMENT_CLOSE_MARKER.source, 'g'), '')
-    .replace(new RegExp(MODERN_COMMENT_OPEN_MARKER.source, 'g'), '')
-    .replace(new RegExp(MODERN_COMMENT_CLOSE_MARKER.source, 'g'), '');
+  const steps = [
+    ['{%', 'legacy-open'],
+    ['{%', 'legacy-close'],
+    ['%%m:', 'open'],
+    ['%%m:', 'close']
+  ] as const;
+  return steps.reduce((text, [prefix, kind]) => removeCommentMarkers(text, commentMarkersOf(text, prefix, [kind])), markdown);
 }
 
 const removeIdsFromMarker = (

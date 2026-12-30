@@ -85,7 +85,7 @@ test('j19 bell: an accepted invite reaches Ada\'s bell without a reload, and its
 
   // Ada moves on to a note of her own; a marker only this document holds would vanish on a page load.
   const own = await ui.createNote(ada);
-  await expect(bell(ada, own), 'Ada has nothing unread').toHaveAccessibleName('Notifications');
+  await expect(bell(ada, own), 'Ada has nothing unread').toHaveCount(0); // The bell shows only while something is unread (T9.30).
   await ada.page.evaluate(() => { (window as unknown as { j19Document: boolean }).j19Document = true; });
 
   // Ben follows the link Ada sent him and lands on the note.
@@ -144,7 +144,7 @@ test('j19 bell: an accepted invite reaches Ada\'s bell without a reload, and its
   }
 
   await expect(ui.body(ada, target)).toContainText('Shared through the bell');
-  await expect(bell(ada, target), 'opening the notice marks it read').toHaveAccessibleName('Notifications');
+  await expect(bell(ada, target), 'opening the notice marks it read').toHaveCount(0); // The bell shows only while something is unread (T9.30).
   await ui.typeBody(ben, target, ' and Ben replies');
   await expect(ui.body(ada, target), 'Ada sees Ben type').toContainText('and Ben replies', { timeout: LIVE_TIMEOUT });
 
@@ -162,7 +162,7 @@ test('j19 bell: an accepted invite reaches Ada\'s bell without a reload, and its
   await ada.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: 30_000 });
   await ui.waitLive(ada, own);
   await ada.declareRemount(own);
-  await expect(bell(ada, own)).toHaveAccessibleName('Notifications');
+  await expect(bell(ada, own)).toHaveCount(0); // The bell shows only while something is unread (T9.30).
   expect(await ui.fieldText(ada, own, 'body'), 'and the sentence survives the reload').toContain(firstHalf);
 });
 
@@ -176,7 +176,7 @@ test('j19 invite: an invite to an unknown email gives a copyable link that redee
   const dialog = await ui.openShare(ada, target);
   await ui.shareInDialog(dialog, guest.email, 'Can comment');
   const row = ui.inviteRow(dialog, guest.email);
-  await expect(row).toContainText('Invited');
+  await expect(row).toContainText(ui.INVITE_WAITING);
   const url = await ui.inviteLink(dialog, guest.email);
   await expect(row.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
   // The link admits only an account with the invite's email (PRODUCT ruling 19), and the dialog says so.
@@ -189,13 +189,26 @@ test('j19 invite: an invite to an unknown email gives a copyable link that redee
   const cy = await actors.open(await actors.principal('cy'), { path: ui.pathOf(url) });
   cy.expectHttp(403, /^\/api\/invites\/[0-9a-f]+\/accept$/);
   await expect(cy.page.getByRole('heading', { name: 'This invite is for another email' })).toBeVisible();
+  await expect(cy.page.getByText('Sign in with the email it is for, or ask the person who shared it for a new link.'), 'nothing was sent').toBeVisible();
+  await expect(cy.page.locator('main'), 'so nothing says it was').not.toContainText('sent to');
   await actors.checkpoint('invite-other-email');
+  // Switching accounts from there, in a second browser of Cy's, ends that session and comes back to this invite.
+  const cy2 = await actors.sameAs(cy, { path: ui.pathOf(url) });
+  cy2.expectHttp(403, /^\/api\/invites\/[0-9a-f]+\/accept$/);
+  await cy2.page.getByRole('button', { name: 'Sign in with another email', exact: true }).click();
+  await expect(cy2.page, 'sign-out lands on the card, next naming the invite')
+    .toHaveURL((u) => u.pathname === '/login' && u.searchParams.get('next') === ui.pathOf(url), { timeout: 30_000 });
+  expect((await cy2.context.request.get('/api/me')).status(), 'that session has ended').toBe(401);
   expect((await cy.context.request.get(`/api/docs/${target}`)).status(), 'and no access').toBe(404);
   cy.expectHttp(404, `/api/docs/${target}`);
 
   const visitor = await actors.anonymous(ui.pathOf(url), { label: 'guest' });
   await expect(visitor.page, 'signed out, the link asks for an account').toHaveURL(/\/login\?next=/);
-  await ui.waitForLoginCard(visitor);
+  await ui.waitForLoginCard(visitor); // on Sign in: an account holder is never sent into sign-up
+  const card = visitor.page.locator('[data-login-card]');
+  await expect(card.getByText(/^You.ve been invited\. Sign in or create an account with the email address this invite is for\./), 'the card says it is an invite').toBeVisible();
+  await expect(card, 'and never names the invited email').not.toContainText(guest.email);
+  await expect(card.getByRole('button', { name: /^Back to the/ }), 'an invite is not a share link').toHaveCount(0);
   await ui.signUpThroughCard(visitor, guest);
   await expect(visitor.page, 'after sign-up the guest lands on the note').toHaveURL(new RegExp(`/d/${target}$`), { timeout: 30_000 });
   const who = await visitor.context.request.get(new URL('/api/me', stack.baseUrl).href);

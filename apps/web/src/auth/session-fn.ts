@@ -2,17 +2,20 @@
 // failed lookup answers `unavailable` instead of throwing, so a transient D1 error degrades in place and never
 // reads as "signed out" (R10). Worker-only modules load inside the handlers, which the client build replaces.
 import { createServerFn } from '@tanstack/react-start';
-import type { SessionAnswer, SocialProviderId } from '../host/auth-state.ts';
+import type { LoginOptions, SessionAnswer, SocialProviderId } from '../host/auth-state.ts';
 
 export const lookupSession = createServerFn({ method: 'GET' }).handler(async (): Promise<SessionAnswer> => {
   try {
-    const [{ getRequest }, { env }, { createAuth }, { asAppEnv }] = await Promise.all([
+    const [{ getRequest }, { env }, { createAuth }, { asAppEnv }, { framedSession }] = await Promise.all([
       import('@tanstack/react-start/server'),
       import('cloudflare:workers'),
       import('./auth.ts'),
       import('../env.ts'),
+      import('./frame.ts'),
     ]);
-    const found = await createAuth(asAppEnv(env)).api.getSession({ headers: getRequest().headers });
+    const appEnv = asAppEnv(env);
+    const request = getRequest();
+    const found = await createAuth(appEnv, framedSession(request, appEnv)).api.getSession({ headers: request.headers });
     if (!found) return { kind: 'signed-out' };
     const { id, name, email } = found.user;
     return { kind: 'signed-in', user: { id, name, email } };
@@ -22,12 +25,16 @@ export const lookupSession = createServerFn({ method: 'GET' }).handler(async ():
   }
 });
 
-/** The OAuth providers this deployment registers; the card renders a button for these only (A§7). */
-export const loginProviders = createServerFn({ method: 'GET' }).handler(async (): Promise<SocialProviderId[]> => {
-  const [{ env }, { configuredSocialProviders }, { asAppEnv }] = await Promise.all([
+/** The OAuth providers this deployment registers (the card renders a button for these only, A§7) and its password minimum. */
+export const loginOptions = createServerFn({ method: 'GET' }).handler(async (): Promise<LoginOptions> => {
+  const [{ env }, { configuredSocialProviders, minPasswordLength }, { asAppEnv }] = await Promise.all([
     import('cloudflare:workers'),
     import('./config.ts'),
     import('../env.ts'),
   ]);
-  return Object.keys(configuredSocialProviders(asAppEnv(env))) as SocialProviderId[];
+  const appEnv = asAppEnv(env);
+  return {
+    providers: Object.keys(configuredSocialProviders(appEnv)) as SocialProviderId[],
+    minPasswordLength: minPasswordLength(appEnv.BETTER_AUTH_URL),
+  };
 });

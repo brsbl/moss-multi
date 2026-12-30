@@ -9,29 +9,82 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import type { Provider } from '@lexical/yjs';
 import { CollaborationPlugin } from '@moss-multi/lexical-react/LexicalCollaborationPlugin';
 import {
-  BODY_BINDING_ATTR, DOC_ID_ATTR, DOC_STATE_ATTR, EDITOR_GENERATION_ATTR, EDITOR_PANE_ATTR, SYNC_UNACKED_ATTR,
-  TERMINAL_REASON_ATTR, ROLE_ATTR, type BindingState, type DocState,
+  BODY_BINDING_ATTR, BOTTOM_REGION_ATTR, DOC_ID_ATTR, DOC_STATE_ATTR, EDIT_MODE_ATTR, EDITOR_GENERATION_ATTR, EDITOR_PANE_ATTR, SUGGEST_REFUSED_ATTR,
+  SUGGEST_SENT_ATTR, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR, ROLE_ATTR, type BindingState, type DocState, type EditMode,
 } from '@moss-multi/protocol/dom-contract';
 import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
+import type { BodyUndo } from '@moss-multi/sync/payload-docs';
 import { syncNoteEntityAtom } from '@moss/shared/state/atoms';
 import { useStore } from 'jotai';
-import { $createParagraphNode, $getRoot, $setSelection, type EditorState, type LexicalEditor } from 'lexical';
+import { $createParagraphNode, $getRoot, $setSelection, SKIP_SCROLL_INTO_VIEW_TAG, type EditorState, type LexicalEditor } from 'lexical';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { Doc } from 'yjs';
+import type { Doc, UndoManager } from 'yjs';
 import { can, type Role } from '@moss-multi/protocol/roles';
 import { knownRole, useDocRole } from '../access.ts';
-import { TopBarCollab } from '../slots.tsx';
+import { NoteMenuItems, TopBarCollab } from '../slots.tsx';
 import { getBridge, WORKSPACE } from '../bridge/index.ts';
+import { liftDirOnLargeRemote } from '../dir-lift.ts';
 import {
-  docOwner, openDocSession, subscribeDocOwners, type DocSession, type SessionState,
+  aliasProvider, docOwner, openDocSession, subscribeDocOwners, VIEW_ONLY, waitDocsAcked, type DocSession, type SessionState,
 } from './doc-session.ts';
+import { auth } from '../auth.ts';
+import { captureCaret, type CaretMark } from './suggest/caret.ts';
+import { clearSuggestBusy, modeFor, offerUnsaved, setOpenSuggestions, showMode, subscribeModes, suggestBusy } from './suggest/mode.ts';
+import { ReviewMount, SuggestMount } from './suggest/mounts.ts';
+import { afterRefusal, NO_SUGGESTION_ROOM } from './suggest/rebuild.ts';
+import { readMeta, recordIds, SUGGESTIONS } from '@moss-multi/sync/suggest/records';
+import { ReviewBand, SuggestBand } from './suggest/SuggestChrome.tsx';
+import { HistoryView, useHistoryOpen } from '../history/HistoryView.tsx';
+import { registerLiveEditor } from '../history/restore-passage.ts';
+import { SuggestPlugin, type SuggestPane } from './suggest/SuggestPlugin.tsx';
 import { bindFrontmatter } from './frontmatter-binding.ts';
+import { bindCommentAtoms } from '../comments/atoms.ts';
+import { setAckWaiter } from '../comments/api.ts';
+import { setMyPrincipalId } from '../comments/people.ts';
+import { markShared } from '../comments/paint.ts';
 import { displayTitle, TitleField } from './title-binding.ts';
 import { localIdentity, startPresence } from './presence.ts';
 import { cursorController } from './cursors.ts';
+import { isLanding, subscribeLanding } from './landing.ts';
 import { subscribeTerminal, terminalOf, useTerminal } from './terminal.ts';
 import { trackUndoFocus } from './undo.ts';
-import { ConnectionNotice } from './ConnectionNotice.tsx';
+import { keepCaretThroughPeers } from './peer-caret.ts';
+import { NoticeBand, NoticeStack } from './NoticeStack.tsx';
+import { showActionFeedback, withdrawActionFeedback } from './feedback.ts';
+import { settleRefusal } from '../refusal.ts';
+import { RoleBand, watchRefusedTyping } from './RoleBand.tsx';
+import { RefusalAnnouncer } from '../surfaces/RefusalAnnouncer.tsx';
+import { BOTTOM_REGION, keepCaretInNote, REGION_BOTTOM_PX, REGION_GAP_PX, useToolbarHeight } from './bottom-row.ts';
+import { useKeyboardInset, useNarrow } from '../viewport.ts';
+
+/**
+ * A paste rolled back (T3.B32): the note shows where the pane was when the paste began, not where the paste had
+ * scrolled it. Set once the binding has laid out enough of the note to reach it, or after 5 s, whichever is first.
+ */
+function scrollBack(editor: LexicalEditor, top: number): void {
+  const until = Date.now() + 5_000;
+  const step = () => {
+    const root = editor.getRootElement();
+    let scroller: HTMLElement | null = root;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    scroller ??= document.scrollingElement as HTMLElement | null;
+    if (!scroller) return;
+    if (scroller.scrollHeight - scroller.clientHeight < top && Date.now() < until) {
+      requestAnimationFrame(step);
+      return;
+    }
+    // The rebound note restores a caret, which would scroll it into view: the place wins for the next 2 s.
+    const target = scroller;
+    const pin = () => {
+      if (target.scrollTop !== top) target.scrollTop = top;
+    };
+    pin();
+    target.addEventListener('scroll', pin);
+    setTimeout(() => target.removeEventListener('scroll', pin), 2_000);
+  };
+  editor.update(() => $setSelection(null), { tag: SKIP_SCROLL_INTO_VIEW_TAG });
+  requestAnimationFrame(step);
+}
 
 interface PaneState {
   docState: DocState;
@@ -41,6 +94,11 @@ interface PaneState {
   revision: number;
   /** The body holds any text; moss reads its markdown string for this, which a bound note never fills. */
   hasText: boolean;
+  /** Edit binds B, Suggest the fork F, Review the composite C (docs/design/suggestions.md §5). */
+  mode: EditMode;
+  /** Suggest mode's frames sent and refused, published on the pane. */
+  suggestSent: number;
+  suggestRefused: number;
 }
 
 /** +1 for every Lexical editor this tab creates (A§19 `data-editor-generation`, the remount detector). */
@@ -70,9 +128,12 @@ class DocFields {
     if (this.#frontmatter?.doc === doc) return;
     this.#frontmatter?.stop();
     const stop = bindFrontmatter(this.store, docId, doc, canWrite);
+    setMyPrincipalId(localIdentity().awarenessData.user?.principalId ?? null);
+    setAckWaiter(waitDocsAcked);
+    const stopComments = bindCommentAtoms(this.store, docId, doc);
     const updated = () => this.store.set(syncNoteEntityAtom, { noteId: docId, updates: { updatedAt: Math.floor(Date.now() / 1000) } });
     doc.on('update', updated);
-    this.#frontmatter = { doc, stop: () => { stop(); doc.off('update', updated); } };
+    this.#frontmatter = { doc, stop: () => { stop(); stopComments(); doc.off('update', updated); } };
   }
 
   unbind(doc: Doc | null): void {
@@ -88,25 +149,303 @@ class DocFields {
  * One pane's binding of one doc: the session the plugin opened, the editor it binds, and the state the pane renders.
  * `data-sync-unacked` is written here, in the tick of the write it reports, not through a render.
  */
-class PaneBinding {
-  #state: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false };
+/** Steps of a closed record leave the undo stacks (§5): undoing them would rewrite text no suggestion holds now. */
+function dropUndo(editor: LexicalEditor | null, clients: number[]): void {
+  const stack = editor && (editor as unknown as Record<symbol, BodyUndo | undefined>)[Symbol.for('@lexical/yjs/UndoManager')];
+  if (!stack) return;
+  const touches = (item: UndoManager['undoStack'][number]) =>
+    clients.some((client) => item.insertions.clients.has(client) || item.deletions.clients.has(client));
+  // The body's one stack spans the note's manager and each payload's (undo.ts): drop from both levels.
+  for (const manager of stack.managers) {
+    manager.undoStack = manager.undoStack.filter((item) => !touches(item));
+    manager.redoStack = manager.redoStack.filter((item) => !touches(item));
+  }
+  for (const steps of [stack.undone, stack.redone]) {
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      steps[i].entries = steps[i].entries.filter((entry) => !touches(entry.item));
+      if (steps[i].entries.length === 0) steps.splice(i, 1);
+    }
+  }
+}
+
+/** Whether `role` may stay in `mode`: Review for any reader, Edit for any role but a suggester, Suggest from suggester. */
+const allows = (mode: EditMode, role: Role | null): boolean =>
+  role !== null && (mode === 'review' || (mode === 'edit' ? role !== 'suggester' : can(role, 'suggest')));
+
+/** What a raise can newly let a person do in the note, the most first. */
+const RAISED = ['edit', 'suggest', 'comment'] as const;
+const RAISED_NOTICE: Record<(typeof RAISED)[number], string> = {
+  edit: 'You can now edit this note.',
+  suggest: 'You can now suggest changes to this note.',
+  comment: 'You can now comment on this note.',
+};
+
+class PaneBinding implements SuggestPane {
+  #state: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false, mode: 'edit', suggestSent: 0, suggestRefused: 0 };
   readonly #listeners = new Set<() => void>();
   #session: DocSession | null = null;
   #editor: LexicalEditor | null = null;
   #fields: DocFields | null = null;
   #trashed = false;
   canWrite = true;
+  #mode: EditMode;
+  #mount: SuggestMount | ReviewMount | null = null;
+  /** The mounted doc (F or C) is filled; Edit mode's B is ready at first sync. */
+  #mountReady = true;
+  /** Suggest input closed by a refusal until F is rebuilt. */
+  #inputClosed = false;
+  /** The DocDO refused for want of room for suggestions (T5.S4): Suggest input stays closed until the mode changes. */
+  #noRoom = false;
+  #reviewFallback = false;
+  /** A remount is waiting for acks or underway: a mode switch, a rebuilt F or C. */
+  #switching = false;
+  #target: EditMode;
+  #caret: CaretMark | null = null;
+  #stopOpen: (() => void) | null = null;
+  readonly #mountListeners = new Set<() => void>();
+  /** A raise waits to bind a fresh session at its role (T9.12), even into the mode the pane already shows. */
+  #rebind = false;
+  /** What the feedback pill announces once the raised pane can do it; dropped if the role falls below it first. */
+  #announce: (typeof RAISED)[number] | null = null;
 
   #role: Role | null;
   /** `fromTrash`: the editor holds the Trash view's REST content, which is cleared before the plugin binds. */
   constructor(readonly docId: string, fromTrash = false) {
     this.#role = knownRole(docId);
+    this.#mode = modeFor(docId, this.#role);
+    this.#target = this.#mode;
+    this.#state = { ...this.#state, mode: this.#mode };
     if (fromTrash) this.#state = { ...this.#state, resetting: true };
   }
 
+  /** Follows mode requests for this doc while the pane shows it; returns the release. */
+  watchModes(): () => void {
+    const stop = subscribeModes(() => this.#retarget());
+    this.#retarget();
+    return () => {
+      stop();
+      this.#stopOpen?.();
+      this.#stopOpen = null;
+      showMode(this.docId, null);
+    };
+  }
+
+  /** Reports the note's open suggestions once synced, so Review is offered, and left, as they come and go (T9.1). */
+  #watchOpen(session: DocSession): void {
+    this.#stopOpen?.();
+    const map = session.doc.getMap(SUGGESTIONS);
+    const report = () => {
+      if (this.#session !== session || !session.state.synced || session.state.resync) return;
+      const open = recordIds(session.doc).filter((id) => {
+        const meta = readMeta(session.doc, id);
+        return meta?.status === 'open' && !meta.mergedInto;
+      });
+      setOpenSuggestions(this.docId, open.length);
+    };
+    map.observeDeep(report);
+    const stop = session.subscribe(report);
+    queueMicrotask(report);
+    this.#stopOpen = () => {
+      map.unobserveDeep(report);
+      stop();
+    };
+  }
+
   setRole(role: Role | null): void {
+    const previous = this.#role;
     this.#role = role;
+    const gained = previous === null || role === null ? null : RAISED.find((tier) => can(role, tier) && !can(previous, tier)) ?? null;
+    if (gained) {
+      this.#raised(gained);
+      return;
+    }
+    if (this.#announce && !can(role, this.#announce)) this.#announce = null;
+    // A raise's pill still up says what the person can no longer do: it goes now (T9.12).
+    if (previous) for (const tier of RAISED) if (can(previous, tier) && !can(role, tier)) withdrawActionFeedback(this.docId, RAISED_NOTICE[tier]);
+    this.#retarget(previous !== null);
     if (this.#session) this.#apply(this.#session.state);
+  }
+
+  /**
+   * A raise in place (T9.12): the pane takes the new role's default mode unless the person chose Review, and a raise
+   * to suggest or edit binds a fresh session once every edit is acked, since a socket keeps the role it was admitted
+   * at. Moss's feedback pill says what changed once the pane can do it.
+   */
+  #raised(gained: (typeof RAISED)[number]): void {
+    this.#announce = gained;
+    // A lowering's notice still up contradicts the raise.
+    if (gained !== 'comment') settleRefusal(VIEW_ONLY, 0);
+    if (!this.#session && gained !== 'comment') this.canWrite = true;
+    if (gained === 'comment' || !this.#session) {
+      this.#retarget();
+      if (this.#session) this.#apply(this.#session.state);
+      return;
+    }
+    this.#target = modeFor(this.docId, this.#role);
+    this.#noRoom = false;
+    this.#rebind = true;
+    this.#remount();
+  }
+
+  get mode(): EditMode {
+    return this.#mode;
+  }
+
+  get mount(): SuggestMount | ReviewMount | null {
+    return this.#mount;
+  }
+
+  get body(): Doc | null {
+    return this.#session?.doc ?? null;
+  }
+
+  get bodyOpen(): boolean {
+    return this.#state.bodyState === 'live' || this.#state.bodyState === 'readonly';
+  }
+
+  takeCaret(): CaretMark | null {
+    // The editor leaving is not the one the caret goes back into.
+    if (this.#switching) return null;
+    const caret = this.#caret;
+    this.#caret = null;
+    return caret;
+  }
+
+  keepCaret(mark: CaretMark): void {
+    this.#caret = mark;
+  }
+
+  readonly subscribeMount = (listener: () => void): (() => void) => {
+    this.#mountListeners.add(listener);
+    return () => this.#mountListeners.delete(listener);
+  };
+
+  #mountChanged(): void {
+    const suggesting = this.#mount instanceof SuggestMount ? this.#mount : null;
+    this.set({ suggestSent: suggesting?.fork.sent ?? 0, suggestRefused: suggesting?.refusals ?? 0 });
+    this.#readouts();
+    for (const listener of [...this.#mountListeners]) listener();
+  }
+
+  /**
+   * The suggest readouts, written in the tick `data-sync-unacked` is, so they are current whenever it reads "0"; the
+   * render's props give the first value and remove them when the pane leaves Suggest. A pane leaving Suggest keeps
+   * its mount until reset, so the mode gates the write.
+   */
+  #readouts(): void {
+    if (this.#mode !== 'suggest') return;
+    const pane = this.#editor?.getRootElement()?.closest(`[${EDITOR_PANE_ATTR}]`);
+    if (!pane) return;
+    const suggesting = this.#mount instanceof SuggestMount ? this.#mount : null;
+    pane.setAttribute(SUGGEST_SENT_ATTR, String(suggesting?.fork.sent ?? 0));
+    pane.setAttribute(SUGGEST_REFUSED_ATTR, String(suggesting?.refusals ?? 0));
+  }
+
+  /**
+   * The mode the pane should show changed (a request, or the role): switch once every edit is acknowledged. A role
+   * changed in place (a demotion) keeps the mode while the new role allows it, so a demoted editor stays on the body,
+   * read-only, and is told why.
+   */
+  #retarget(roleChanged = false): void {
+    if (roleChanged && allows(this.#target, this.#role)) return;
+    const target = modeFor(this.docId, this.#role);
+    if (target === this.#target) return;
+    this.#target = target;
+    this.#noRoom = false;
+    if (!this.#session && !this.#switching) {
+      this.#mode = target;
+      this.set({ mode: target });
+      return;
+    }
+    this.#remount();
+  }
+
+  /** Remounts the plugin on a fresh doc for the target mode once the DocDO acks every edit (§5 mode switches). */
+  #remount(): void {
+    if (this.#switching) return;
+    this.#switching = true;
+    const go = () => {
+      // Kept on body text, which every mode's doc holds: never on a pending insert.
+      const mount = this.#mount;
+      const pending = mount instanceof SuggestMount ? mount.fork.ownClients() : mount instanceof ReviewMount ? new Set(mount.clients.keys()) : new Set<number>();
+      if (this.#editor) this.#caret = captureCaret(this.#editor, pending, this.body) ?? this.#caret;
+      this.#mode = this.#target;
+      this.set({ resetting: true, mode: this.#mode });
+    };
+    const session = this.#session;
+    if (!session || !session.state.unacked) {
+      go();
+      return;
+    }
+    const stop = session.subscribe((state) => {
+      if (state.unacked) return;
+      stop();
+      go();
+    });
+  }
+
+  /**
+   * Called from the plugin's provider factory: the doc and provider this mount binds. Edit binds the session's B;
+   * Suggest a fork F written as suggestion records; Review the composite C, read-only.
+   */
+  mountFor(session: DocSession): { doc: Doc; provider: Provider } {
+    this.#mount = null;
+    // A new mount asks afresh: a busy notice belongs to the one it replaces.
+    clearSuggestBusy(this.docId);
+    this.#inputClosed = this.#noRoom;
+    this.#mountReady = this.#mode === 'edit';
+    if (this.#mode === 'edit') return { doc: session.doc, provider: session.provider as unknown as Provider };
+    if (this.#mode === 'suggest') {
+      const state = auth.get();
+      const me = state.status === 'signed-in' ? state.user.id : '';
+      const mount: SuggestMount = new SuggestMount(session, me, {
+        ready: () => {
+          this.#mountReady = true;
+          this.#apply(session.state);
+          this.#mountChanged();
+        },
+        refused: (unsaved, reason, limit) => {
+          // Input closes in this tick; F is rebuilt once the DocDO has answered everything in flight. A note with no
+          // room for more suggestions keeps input closed in the rebuilt F until the mode changes, and a refusal of
+          // that F's lease, or of a first lease (F then fills read-only), rebuilds nothing more. Nor does a first lease
+          // the person's other Suggest windows leave no room for: the note shows read-only, and Retry asks again.
+          const next = afterRefusal(reason, { noRoom: this.#noRoom, ready: this.#mountReady });
+          const full = NO_SUGGESTION_ROOM.has(reason);
+          this.#noRoom = next.noRoom;
+          this.#inputClosed = true;
+          this.#editor?.setEditable(false);
+          offerUnsaved(this.docId, unsaved, full, limit);
+          this.#apply(session.state);
+          this.#mountChanged();
+          if (next.busy) suggestBusy(this.docId, () => this.#remount());
+          if (next.rebuild) this.#remount();
+        },
+        rebuild: () => this.#remount(),
+        closed: (event) => dropUndo(this.#editor, event.clients),
+        change: () => this.#mountChanged(),
+      });
+      mount.editor = this.#editor;
+      // A pane letting go with suggestions unanswered leaves the mount delivering them (A§10.1).
+      aliasProvider(mount.provider, session, mount.doc, () => mount.retire((unsaved, reason, limit) => offerUnsaved(this.docId, unsaved, NO_SUGGESTION_ROOM.has(reason), limit)));
+      this.#mount = mount;
+      return { doc: mount.doc, provider: mount.provider as unknown as Provider };
+    }
+    const mount: ReviewMount = new ReviewMount(session, this.#reviewFallback, {
+      remount: (fallback) => {
+        this.#reviewFallback = fallback;
+        this.#remount();
+      },
+      change: () => {
+        if (!this.#mountReady) {
+          this.#mountReady = true;
+          this.#apply(session.state);
+        }
+        this.#mountChanged();
+      },
+    });
+    aliasProvider(mount.provider, session, mount.doc, () => mount.dispose());
+    this.#mount = mount;
+    return { doc: mount.doc, provider: mount.provider as unknown as Provider };
   }
 
   trash(trashed: boolean): void {
@@ -132,8 +471,11 @@ class PaneBinding {
     this.#session = session;
     if (this.#trashed) session.end('deleted');
     this.set({ docState: 'binding' });
+    showMode(this.docId, this.#mode);
     session.subscribe((state) => this.#apply(state));
     this.#apply(session.state);
+    this.#mountChanged();
+    this.#watchOpen(session);
   }
 
   /** The gate's editor; the body opens once both it and the first sync are here. */
@@ -143,8 +485,12 @@ class PaneBinding {
     const stop = subscribeTerminal(() => {
       if (this.#session) this.#apply(this.#session.state);
     });
+    const stopLanding = subscribeLanding(() => {
+      if (this.#session && this.#editor === editor) this.#apply(this.#session.state);
+    });
     return () => {
       stop();
+      stopLanding();
       if (this.#editor === editor) this.#editor = null;
     };
   }
@@ -153,7 +499,7 @@ class PaneBinding {
   attachFields(fields: DocFields): () => void {
     this.#fields = fields;
     const session = this.#session;
-    if (session && this.#state.docState === 'live') fields.bind(session.docId, session.doc, () => this.#state.bodyState === 'live');
+    if (session && this.#state.docState === 'live') fields.bind(session.docId, session.doc, () => this.#state.bodyState === 'live' && this.#mode === 'edit');
     return () => {
       if (this.#fields === fields) this.#fields = null;
       fields.unbind(this.#session?.doc ?? null);
@@ -169,27 +515,55 @@ class PaneBinding {
       $getRoot().clear().append($createParagraphNode());
       $setSelection(null);
     }, { discrete: true });
+    this.#stopOpen?.();
+    this.#stopOpen = null;
     this.#session = null;
-    this.set({ resetting: false, revision: this.#state.revision + 1 });
+    this.#mount = null;
+    this.#switching = false;
+    // A raise binds its fresh session writable; the server still refuses what the role does not allow.
+    if (this.#rebind) {
+      this.#rebind = false;
+      this.canWrite = true;
+    }
+    this.set({ resetting: false, revision: this.#state.revision + 1, mode: this.#mode });
+    this.#mountChanged();
+    // A request made while this switch waited is served next.
+    queueMicrotask(() => {
+      if (this.#target !== this.#mode) this.#remount();
+    });
   }
 
   #apply(state: SessionState): void {
     const editor = this.#editor;
     if (!editor) return;
     const terminal = terminalOf(this.docId);
-    this.canWrite = state.canWrite;
-    const bodyState: BindingState = terminal ? 'terminal' : !state.synced || state.resync || !this.#role ? 'unbound' : state.canWrite && can(this.#role, 'edit') && !state.writePaused ? 'live' : 'readonly';
+    // Only the session bound now speaks for the next one: a released one's late state never does.
+    if (this.#session?.state === state) this.canWrite = state.canWrite;
+    // Suggest writes only records, so a suggester's session (which cannot write the body) still types into F.
+    // A session admitted below a raise writes nothing until the fresh one binds.
+    const writes = !this.#rebind && (this.#mode === 'edit' ? state.canWrite && can(this.#role, 'edit') : this.#mode === 'suggest' && can(this.#role, 'suggest') && !this.#inputClosed);
+    const bodyState: BindingState = terminal ? 'terminal' : !state.synced || state.resync || !this.#role || !this.#mountReady ? 'unbound' : writes && !state.writePaused ? 'live' : 'readonly';
     editor.setEditable(bodyState === 'live');
     closeRoot(editor.getRootElement(), bodyState);
-    editor.getRootElement()?.closest(`[${EDITOR_PANE_ATTR}]`)?.setAttribute(SYNC_UNACKED_ATTR, state.unacked ? '1' : '0');
+    this.#readouts();
+    editor.getRootElement()?.closest(`[${EDITOR_PANE_ATTR}]`)?.setAttribute(SYNC_UNACKED_ATTR, state.unacked || isLanding(editor) ? '1' : '0');
     const session = this.#session;
-    if (session && state.synced && !state.resync) this.#fields?.bind(session.docId, session.doc, () => this.#state.bodyState === 'live');
+    if (session && state.synced && !state.resync) this.#fields?.bind(session.docId, session.doc, () => this.#state.bodyState === 'live' && this.#mode === 'edit');
+    if (session && state.synced && !state.resync && session.rolledBackScroll !== null) {
+      scrollBack(editor, session.rolledBackScroll);
+      session.rolledBackScroll = null;
+    }
     this.set({
       bodyState,
-      bodyVisible: state.synced && !state.resync,
-      resetting: state.resync,
+      bodyVisible: state.synced && !state.resync && this.#mountReady,
+      resetting: state.resync || (this.#switching && this.#state.resetting),
       docState: terminal ? 'terminal' : state.retrying ? 'retrying' : !state.synced || state.resync ? 'binding' : state.connection === 'offline' ? 'offline' : 'live',
     });
+    const message = this.#announce && RAISED_NOTICE[this.#announce];
+    if (message && session && !terminal && !this.#switching && state.synced && !state.resync && this.#mountReady) {
+      this.#announce = null;
+      queueMicrotask(() => showActionFeedback(this.docId, { type: 'success', message }));
+    }
   }
 }
 
@@ -214,6 +588,11 @@ function closeRoot(root: HTMLElement | null, state: BindingState): void {
   }
   const focused = root.ownerDocument.activeElement;
   if (focused instanceof HTMLElement && root.contains(focused)) focused.blur();
+  // A body closed for a binding holds no caret: WebKit types at a selection left in an editable root nobody focused.
+  if (state === 'unbound') {
+    const selection = root.ownerDocument.getSelection();
+    if (selection?.anchorNode && root.contains(selection.anchorNode)) selection.removeAllRanges();
+  }
   root.removeAttribute('tabindex');
   root.setAttribute('aria-disabled', 'true');
 }
@@ -262,7 +641,11 @@ function BindingGate({ binding }: { binding: PaneBinding }): null {
  */
 function DocBinding({ docId, binding }: { docId: string; binding: PaneBinding }): ReactNode {
   const [editor] = useLexicalComposerContext();
+  // Shared for the binding's whole life, plugin or not: comments never fall back to moss's local path meanwhile.
+  useLayoutEffect(() => markShared(editor, docId), [editor, docId]);
   useEffect(() => trackUndoFocus(editor), [editor]);
+  // A deletion's Restore writes through this pane's live editor (A§14).
+  useEffect(() => registerLiveEditor(docId, editor), [docId, editor]);
   const [excluded] = useState(() => excludedPropertiesFor(editor));
   const [identity] = useState(localIdentity);
   const [cursors] = useState(() => cursorController(editor));
@@ -283,7 +666,9 @@ function DocBinding({ docId, binding }: { docId: string; binding: PaneBinding })
     setOverlayReady(true);
   }), [editor]);
   useEffect(() => () => { overlayRef.current?.remove(); }, []);
-  const { resetting, revision } = usePaneState(binding);
+  const { resetting, revision, mode } = usePaneState(binding);
+  // A peer's Enter or block change keeps the caret on its words (T9.47); Suggest and Review keep their own caret.
+  useEffect(() => (mode === 'edit' ? keepCaretThroughPeers(editor) : undefined), [editor, mode]);
   useEffect(() => {
     if (resetting) binding.reset(editor);
   }, [binding, editor, resetting]);
@@ -294,16 +679,18 @@ function DocBinding({ docId, binding }: { docId: string; binding: PaneBinding })
       // Refused when another pane took the doc in the same commit: the plugin renders nothing without a provider,
       // and the owner gate above unmounts it until the doc is free.
       if (!session) return undefined as unknown as Provider;
-      docMap.set(id, session.doc);
       binding.attach(session);
+      const mounted = binding.mountFor(session);
+      docMap.set(id, mounted.doc);
       if (!session.stopPresence) {
         const stopPresence = startPresence(id, session.provider);
-        const stopCursors = cursors.start(session.provider);
-        session.stopPresence = () => { stopPresence(); stopCursors(); };
+        const stopCursors = cursors.start(session.provider, id);
+        const stopDirLift = liftDirOnLargeRemote(editor, session.doc);
+        session.stopPresence = () => { stopPresence(); stopCursors(); stopDirLift(); };
       }
-      return session.provider as unknown as Provider;
+      return mounted.provider;
     },
-    [binding, cursors],
+    [binding, cursors, editor],
   );
   return (
     <LexicalCollaboration>
@@ -322,6 +709,7 @@ function DocBinding({ docId, binding }: { docId: string; binding: PaneBinding })
         />
       ) : null}
       <BindingGate binding={binding} />
+      <SuggestPlugin pane={binding} />
     </LexicalCollaboration>
   );
 }
@@ -330,8 +718,8 @@ export interface MossMultiPane {
   /** Every note the web opens is bound to its doc, so moss's REST content paths never run; a note opened from
    * Trash is the one exception, read-only. */
   bound: boolean;
-  /** MarkdownEditor's `collaboration` prop. */
-  collaboration: { plugin: ReactNode } | null;
+  /** MarkdownEditor's `collaboration` prop; `backgroundWriters` is false outside Edit mode. */
+  collaboration: { plugin: ReactNode; backgroundWriters: boolean } | null;
   /** The body is bound, synced and editable; moss's pending body focus waits for it. */
   bodyLive: boolean;
   /** Synced content stays visible when editing pauses or the session ends. */
@@ -344,10 +732,29 @@ export interface MossMultiPane {
   hasBodyText: boolean;
   /** The pane root's A§19 attributes. */
   paneProps: Record<string, string>;
-  /** Web chrome at the start of the top bar's right group. */
+  /** Web cues at the start of the top bar's right group, each only while it has something to say (T9.30). */
   topBarCollab: ReactNode;
+  /** Web entries in Moss's More actions, before its Trash group (T9.30). */
+  noteMenuItems: ReactNode;
+  /** The History view, which occupies the pane in place of the editor canvas while it is open (A§14). */
+  history: ReactNode;
   noticeBand: ReactNode;
+  /** Moss's bottom band where the docked toolbar was: the Trash notice, else a reader's role band (T9.10), else Review's
+   * band (T9.1), else the Suggesting row (T9.30). At most one shows: each is for a different role or mode. The
+   * pane's notices stand above it, one card leading (T9.41). */
+  bottomBand: ReactNode;
   readOnly: boolean;
+}
+
+/** The note a pane showed at its last render, and whether it bound it. */
+export interface PaneShown { noteId: string | null; bound: boolean }
+
+/**
+ * The pane starts binding the note it showed unbound (a restore from Trash, T9.91): the same note, unbound before and
+ * bound now. A switch to another note, a pane bound from the start and a bound pane turning into the Trash view are not.
+ */
+export function startsBinding(was: PaneShown, now: PaneShown): boolean {
+  return now.noteId !== null && was.noteId === now.noteId && !was.bound && now.bound;
 }
 
 /**
@@ -377,23 +784,36 @@ export function useMossMultiPane(note: { id: string; trashedAt?: number | null }
   // A fresh binding for every doc the pane shows and every restore of it, none for the Trash view.
   const binding = useMemo(() => (docId && !trashView ? new PaneBinding(docId, restored) : null), [docId, trashView, restored, epoch]);
   useLayoutEffect(() => { binding?.trash(trashed); }, [binding, trashed]);
+  useEffect(() => binding?.watchModes(), [binding]);
   useLayoutEffect(() => binding?.setRole(role), [binding, role]);
+  useEffect(() => watchRefusedTyping(), []);
   const state = usePaneState(binding);
   if (state.bodyVisible) synced.current.synced = true;
   const terminal = useTerminal(docId);
-  const collaboration = useMemo(
-    () => (docId && binding ? { plugin: <DocBinding key={`${docId}:${epoch}`} docId={docId} binding={binding} /> } : null),
+  const historyOpen = useHistoryOpen(docId);
+  const plugin = useMemo(
+    () => (docId && binding ? <DocBinding key={`${docId}:${epoch}`} docId={docId} binding={binding} /> : null),
     [binding, docId, epoch],
   );
+  // Moss's background writers (A§10.10) run only in Edit: in Suggest they would record their own rewrites (§5).
+  const backgroundWriters = state.mode === 'edit';
+  const collaboration = useMemo(() => (plugin ? { plugin, backgroundWriters } : null), [plugin, backgroundWriters]);
   const live = state.bodyState === 'live' && !terminal;
+  // The title and Properties are the body's own fields: read-only while suggesting or reviewing (§5).
+  const titleLive = live && state.mode === 'edit';
   useLayoutEffect(() => fields.title.show(docId), [fields, docId]);
   useLayoutEffect(() => binding?.attachFields(fields), [binding, fields]);
-  useLayoutEffect(() => fields.title.setOpen(live), [fields, live]);
+  useLayoutEffect(() => fields.title.setOpen(titleLive), [fields, titleLive]);
+  const gone = trashed || terminal === 'deleted';
+  // Where the notices stand follows Moss's own record, which draws its Trash notice in the bottom slot: until it does,
+  // the pane's card stays there, so a note trashed under its owner always holds one notice (T9.50a).
+  const mossNotice = note?.trashedAt != null;
   if (docId && trashView) {
     return {
       bound: false,
       readOnly: true,
-      noticeBand: <ConnectionNotice docId={null} />,
+      noticeBand: <NoticeBand docId={null} trashed={docId} />,
+      bottomBand: null,
       collaboration: null,
       bodyLive: false,
       bodyVisible: true,
@@ -403,17 +823,26 @@ export function useMossMultiPane(note: { id: string; trashedAt?: number | null }
       hasBodyText: false,
       paneProps: { [EDITOR_PANE_ATTR]: '', [DOC_ID_ATTR]: docId, [DOC_STATE_ATTR]: 'terminal', [TERMINAL_REASON_ATTR]: 'deleted' },
       topBarCollab: null,
+      noteMenuItems: null,
+      history: null,
     };
   }
   return {
     bound: true,
     readOnly: !live,
-    noticeBand: <ConnectionNotice docId={docId} />,
+    noticeBand: <NoticeBand docId={docId} refusals={docId === null || mossNotice} trashed={docId && mossNotice ? docId : null} />,
+    bottomBand: docId ? (
+      <BottomRegion docId={docId}>
+        {/* Moss shows its Trash notice in this slot instead, so a trashed note's refusals and notices float from the band. */}
+        {mossNotice ? null : <><RefusalAnnouncer /><NoticeStack docId={docId} /></>}
+        {historyOpen ? null : <><RoleBand docId={docId} /><ReviewBand docId={docId} /><SuggestBand docId={docId} /></>}
+      </BottomRegion>
+    ) : null,
     collaboration,
     bodyLive: live,
     bodyVisible: state.bodyVisible,
-    titleLive: live,
-    titleBinding: terminal ? 'terminal' : live ? 'live' : state.bodyState,
+    titleLive,
+    titleBinding: terminal ? 'terminal' : titleLive ? 'live' : live ? 'readonly' : state.bodyState,
     title: fields.title,
     hasBodyText: state.hasText,
     paneProps: docId
@@ -421,15 +850,67 @@ export function useMossMultiPane(note: { id: string; trashedAt?: number | null }
           [EDITOR_PANE_ATTR]: '',
           [DOC_ID_ATTR]: docId,
           ...(role ? { [ROLE_ATTR]: role } : {}),
+          [EDIT_MODE_ATTR]: state.mode,
+          ...(state.mode === 'suggest' ? { [SUGGEST_SENT_ATTR]: String(state.suggestSent), [SUGGEST_REFUSED_ATTR]: String(state.suggestRefused) } : {}),
           [DOC_STATE_ATTR]: terminal ? 'terminal' : state.docState,
           ...(terminal ? { [TERMINAL_REASON_ATTR]: terminal } : {}),
         }
       : {},
-    topBarCollab: docId ? <TopBarCollab docId={docId} /> : null,
+    // A note in Trash has nothing to share, review or count, as in the Trash view (T9.43).
+    topBarCollab: docId && !gone ? <TopBarCollab docId={docId} suggestions={binding} /> : null,
+    noteMenuItems: docId && !gone ? <NoteMenuItems docId={docId} /> : null,
+    history: docId && historyOpen && !terminal ? <HistoryView key={docId} docId={docId} /> : null,
   };
 }
 
-const CLOSED: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false };
+/** The pane's one bottom region (T9.30): while Moss's docked toolbar shows, it stands 8 px above it (T9.40). */
+/** Where Moss's Trash notice stands above the pane's bottom (CanvasAreaContent, bottom-8). */
+const TRASH_NOTICE_BOTTOM_PX = 32;
+
+function BottomRegion({ docId, children }: { docId: string; children: ReactNode }): ReactNode {
+  const toolbar = useToolbarHeight(docId);
+  // A note gone to Trash says so where Moss's own Trash notice stands, 32 px up (T9.46).
+  const trashed = useTerminal(docId) === 'deleted';
+  const bottom = toolbar ? REGION_BOTTOM_PX + toolbar + REGION_GAP_PX : trashed ? TRASH_NOTICE_BOTTOM_PX : null;
+  // On a phone the keyboard can cover the pane's bottom (viewport.ts): the region stands above it, as the toolbar does.
+  const inset = useKeyboardInset();
+  const lifted = inset > 0 ? (bottom ?? REGION_BOTTOM_PX) + inset : bottom;
+  const region = usePhoneReserve(useNarrow(), bottom ?? REGION_BOTTOM_PX, toolbar);
+  return (
+    <div ref={region} {...{ [BOTTOM_REGION_ATTR]: '' }} className={BOTTOM_REGION} style={lifted === null ? undefined : { bottom: lifted }} onMouseDown={keepCaretInNote}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The phone shell's bottom row (deviation 47): below 640 px the note's text stops above the region and the docked
+ * toolbar instead of scrolling under them, where it showed through their words. While `narrow`, the pane carries
+ * the height they take from its bottom as --phone-bottom-reserve, which styles.css gives the canvas as its margin.
+ */
+function usePhoneReserve(narrow: boolean, bottom: number, toolbar: number) {
+  const region = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = region.current;
+    const pane = element?.closest<HTMLElement>(`[${EDITOR_PANE_ATTR}]`);
+    if (!element || !pane || !narrow) return;
+    const publish = () => {
+      const height = element.getBoundingClientRect().height;
+      const reserve = height > 0 ? bottom + height + REGION_GAP_PX : toolbar ? REGION_BOTTOM_PX + toolbar + REGION_GAP_PX : 0;
+      pane.style.setProperty('--phone-bottom-reserve', `${Math.ceil(reserve)}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      pane.style.removeProperty('--phone-bottom-reserve');
+    };
+  }, [narrow, bottom, toolbar]);
+  return region;
+}
+
+const CLOSED: PaneState = { docState: 'binding', bodyState: 'unbound', bodyVisible: false, resetting: false, revision: 0, hasText: false, mode: 'edit', suggestSent: 0, suggestRefused: 0 };
 
 /**
  * The binding's state as React state rather than a store snapshot: going live must commit in the same render as the

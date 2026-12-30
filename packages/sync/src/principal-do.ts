@@ -1,7 +1,10 @@
 import { getServerByName, Server, type Connection, type ConnectionContext, type WSMessage } from 'partyserver';
 import { CLOSE, TRUSTED } from '@moss-multi/protocol/sync';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
-import { ACCESS_DEADLINE_MS, ACCESS_TICK_MS, REST_WRITE_RATE, SESSION_MAX_MS } from '@moss-multi/protocol/limits';
+import {
+  ACCESS_DEADLINE_MS, ACCESS_TICK_MS, COMMENT_OP_RATE, DOC_CREATE_DAILY, DOC_CREATE_RATE, NAMED_VERSION_RATE, PUSH_RATE,
+  REMOTE_FETCH_RATE, REST_WRITE_RATE, SESSION_MAX_MS, SUGGEST_PREVIEW_RATE, SUGGEST_REVIEW_RATE, UPLOAD_RATE,
+} from '@moss-multi/protocol/limits';
 import { liveCredentials, TRY_AGAIN, withDeadline } from './access-epoch.ts';
 import { windowed } from './doc/admission.ts';
 import type { DocDO, RecheckInput } from './doc-do.ts';
@@ -35,15 +38,25 @@ export class RateWindow {
     private readonly max: number,
     private readonly windowMs: number,
     private readonly store?: AttemptStore,
+    /** Count only granted takes: a long window (a day) should not stay shut because a refused caller retried. */
+    private readonly grantsOnly = false,
   ) {}
 
   take(now = Date.now()): boolean {
     this.#attempts ??= this.store?.load() ?? [];
     const recent = windowed(this.#attempts, now, this.windowMs);
+    const granted = recent.length <= this.max;
+    if (!granted && this.grantsOnly) recent.pop();
     // Only the newest `max` matter to the next decision, so a flood never grows the list.
     this.#attempts = recent.slice(-this.max);
     this.store?.save(this.#attempts);
-    return recent.length <= this.max;
+    return granted;
+  }
+
+  /** Milliseconds until the oldest counted take leaves the window. */
+  waitMs(now = Date.now()): number {
+    const oldest = this.#attempts?.[0];
+    return oldest === undefined ? 0 : Math.max(0, oldest + this.windowMs - now);
   }
 }
 
@@ -67,7 +80,8 @@ function sqlAttempts(sql: SqlStorage, name: string): AttemptStore {
 }
 
 // One per principal, named by its id: workspace channel (one authenticated socket per tab, hibernatable), sign-out
-// registry and the REST write limit (A§5.2).
+// registry, the REST write limit and the note creation budget (A§5.2), and the upload limit (A§16). An upload window may also be named for a link
+// and an IP (`link:<hash>:<ip>`), which no principal is, so nothing connects to it.
 export class PrincipalDO extends Server<SyncEnv> {
   static options = { hibernate: true };
   /** Where endSession's rechecks go; the Node harness swaps it. */
@@ -80,6 +94,15 @@ export class PrincipalDO extends Server<SyncEnv> {
    */
   static credentials: (env: SyncEnv) => CredentialCheck | null = (env) => (env?.DB ? (sessions, agents) => liveCredentials(env.DB, sessions, agents) : null);
   #writes: RateWindow | null = null;
+  #pushes: RateWindow | null = null;
+  #uploads: RateWindow | null = null;
+  #fetches: RateWindow | null = null;
+  #comments: RateWindow | null = null;
+  #reviews: RateWindow | null = null;
+  #previews: RateWindow | null = null;
+  #versions: RateWindow | null = null;
+  #creates: RateWindow | null = null;
+  #createsDaily: RateWindow | null = null;
   #registryReady = false;
   /** When the next access tick is due; null when nothing happened since the last one. */
   #tickAt: number | null = null;
@@ -264,5 +287,60 @@ export class PrincipalDO extends Server<SyncEnv> {
     // Persisted: a PrincipalDO idle for ~10 s is evicted, and a wake must not hand out a fresh window.
     this.#writes ??= new RateWindow(REST_WRITE_RATE.max, REST_WRITE_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'rest-writes'));
     return this.#writes.take();
+  }
+
+  /** One CLI push charged to this acting user (an agent's owner); false past PUSH_RATE. Persisted, as above. */
+  takePushToken(): boolean {
+    this.#pushes ??= new RateWindow(PUSH_RATE.max, PUSH_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'pushes'));
+    return this.#pushes.take();
+  }
+
+  /** One media upload or cross-note copy counted against this name; false past UPLOAD_RATE. Persisted, as above. */
+  takeUploadToken(): boolean {
+    this.#uploads ??= new RateWindow(UPLOAD_RATE.max, UPLOAD_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'uploads'));
+    return this.#uploads.take();
+  }
+
+  /**
+   * One note minted (created, imported or duplicated) by this user or their agents: true, or the milliseconds to wait
+   * past DOC_CREATE_RATE or DOC_CREATE_DAILY. The daily window counts only grants.
+   */
+  takeCreateToken(): true | number {
+    const now = Date.now();
+    this.#creates ??= new RateWindow(DOC_CREATE_RATE.max, DOC_CREATE_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'doc-creates'));
+    if (!this.#creates.take(now)) return DOC_CREATE_RATE.windowMs;
+    this.#createsDaily ??= new RateWindow(DOC_CREATE_DAILY.max, DOC_CREATE_DAILY.windowMs,
+      sqlAttempts(this.ctx.storage.sql, 'doc-creates-daily'), true);
+    return this.#createsDaily.take(now) || this.#createsDaily.waitMs(now);
+  }
+
+  /** One server fetch of a caller-supplied URL (an unfurl, a remote image); false past REMOTE_FETCH_RATE. */
+  takeFetchToken(): boolean {
+    this.#fetches ??= new RateWindow(REMOTE_FETCH_RATE.max, REMOTE_FETCH_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'remote-fetches'));
+    return this.#fetches.take();
+  }
+
+  /** One comment operation by this principal on any doc; false past COMMENT_OP_RATE (comments.md §4). */
+  takeCommentToken(): boolean {
+    this.#comments ??= new RateWindow(COMMENT_OP_RATE.max, COMMENT_OP_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'comment-ops'));
+    return this.#comments.take();
+  }
+
+  /** One suggestion accept, reject or withdraw by this principal; false past SUGGEST_REVIEW_RATE. Persisted, as above. */
+  takeReviewToken(): boolean {
+    this.#reviews ??= new RateWindow(SUGGEST_REVIEW_RATE.max, SUGGEST_REVIEW_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'suggest-reviews'));
+    return this.#reviews.take();
+  }
+
+  /** One suggestion preview by this principal; false past SUGGEST_PREVIEW_RATE. Persisted, as above. */
+  takePreviewToken(): boolean {
+    this.#previews ??= new RateWindow(SUGGEST_PREVIEW_RATE.max, SUGGEST_PREVIEW_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'suggest-previews'));
+    return this.#previews.take();
+  }
+
+  /** One named version saved by this principal on any doc; false past NAMED_VERSION_RATE. Persisted, as above. */
+  takeVersionToken(): boolean {
+    this.#versions ??= new RateWindow(NAMED_VERSION_RATE.max, NAMED_VERSION_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'named-versions'));
+    return this.#versions.take();
   }
 }

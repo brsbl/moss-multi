@@ -42,6 +42,18 @@ on:
         description: 'Also run the @slow legs (60 s holds, soaks, idles); milestone gates and the nightly always do'
         type: boolean
         default: false
+      staging_suite:
+        description: 'Rehearse the staging full suite (T8.2): journeys on a stack with no test hooks, per-run principals, no @local-only legs'
+        type: boolean
+        default: false
+      latency_ms:
+        description: 'Delay every loopback packet by this many ms (tc netem), so a rehearsal meets staging-like round trips; 0 is none'
+        type: number
+        default: 0
+      latency_jitter_ms:
+        description: 'With latency_ms: vary each delay by up to this many ms'
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -68,6 +80,8 @@ jobs:
       macos: ${{ steps.plan.outputs.macos }}
       parity: ${{ steps.plan.outputs.parity }}
       viewer: ${{ steps.plan.outputs.viewer }}
+      canary: ${{ steps.plan.outputs.canary }}
+      demo: ${{ steps.plan.outputs.demo }}
       grep: ${{ steps.plan.outputs.grep }}
       repeat: ${{ steps.plan.outputs.repeat }}
       slow: ${{ steps.plan.outputs.slow }}
@@ -99,7 +113,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.checks == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -144,6 +158,20 @@ jobs:
       - name: Lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm lint
+      # Every workflow, and the deploy workflows' shell through shellcheck too (T8.D, T8.P1).
+      - name: Workflow lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7 "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= .github/workflows/*.yml
+          "$RUNNER_TEMP/actionlint" -pyflakes= .github/workflows/deploy-staging.yml .github/workflows/deploy-pilot.yml
+      # A local secret file is never committed, so no checkout or artifact can carry one (T8.D).
+      - name: No local secret file is tracked
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          tracked=$(git ls-files | grep -E '(^|/)(\.dev\.vars(\..*)?|\.env(\..*)?|cloudflare\.env)$' || true)
+          if [ -n "$tracked" ]; then echo "::error::local secret files are tracked: $tracked"; exit 1; fi
       # Unit tests, converter L1 (Node), L2 (workerd) and L3 (parity with moss at the pin).
       - name: Unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -157,7 +185,7 @@ jobs:
       - name: Converter in workerd (SP2)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node scripts/measure-converter.mjs
-        timeout-minutes: 10
+        timeout-minutes: 30
       # A missing converter golden is written here for review; it fails the run until committed.
       - name: Upload missing converter goldens
         if: ${{ failure() }}
@@ -168,11 +196,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # T3.B31a, T3.B31c: the heap each note at the caps needs to create, wake and export in workerd (V8's heap cap
+  # bisected, 3 of 3 fresh runs), against absolute budgets; notes past each cap are refused with that limit; the tables
+  # land in the job summary. One note per job: each note's bisection takes minutes.
+  memory:
+    needs: plan
+    if: needs.plan.outputs.checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        note: ['^text cap', '^structure cap: .* one-line', '^structure cap: .* list items', '^structure cap: the largest table', '^structure ceiling: .* one-line', '^structure ceiling: .* list items', '^structure ceiling: the largest table', '^past the', '^200k of mixed', '^scattered edits']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: DocDO memory in workerd
+        run: node scripts/measure-memory.mjs
+        env:
+          MEASURE_MEMORY_CASES: ${{ matrix.note }}
+        timeout-minutes: 25
+
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       commit: ${{ steps.provenance.outputs.commit }}
       bundleHash: ${{ steps.provenance.outputs.bundleHash }}
@@ -193,15 +247,85 @@ jobs:
           MOSS_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - id: provenance
         run: node scripts/provenance.mjs read apps/web/dist >> "$GITHUB_OUTPUT"
+      # The bytes e2e tests are the bytes deploy-staging ships: no local secret file, and an .assetsignore that keeps
+      # one out of the static assets (T8.D).
+      - name: Upload guard
+        run: node scripts/deploy/staging-config.mjs guard apps/web/dist
+      # The CLI the replicas install (T7.P3, docs/SYNC.md): one bundled file, its checksums and the service wrappers,
+      # checked alone in an empty folder, where --version must name this commit.
+      - name: Pack the CLI
+        run: node scripts/ci/cli-pack.mjs packages/cli/release
+        env:
+          MOSS_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moss-multi-cli
+          path: packages/cli/release
+          retention-days: 30
       # The built Worker boots under wrangler dev, /api/version is this commit, and / links CSS served 200 text/css.
       - name: Smoke
         run: node scripts/stack.mjs start --run-id "$SMOKE_RUN" --prebuilt apps/web/dist --expect-commit "$(git rev-parse HEAD)" --json
       # Two principals sign up on the built Worker and /api/me resolves each one's session.
       - name: Principals
         run: node scripts/stack.mjs principals --run-id "$SMOKE_RUN" --count 2
+      # What deploy-staging asserts on staging, against this production-mode stack (no hooks): /api/version and / are
+      # these bytes and every test hook is the unknown-route 404. A bundle the stack does not serve must fail it (T8.D).
+      - name: Deployed-build assertion
+        env:
+          COMMIT: ${{ steps.provenance.outputs.commit }}
+          BUNDLE: ${{ steps.provenance.outputs.bundleHash }}
+          CLIENT: ${{ steps.provenance.outputs.clientHash }}
+        run: |
+          base=$(node -p "require('./.local-stack/runs/$SMOKE_RUN/state.json').baseUrl")
+          node scripts/deploy/assert-deployed.mjs --base-url "$base" --expect-commit "$COMMIT" --expect-bundle "$BUNDLE" --expect-client "$CLIENT"
+          wrong=$(printf '%064d' 0)
+          if node scripts/deploy/assert-deployed.mjs --base-url "$base" --expect-commit "$COMMIT" --expect-bundle "$wrong" --expect-client "$CLIENT"; then
+            echo "::error::the assertion accepted a bundle the stack does not serve"
+            exit 1
+          fi
+      # docs/SECURITY.md's adversarial sweep against this production-mode stack (no hooks): headers, existence leaks,
+      # tokens, revocation, sockets, SSRF, body caps and rate limits (T8.3a). T8.3 reruns it against staging.
+      - name: Security sweep
+        timeout-minutes: 6
+        run: |
+          base=$(node -p "require('./.local-stack/runs/$SMOKE_RUN/state.json').baseUrl")
+          node scripts/security/sweep.mjs --base-url "$base"
       - name: Stop the smoke stack
         if: always()
         run: node scripts/stack.mjs stop --run-id "$SMOKE_RUN" || true
+      - name: Upload the smoke stack's log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-wrangler-log-${{ github.run_attempt }}
+          path: .local-stack/runs/${{ env.SMOKE_RUN }}/wrangler.log
+          retention-days: 7
+          if-no-files-found: ignore
+      # env.staging laid over a copy of these bytes, then checked by wrangler without credentials (T8.D). The tested
+      # dist carries a redirected config, which takes no --env, so this is the staging dry run: the config holds the
+      # same keys a CLOUDFLARE_ENV=staging build writes.
+      - name: Staging deploy dry run
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          stage="$RUNNER_TEMP/staging/apps/web"
+          mkdir -p "$stage"
+          cp -R apps/web/dist "$stage/dist"
+          node scripts/deploy/staging-config.mjs write "$stage/dist" --d1-id 00000000-0000-0000-0000-000000000000 --url https://moss-multi-staging.example.workers.dev --dry-run
+          wrangler="$PWD/apps/web/node_modules/wrangler/bin/wrangler.js"
+          (cd "$RUNNER_TEMP/staging" && node "$wrangler" deploy --dry-run --config "$stage/dist/server/wrangler.json" --outdir "$RUNNER_TEMP/staging/out")
+      # The same for env.pilot (T8.P1): its own names, hooks off and allowlist-only sign-up, checked by wrangler.
+      - name: Pilot deploy dry run
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          stage="$RUNNER_TEMP/pilot/apps/web"
+          mkdir -p "$stage"
+          cp -R apps/web/dist "$stage/dist"
+          node scripts/deploy/staging-config.mjs write "$stage/dist" --target pilot --d1-id 00000000-0000-0000-0000-000000000000 --url https://moss-multi-pilot.example.workers.dev --dry-run
+          jq -e '.name == "moss-multi-pilot" and .vars.MOSS_SIGN_UP == "allowlist" and .vars.MOSS_TEST_HOOKS == "0"' "$stage/dist/server/wrangler.json" > /dev/null
+          wrangler="$PWD/apps/web/node_modules/wrangler/bin/wrangler.js"
+          (cd "$RUNNER_TEMP/pilot" && node "$wrangler" deploy --dry-run --config "$stage/dist/server/wrangler.json" --outdir "$RUNNER_TEMP/pilot/out")
       - name: Pack the built bytes for e2e
         if: needs.plan.outputs.e2e == 'true' || needs.plan.outputs.macos == 'true' || needs.plan.outputs.parity == 'true'
         run: tar -czf web-dist.tgz -C apps/web dist
@@ -215,9 +339,11 @@ jobs:
   # One shard per engine and journey group (scripts/ci/journeys.mjs), each booting its own Worker stack on the
   # build job's bytes, then running the selftests and its group's journeys. A ready-PR shard has 13 minutes;
   # repeated and @slow runs get 25. The Playwright image carries both engines and their system libraries, so no
-  # job waits on apt mirrors.
+  # job waits on apt mirrors. A staging_suite dispatch rehearses the staging full suite (T8.2) on these shards with no
+  # test hooks; its jobs are named rehearsal, so deploy-staging never takes such a run for a tested full lane. Only the
+  # frame group's stack (or a grep run's one shard) lets j07-frame's other site frame it; every other keeps the default.
   e2e:
-    name: e2e (${{ matrix.browser }}, ${{ matrix.group }})
+    name: ${{ github.event.inputs.staging_suite == 'true' && 'rehearsal' || 'e2e' }} (${{ matrix.browser }}, ${{ matrix.group }})
     needs: [plan, build]
     if: needs.plan.outputs.e2e == 'true'
     runs-on: ubuntu-latest
@@ -225,7 +351,8 @@ jobs:
     container:
       # Keep the tag equal to @playwright/test in e2e/package.json; the first step checks it.
       image: mcr.microsoft.com/playwright:v1.61.1-noble
-      options: --ipc=host --init
+      # NET_ADMIN only for a latency dispatch, which shapes the container's own loopback.
+      options: ${{ github.event.inputs.latency_ms && github.event.inputs.latency_ms != '0' && '--ipc=host --init --cap-add=NET_ADMIN' || '--ipc=host --init' }}
     strategy:
       fail-fast: false
       matrix:
@@ -233,6 +360,7 @@ jobs:
     env:
       RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.browser }}-${{ matrix.group }}
       PLAYWRIGHT_IMAGE: v1.61.1
+      STAGING_SUITE: ${{ github.event.inputs.staging_suite == 'true' && '1' || '' }}
     defaults:
       run:
         shell: bash
@@ -249,15 +377,50 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # j18 runs the built moss-multi CLI against the stack.
+      - name: Build the CLI
+        run: pnpm --filter @moss-multi/cli build
       - uses: actions/download-artifact@v8
         with:
           name: web-dist
       - run: mkdir -p .local-stack/prebuilt && tar -xzf web-dist.tgz -C .local-stack/prebuilt
       - name: Boot the Worker stack on the built bytes
         run: >
-          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist --hooks --state-dir /dev/shm/moss-stack
+          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist $([ -n "$STAGING_SUITE" ] || echo --hooks) $(case "${{ matrix.group }}" in frame|all) echo --framing;; esac) --state-dir /dev/shm/moss-stack
           --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
       - run: echo "STACK_STATE=$PWD/.local-stack/runs/$RUN_ID/state.json" >> "$GITHUB_ENV"
+      # Staging's round trips on loopback: every packet on lo waits LATENCY ms, so each browser or Node request to the
+      # stack pays it on the way in and out of wrangler's proxy and workerd.
+      - name: Loopback latency
+        if: github.event.inputs.latency_ms && github.event.inputs.latency_ms != '0'
+        env:
+          LATENCY: ${{ github.event.inputs.latency_ms }}
+          JITTER: ${{ github.event.inputs.latency_jitter_ms || '0' }}
+        run: |
+          command -v tc > /dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 > /dev/null)
+          tc qdisc add dev lo root netem delay "${LATENCY}ms" "${JITTER}ms"
+          tc qdisc show dev lo
+      - name: The staging suite's state (per-run principals, a request budget)
+        if: env.STAGING_SUITE == '1'
+        run: |
+          idle=$(node -p "require('./e2e/lib/calibrated.json').idleMs")
+          node scripts/deploy/canary-state.mjs --from-stack "$STACK_STATE" --out "$RUNNER_TEMP/suite/state.json" --budget 100000 --idle-ms "$idle" --run-id "$RUN_ID" --principals per-run
+          echo "STACK_STATE=$RUNNER_TEMP/suite/state.json" >> "$GITHUB_ENV"
+      # The negative control for deploy-staging's hook-404 assertion (T8.D): given this run's hook secret, it must
+      # fail on this hooks-enabled stack, so a pass on staging means the hooks are off.
+      - name: The hook assertion fails on a hooks stack
+        if: matrix.browser == 'chromium' && matrix.group == 'shell' && env.STAGING_SUITE != '1'
+        run: |
+          eval "$(node scripts/provenance.mjs read .local-stack/prebuilt/dist | grep -E '^(commit|bundleHash|clientHash)=')"
+          base=$(node -p "require(process.env.STACK_STATE).baseUrl")
+          ASSERT_HOOK_SECRET=$(node -p "require(require(process.env.STACK_STATE).secretsPath).testHooksSecret")
+          export ASSERT_HOOK_SECRET
+          if out=$(node scripts/deploy/assert-deployed.mjs --base-url "$base" --expect-commit "$commit" --expect-bundle "$bundleHash" --expect-client "$clientHash" 2>&1); then
+            echo "::error::the hook assertion accepted a hooks-enabled stack"
+            exit 1
+          fi
+          echo "$out"
+          grep -q 'with the hook secret: 200' <<<"$out" || { echo "::error::the hook assertion failed, but not on an answering hook"; exit 1; }
       - name: Selftests, then the group's journeys
         working-directory: e2e
         env:
@@ -268,6 +431,7 @@ jobs:
           SLOW: ${{ needs.plan.outputs.slow }}
         run: |
           args=(--project="selftest-$BROWSER" --project="$BROWSER" --repeat-each="$REPEAT")
+          if [ -n "$STAGING_SUITE" ]; then args=(--project="staging-$BROWSER" --repeat-each="$REPEAT"); fi
           if [ -n "$GREP" ]; then args+=(--grep "$GREP"); fi
           case "$SLOW" in
             exclude) args+=(--grep-invert @slow) ;;
@@ -298,7 +462,8 @@ jobs:
           if-no-files-found: ignore
 
   # SP15: Linux WebKit never navigates history on a bare Backspace, so the legs that prove the guard (tagged
-  # @macos) run in macOS WebKit at milestone gates and on request (dispatch input macos).
+  # @macos) run in macOS WebKit at milestone gates and on request (dispatch input macos). Unlike the e2e shards it
+  # runs only the @macos selftests, then the @macos legs (T9.55).
   macos:
     needs: [plan, build]
     if: needs.plan.outputs.macos == 'true'
@@ -326,9 +491,14 @@ jobs:
           node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist --hooks
           --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
       - run: echo "STACK_STATE=$PWD/.local-stack/runs/$RUN_ID/state.json" >> "$GITHUB_ENV"
+      # Two runs, not one with a dependency: Playwright never applies --grep to a dependency project, so every selftest
+      # ran here, the @slow ones too, and those are proven on the e2e shards' runner and its tmpfs stack state.
+      - name: The @macos selftests in WebKit
+        working-directory: e2e
+        run: pnpm exec playwright test --project=selftest-webkit --grep @macos
       - name: The @macos legs in WebKit
         working-directory: e2e
-        run: pnpm exec playwright test --project=selftest-webkit --project=webkit --grep @macos
+        run: pnpm exec playwright test --project=webkit --no-deps --grep @macos
       - name: Stop the stack
         if: always()
         run: node scripts/stack.mjs stop --run-id "$RUN_ID" || true
@@ -344,8 +514,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The read-only viewer bundle (T0.13): build packages/viewer, keep dist/ (bundle, stylesheet, fonts, viewer.json)
-  # as the moss-viewer artifact, then run its acceptance fixture and shots in both engines (e2e/viewer).
+  # The read-only viewer bundle (T0.13, T3.8): build packages/viewer, run its acceptance fixture and shots in both
+  # engines (e2e/viewer), then pack the release into the moss-viewer artifact.
   viewer:
     needs: plan
     if: needs.plan.outputs.viewer == 'true'
@@ -372,14 +542,17 @@ jobs:
         env:
           MOSS_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - run: cat packages/viewer/dist/viewer.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: moss-viewer
-          path: packages/viewer/dist
-          retention-days: 30
       - name: Acceptance fixture and shots, Chromium and WebKit
         working-directory: e2e
         run: pnpm exec playwright test --project=viewer-chromium --project=viewer-webkit
+      # The release artifact (T3.8): the packed tarball, its SHA-256, viewer.json and release.json (source commit).
+      - name: Pack the release
+        run: node scripts/ci/viewer-pack.mjs packages/viewer/release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moss-viewer
+          path: packages/viewer/release
+          retention-days: 30
       - name: Upload results and shots
         if: always()
         uses: actions/upload-artifact@v7
@@ -391,6 +564,82 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The embeddable editor (T3.9): build packages/editor, run its fixture host acceptance in both engines under the
+  # editor's own CSP (e2e/editor), then pack the release into the moss-editor artifact (tarball, SHA-256,
+  # editor.json and release.json with the source commit and this run).
+  editor:
+    needs: plan
+    if: needs.plan.outputs.viewer == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+      options: --ipc=host --init
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the editor bundle
+        run: pnpm --filter @moss-multi/editor build
+        env:
+          MOSS_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - run: cat packages/editor/dist/editor.json
+      - name: Acceptance fixture and shots, Chromium and WebKit
+        working-directory: e2e
+        env:
+          REPEAT: ${{ needs.plan.outputs.repeat }}
+        run: pnpm exec playwright test --project=editor-chromium --project=editor-webkit --repeat-each="${REPEAT:-1}"
+      - name: Pack the release
+        run: node scripts/ci/editor-pack.mjs packages/editor/release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moss-editor
+          path: packages/editor/release
+          retention-days: 30
+      - name: Upload results and shots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-results-${{ github.run_attempt }}
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The editor's host helpers (T3.9a): moss-editor-host.js, contract.d.ts emitted by tsc, LICENSE and
+  # editor-host.json (version, API, source commit, per-file SHA-256) as the moss-editor-host artifact.
+  editor-host:
+    needs: plan
+    if: needs.plan.outputs.checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the moss-editor-host artifact
+        run: pnpm --filter @moss-multi/editor build:host
+        env:
+          MOSS_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moss-editor-host
+          path: packages/editor/dist/moss-editor-host
+          retention-days: 30
+
   # The Ladle oracle (A§20; A§22 OA1 fallback, no deploy key): moss@pin's own files, stories and .ladle from
   # `moss-vendor.mjs pristine`, plus main.tsx's font preamble, built with its own frozen install.
   oracle:
@@ -401,15 +650,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
+      # No pnpm cache here: on an oracle cache hit nothing installs, and setup-node's post step fails on the missing store.
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
-          cache: pnpm
       - id: cache
         uses: actions/cache@v6
         with:
           path: .oracle
-          key: ladle-oracle-762abb777-${{ hashFiles('vendor/moss/PORTED.json', 'scripts/moss-vendor.mjs', 'e2e/parity/oracle/*', 'e2e/parity/oracle/.npmrc') }}
+          key: ladle-oracle-762abb777-${{ hashFiles('vendor/moss/PORTED.json', 'scripts/moss-vendor.mjs', 'e2e/parity/oracle/*', 'e2e/parity/oracle/.npmrc', 'e2e/fixtures/demo-note.md', 'e2e/fixtures/comment-note.*', 'e2e/fixtures/history.json') }}
       # moss-vendor.mjs pristine loads moss-extract.mjs, which needs the workspace's typescript.
       - name: Install the workspace
         if: steps.cache.outputs.cache-hit != 'true'
@@ -465,6 +714,11 @@ jobs:
           node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist --state-dir /dev/shm/moss-stack
           --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
       - run: echo "STACK_STATE=$PWD/.local-stack/runs/$RUN_ID/state.json" >> "$GITHUB_ENV"
+      # The viewer's parity with the editor's read-only view (e2e/parity/viewer.spec.ts) mounts the built bundle.
+      - name: Build the viewer bundle
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pnpm --filter @moss-multi/viewer build
       - name: Shell parity
         working-directory: e2e
         env:
@@ -484,9 +738,124 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The staging canary rehearsed on the build job's bytes (T8.D): deploy-staging.yml's canary project on a stack with no
+  # test hooks, the fixed principal pool and the request budget, waking the DO by natural idle (the calibrated workerd
+  # window; staging's is 15 s or more).
+  canary:
+    needs: [plan, build]
+    if: needs.plan.outputs.canary == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+      options: --ipc=host --init
+    env:
+      RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-canary
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - run: command -v ps > /dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends procps > /dev/null)
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+      - run: mkdir -p .local-stack/prebuilt && tar -xzf web-dist.tgz -C .local-stack/prebuilt
+      - name: Boot a production-mode stack (no test hooks) on the built bytes
+        run: >
+          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist --state-dir /dev/shm/moss-stack
+          --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
+      - name: Canary state
+        run: |
+          idle=$(node -p "require('./e2e/lib/calibrated.json').idleMs")
+          node scripts/deploy/canary-state.mjs --from-stack ".local-stack/runs/$RUN_ID/state.json" --out "$RUNNER_TEMP/canary/state.json" --budget 2000 --idle-ms "$idle"
+          echo "STACK_STATE=$RUNNER_TEMP/canary/state.json" >> "$GITHUB_ENV"
+      - name: The canary legs
+        working-directory: e2e
+        run: |
+          CANARY_POOL_SECRET=$(openssl rand -hex 32)
+          export CANARY_POOL_SECRET
+          pnpm exec playwright test --project=canary
+      - name: Requests this run made
+        if: always()
+        run: cat "$RUNNER_TEMP/canary/requests.json" || true
+      - name: Stop the stack
+        if: always()
+        run: node scripts/stack.mjs stop --run-id "$RUN_ID" || true
+      - name: Upload results, traces and screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: canary-${{ github.run_attempt }}
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+            .local-stack/runs/*/wrangler.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The demo generator on the build job's bytes (T8.B2): scripts/demo-smoke.mjs resumes the note step after each
+  # interruption, then runs scripts/demo.mjs twice on a stack with no test hooks, the rerun adding nothing. Its
+  # browser steps run in the image's Chromium through puppeteer-core, standing in for bb Browser Automation.
+  demo:
+    needs: [plan, build]
+    if: needs.plan.outputs.demo == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+      options: --ipc=host --init
+    env:
+      RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-demo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - run: command -v ps > /dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends procps > /dev/null)
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The agent's suggestion is pushed with the built moss-multi CLI.
+      - name: Build the CLI
+        run: pnpm --filter @moss-multi/cli build
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+      - run: mkdir -p .local-stack/prebuilt && tar -xzf web-dist.tgz -C .local-stack/prebuilt
+      - name: Boot a production-mode stack (no test hooks) on the built bytes
+        run: >
+          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist --state-dir /dev/shm/moss-stack
+          --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
+      - name: The demo smoke
+        timeout-minutes: 25
+        run: |
+          chrome=$(cd e2e && node -e "import('@playwright/test').then(({ chromium }) => console.log(chromium.executablePath()))")
+          node scripts/demo-smoke.mjs --run-id "$RUN_ID" --driver puppeteer --chrome "$chrome"
+      - name: Stop the stack
+        if: always()
+        run: node scripts/stack.mjs stop --run-id "$RUN_ID" || true
+      - name: Upload the stack log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-${{ github.run_attempt }}
+          path: .local-stack/runs/*/wrangler.log
+          retention-days: 7
+          if-no-files-found: ignore
+
   ci-ok:
     if: always()
-    needs: [plan, checks, build, e2e, macos, oracle, parity, viewer]
+    needs: [plan, checks, build, e2e, macos, oracle, parity, viewer, editor, editor-host, memory, canary, demo]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

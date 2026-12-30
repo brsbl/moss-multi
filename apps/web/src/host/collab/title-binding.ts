@@ -12,6 +12,7 @@ import { UndoManager, Doc, applyUpdate, encodeStateAsUpdate, encodeStateVector }
 import { useSyncExternalStore } from 'react';
 import { OPENING_NOTE } from '../opening-guard.ts';
 import { refuseInput } from '../refusal.ts';
+import { registerUndoClear } from './undo.ts';
 
 /** Local title writes; the title's own undo manager (T1.6) tracks this origin. */
 export const TITLE_LOCAL_ORIGIN = Symbol('moss-multi:title-local');
@@ -28,6 +29,12 @@ const changed = () => { for (const listener of fieldListeners) listener(); };
 export function useFieldWritable(docId: string): boolean {
   return useSyncExternalStore((listener) => { fieldListeners.add(listener); return () => { fieldListeners.delete(listener); }; },
     () => bound.get(docId)?.writable ?? false, () => false);
+}
+
+/** Whether a pane of this tab has bound the doc (its first sync came), so its fields show the doc, not a placeholder. */
+export function useFieldBound(docId: string): boolean {
+  return useSyncExternalStore((listener) => { fieldListeners.add(listener); return () => { fieldListeners.delete(listener); }; },
+    () => bound.has(docId), () => false);
 }
 
 /** The doc's title as its binding holds it now, or null when no pane of this tab binds it. */
@@ -145,6 +152,7 @@ export class TitleField {
     const undo = new UndoManager(doc.getText('title'), {
       trackedOrigins: new Set([TITLE_LOCAL_ORIGIN]), captureTimeout: 1_000,
     });
+    const unregisterUndo = registerUndoClear(doc, () => undo.clear());
     const onKeyDown = (event: KeyboardEvent) => {
       if (!this.#owns(event.target) || !(event.metaKey || event.ctrlKey) || event.altKey) return;
       const key = event.key.toLowerCase();
@@ -161,6 +169,7 @@ export class TitleField {
       doc,
       stop: () => {
         stopObserving();
+        unregisterUndo();
         undo.destroy();
         document.removeEventListener('keydown', onKeyDown, true);
         document.removeEventListener('compositionstart', onCompositionStart, true);
@@ -171,6 +180,7 @@ export class TitleField {
     const text = readField(doc, 'title');
     this.#render(text, null);
     this.project(docId, text);
+    changed();
   }
 
   /** The doc this pane bound is gone; only that binding's own release unbinds. */
@@ -222,7 +232,7 @@ export class TitleField {
   /** A rename from outside the field (the bridge): rendered as a peer's change would be. */
   writeText(text: string): boolean {
     const binding = this.#binding;
-    if (!binding || !this.#open) return false;
+    if (!binding || !this.#open || binding.docId !== this.#noteId) return false;
     const before = readField(binding.doc, 'title');
     if (!writeField(binding.doc, 'title', text, TITLE_LOCAL_ORIGIN)) return true;
     this.#render(text, diffText(before, text));
@@ -247,6 +257,11 @@ export class TitleField {
         const remap = (offset: number) => Math.min(delta ? mapOffset(offset, delta) : offset, text.length);
         select(el, { start: remap(selection.start), end: remap(selection.end) });
       }
+    }
+    if (el && !this.#composing && el.ownerDocument.activeElement !== el) {
+      // A field nobody is in holds no caret, whether or not its text changed: WebKit types at a selection left in it.
+      const stray = el.ownerDocument.getSelection();
+      if (stray?.anchorNode && el.contains(stray.anchorNode)) stray.removeAllRanges();
     }
     this.#display?.(text);
   }

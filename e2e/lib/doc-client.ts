@@ -8,9 +8,14 @@ import { $createParagraphNode, $createTextNode, $getRoot, type ElementNode } fro
 import WebSocket from 'ws';
 import YProvider from 'y-partyserver/provider';
 import * as Y from 'yjs';
+import { CLIENT_PROTOCOL, PROTOCOL_PARAM } from '../../packages/protocol/src/client-protocol.ts';
 import { DOC_SOCKET_PATH } from '../../packages/protocol/src/dom-contract.ts';
 import { base64ToBytes, PAYLOAD_MESSAGE, type ServerEvent } from '../../packages/protocol/src/sync.ts';
+import { chargeSocket } from './budget.ts';
 import type { SessionCookie } from './principals.ts';
+
+/** Every doc socket names the client protocol it speaks, as a browser bundle does (rule 10). */
+export const PROTOCOL_QUERY = `${PROTOCOL_PARAM}=${CLIENT_PROTOCOL}`;
 
 export const cookieHeader = (cookies: SessionCookie[]): string => cookies.map((c) => `${c.name}=${c.value}`).join('; ');
 
@@ -20,6 +25,7 @@ const upgradeHeaders = (baseUrl: string, cookie: string | null) => ({ origin: ba
 function socketWith(baseUrl: string, cookie: string | null) {
   return class extends WebSocket {
     constructor(url: string) {
+      chargeSocket(url);
       super(url, { headers: upgradeHeaders(baseUrl, cookie) });
     }
   };
@@ -54,6 +60,10 @@ export interface DocClient {
   type(text: string): void;
   /** Resolves once a server ack covers everything this client wrote. */
   acked(): Promise<void>;
+  /** Appends one paragraph per text, through the binding, in one update. */
+  paragraphs(texts: string[]): void;
+  /** Removes the first top-level block whose text starts with `start`, through the binding; false when none does. */
+  removeBlock(start: string): boolean;
   /** Idempotent. */
   close(): void;
 }
@@ -80,6 +90,7 @@ export async function openDocClient(baseUrl: string, docId: string, cookie: stri
     connect: false,
     disableBc: true,
     WebSocketPolyfill: socketWith(baseUrl, cookie) as unknown as typeof globalThis.WebSocket,
+    params: { [PROTOCOL_PARAM]: String(CLIENT_PROTOCOL) },
   });
   // This client holds no decorator payloads (A§10.10); their frames ride the same socket and are ignored here.
   provider.messageHandlers[PAYLOAD_MESSAGE] = () => {};
@@ -129,6 +140,24 @@ export async function openDocClient(baseUrl: string, docId: string, cookie: stri
           return [...local].every(([client, clock]) => (acked.get(client) ?? 0) >= clock);
         });
       }),
+    paragraphs: (texts) => {
+      flush();
+      editor.update(() => {
+        const root = $getRoot();
+        for (const text of texts) root.append($createParagraphNode().append($createTextNode(text)));
+      }, { discrete: true });
+    },
+    removeBlock: (start) => {
+      flush();
+      let removed = false;
+      editor.update(() => {
+        const block = $getRoot().getChildren().find((node) => node.getTextContent().startsWith(start));
+        if (!block) return;
+        block.remove();
+        removed = true;
+      }, { discrete: true });
+      return removed;
+    },
     close: () => {
       if (closed) return;
       closed = true;
@@ -139,10 +168,16 @@ export async function openDocClient(baseUrl: string, docId: string, cookie: stri
   };
 }
 
-/** Opens a doc socket and reports whether the handshake completed and the close code (1006 when it was refused). */
-export function probeSocket(baseUrl: string, docId: string, cookie: string | null): Promise<{ opened: boolean; code: number }> {
-  const url = `${baseUrl.replace(/^http/, 'ws')}${DOC_SOCKET_PATH}${encodeURIComponent(docId)}`;
+/**
+ * Opens a doc socket and reports whether the handshake completed and the close code (1006 when it was refused).
+ * `query` stands in for another bundle's protocol; `send` is a frame sent as soon as the socket opens.
+ */
+export function probeSocket(
+  baseUrl: string, docId: string, cookie: string | null, { query = PROTOCOL_QUERY, send }: { query?: string; send?: Uint8Array } = {},
+): Promise<{ opened: boolean; code: number }> {
+  const url = `${baseUrl.replace(/^http/, 'ws')}${DOC_SOCKET_PATH}${encodeURIComponent(docId)}?${query}`;
   return new Promise((resolve, reject) => {
+    chargeSocket(url);
     const socket = new WebSocket(url, { headers: upgradeHeaders(baseUrl, cookie) });
     let opened = false;
     const timer = setTimeout(() => {
@@ -151,6 +186,7 @@ export function probeSocket(baseUrl: string, docId: string, cookie: string | nul
     }, 15_000);
     socket.on('open', () => {
       opened = true;
+      if (send) socket.send(send);
     });
     socket.on('error', noop);
     socket.on('close', (code) => {
@@ -193,7 +229,9 @@ export async function holdDocSockets(baseUrl: string, docId: string, cookie: str
   };
   try {
     for (let i = 0; i < n; i += 1) {
-      const socket = new WebSocket(`${url}?_pk=held-${i}-${randomUUID()}`, { headers: upgradeHeaders(baseUrl, cookie) });
+      const held = `${url}?${PROTOCOL_QUERY}&_pk=held-${i}-${randomUUID()}`;
+      chargeSocket(held);
+      const socket = new WebSocket(held, { headers: upgradeHeaders(baseUrl, cookie) });
       socket.on('error', noop);
       socket.on('close', () => closed.add(socket));
       sockets.push(socket);

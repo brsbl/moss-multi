@@ -3,6 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { createDb } from '../db/client.ts';
 import { agents } from '../db/schema.ts';
 import { createAuth, type AuthEnv } from './auth.ts';
+import { framedSession } from './frame.ts';
 
 export const AGENT_KEY_PREFIX = 'mm_sk_';
 export const SHARE_PARAM = 'share';
@@ -50,7 +51,7 @@ async function identify(request: Request, env: AuthEnv): Promise<Principal | nul
     // that cookie may have ridden in from another origin.
     const headers = new Headers(request.headers);
     if (bearer) headers.delete('cookie');
-    const found = await createAuth(env).api.getSession({ headers });
+    const found = await createAuth(env, !bearer && framedSession(request, env)).api.getSession({ headers });
     if (found) {
       const { user, session } = found;
       return { type: 'user', id: user.id, name: user.name, email: user.email, sessionId: session.id, credential: bearer ? 'bearer' : 'cookie' };

@@ -1,8 +1,9 @@
 // Static fixture server for the selftest projects: each /<name>.html is base.html with faults/<name>.html
-// spliced in, /api/version answers like the Worker, and /parties/doc-d-o/* is a WebSocket echo.
+// spliced in, /api/version answers like the Worker, and /parties/doc-d-o/* is a WebSocket echo. /held.html is the
+// clean page sent up to its opening body tag and finished by `release()`, its client stamp set by a script after that.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 
@@ -12,7 +13,17 @@ export const FIXTURE_VERSION = { commit: 'selftest', bundleHash: 'bundle0', clie
 export interface FixtureServer {
   url: string;
   sockets: () => number;
+  /** Sends the rest of every /held.html still waiting. */
+  release: () => void;
   close: () => Promise<void>;
+}
+
+/** The clean page cut after its opening body tag; the client stamp comes from a script in the second part. */
+function heldPage(): [string, string] {
+  const base = readFileSync(join(FIXTURES, 'base.html'), 'utf8').replace(' data-client-build="selftest:client0"', '');
+  const cut = base.indexOf('<body>') + '<body>'.length;
+  const stamp = `<script>document.documentElement.setAttribute('data-client-build', '${FIXTURE_VERSION.commit}:${FIXTURE_VERSION.clientHash}');</script>`;
+  return [base.slice(0, cut), `${stamp}${base.slice(cut)}`];
 }
 
 function page(name: string): string | null {
@@ -65,11 +76,19 @@ function echo(socket: Socket) {
 
 export async function startFixtureServer(): Promise<FixtureServer> {
   const open = new Set<Socket>();
+  const held: Array<{ res: ServerResponse; rest: string }> = [];
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url ?? '/', 'http://fixture');
     if (pathname === '/api/version') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(FIXTURE_VERSION));
+      return;
+    }
+    if (pathname === '/held.html') {
+      const [head, rest] = heldPage();
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.write(head);
+      held.push({ res, rest });
       return;
     }
     const html = /^\/([a-z0-9-]+)\.html$/.exec(pathname);
@@ -100,6 +119,9 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   return {
     url: `http://127.0.0.1:${port}`,
     sockets: () => open.size,
+    release: () => {
+      for (const { res, rest } of held.splice(0)) res.end(rest);
+    },
     close: () =>
       new Promise((done) => {
         for (const socket of open) socket.destroy();

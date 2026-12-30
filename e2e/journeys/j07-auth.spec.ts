@@ -1,12 +1,15 @@
 // j07-auth (T0.10): email and password on the moss-styled login card. Sign-up lands in the Home vault shell,
-// sign-out from Settings goes to the card, sign-in returns to the doc `next` names (and never off the site), a wrong
-// password says so, no OAuth button renders, the card works at both Tier A widths, and a session lookup that fails
-// or hangs degrades in place (R10).
+// sign-out from Settings goes to the card and ends only that session (Ada's other browser stays signed in), the
+// keyboard follows a switch between sign-in and sign-up, a too-short password names the minimum, sign-in returns
+// to the doc `next` names (and never off the site), a wrong password says so, no OAuth button renders, the card
+// works at both Tier A widths, a session lookup that fails or hangs degrades in place (R10), and a session that ends
+// under an open tab says so with a way to sign in, whichever action meets it first (T9.17).
+import { isLoopback } from '../../scripts/deploy/canary-artifacts.mjs';
 import { cookieHeader } from '../lib/doc-client.ts';
 import { signIn, type Principal } from '../lib/principals.ts';
 import type { Page, Request, Route } from '@playwright/test';
 import type { Actor } from '../lib/actors.ts';
-import { APP_STATE_ATTR } from '../lib/contract.ts';
+import { APP_STATE_ATTR, CONNECTION_BANNER_ATTR, HISTORY_BUTTON_ATTR, HISTORY_VIEW_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 
 const SHELL = '[data-moss-app-shell]';
@@ -107,8 +110,13 @@ test('sign-up on the login card lands in the Home vault shell, with no OAuth but
 test('sign-out from moss Settings posts JSON {} and goes to the login card, ending only that session @p:ppl-1', async ({ actors, stack }) => {
   const ada = await actors.open(await actors.principal('ada'));
   const ben = await actors.open(await actors.principal('ben'));
+  // Ada's second, independently signed-in browser: its own session, not a tab sharing the first one's cookie.
+  const ada2 = await actors.sameAs(ada);
   await actors.requireDistinct(2);
-  for (const actor of [ada, ben]) await waitForShell(actor);
+  for (const actor of [ada, ben, ada2]) await waitForShell(actor);
+  const sessionCookie = async (actor: Actor) => (await actor.context.cookies()).find((c) => /session_token$/.test(c.name))?.value;
+  expect(await sessionCookie(ada2), "ada's two browsers hold distinct sessions").not.toBe(await sessionCookie(ada));
+  expect(await sessionCookie(ada2)).toBeTruthy();
 
   const signOut = ada.page.waitForRequest((request) => new URL(request.url()).pathname === '/api/auth/sign-out');
   await ui.signOutThroughSettings(ada);
@@ -127,6 +135,58 @@ test('sign-out from moss Settings posts JSON {} and goes to the login card, endi
   await ben.page.reload();
   await waitForShell(ben);
   expect((await me(ben, stack.baseUrl)).status, "the other person's session is untouched").toBe(200);
+
+  expect(await me(ada2, stack.baseUrl), "ada's other session is untouched").toMatchObject({ status: 200, email: (ada.principal as Principal).email });
+  await ada2.page.reload();
+  await waitForShell(ada2);
+});
+
+test('the keyboard follows a mode switch, and a too-short password on sign-up names the minimum @p:ppl-1', async ({ actors, stack }) => {
+  for (const label of ['ada', 'ben']) {
+    const person = actors.credentials(label);
+    const actor = await actors.anonymous('/login', { label });
+    await ui.waitForLoginCard(actor);
+    const { keyboard } = actor.page;
+
+    // Enter on "Create an account" puts the caret in Name, the field the switch inserted, not after the form.
+    await actor.page.getByRole('button', { name: 'Create an account', exact: true }).focus();
+    await keyboard.press('Enter');
+    const signUp = ui.loginForm(actor, 'Create account');
+    await expect(signUp.getByLabel('Name', { exact: true }), `${label}: Name takes focus on entering sign-up`).toBeFocused();
+    await keyboard.type(person.name);
+    await expect(signUp.getByLabel('Name', { exact: true }), 'and receives what is typed').toHaveValue(person.name);
+
+    // Back to sign-in: Name is gone and the caret is in Email.
+    await actor.page.getByRole('button', { name: 'Sign in', exact: true }).focus();
+    await keyboard.press('Enter');
+    await expect(ui.loginForm(actor, 'Sign in').getByLabel('Email', { exact: true }), `${label}: Email takes focus on returning to sign-in`).toBeFocused();
+
+    // An email with no dot in its domain is named on the card, without asking the server.
+    await actor.page.getByRole('button', { name: 'Create an account', exact: true }).click();
+    const signUps: string[] = [];
+    const count = (request: { url: () => string }) => void (new URL(request.url()).pathname === '/api/auth/sign-up/email' && signUps.push(request.url()));
+    actor.page.on('request', count);
+    await signUp.getByLabel('Email', { exact: true }).fill(person.email.replace(/\.invalid$/, ''));
+    await signUp.getByLabel('Password', { exact: true }).fill(person.password);
+    await signUp.getByRole('button', { name: 'Create account', exact: true }).click();
+    await expect(signUp.getByRole('alert'), `${label}: a malformed email is named`).toHaveText('That doesn’t look like an email address.');
+    actor.page.off('request', count);
+    expect(signUps, 'and no sign-up request went out').toEqual([]);
+
+    // A three-character password is refused with the minimum named: 8 on a loopback stack, 12 on a deployment (config.ts).
+    actor.expectHttp(400, '/api/auth/sign-up/email');
+    await signUp.getByLabel('Name', { exact: true }).fill(person.name);
+    await signUp.getByLabel('Email', { exact: true }).fill(person.email);
+    await signUp.getByLabel('Password', { exact: true }).fill('abc');
+    await signUp.getByRole('button', { name: 'Create account', exact: true }).click();
+    await expect(signUp.getByRole('alert'), `${label}: the refusal says how long a password must be`).toContainText(`at least ${isLoopback(stack.baseUrl) ? 8 : 12} characters`);
+
+    await signUp.getByLabel('Password', { exact: true }).fill(person.password);
+    await signUp.getByRole('button', { name: 'Create account', exact: true }).click();
+    await expect(actor.page, `${label}: a long enough password signs up`).toHaveURL(atPath('/'), { timeout: BOOT_TIMEOUT });
+    await waitForShell(actor);
+    person.id = (await me(actor, stack.baseUrl)).id;
+  }
 });
 
 test('sign-in on the card returns to the doc next names; a wrong password shows a message @p:ppl-1', async ({ actors, stack }) => {
@@ -150,6 +210,10 @@ test('sign-in on the card returns to the doc next names; a wrong password shows 
     await expect(actor.page, `${person.label}: sign-in returns to ${path}`).toHaveURL(atPath(path), { timeout: BOOT_TIMEOUT });
     await waitForShell(actor);
     expect((await me(actor, stack.baseUrl)).id, `${person.label}: signed in as themself`).toBe(person.id);
+    // A persistent cookie, not a session-only one: that a normal window reconnects after its browser's network
+    // process restarts, instead of ending the session, rests on it (T9.48g).
+    const session = (await actor.context.cookies()).find((c) => /session_token$/.test(c.name));
+    expect(session?.expires, `${person.label}: the session cookie carries Max-Age or Expires`).toBeGreaterThan(Date.now() / 1000);
   }
 });
 
@@ -212,13 +276,41 @@ const TIER_A = [
   { width: 1440, height: 1000 },
 ];
 
-test('the login card works at 390x844 and 1440x1000 @p:tech-9 @tierA @evidence', async ({ actors, stack }) => {
+test('the login card works at 390x844 and 1440x1000, a malformed email named under its field (T9.46) @p:tech-9 @tierA @evidence', async ({ actors, stack }) => {
   for (const [i, size] of TIER_A.entries()) {
     const person = await actors.principal(i === 0 ? 'ada' : 'ben');
     const actor = await actors.anonymous('/login', { label: `${person.label}-${size.width}` });
     await actor.page.setViewportSize(size);
     await ui.waitForLoginCard(actor);
     await expectNoOAuth(actor);
+    // With no invite and no share link the card is a quiet task (T9.37): a short heading, no promotional tagline or
+    // logo tile, and no way back to anything.
+    const column = actor.page.locator('[data-login-card]');
+    await expect(column.getByRole('heading', { level: 1, name: 'Sign in', exact: true })).toBeVisible();
+    await expect(column.getByText(/Multiplayer moss/)).toHaveCount(0);
+    await expect(column.locator('svg')).toHaveCount(0);
+    await expect(actor.page.getByRole('button', { name: /^Back to the/ })).toHaveCount(0);
+    // A plain form column on the canvas: no card box, Moss's 18 px task heading, its 36 px action, at most 400 px wide.
+    expect(await column.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const heading = getComputedStyle(el.querySelector('h1')!);
+      const submit = el.querySelector('form button[type="submit"]')!.getBoundingClientRect();
+      return {
+        border: style.borderTopWidth,
+        shadow: style.boxShadow,
+        background: style.backgroundColor,
+        narrow: el.getBoundingClientRect().width <= Math.min(400, window.innerWidth - 32),
+        heading: heading.fontSize,
+        action: Math.round(submit.height),
+      };
+    }), `${size.width}x${size.height}: a quiet form column`).toEqual({
+      border: '0px',
+      shadow: 'none',
+      background: 'rgba(0, 0, 0, 0)',
+      narrow: true,
+      heading: '18px',
+      action: 36,
+    });
 
     const fit = await actor.page.evaluate(() => {
       const form = document.querySelector('form[aria-label="Sign in"]');
@@ -246,6 +338,32 @@ test('the login card works at 390x844 and 1440x1000 @p:tech-9 @tierA @evidence',
     await expect(ui.loginForm(actor).getByRole('button', { name: 'Sign in', exact: true })).toHaveCSS('opacity', '1');
     await expect(actor.page.getByRole('button', { name: 'Create an account', exact: true })).toHaveCSS('opacity', '1');
     await actors.checkpoint(`login-card-${size.width}x${size.height}`);
+
+    // A validation message is Moss's inline form error: 12 px text, no filled box or border, and the form never moves.
+    const form = ui.loginForm(actor);
+    const submitTop = () => form.getByRole('button', { name: 'Sign in', exact: true }).evaluate((el) => el.getBoundingClientRect().top);
+    const before = await submitTop();
+    await form.getByLabel('Email', { exact: true }).fill('not-an-email');
+    await form.getByLabel('Password', { exact: true }).fill('typed');
+    await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const alert = form.getByRole('alert');
+    await expect(alert).toHaveText('That doesn’t look like an email address.');
+    expect(await alert.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { size: style.fontSize, border: style.borderTopWidth, background: style.backgroundColor };
+    }), `${size.width}x${size.height}: an inline error, not a boxed alert`).toEqual({ size: '12px', border: '0px', background: 'rgba(0, 0, 0, 0)' });
+    expect(await submitTop(), `${size.width}x${size.height}: the error does not move the form`).toBe(before);
+    await expect(form.getByLabel('Email', { exact: true }), 'the malformed field is marked').toHaveAttribute('aria-invalid', 'true');
+    await expect(form.getByLabel('Password', { exact: true }), 'typed values are kept').toHaveValue('typed');
+    // T9.46: the error sits directly under the Email field it names, above Password, not on the line under Password.
+    const [emailBox, alertBox, passwordLabel] = await Promise.all([
+      form.getByLabel('Email', { exact: true }).boundingBox(),
+      alert.boundingBox(),
+      form.getByText('Password', { exact: true }).boundingBox(),
+    ]);
+    expect(alertBox!.y, `${size.width}x${size.height}: the error is under Email`).toBeGreaterThanOrEqual(emailBox!.y + emailBox!.height - 0.5);
+    expect(alertBox!.y + alertBox!.height, `${size.width}x${size.height}: and above Password`).toBeLessThanOrEqual(passwordLabel!.y + 0.5);
+    await actors.checkpoint(`login-card-error-${size.width}x${size.height}`);
 
     await ui.signInThroughCard(actor, person);
     await expect(actor.page, `${size.width}x${size.height}: sign-in completes`).toHaveURL(atPath('/'), { timeout: BOOT_TIMEOUT });
@@ -351,4 +469,150 @@ test('a session lookup that never answers degrades in place, asks again and boot
   await expect(settings.getByText(adaPerson.email, { exact: true }), 'the stale "signed out" leaves ada signed in').toBeVisible();
   expect([...new Set(navigations.map((url) => new URL(url).pathname))], 'every commit stayed on the doc: never redirected').toEqual([path]);
   await waitForShell(ben);
+});
+
+/** Sign-out in another tab of the same browser: the session ends on the server and the shared cookie is cleared. */
+async function endSessionElsewhere(actor: Actor): Promise<void> {
+  const origin = new URL(actor.page.url()).origin;
+  const response = await actor.context.request.post(`${origin}/api/auth/sign-out`, {
+    headers: { origin, 'content-type': 'application/json' }, data: {}, timeout: 15_000,
+  });
+  expect(response.status(), 'declared setup: the session ends in another tab').toBe(200);
+}
+
+const ENDED_BANNER = `[${CONNECTION_BANNER_ATTR}="session-ended"]`;
+
+test('a session that ends under an open tab says so on "+ Note", a folder rename, Share and History, and signing in returns to the note @p:R10 @p:ppl-1', async ({ actors }) => {
+  test.setTimeout(240_000);
+  const person = await actors.principal('ada');
+  const ada = await actors.open(person);
+  actors.solo('one person whose own session ends under her open tab');
+  // Each action meets the ended session as a 401 from the API.
+  ada.expectHttp(401, /^\/api\//);
+  const origin = new URL(ada.page.url()).origin;
+  const post = async (path: string, data: object): Promise<unknown> => {
+    const made = await ada.context.request.post(`${origin}${path}`, { headers: { origin, 'content-type': 'application/json' }, data, timeout: 15_000 });
+    expect(made.status(), `declared setup: POST ${path}`).toBe(201);
+    return made.json();
+  };
+  const { vault } = (await (await ada.context.request.get(`${origin}/api/workspace`)).json()) as { vault: { id: string } };
+  const folder = ((await post('/api/folders', { parentId: vault.id, name: 'Trips' })) as { folder: { id: string } }).folder.id;
+  const docId = ((await post('/api/docs', { folderId: folder, title: 'Lisbon' })) as { doc: { id: string } }).doc.id;
+  const path = `/d/${docId}`;
+
+  /** From now on, records any "Try again" that appears in the page, however briefly. */
+  const watchTryAgain = () => ada.page.evaluate(() => {
+    const seen = window as unknown as { tryAgainSeen?: string };
+    delete seen.tryAgainSeen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const nodes = record.type === 'characterData' ? [record.target] : [...record.addedNodes];
+        const text = nodes.map((node) => node.textContent ?? '').find((t) => /try again/i.test(t));
+        if (text) seen.tryAgainSeen = text;
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const expectEnded = async (what: string) => {
+    const banner = ada.page.locator(ENDED_BANNER);
+    await expect(banner, `${what}: the session-ended banner shows`).toBeVisible({ timeout: 2_000 });
+    await expect(banner).toContainText('Your session has ended. Sign in again to continue.');
+    // The failed action's own message would come with the 401; give it a moment to show if it were going to.
+    await ada.page.waitForTimeout(1_500);
+    await expect(ada.page.getByText(/try again/i), `${what}: no "Try again" message`).toHaveCount(0);
+    expect(await ada.page.evaluate(() => (window as unknown as { tryAgainSeen?: string }).tryAgainSeen ?? null), `${what}: no "Try again" message, even briefly`).toBeNull();
+    expect(new URL(ada.page.url()).pathname, `${what}: the tab stays on the note`).toBe(path);
+  };
+  const signInAgain = async (what: string, by: 'mouse' | 'keyboard' = 'mouse') => {
+    const button = ada.page.locator(ENDED_BANNER).getByRole('button', { name: 'Sign in', exact: true });
+    if (by === 'mouse') await button.click();
+    else {
+      await button.focus();
+      await ada.page.keyboard.press('Enter');
+    }
+    await expect(ada.page, `${what}: "Sign in" goes to the card, returning here`).toHaveURL(atLogin(path), { timeout: BOOT_TIMEOUT });
+    await ui.waitForLoginCard(ada);
+    await ui.signInThroughCard(ada, person);
+    await expect(ada.page, `${what}: signing in returns to the same note`).toHaveURL(atPath(path), { timeout: BOOT_TIMEOUT });
+    await waitForShell(ada);
+    await ui.waitLive(ada, docId);
+  };
+
+  await ada.goto(path);
+  await waitForShell(ada);
+  await ui.waitLive(ada, docId);
+  await watchTryAgain();
+  await endSessionElsewhere(ada);
+  const created = ada.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/docs' && r.request().method() === 'POST');
+  await ada.page.getByRole(ui.NEW_NOTE.role, { name: ui.NEW_NOTE.name }).click();
+  expect((await created).status(), '"+ Note" meets the ended session').toBe(401);
+  await expectEnded('"+ Note"');
+  await signInAgain('"+ Note"', 'keyboard');
+
+  await watchTryAgain();
+  await endSessionElsewhere(ada);
+  const trips = ui.folderRow(ada, 'Trips');
+  if (/collapsed$/.test((await trips.getAttribute('aria-label')) ?? '')) await trips.click();
+  await trips.getByRole('button', { name: 'Click to rename folder' }).click();
+  const rename = trips.getByRole('textbox');
+  await expect(rename, 'the folder name becomes an input').toBeFocused();
+  await rename.fill('Trips 2025');
+  const renamed = ada.page.waitForResponse((r) => /^\/api\/folders\/[^/]+$/.test(new URL(r.url()).pathname) && r.request().method() === 'PATCH');
+  await rename.press('Enter');
+  expect((await renamed).status(), 'the rename meets the ended session').toBe(401);
+  await expectEnded('a folder rename');
+  await expect(rename, 'the rename lets go of its input once the session has ended').toBeEnabled();
+  await signInAgain('a folder rename');
+
+  // The server closes the note's socket as the session ends, which hides Share and History: each is open already.
+  await ui.openShare(ada, docId);
+  await watchTryAgain();
+  await endSessionElsewhere(ada);
+  await expectEnded('Share');
+  await expect(ada.page.getByRole('dialog', { name: 'Share' }), 'Share closes, so the banner can be used').toHaveCount(0);
+  await signInAgain('Share');
+
+  await (await ui.openNoteMenu(ada, docId)).locator(`[${HISTORY_BUTTON_ATTR}]`).click();
+  await expect(ui.pane(ada, docId).locator(`[${HISTORY_VIEW_ATTR}]`), 'History opens').toBeVisible();
+  await watchTryAgain();
+  await endSessionElsewhere(ada);
+  await expectEnded('History');
+  await expect(ui.pane(ada, docId).locator(`[${HISTORY_VIEW_ATTR}]`), 'History closes on the ended note').toHaveCount(0);
+  await signInAgain('History');
+});
+
+test('with no note open, an ended session\'s "Sign in" works from the keyboard and the mouse after "+ Note" @p:R10 @p:ppl-1', async ({ actors }) => {
+  test.setTimeout(180_000);
+  const person = await actors.principal('ada');
+  const ada = await actors.open(person);
+  actors.solo('one person whose own session ends under her open tab');
+  ada.expectHttp(401, /^\/api\//);
+  const signInButton = ada.page.locator(ENDED_BANNER).getByRole('button', { name: 'Sign in', exact: true });
+  const endAndCreate = async (what: string) => {
+    await ada.goto('/');
+    await waitForShell(ada);
+    await expect(ada.page.getByText('Create a new note to get started'), `${what}: no note is open`).toBeVisible();
+    await endSessionElsewhere(ada);
+    const created = ada.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/docs' && r.request().method() === 'POST');
+    await ada.page.getByRole(ui.NEW_NOTE.role, { name: ui.NEW_NOTE.name }).click();
+    expect((await created).status(), `${what}: "+ Note" meets the ended session`).toBe(401);
+    await expect(signInButton, `${what}: the banner offers "Sign in"`).toBeVisible({ timeout: 2_000 });
+    await expect(ada.page.getByText('Opening note…'), `${what}: "+ Note" no longer holds the keyboard`).toHaveCount(0);
+  };
+  const signedInAgain = async (what: string) => {
+    await expect(ada.page, `${what}: "Sign in" goes to the card, returning here`).toHaveURL(atLogin('/'), { timeout: BOOT_TIMEOUT });
+    await ui.waitForLoginCard(ada);
+    await ui.signInThroughCard(ada, person);
+    await expect(ada.page, `${what}: signing in returns to the same place`).toHaveURL(atPath('/'), { timeout: BOOT_TIMEOUT });
+    await waitForShell(ada);
+  };
+
+  await endAndCreate('the keyboard');
+  await signInButton.focus();
+  await ada.page.keyboard.press('Enter');
+  await signedInAgain('the keyboard');
+
+  await endAndCreate('the mouse');
+  // A real click, hit-tested: nothing of the window's chrome may sit over the banner.
+  await signInButton.click({ timeout: 5_000 });
+  await signedInAgain('the mouse');
 });

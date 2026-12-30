@@ -51,6 +51,13 @@ describe('authenticateParty', () => {
     expect(await authenticateParty(upgrade(docId, {}, '?share=forged-token'), docId, env)).toEqual({ ok: false, code: CLOSE.unavailable });
   });
 
+  it('closes 4402 when the socket names another account than its session, and admits its own', async () => {
+    const docId = await insertDoc(d1.db, ada);
+    await insertGrant(d1.db, { docId }, ben, 'editor');
+    expect(await authenticateParty(upgrade(docId, { cookie: ben.cookie }, `?account=${ada.id}`), docId, env)).toEqual({ ok: false, code: CLOSE.sessionEnded });
+    expect((await authenticateParty(upgrade(docId, { cookie: ada.cookie }, `?account=${ada.id}`), docId, env)).ok).toBe(true);
+  });
+
   it('closes 4401 with no credential', async () => {
     const docId = await insertDoc(d1.db, ada);
     expect(await authenticateParty(upgrade(docId), docId, env)).toEqual({ ok: false, code: CLOSE.noPrincipal });
@@ -78,7 +85,8 @@ describe('authenticateParty', () => {
   it('admits a live link at its ceiling: viewer with the token alone, the link role signed in', async () => {
     const docId = await insertDoc(d1.db, ada);
     const token = await insertLink(d1.db, { docId }, 'editor');
-    const alone = await authenticateParty(upgrade(docId, {}, `?share=${token}`), docId, env);
+    const alone = await authenticateParty(upgrade(docId, { 'cf-connecting-ip': '2001:db8:1:2:3:4:5:6' }, `?share=${token}`), docId, env);
+    expect(alone.ok && alone.headers[TRUSTED.address], 'an anonymous socket carries its address bucket (T3.B25)').toBe('2001:db8:1:2::/64');
     expect(alone.ok && decodePartyPrincipal(alone.headers[TRUSTED.principal])?.kind).toBe('anonymous');
     expect(alone.ok && alone.headers[TRUSTED.role]).toBe('viewer');
     expect(alone.ok && alone.headers[TRUSTED.share]).toBe(token);

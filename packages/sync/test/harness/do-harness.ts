@@ -34,6 +34,7 @@ export function openDoc(backing = new Backing(), Doc: DocClass = DocDO as unknow
 /** Runs onStart as the first fetch, frame or RPC after a wake would. */
 export async function start(opened: Opened): Promise<Opened> {
   await opened.dobj.__unsafe_ensureInitialized();
+  opened.backing.commit();
   return opened;
 }
 
@@ -42,6 +43,15 @@ export function wake(opened: Opened): Opened {
   opened.state.alive = false;
   vi.clearAllTimers();
   return openDoc(opened.backing, opened.Doc);
+}
+
+/**
+ * A reset: the meta rows written since the last commit are lost (a model of the meta table only; every other table
+ * keeps what was written), and the next instance wakes over what is left. Returns it unstarted.
+ */
+export function resetInstance(opened: Opened): Opened {
+  opened.backing.restoreMeta();
+  return wake(opened);
 }
 
 /** Row counts of the persistence tables (0 when a table does not exist). */
@@ -81,6 +91,8 @@ export interface Who {
   role?: string;
   session?: string | null;
   share?: string | null;
+  /** The client address bucket the Worker saw at upgrade. */
+  address?: string;
   /** When the Worker resolved the role (the trusted header); defaults to now. */
   resolvedAt?: number;
   /** The Worker's trusted headers as authenticateParty set them; replaces every field above. */
@@ -102,6 +114,7 @@ export async function connect(opened: Opened, who: Who = {}, doc?: Y.Doc, pk?: s
   headers.set(TRUSTED.role, who.role ?? 'editor');
   if (who.session !== null) headers.set(TRUSTED.session, who.session ?? `session-${connections}`);
   if (who.share) headers.set(TRUSTED.share, who.share);
+  if (who.address) headers.set(TRUSTED.address, who.address);
   headers.set(TRUSTED.resolvedAt, String(who.resolvedAt ?? Date.now()));
   if (who.headers) {
     for (const name of [...headers.keys()]) if (name !== 'upgrade') headers.delete(name);

@@ -17,7 +17,7 @@ import { resolvePrincipal, type Principal } from '../auth/principal.ts';
 import { createDb, inJson, type Db } from '../db/client.ts';
 import { agents, docMembers, folderMembers, user } from '../db/schema.ts';
 import { json } from '../worker/route.ts';
-import { actingUserId, liveAndManaged, managesDoc, managesFolder, managesLive, reapDeadInvites, resolveDocAccess, resolveFolderAccess } from './access.ts';
+import { actingUserId, liveAndManaged, MAX_FOLDER_DEPTH, managesDoc, managesFolder, managesLive, reapDeadInvites, resolveDocAccess, resolveFolderAccess } from './access.ts';
 import { changed, NO_STORE, notFound, readJsonObject, refuse, unauthenticated } from './respond.ts';
 
 export type MemberTarget = { type: 'doc' | 'folder'; id: string };
@@ -66,35 +66,152 @@ async function grantRows(db: Db, target: MemberTarget, principalId?: string) {
     .orderBy(sql`rowid`);
 }
 
-/** The owner first, then each grant in the order it was made. A grant comes only from a redeemed invite. */
-async function listMembers(db: Db, target: MemberTarget, ownerUserId: string, withEmails: boolean): Promise<Member[]> {
-  const grants = await grantRows(db, target);
-  const userIds = [ownerUserId, ...grants.filter((g) => g.principalType === 'user').map((g) => g.principalId)];
-  const agentIds = grants.filter((g) => g.principalType === 'agent').map((g) => g.principalId);
+type GrantRow = Awaited<ReturnType<typeof grantRows>>[number];
+
+/**
+ * Everyone a doc's own grants and its folders' grants reach, for the mention roster: the doc's grants in the order
+ * they were made, then each folder's from the nearest up to the vault, a person kept once at their highest role and
+ * the owner left to listMembers. Read live, so a note moved out of a folder loses that folder's grants.
+ */
+async function effectiveGrantRows(db: D1Database, docId: string, ownerUserId: string): Promise<GrantRow[]> {
+  const { results } = await db.prepare(`WITH RECURSIVE chain(id, parent_id, depth) AS (
+      SELECT f.id, f.parent_id, 1 FROM folders f JOIN docs d ON d.folder_id = f.id WHERE d.id = ?1
+      UNION ALL SELECT f.id, f.parent_id, chain.depth + 1 FROM folders f JOIN chain ON f.id = chain.parent_id
+        WHERE chain.depth < ${MAX_FOLDER_DEPTH}
+    )
+    SELECT principal_id AS principalId, principal_type AS principalType, role, 0 AS depth, rowid AS seq FROM doc_members WHERE doc_id = ?1
+    UNION ALL SELECT m.principal_id, m.principal_type, m.role, chain.depth, m.rowid FROM folder_members m JOIN chain ON m.folder_id = chain.id
+    ORDER BY depth, seq`).bind(docId).all<GrantRow>();
+  const kept = new Map<string, GrantRow>();
+  for (const row of results) {
+    if (row.principalId === ownerUserId) continue;
+    const held = kept.get(row.principalId);
+    if (!held) kept.set(row.principalId, { principalId: row.principalId, principalType: row.principalType, role: row.role });
+    else if (lower(held.role, row.role)) held.role = row.role;
+  }
+  return [...kept.values()];
+}
+
+/** Each row's person or agent at its role, in the rows' order; a row whose account or agent is gone is left out. */
+async function named(db: Db, rows: GrantRow[], withEmails: boolean): Promise<Member[]> {
+  const userIds = rows.filter((row) => row.principalType === 'user').map((row) => row.principalId);
+  const agentIds = rows.filter((row) => row.principalType === 'agent').map((row) => row.principalId);
   const [users, agentRows] = await Promise.all([
-    db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inJson(user.id, userIds)),
+    userIds.length > 0 ? db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inJson(user.id, userIds)) : [],
     agentIds.length > 0 ? db.select({ id: agents.id, name: agents.name }).from(agents).where(inJson(agents.id, agentIds)) : [],
   ]);
   const people = new Map(users.map((u) => [u.id, u]));
   const bots = new Map(agentRows.map((a) => [a.id, a]));
-  const person = (id: string, role: Role): Member | null => {
-    const found = people.get(id);
-    if (!found) return null;
-    return { principalId: id, principalType: 'user', name: found.name, ...(withEmails ? { email: found.email } : {}), role };
-  };
-  const members: Member[] = [];
-  const owner = person(ownerUserId, 'owner');
-  if (owner) members.push(owner);
-  for (const grant of grants) {
-    if (grant.principalType === 'user') {
-      const member = person(grant.principalId, grant.role);
-      if (member) members.push(member);
-    } else {
-      const bot = bots.get(grant.principalId);
-      if (bot) members.push({ principalId: bot.id, principalType: 'agent', name: bot.name, role: grant.role });
+  return rows.flatMap((row): Member[] => {
+    if (row.principalType === 'user') {
+      const found = people.get(row.principalId);
+      return found ? [{ principalId: found.id, principalType: 'user', name: found.name, ...(withEmails ? { email: found.email } : {}), role: row.role }] : [];
     }
+    const bot = bots.get(row.principalId);
+    return bot ? [{ principalId: bot.id, principalType: 'agent', name: bot.name, role: row.role }] : [];
+  });
+}
+
+/** The owner first, then each grant in the order it was made. A grant comes only from a redeemed invite. */
+function listMembers(db: Db, grants: GrantRow[], ownerUserId: string, withEmails: boolean): Promise<Member[]> {
+  return named(db, [{ principalId: ownerUserId, principalType: 'user', role: 'owner' }, ...grants], withEmails);
+}
+
+/** A folder or vault above a doc or folder; its name and id are told only to someone who manages it. */
+export interface Place { id: string; name: string; kind: 'folder' | 'vault' }
+
+/**
+ * The folders above a doc (from its own folder) or a folder (from its parent) up to the vault, nearest first: the
+ * chain the resolver reads. Each says whether user `callerId` manages it (managesFolder): they own the vault, or hold
+ * an owner grant on it or a folder above it.
+ */
+export async function placesAbove(db: D1Database, target: MemberTarget, callerId: string, ownerUserId: string): Promise<(Place & { managed: boolean })[]> {
+  const start = target.type === 'doc' ? '(SELECT folder_id FROM docs WHERE id = ?1)' : '?1';
+  const { results } = await db.prepare(`WITH RECURSIVE chain(id, parent_id, name, kind, depth) AS (
+      SELECT id, parent_id, name, kind, 1 FROM folders WHERE id = ${start}
+      UNION ALL SELECT f.id, f.parent_id, f.name, f.kind, chain.depth + 1 FROM folders f JOIN chain ON f.id = chain.parent_id
+        WHERE chain.depth < ${MAX_FOLDER_DEPTH}
+    )
+    SELECT chain.id, chain.name, chain.kind, EXISTS (SELECT 1 FROM folder_members m
+      WHERE m.folder_id = chain.id AND m.principal_id = ?2 AND m.role = 'owner') AS owns FROM chain ORDER BY depth`)
+    .bind(target.id, callerId).all<Place & { owns: number }>();
+  const chain = target.type === 'doc' ? results : results.slice(1);
+  // An owner grant manages its folder and everything below it, so walk down from the vault.
+  let managed = callerId === ownerUserId;
+  const marked: (Place & { managed: boolean })[] = [];
+  for (const { id, name, kind, owns } of [...chain].reverse()) {
+    managed ||= owns === 1;
+    marked.unshift({ id, name, kind, managed });
   }
-  return members;
+  return marked;
+}
+
+/** People who reach the target through a place above it. `place` is null for the places the caller does not manage,
+ * told as one group, without a name or emails. */
+export interface InheritedGroup { place: Place | null; members: Member[] }
+/** A direct member's higher role through a place above. */
+export interface AlsoFrom { role: Role; place: Place | null }
+
+/**
+ * For an owner: who reaches the target through the folders and vault above it (A§8: the MAX over the chain), each in
+ * the group of the place giving their highest role (the nearest on a tie). A person with a grant here keeps that row,
+ * with `also` when a place above gives more. The vault's owner is listed first already. Read live, so a note moved
+ * out of a folder loses that folder's people.
+ */
+async function inheritedMembers(env: MembersEnv, db: Db, target: MemberTarget, direct: GrantRow[], ownerUserId: string, callerId: string) {
+  const places = await placesAbove(env.DB, target, callerId, ownerUserId);
+  const groups: InheritedGroup[] = [];
+  const also = new Map<string, AlsoFrom>();
+  if (places.length === 0) return { groups, also };
+  const depth = new Map(places.map((place, i) => [place.id, i]));
+  const grants = (await db
+    .select({ folderId: folderMembers.folderId, principalId: folderMembers.principalId, principalType: folderMembers.principalType, role: folderMembers.role })
+    .from(folderMembers)
+    .where(inJson(folderMembers.folderId, places.map((place) => place.id)))
+    .orderBy(sql`rowid`)).map((grant) => ({ ...grant, at: depth.get(grant.folderId) ?? 0 }));
+  grants.sort((a, b) => a.at - b.at);
+  const best = new Map<string, { row: GrantRow; at: number }>();
+  for (const { principalId, principalType, role, at } of grants) {
+    if (principalId === ownerUserId) continue;
+    const held = best.get(principalId);
+    if (!held || lower(held.row.role, role)) best.set(principalId, { row: { principalId, principalType, role }, at });
+  }
+  const told = (at: number): Place | null => {
+    const { id, name, kind, managed } = places[at];
+    return managed ? { id, name, kind } : null;
+  };
+  const own = new Map(direct.map((grant) => [grant.principalId, grant.role]));
+  // A group per managed place, nearest first, then every place the caller does not manage as one (they are above).
+  const hidden = places.length;
+  const rowsAt = new Map<number, GrantRow[]>();
+  for (const { row, at } of best.values()) {
+    const held = own.get(row.principalId);
+    if (held !== undefined) {
+      if (lower(held, row.role)) also.set(row.principalId, { role: row.role, place: told(at) });
+      continue;
+    }
+    const key = places[at].managed ? at : hidden;
+    rowsAt.set(key, [...(rowsAt.get(key) ?? []), row]);
+  }
+  const people = new Map((await named(db, [...rowsAt.values()].flat(), true)).map((member) => [member.principalId, member]));
+  for (const key of [...rowsAt.keys()].sort((a, b) => a - b)) {
+    const place = key === hidden ? null : told(key);
+    const members = (rowsAt.get(key) ?? []).flatMap((row) => {
+      const member = people.get(row.principalId);
+      if (!member) return [];
+      return [place ? member : { principalId: member.principalId, principalType: member.principalType, name: member.name, role: member.role }];
+    });
+    if (members.length > 0) groups.push({ place, members });
+  }
+  return { groups, also };
+}
+
+/** The doc's title or the folder's name, for the dialog's first line. */
+async function targetName(db: D1Database, target: MemberTarget): Promise<string> {
+  const row = target.type === 'doc'
+    ? await db.prepare('SELECT title AS name FROM docs WHERE id = ?1').bind(target.id).first<{ name: string }>()
+    : await db.prepare('SELECT name FROM folders WHERE id = ?1').bind(target.id).first<{ name: string }>();
+  return row?.name ?? '';
 }
 
 /**
@@ -141,7 +258,7 @@ async function lostManage(db: Db, caller: Principal, target: MemberTarget): Prom
 async function share(env: MembersEnv, target: MemberTarget, ownerUserId: string, caller: Principal, body: Record<string, unknown>): Promise<Response> {
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   if (!EMAIL.test(email)) return refuse(400, 'bad-request', 'Enter an email address.');
-  if (!isShareRole(body.role)) return refuse(400, 'bad-request', 'Choose view, comment, edit or owner access.');
+  if (!isShareRole(body.role)) return refuse(400, 'bad-request', 'Choose view, comment, suggest, edit or owner access.');
   const role = body.role;
   const inviter = actingUserId(caller) ?? caller.id;
   // The vault owner is visible to every owner already; this reads that account by its id, never by the email.
@@ -186,43 +303,97 @@ async function share(env: MembersEnv, target: MemberTarget, ownerUserId: string,
   return json({ shared: { email, role } }, 200, NO_STORE);
 }
 
+const AGENT_ROLE_CAP = 'An agent can have at most edit access.';
+const AGENT_NOT_FOUND = 'You have no agent with that ID. Copy it from your agent’s row in Settings → Agents.';
+/** Inside a guarded write: the agent `?2` is live and owned by the caller, bound at `?caller`. */
+const liveOwnAgent = (caller: number) => `EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND owner_user_id = ?${caller} AND revoked_at IS NULL)`;
+
+/** The caller's live agent `agentId`, or null when it is not theirs or not live. */
+function ownLiveAgent(db: D1Database, agentId: string, callerId: string): Promise<{ id: string; name: string } | null> {
+  return db.prepare('SELECT id, name FROM agents WHERE id = ?1 AND owner_user_id = ?2 AND revoked_at IS NULL')
+    .bind(agentId, callerId).first<{ id: string; name: string }>();
+}
+
+/**
+ * Shares the target with one of the caller's own agents by its id (A§8; PRODUCT ruling 20: an id is a label, never
+ * consent, so another person's agent, a co-owner's included, gets the 404 an unknown or revoked id gets). An agent acts
+ * at most as an editor. A new grant answers 201, a repeat or raise 200, a lowering 409 (as for an invite). The write
+ * re-checks that the caller still manages the live target and still owns the live agent.
+ */
+async function shareAgent(env: MembersEnv, target: MemberTarget, caller: Principal, agentId: string, body: Record<string, unknown>): Promise<Response> {
+  if (!isShareRole(body.role)) return refuse(400, 'bad-request', 'Choose view, comment, edit or owner access.');
+  const role = body.role;
+  if (role === 'owner') return refuse(400, 'bad-request', AGENT_ROLE_CAP);
+  const callerId = managerId(caller);
+  const agent = await ownLiveAgent(env.DB, agentId, callerId);
+  if (!agent) return refuse(404, 'agent-not-found', AGENT_NOT_FOUND);
+  const [table, column] = grantTable(target.type);
+  const liveAgent = liveOwnAgent(4);
+  const [inserted, raised] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO ${table} (${column}, principal_id, principal_type, role, added_by, created_at)
+        SELECT ?1, ?2, 'agent', ?3, ?4, ?5 WHERE ${liveAndManaged(target.type, 1, 4)} AND ${liveAgent}
+        ON CONFLICT DO NOTHING`).bind(target.id, agent.id, role, callerId, Date.now()),
+    env.DB.prepare(`UPDATE ${table} SET role = ?3 WHERE ${column} = ?1 AND principal_id = ?2 AND ${rank('role')} < ${rank('?3')}
+        AND ${liveAndManaged(target.type, 1, 4)} AND ${liveAgent}`).bind(target.id, agent.id, role, callerId),
+  ]);
+  const shared = { agentId: agent.id, name: agent.name, role };
+  if (changed(inserted)) return json({ shared }, 201, NO_STORE);
+  if (changed(raised)) return json({ shared }, 200, NO_STORE);
+  if (!await managesLive(env.DB, target.type, target.id, callerId)) return notFound();
+  // Revoked or handed over meanwhile: refused as at the read, whatever grant it already holds.
+  if (!await ownLiveAgent(env.DB, agent.id, callerId)) return refuse(404, 'agent-not-found', AGENT_NOT_FOUND);
+  const [grant] = await grantRows(createDb(env.DB), target, agent.id);
+  if (!grant) return refuse(404, 'agent-not-found', AGENT_NOT_FOUND);
+  if (lower(role, grant.role)) {
+    return refuse(409, 'demotion-unavailable', `${agent.name} already has more access. To lower it, change it under People with access.`);
+  }
+  return json({ shared }, 200, NO_STORE);
+}
+
 const KICK_FAILED = 'The change is saved, but some open windows haven’t closed yet. Try again.';
 
 /**
- * Closes `principalIds` (with their agents) on every doc the target reaches, after the change committed. A DocDO that
- * does not acknowledge answers 503 so the owner retries; a retry kicks again.
+ * Tells `principalIds` (already widened to their live agents) that their access to the target changed: their sidebar
+ * re-reads and their open notes ask for their role again. Best effort: the change stands whether or not it arrives.
  */
-async function kickFrom(
-  db: D1Database, env: MembersEnv, target: MemberTarget, principalIds: string[], at: number, notified = principalIds,
-): Promise<Response | null> {
+async function notifyChanged(db: D1Database, env: MembersEnv, target: MemberTarget, principalIds: string[]): Promise<void> {
+  const principalDO = env.PrincipalDO;
+  if (!principalDO) return;
+  const event = target.type === 'doc' ? { type: 'meta' as const, docIds: [target.id], folderIds: [] } : { type: 'vaults' as const };
+  await Promise.all(principalIds.map((id) => publishTo({ DB: db, PrincipalDO: principalDO }, id, event)
+    .catch((error: unknown) => console.error('workspace access notification failed', error))));
+}
+
+/**
+ * Closes `principalIds` (with their live agents) on every doc the target reaches, after the change committed, and
+ * tells each of them to re-read their sidebar. A DocDO that does not acknowledge answers 503 so the owner retries; a
+ * retry kicks again.
+ */
+async function kickFrom(db: D1Database, env: MembersEnv, target: MemberTarget, principalIds: string[], at: number): Promise<Response | null> {
   if (!env.DocDO) return refuse(503, 'unavailable', KICK_FAILED);
+  const notified = await withAgents(db, principalIds);
   try {
-    await kick({ DB: db, DocDO: env.DocDO }, await docsOf(db, target), { principalIds: await withAgents(db, principalIds) }, at);
+    await kick({ DB: db, DocDO: env.DocDO }, await docsOf(db, target), { principalIds: notified }, at);
   } catch (error) {
     if (!(error instanceof KickFailed)) throw error;
     return refuse(503, 'unavailable', KICK_FAILED);
   }
   // Their sidebar drops what they can no longer open, without a reload.
-  const event = target.type === 'doc' ? { type: 'meta' as const, docIds: [target.id], folderIds: [] } : { type: 'vaults' as const };
-  const principalDO = env.PrincipalDO;
-  if (principalDO) {
-    for (const id of notified) {
-      waitUntil(publishTo({ DB: db, PrincipalDO: principalDO }, id, event).catch((error: unknown) => console.error('workspace kick notification failed', error)));
-    }
-  }
+  waitUntil(notifyChanged(db, env, target, notified));
   return null;
 }
 
 /**
  * PATCH `{principalId | email, role}` changes access and DELETE `{principalId | email}` removes it. A member is named by
- * id: lowering or removing them kicks them (a raise waits for their reload, A§8). An invite still open is named by
- * email; it has granted nothing, so changing it kicks nobody.
+ * id: lowering or removing them kicks them; a raise kicks nobody and only tells them, so their open notes ask for the
+ * new role and reconnect once their edits are acked (A§8). An invite still open is named by email; it has granted
+ * nothing, so changing it kicks nobody.
  */
 async function change(
   db: Db, env: MembersEnv, target: MemberTarget, ownerUserId: string, caller: Principal, body: Record<string, unknown>, remove: boolean,
 ): Promise<Response> {
   const role = body.role;
-  if (!remove && !isShareRole(role)) return refuse(400, 'bad-request', 'Choose view, comment, edit or owner access.');
+  if (!remove && !isShareRole(role)) return refuse(400, 'bad-request', 'Choose view, comment, suggest, edit or owner access.');
   const [table, column] = grantTable(target.type);
   const callerId = managerId(caller);
   if (typeof body.email === 'string') {
@@ -253,6 +424,7 @@ async function change(
       if (!remove || !principalId || principalId === ownerUserId) return refuse(404, 'not-found', 'That person no longer has access here.');
       return (await kickFrom(env.DB, env, target, [principalId], Date.now())) ?? json({ removed: { principalId } }, 200, NO_STORE);
     }
+    if (!remove && grant.principalType === 'agent' && role === 'owner') return refuse(400, 'bad-request', AGENT_ROLE_CAP);
     let done: boolean;
     if (remove) {
       const [person] = grant.principalType === 'user'
@@ -264,16 +436,21 @@ async function change(
           .bind(target.type, target.id, person?.email.toLowerCase() ?? '', Date.now(), callerId),
         env.DB.prepare(`DELETE FROM ${table} WHERE ${column} = ?1 AND principal_id = ?2 AND ${manages(target, 1, 3)}`).bind(target.id, principalId, callerId),
         // Invites they sent die with their manage, for good (A§8).
-        reapDeadInvites(env.DB, Date.now()),
+        reapDeadInvites(env.DB, Date.now(), { inviter: principalId }),
       ]);
       done = changed(deleted);
     } else {
+      // PRODUCT ruling 20: any manager may lower an agent's grant, but only its owner raises it, while the key is live.
+      const agentRaise = grant.principalType === 'agent' && lower(grant.role, role as Role);
       const [updated] = await env.DB.batch([
         env.DB.prepare(`UPDATE ${table} SET role = ?3 WHERE ${column} = ?1 AND principal_id = ?2 AND role = ?4
-          AND ${manages(target, 1, 5)}`).bind(target.id, principalId, role, grant.role, callerId),
-        reapDeadInvites(env.DB, Date.now()),
+          AND ${manages(target, 1, 5)}${agentRaise ? ` AND ${liveOwnAgent(5)}` : ''}`).bind(target.id, principalId, role, grant.role, callerId),
+        reapDeadInvites(env.DB, Date.now(), { inviter: principalId }),
       ]);
       done = changed(updated);
+      if (!done && agentRaise && !await ownLiveAgent(env.DB, principalId, callerId)) {
+        return (await lostManage(db, caller, target)) ?? refuse(404, 'agent-not-found', AGENT_NOT_FOUND);
+      }
     }
     if (!done) {
       const lost = await lostManage(db, caller, target);
@@ -281,7 +458,11 @@ async function change(
       continue;
     }
     const raise = !remove && lower(grant.role, role as Role);
-    if (!raise) {
+    if (raise) {
+      // No kick: a kick closes their sockets from here and cannot wait for their edits in flight.
+      waitUntil(withAgents(env.DB, [principalId]).then((ids) => notifyChanged(env.DB, env, target, ids))
+        .catch((error: unknown) => console.error('workspace access notification failed', error)));
+    } else {
       const failed = await kickFrom(env.DB, env, target, [principalId], Date.now());
       if (failed) return failed;
     }
@@ -302,16 +483,34 @@ export async function handleMembers(request: Request, env: MembersEnv, target: M
   if (!access) return notFound();
   const owner = access.role === 'owner';
   if (request.method === 'GET') {
-    const members = await listMembers(db, target, access.ownerUserId, owner);
+    // The mention roster: everyone with access through a grant here or above, names only.
+    if (target.type === 'doc' && new URL(request.url).searchParams.get('scope') === 'effective') {
+      return json({ members: await listMembers(db, await effectiveGrantRows(env.DB, target.id, access.ownerUserId), access.ownerUserId, false) }, 200, NO_STORE);
+    }
+    const grants = await grantRows(db, target);
+    const members = await listMembers(db, grants, access.ownerUserId, owner);
     if (!owner) return json({ members }, 200, NO_STORE);
-    const invites = (await liveInvites(env.DB, target)).map(({ email, role }) => ({ email, role }));
-    return json({ members, invites }, 200, NO_STORE);
+    // An owner also sees who reaches it from above, naming only the places they manage.
+    const [invites, inherited, name] = await Promise.all([
+      liveInvites(env.DB, target).then((rows) => rows.map(({ email, role }) => ({ email, role }))),
+      inheritedMembers(env, db, target, grants, access.ownerUserId, managerId(principal)),
+      targetName(env.DB, target),
+    ]);
+    const withAlso = members.map((member) => {
+      const also = inherited.also.get(member.principalId);
+      return also ? { ...member, also } : member;
+    });
+    return json({ name, members: withAlso, invites, inherited: inherited.groups }, 200, NO_STORE);
   }
   if (!owner) return refuse(403, 'forbidden', `Only the owner can share this ${noun(target)}.`);
   const body = await readJsonObject(request);
   if (!body) return refuse(400, 'bad-request', 'The request body must be a JSON object.');
   // Every write below re-checks manage in its own statement, so a demotion that lands while the body arrives wins.
-  if (request.method === 'POST') return share(env, target, access.ownerUserId, principal, body);
+  if (request.method === 'POST') {
+    return typeof body.agentId === 'string'
+      ? shareAgent(env, target, principal, body.agentId, body)
+      : share(env, target, access.ownerUserId, principal, body);
+  }
   return change(db, env, target, access.ownerUserId, principal, body, request.method === 'DELETE');
 }
 

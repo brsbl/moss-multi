@@ -8,7 +8,8 @@ export function mintNonce(): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
-export function contentSecurityPolicy(nonce: string, requestUrl: string): string {
+/** `ancestors`: the other sites' origins MOSS_FRAME_ANCESTORS lets frame the app (auth/config.ts); none by default. */
+export function contentSecurityPolicy(nonce: string, requestUrl: string, ancestors: readonly string[] = []): string {
   const { protocol, host } = new URL(requestUrl);
   const socket = `${protocol === 'https:' ? 'wss' : 'ws'}://${host}`;
   return [
@@ -19,13 +20,16 @@ export function contentSecurityPolicy(nonce: string, requestUrl: string): string
     "frame-src 'self' data: https:",
     "img-src 'self' data: https: blob:",
     "media-src 'self' blob:",
+    // A same-site page gets the session cookie in a frame (A§18), so only the app and the configured sites frame its
+    // pages. The browser checks every ancestor, so a listed site framed by an unlisted one is refused too.
+    ["frame-ancestors 'self'", ...ancestors].join(' '),
   ].join('; ');
 }
 
 /** Sets the policy on an HTML document; other responses pass through untouched. */
-export function withCsp(response: Response, nonce: string, requestUrl: string): Response {
+export function withCsp(response: Response, nonce: string, requestUrl: string, ancestors: readonly string[] = []): Response {
   if (!(response.headers.get('content-type') ?? '').startsWith('text/html')) return response;
   const headers = new Headers(response.headers);
-  headers.set('content-security-policy', contentSecurityPolicy(nonce, requestUrl));
+  headers.set('content-security-policy', contentSecurityPolicy(nonce, requestUrl, ancestors));
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }

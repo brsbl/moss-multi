@@ -4,12 +4,14 @@ import { env, waitUntil } from 'cloudflare:workers';
 import { routePartykitRequest } from 'partyserver';
 import { DocDO } from '@moss-multi/sync';
 import { handleApi } from './api/router.ts';
-import { refusalFor } from './auth/config.ts';
+import { notifySuggestion } from './api/suggestions.ts';
+import { frameAncestors, refusalFor } from './auth/config.ts';
 import { handleAuthRoute } from './auth/route.ts';
 import { asAppEnv } from './env.ts';
 import { BUILD } from './provenance.ts';
 import { mintNonce, withCsp } from './worker/csp.ts';
 import { docAccessCheck } from './worker/doc-access.ts';
+import { drainUnreadBody } from './worker/drain.ts';
 import { testHooksAllowed } from './worker/handlers.ts';
 import { workspaceSocket } from './worker/workspace.ts';
 import { authenticateParty } from './worker/party.ts';
@@ -20,6 +22,8 @@ export { DocDO, PrincipalDO, SearchDO } from '@moss-multi/sync';
 
 // Every DocDO re-validates its sockets through the one resolver before applying a frame (A§8 pull validation).
 DocDO.access = (doEnv) => (doEnv?.DB ? docAccessCheck(doEnv) : null);
+// A new live suggestion reaches the bells of the people who can review it (T5.3).
+DocDO.suggestionNotices = (doEnv) => (doEnv?.DB ? (notice) => notifySuggestion({ DB: doEnv.DB, PrincipalDO: doEnv.PrincipalDO as never }, notice) : null);
 
 const startFetch = createStartHandler(defaultStreamHandler);
 
@@ -37,7 +41,7 @@ export default createServerEntry({
     const refusal = refusalFor(appEnv);
     if (refusal) return refusal;
     try {
-      return await routeRequest(request, {
+      const response = await routeRequest(request, {
         handleWorkspaceSocket: (req) => workspaceSocket(req, appEnv, refuseSocket),
         handleAuth: (req) => handleAuthRoute(req, appEnv),
         handleApi: (req) => handleApi(req, appEnv),
@@ -49,9 +53,11 @@ export default createServerEntry({
         refuseSocket,
         startFetch: async (req) => {
           const nonce = mintNonce();
-          return withCsp(await startFetch(req, { context: { nonce } }), nonce, req.url);
+          return withCsp(await startFetch(req, { context: { nonce } }), nonce, req.url, frameAncestors(appEnv));
         },
       });
+      await drainUnreadBody(request);
+      return response;
     } catch (error) {
       const { pathname } = new URL(request.url);
       waitUntil(Promise.resolve().then(() => console.error(`worker error: ${request.method} ${pathname}`, error)));

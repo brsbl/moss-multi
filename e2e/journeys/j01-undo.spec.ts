@@ -6,6 +6,7 @@ import type { Actor, Actors } from '../lib/actors.ts';
 import { SYNC_UNACKED_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { grantDoc } from '../lib/grants.ts';
+import { CARET_SCENARIOS, MOSS_UNDO_CARET, MOSS_UNDO_STEPS, START_MARKDOWN, UNDO_SCENARIOS, undoCaret, undoSteps } from '../lib/undo-steps.ts';
 
 const PEER_TIMEOUT = 10_000;
 /** Past the undo capture window (1 s), so the next edit is its own step. */
@@ -54,17 +55,43 @@ async function press(ada: Actor, ben: Actor, id: string, key: string, times: num
   }
   return text;
 }
+/**
+ * Ada presses `key` until the body is `want`, at most `max` times, checking each press as `press` does; returns the
+ * presses. Steps follow Moss's history (T9.13), whose boundaries inside a burst of keys depend on how the editor
+ * received them, and these legs are about whose text an undo touches, not how many steps a burst took.
+ */
+async function pressUntil(ada: Actor, ben: Actor, id: string, key: string, want: string, max: number, kept: string[]): Promise<number> {
+  for (let i = 1; i <= max; i++) {
+    if ((await press(ada, ben, id, key, 1, kept)) === want) return i;
+  }
+  throw new Error(`${key} ${max} times never reached ${JSON.stringify(want)}: ${JSON.stringify(await docText(ada, id))}`);
+}
 /** The caret at the end of the paragraph starting with `start`, then `left` characters back. */
 async function caretAtEnd(actor: Actor, id: string, start: string, left = 0) {
   await paragraph(actor, id, start).click();
+  // Lexical marks a pointer press and takes the next selectionchange as the click's own (lexical 0.48.0, onPointerDown
+  // and onDocumentSelectionChange). A character handled before that event is followed by a selection-only update, and
+  // Moss's history (T9.13) then starts a new step at the second character. No person types within 30 ms of a click, so
+  // the helper waits until the editor has taken the click. A click that moves nothing fires no event: the wait then
+  // ends at its bound.
+  await ui.body(actor, id).evaluate((element) => new Promise<void>((done) => {
+    const editor = (element as HTMLElement & { __lexicalEditor: { _inputState: { isSelectionChangeFromMouseDown: boolean } } }).__lexicalEditor;
+    const until = performance.now() + 500;
+    const check = () => {
+      if (!editor._inputState.isSelectionChangeFromMouseDown || performance.now() >= until) done();
+      else setTimeout(check, 5);
+    };
+    check();
+  }));
   const caretIn = () => actor.page.evaluate(() => {
     const node = window.getSelection()?.anchorNode;
     return (node instanceof Element ? node : node?.parentElement)?.closest('p')?.textContent ?? '';
   });
   await expect.poll(caretIn, { message: `${actor.label}: the caret is in "${start}"` }).toMatch(new RegExp(`^${start}`));
   await actor.page.keyboard.press('End');
-  if (left === 0) return;
-  // Arrow keys raced the editor's own selection handling in CI, so the caret moves through the editor.
+  // Arrow keys raced the editor's own selection handling in CI, so the caret moves through the editor. A caret on its
+  // text node, never on the paragraph: Moss's history (T9.13) makes the first key after a caret on the paragraph a step
+  // of its own, and these legs count steps.
   await ui.body(actor, id).evaluate((element, { start, left }) => {
     const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
     editor.update(() => {
@@ -76,6 +103,20 @@ async function caretAtEnd(actor: Actor, id: string, start: string, left = 0) {
       text.select(at, at);
     }, { discrete: true });
   }, { start, left });
+}
+
+/**
+ * Holds Ada's undo step open until the returned release, as a large paste holds its own (BodyUndo.hold): keys typed
+ * at a person's pace are several steps (T9.13), and these legs need a line created and deleted within one.
+ */
+async function holdStep(actor: Actor, id: string): Promise<() => Promise<void>> {
+  await ui.body(actor, id).evaluate((element) => {
+    type Held = { stopCapturing(): void; hold(): () => void };
+    const undo = (element as unknown as { __lexicalEditor: Record<symbol, Held> }).__lexicalEditor[Symbol.for('@lexical/yjs/UndoManager')]!;
+    undo.stopCapturing();
+    (window as unknown as { __undoRelease: () => void }).__undoRelease = undo.hold();
+  });
+  return async () => { await actor.page.evaluate(() => (window as unknown as { __undoRelease: () => void }).__undoRelease()); };
 }
 
 /** Selects the last `back` characters (`all`: every one) of the paragraph starting with `start` (collapsed: the caret before them), through the editor. */
@@ -107,9 +148,9 @@ test('j01 undo: interleaved typing in one paragraph;Ada\'s Cmd+Z keeps Ben\'s wo
   const full = await converged(ada, ben, id, 'typed');
   expect(full).toBe('Intro line.\n\nAlpha one BEN-TWO three');
   await ada.page.waitForTimeout(NEW_STEP_MS);
-  const undone = await press(ada, ben, id, UNDO, 2, ['BEN-TWO']);
-  expect(undone, 'both of Ada\'s steps are undone and nothing of Ben\'s').toBe('Intro line.\n\n BEN-TWO');
-  const redone = await press(ada, ben, id, REDO, 2, ['BEN-TWO']);
+  // Both of Ada's words are undone and nothing of Ben's.
+  const steps = await pressUntil(ada, ben, id, UNDO, 'Intro line.\n\n BEN-TWO', 4, ['BEN-TWO']);
+  const redone = await press(ada, ben, id, REDO, steps, ['BEN-TWO']);
   expect(redone, 'redo restores the text exactly').toBe(full);
   await actors.reloadAll();
   for (const actor of [ada, ben]) { await ui.waitLive(actor, id); expect(await docText(actor, id)).toBe(full); }
@@ -205,12 +246,14 @@ test('j01 undo: Ada deletes Ben\'s words, undoes that, then undoes her line; his
   expect(await converged(ada, ben, id, 'deleted')).toBe('Intro line.\n\nAlpha');
   await ada.page.waitForTimeout(NEW_STEP_MS);
   // Undoing the delete restores Ben's words as copies made by Ada's client; they are still his.
-  expect(await press(ada, ben, id, UNDO, 1, ['BEN']), 'undoing the delete restores Ben\'s words').toBe('Intro line.\n\nAlpha BEN');
-  expect(await press(ada, ben, id, UNDO, 2, ['BEN']), 'only Ada\'s line is undone').toBe('Intro line.\n\n BEN');
+  // The delete may be more than one step (pressUntil); Ben's words are whole again once it is undone.
+  const deletes = await pressUntil(ada, ben, id, UNDO, 'Intro line.\n\nAlpha BEN', 4, []);
+  // Then only Ada's line is undone.
+  const steps = deletes + await pressUntil(ada, ben, id, UNDO, 'Intro line.\n\n BEN', 3, ['BEN']);
   // Redo replays Ada's own delete of Ben's words last; a second round restores copies of the copies.
-  expect(await press(ada, ben, id, REDO, 3, []), 'redo replays Ada\'s delete last').toBe('Intro line.\n\nAlpha');
-  expect(await press(ada, ben, id, UNDO, 3, ['BEN'])).toBe('Intro line.\n\n BEN');
-  await press(ada, ben, id, REDO, 3, []);
+  expect(await press(ada, ben, id, REDO, steps, []), 'redo replays Ada\'s delete last').toBe('Intro line.\n\nAlpha');
+  expect(await press(ada, ben, id, UNDO, steps, [])).toBe('Intro line.\n\n BEN');
+  await press(ada, ben, id, REDO, steps, []);
   expect(await converged(ada, ben, id, 'redone again')).toBe('Intro line.\n\nAlpha');
 });
 
@@ -240,22 +283,25 @@ test('j01 undo: Ada creates a line and deletes Ben\'s words from it within one u
   const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.');
   if (!ben) throw new Error('no ben');
   await caretAtEnd(ada, id, 'Intro line');
+  const release = await holdStep(ada, id);
   await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
-  // Ada keeps typing at the start of her line, each key within the capture window (1 s), until Ben's words arrive.
+  // Ada keeps typing at the start of her line, within one held step, until Ben's words arrive.
   await selectEnd(ada, id, 'Alpha', 'Alpha'.length, true);
   const benTypes = (async () => {
     await expect(paragraph(ben, id, 'x*Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
     await caretAtEnd(ben, id, 'x*Alpha'); await ben.page.keyboard.type(' BEN');
   })();
-  for (let i = 0; !(await docText(ada, id)).includes(' BEN'); i++) {
-    expect(i, 'Ben\'s words reach Ada').toBeLessThan(80);
+  let i = 0;
+  do {
+    expect(i++, 'Ben\'s words reach Ada').toBeLessThan(80);
     await ada.page.keyboard.type('x');
     await ada.page.waitForTimeout(200);
-  }
+  } while (!(await docText(ada, id)).includes(' BEN'));
   await benTypes;
   await selectEnd(ada, id, 'x*Alpha', ' BEN'.length);
   await ada.page.keyboard.press('Backspace');
   const deleted = await converged(ada, ben, id, 'deleted');
+  await release();
   expect(deleted).toMatch(/^Intro line\.\n\nx+Alpha$/);
   await ada.page.waitForTimeout(NEW_STEP_MS);
   const undone = await press(ada, ben, id, UNDO, 2, ['BEN']);
@@ -295,8 +341,9 @@ for (const { what, select, deleted } of [
     const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Intro line.');
     if (!ben) throw new Error('no ben');
     await caretAtEnd(ada, id, 'Intro line');
+    const release = await holdStep(ada, id);
     await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Alpha');
-    // Ben types at the start of Ada's line while she keeps typing at its end within the capture window (1 s).
+    // Ben types at the start of Ada's line while she keeps typing at its end, within one held step.
     const benTypes = (async () => {
       await expect(paragraph(ben, id, 'Alpha')).toBeVisible({ timeout: PEER_TIMEOUT });
       await selectEnd(ben, id, 'Alpha', 'all', true); await ben.page.keyboard.type('BEN ');
@@ -311,6 +358,7 @@ for (const { what, select, deleted } of [
     await select(ada, id);
     await ada.page.keyboard.press('Backspace');
     expect(await converged(ada, ben, id, 'deleted')).toBe(deleted);
+    await release();
     await ada.page.waitForTimeout(NEW_STEP_MS);
     const undone = await press(ada, ben, id, UNDO, 1, ['BEN']);
     expect(undone, 'only Ada\'s line is undone').toBe('Intro line.\n\nBEN ');
@@ -349,3 +397,51 @@ for (const { what, select, deleted } of [
     for (const actor of [ada, ben]) { await ui.waitLive(actor, id); expect(await docText(actor, id), 'Ben\'s new words survive a reload').toBe(redone); }
   });
 }
+
+for (const scenario of UNDO_SCENARIOS) {
+  test(`j01 undo: steps as in Moss, ${scenario.name}; each Cmd+Z takes back what pristine Moss's does @p:col-3`, async ({ actors, stack }) => {
+    actors.solo('one person\'s undo steps, compared with pristine moss');
+    const ada = await actors.session(await actors.principal('ada'));
+    const result = await ada.context.request.post('/api/docs', { headers: { origin: stack.baseUrl }, data: { title: 'Undo steps', markdown: START_MARKDOWN } });
+    expect(result.status()).toBe(201);
+    const { doc: { id } } = await result.json() as { doc: { id: string } };
+    await ada.goto(`/d/${id}`);
+    await ui.waitLive(ada, id); await ada.observeEditor(id);
+    const steps = await undoSteps(ada.page, ui.body(ada, id), scenario);
+    expect(steps, `${scenario.name}: the same steps as pristine moss (e2e/parity/undo-steps.spec.ts)`).toEqual(MOSS_UNDO_STEPS[scenario.name]);
+  });
+}
+
+// T9.14: after undo and redo the caret is where the change was, as in Moss's history, which keeps the selection
+// with every entry. The same keys run against pristine moss in e2e/parity/undo-steps.spec.ts.
+for (const scenario of CARET_SCENARIOS) {
+  test(`j01 undo: caret as in Moss, ${scenario.name}; the next word lands where pristine Moss's does @p:col-3`, async ({ actors, stack }) => {
+    actors.solo('one person\'s caret after undo and redo, compared with pristine moss');
+    const ada = await actors.session(await actors.principal('ada'));
+    const result = await ada.context.request.post('/api/docs', { headers: { origin: stack.baseUrl }, data: { title: 'Undo caret', markdown: START_MARKDOWN } });
+    expect(result.status()).toBe(201);
+    const { doc: { id } } = await result.json() as { doc: { id: string } };
+    await ada.goto(`/d/${id}`);
+    await ui.waitLive(ada, id); await ada.observeEditor(id);
+    const blocks = await undoCaret(ada.page, ui.body(ada, id), scenario);
+    expect(blocks, `${scenario.name}: the word lands where pristine moss puts it (e2e/parity/undo-steps.spec.ts)`).toEqual(MOSS_UNDO_CARET[scenario.name]);
+  });
+}
+
+test('j01 undo: Ada undoes a line she inserted; her next word lands on the restored line and Ben\'s caret stays put @p:col-3', async ({ actors, stack }) => {
+  const { ada, ben, id } = await setup(actors, stack.baseUrl, 'Alpha line.\n\nBeta line.\n\nGamma line.');
+  if (!ben) throw new Error('no ben');
+  // Ben's caret sits inside a word of the last line while Ada works above it.
+  await caretAtEnd(ben, id, 'Gamma line', 2);
+  await caretAtEnd(ada, id, 'Alpha line');
+  await ada.page.keyboard.press('Enter'); await ada.page.keyboard.type('Inserted');
+  await converged(ada, ben, id, 'inserted');
+  await ada.page.waitForTimeout(NEW_STEP_MS);
+  // Ada's caret moves away first; undo brings it back to the change.
+  await caretAtEnd(ada, id, 'Beta line');
+  await pressUntil(ada, ben, id, UNDO, 'Alpha line.\n\nBeta line.\n\nGamma line.', 3, []);
+  await ada.page.keyboard.type('WHERE');
+  expect(await converged(ada, ben, id, 'Ada typed'), 'Ada\'s word lands at the end of the line the undo restored').toBe('Alpha line.WHERE\n\nBeta line.\n\nGamma line.');
+  await ben.page.keyboard.type('BEN');
+  expect(await converged(ada, ben, id, 'Ben typed'), 'Ben\'s word lands where his caret was').toBe('Alpha line.WHERE\n\nBeta line.\n\nGamma linBENe.');
+});

@@ -143,3 +143,75 @@ it('reopens nothing for a push that announces a trash, or a restore of a note th
     expect(reopenDocs).not.toHaveBeenCalled();
   } finally { off(); }
 });
+
+it('gives up on a workspace refresh whose answer never arrives, headers or body, and asks again within the deadline', async () => {
+  vi.useFakeTimers();
+  const home = (docs: { id: string; title: string; createdAt: number; updatedAt: number }[]) => Response.json({ vault: { id: 'home', name: 'Home' }, docs });
+  let calls = 0;
+  // Neither hung answer honors the abort: the deadline alone must end them.
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    calls += 1;
+    if (calls === 1) return home([]);
+    if (calls === 2) return new Promise<Response>(() => undefined);
+    if (calls === 3) return new Response(new ReadableStream({ start() { /* the body never arrives */ } }), { headers: { 'content-type': 'application/json' } });
+    return home([{ id: 'new', title: 'Created', createdAt: 2000, updatedAt: 2000 }]);
+  });
+  let receive!: (event: Event) => void;
+  const bridge = createBridge({ pathname: () => '/', fetch, subscribeWorkspace: (cb) => { receive = cb; return () => undefined; } });
+  const changed = vi.fn();
+  const off = bridge.notes.onDiskChange(changed);
+  try {
+    await bridge.notes.getAll();
+    receive({ type: 'meta', docIds: ['new'], folderIds: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls, 'the refresh is in flight').toBe(2);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(calls, 'a request with no answer is given up and asked again').toBe(3);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(calls, 'a body that never finishes is given up too').toBe(4);
+    expect((await bridge.notes.getAll()).map((note) => note.id), 'the sidebar converges').toEqual(['new']);
+    expect(changed).toHaveBeenCalled();
+  } finally { off(); }
+});
+
+it('answers what was shared with you from the latest listing, and forgets a doc or folder a refresh drops', async () => {
+  vi.useFakeTimers();
+  let receive!: Parameters<NonNullable<BridgeOptions['subscribeWorkspace']>>[0];
+  let docs = [
+    { id: 'mine', title: 'Mine', createdAt: 1, updatedAt: 1, folderPath: 'Notes', surfaced: false },
+    { id: 'given', title: 'Given', createdAt: 1, updatedAt: 2, folderPath: 'Notes', surfaced: true, sharedWithYou: true },
+    { id: 'inside', title: 'Inside', createdAt: 1, updatedAt: 3, folderPath: 'Notes/Trip', surfaced: false },
+  ];
+  let folders = [
+    { id: 'trip', name: 'Trip', path: 'Notes/Trip', surfaced: true, sharedWithYou: true, createdAt: 1, noteCount: 1 },
+    { id: 'day', name: 'Day', path: 'Notes/Trip/Day', surfaced: false, createdAt: 1, noteCount: 0 },
+    { id: 'own', name: 'Own', path: 'Notes/Own', surfaced: false, createdAt: 1, noteCount: 0 },
+  ];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const ids = new URL(String(input), 'http://localhost').searchParams.getAll('ids');
+    return Response.json({ vault: { id: 'home', name: 'Home' }, folders, docs: ids.length ? docs.filter((row) => ids.includes(row.id)) : docs });
+  });
+  const bridge = createBridge({ pathname: () => '/', fetch, subscribeWorkspace: (cb) => { receive = cb; return () => undefined; } });
+  const off = bridge.notes.onDiskChange(() => undefined);
+  try {
+    await bridge.notes.getAll();
+    const workspace = bridge[WORKSPACE];
+    expect(['mine', 'given', 'inside'].map((id) => workspace.sharedWithYou(id))).toEqual([false, true, false]);
+    expect(['Notes/Trip', 'Notes/Trip/Day', 'Notes/Own', 'Notes/Gone'].map((path) => workspace.sharedFolderWithYou(path))).toEqual([true, false, false, false]);
+
+    // A refresh by ids that no longer lists the doc.
+    docs = docs.filter((row) => row.id !== 'given');
+    receive({ type: 'meta', docIds: ['given'], folderIds: [] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(workspace.sharedWithYou('given'), 'a doc the refresh dropped is no longer shared with you').toBe(false);
+    expect(workspace.sharedFolderWithYou('Notes/Trip'), 'the folder stays until a full read drops it').toBe(true);
+
+    // A full refresh after a vaults event that no longer lists the folder.
+    folders = folders.filter((row) => row.id !== 'trip' && row.id !== 'day');
+    docs = docs.filter((row) => row.id !== 'inside');
+    receive({ type: 'vaults' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(workspace.sharedFolderWithYou('Notes/Trip'), 'a folder the full refresh dropped is no longer shared with you').toBe(false);
+    expect(workspace.sharedWithYou('mine')).toBe(false);
+  } finally { off(); }
+});

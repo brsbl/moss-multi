@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { RETENTION_DAYS, TRASH_COPY, TRASHED_ACTION } from './retention.ts';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
-const ROOTS = ['apps/web/src', 'packages/core/src', 'packages/protocol/src', 'packages/sync/src', 'packages/ui/src', 'packages/viewer/src',
+const ROOTS = ['apps/web/src', 'packages/cli/src', 'packages/core/src', 'packages/protocol/src', 'packages/sync/src', 'packages/ui/src', 'packages/viewer/src',
   'vendor/moss/packages/desktop/src', 'vendor/moss/packages/shared/src'];
 const MODULE = 'packages/protocol/src/retention.ts';
 const R = 'vendor/moss/packages/desktop/src/renderer';
@@ -17,7 +17,9 @@ const R = 'vendor/moss/packages/desktop/src/renderer';
 /** Each place that trashes something, and the files whose copy speaks for it. */
 const SURFACES: Record<string, string[]> = {
   'apps/web/src/api/trash.ts': ['apps/web/src/api/trash.ts'],
-  'apps/web/src/api/folders.ts': ['apps/web/src/api/folders.ts'],
+  // A vault's trash goes through the folder trash; the vault switcher confirms it.
+  'apps/web/src/api/folders.ts': ['apps/web/src/api/folders.ts', 'apps/web/src/host/surfaces/VaultSwitcher.tsx'],
+  'packages/cli/src/api.ts': ['packages/cli/src/program.ts'],
   'apps/web/src/host/bridge/index.ts': ['apps/web/src/host/surfaces/TrashConfirmation.tsx', 'apps/web/src/host/collab/ConnectionNotice.tsx'],
   [`${R}/App.tsx`]: [`${R}/panels/CanvasAreaContent.tsx`, `${R}/editor/MarkdownEditor.tsx`, `${R}/panels/TrashedNotesPanelContent.tsx`],
   [`${R}/panels/NotesListPanelContent.tsx`]: [`${R}/panels/NotesListPanelContent.tsx`, `${R}/panels/TrashedNotesPanelContent.tsx`],
@@ -40,10 +42,10 @@ const codeLines = (text: string) => text.split('\n').filter((line) => !/^\s*(\/\
 const writesDeletedAt = (text: string) => codeLines(text).some((line) => /deleted_at\s*=\s*\?/.test(line) || /\.set\(\{[^}]*\bdeletedAt:\s*(?!null\b)/.test(line));
 /**
  * A call of a delete route: the REST DELETE, or moss's own note and folder delete invokers. Revoking a share link or
- * a member (T2.4) is a DELETE that trashes nothing.
+ * a member (T2.4), or an agent key (T3.6), is a DELETE that trashes nothing.
  */
 const callsDeleteRoute = (text: string) => codeLines(text).some((line) =>
-  (/method:\s*'DELETE'/.test(line) && !/\/(links|members)\//.test(line)) || /(notesApi|foldersApi)\.delete\.invoke\(/.test(line));
+  (/method:\s*'DELETE'/.test(line) && !/\/(links|members|agents)\//.test(line)) || /(notesApi|foldersApi)\.delete\.invoke\(/.test(line));
 const readsModule = (text: string) => /from '@moss-multi\/(protocol|host)\/retention(\.ts)?'/.test(text);
 
 const FORBIDDEN: [RegExp, string][] = [
@@ -89,10 +91,25 @@ describe('retention copy', () => {
 
   it('states the period once, as a minimum the copy promises', () => {
     expect(TRASHED_ACTION).toEqual({ action: 'trashed', restorable: true, retentionDays: 30 });
-    for (const text of [TRASH_COPY.emptyTrash, TRASH_COPY.trashedNote, TRASH_COPY.trashFolder('Plans')]) {
-      expect(text).toMatch(/restored? (it |them )?for 30 days/);
+    for (const text of [TRASH_COPY.emptyTrash, TRASH_COPY.trashedNote, TRASH_COPY.trashFolder('Plans', 'Home'), TRASH_COPY.trashVault('Trip')]) {
+      expect(text).toMatch(/restored? (it |them |the notes |its notes one at a time )?for 30 days/);
       expect(copyProblems('elsewhere.ts', `const copy = ${JSON.stringify(text)};`), 'outside the module the same words would fail').not.toEqual([]);
     }
+  });
+
+  it('says where a trashed folder’s notes come back, which is true: the top of its vault', () => {
+    expect(TRASH_COPY.trashFolder('Plans', 'Home')).toBe(
+      'Move “Plans” and all its notes to Trash? You can restore the notes for 30 days. They go back to “Home”, not into this folder.');
+  });
+
+  it('names no vault for a folder from another vault, whose notes go back to that vault', () => {
+    expect(TRASH_COPY.trashFolder('Plans', null)).toBe(
+      'Move “Plans” and all its notes to Trash? You can restore the notes for 30 days. They go back to the top of their vault, not into this folder.');
+  });
+
+  it('says what a vault’s trash takes and what restoring one of its notes brings back', () => {
+    expect(TRASH_COPY.trashVault('Trip')).toBe('Every note and folder in this vault moves to Trash with it, and everyone it’s shared with loses access. '
+      + 'You can restore its notes one at a time for 30 days. Restoring one brings “Trip” back without its folders.');
   });
 
   describe('each check can fail', () => {

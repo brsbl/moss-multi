@@ -3,13 +3,16 @@
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import type { Browser, BrowserContext, Page, TestInfo } from '@playwright/test';
+import { isLoopback, recordingFor } from '../../scripts/deploy/canary-artifacts.mjs';
 import { APP_STATE_ATTR, NAMES } from './contract.ts';
-import { observeEditor } from './detectors.js';
-import { assertNotInfra, InfraBlocked } from './infra.ts';
+import { authKind, recordAuth } from './auth-pace.ts';
+import { observeEditor, paneExport } from './detectors.js';
+import { browserLog, contextCreated, engineFaultsSince, engineState, hangProbe, systemSnapshot } from './engine.ts';
+import { assertNotInfra, browserCrashIn, engineFaultOf, InfraBlocked } from './infra.ts';
 import {
-  actorFindings, domFindings, principalFindings, typedFindings, type ActorView, type DeclaredHttp, type Finding,
+  actorFindings, awaitingRecovery, domFindings, networkDrops, principalFindings, resyncedDocs, typedFindings, type ActorView, type DeclaredHttp, type Finding,
 } from './invariants.ts';
-import { mintPrincipal, newPrincipal, signIn, type Principal } from './principals.ts';
+import { mintPrincipal, newPrincipal, poolPrincipal, seededPrincipal, signIn, type Principal } from './principals.ts';
 import { makeSeverable, type Sever } from './sever.ts';
 import type { Provenance, Stack } from './stack.ts';
 import { Telemetry } from './telemetry.ts';
@@ -30,6 +33,7 @@ export interface Viewport { width: number; height: number; mobile?: boolean }
 export class Actor implements ActorView {
   readonly declaredHttp: DeclaredHttp[] = [];
   readonly reconnects = new Map<string, number>();
+  readonly tryAgain = new Map<string, number>();
   readonly observations = new Map<string, { mark: string; generation: string }>();
 
   constructor(
@@ -50,6 +54,11 @@ export class Actor implements ActorView {
   /** Declares `n` extra doc-socket opens for `docId` (or every doc) in one document (invariant 3). */
   expectReconnects(n: number, docId = '*'): void {
     this.reconnects.set(docId, (this.reconnects.get(docId) ?? 0) + n);
+  }
+
+  /** Declares `n` try-again (1013) closes for `docId` (or every doc), which off loopback are otherwise findings (invariant 3). */
+  expectTryAgain(n: number, docId = '*'): void {
+    this.tryAgain.set(docId, (this.tryAgain.get(docId) ?? 0) + n);
   }
 
   /** Starts remount detection on the doc's body root (invariant 4); call again after a declared remount. */
@@ -77,8 +86,30 @@ export class Actor implements ActorView {
   }
 }
 
+/** Screenshots are taken against a loopback stack or a fixture page only: off loopback nothing is recorded (T8.Ds). */
+export function recordsScreens(stack: Pick<Stack, 'baseUrl'> | null): boolean {
+  return !stack || isLoopback(stack.baseUrl);
+}
+
 // Per worker process, so every principal minted in a run has its own email.
 let minted = 0;
+/** How long, off loopback, a dropped doc socket's replacement may take to reach sync once the leg ends. */
+const RECOVERY_MS = 15_000;
+/** How long a resynced replica and a fresh load of its doc may take to show the same text. */
+const EXPORT_MS = 15_000;
+
+type ExportVerdict = 'same' | 'different' | 'closed';
+type Shown = { mode: string | null; title: string; body: string } | null;
+
+/**
+ * Whether a resynced replica shows what the server serves: its pane against the same person's fresh load of the doc.
+ * Both modes equal, title and body must match; an editor who chose Suggest or Review sees a private composite the
+ * fresh load (Edit) does not, so then only the title is compared.
+ */
+export function sameExport(replica: Shown, fresh: Shown): boolean {
+  if (!replica || !fresh) return false;
+  return replica.title === fresh.title && (replica.mode !== fresh.mode || replica.body === fresh.body);
+}
 
 export class Actors {
   readonly list: Actor[] = [];
@@ -87,6 +118,8 @@ export class Actors {
   readonly journey: string;
   private soloReason: string | null = null;
   private version: Provenance | null = null;
+  /** When this test's Actors was made: an engine-fault line before it belongs to an earlier test (T9.55c). */
+  private readonly madeAt = Date.now();
 
   constructor(
     private readonly browser: Browser,
@@ -101,10 +134,29 @@ export class Actors {
     return this.options.stack;
   }
 
-  /** A per-run @example.invalid principal, signed up through the auth API as declared setup. */
+  /**
+   * A per-run @example.invalid principal, signed up through the auth API as declared setup. On a canary stack it is
+   * the fixed pool principal for `label` instead (A§21).
+   */
   async principal(label: string): Promise<Principal> {
+    const canary = this.options.stack?.canary;
+    if (canary && (canary.principals ?? 'pool') === 'pool') {
+      const secret = process.env[canary.poolSecretEnv];
+      if (!secret) throw new InfraBlocked(`the canary pool secret ${canary.poolSecretEnv} is not set`);
+      const principal = await poolPrincipal(this.stack.baseUrl, secret, label);
+      this.principals.push(principal);
+      return principal;
+    }
     minted += 1;
-    const principal = await mintPrincipal(this.stack.baseUrl, this.options.runToken, label, minted);
+    const seed = canary?.principals === 'seeded' ? canary.seed : undefined;
+    let principal: Principal;
+    if (seed) {
+      const password = process.env[seed.passwordEnv];
+      if (!password) throw new InfraBlocked(`the suite password ${seed.passwordEnv} is not set`);
+      principal = await seededPrincipal(this.stack.baseUrl, seed, password, this.options.runToken, label, minted);
+    } else {
+      principal = await mintPrincipal(this.stack.baseUrl, this.options.runToken, label, minted);
+    }
     this.principals.push(principal);
     return principal;
   }
@@ -125,6 +177,7 @@ export class Actors {
     const context = await this.browser.newContext(
       size ? { viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: !!size.mobile, hasTouch: !!size.mobile } : {},
     );
+    contextCreated();
     let telemetry: Telemetry | null = null;
     // A routed page's doc sockets are counted by the proxy, which sees them open and close (Telemetry.install).
     const sever = options.severable
@@ -133,6 +186,12 @@ export class Actors {
           return telemetry.routedSocket(url);
         })
       : null;
+    this.options.stack?.budget?.watch(context);
+    // The card's own sign-ins and sign-ups count against the auth limit setup paces under (auth-pace.ts).
+    context.on('response', (response) => {
+      const kind = authKind(response.url(), response.request().method());
+      if (kind && response.status() !== 429) recordAuth(kind);
+    });
     const page = await context.newPage();
     telemetry = Telemetry.install(page, { routed: !!sever });
     await telemetry.ready;
@@ -187,13 +246,19 @@ export class Actors {
     this.soloReason = reason;
   }
 
-  /** Invariants 5, 6 and 9 on every actor now; captures a 2x PNG for `@evidence` tests. */
+  /**
+   * The run's recording policy (A§21): a page is captured only against a loopback target, never staging, and never
+   * when the target is unknown, because a screenshot of a signed-in page is as private as a trace.
+   */
+  private get mayCapture(): boolean {
+    return recordingFor(this.options.stack?.baseUrl).screenshot !== 'off';
+  }
+
+  /** Invariants 5, 6 and 9 on every actor now; captures a 2x PNG for `@evidence` tests where recording is allowed. */
   async checkpoint(name: string): Promise<void> {
     const findings = (await Promise.all(this.list.map((actor) => domFindings(actor)))).flat();
-    if (this.testInfo.tags.includes('@evidence')) {
-      for (const actor of this.list.filter((a) => !a.page.isClosed())) {
-        await this.testInfo.attach(`${name}-${actor.label}.png`, { body: await actor.page.screenshot(), contentType: 'image/png' });
-      }
+    if (this.testInfo.tags.includes('@evidence') && this.mayCapture) {
+      for (const actor of this.list.filter((a) => !a.page.isClosed())) await this.capture(actor, `${name}-${actor.label}.png`);
     }
     if (findings.length > 0) await this.fail(findings, `checkpoint ${name}`);
   }
@@ -218,33 +283,172 @@ export class Actors {
   /** Every invariant finding across every actor. */
   async findings(): Promise<Finding[]> {
     const findings: Finding[] = [];
-    for (const actor of this.list) findings.push(...(await actorFindings(actor, this.journey, await this.versionFor(actor))));
+    const offLoopback = this.options.stack !== null && !isLoopback(this.options.stack.baseUrl);
+    for (const actor of this.list) {
+      const diverged = new Set([...(this.exports.get(actor) ?? new Map())].filter(([, verdict]) => verdict === 'different').map(([docId]) => docId));
+      findings.push(...(await actorFindings(actor, this.journey, await this.versionFor(actor), { offLoopback, diverged })));
+    }
     findings.push(...(await typedFindings(this.list, this.typed)));
     findings.push(...principalFindings(this.principals, this.soloReason));
     return findings;
   }
 
+  /** Per actor, each resynced drop's doc and what its export comparison found (compareExports). */
+  private readonly exports = new Map<Actor, Map<string, ExportVerdict>>();
+
   async assertInvariants(): Promise<void> {
+    await this.awaitRecoveries();
+    await this.compareExports();
+    this.noteDrops();
     const findings = await this.findings();
     this.testInfo.annotations.push({ type: 'invariants', description: JSON.stringify({ findings: findings.length }) });
     if (findings.length > 0) await this.fail(findings, 'invariants');
+    this.options.stack?.budget?.assert(this.journey);
   }
 
-  /** Attaches the census and a 2x PNG of each offending actor, then fails the test. */
+  /**
+   * Off loopback, every network drop this leg's actors heard, for the run's credential-free summary: doc id, actor label,
+   * when it dropped and how long its document took to resync (scripts/deploy/network-drops.mjs judges the run).
+   */
+  private noteDrops(): void {
+    if (!this.options.stack || isLoopback(this.options.stack.baseUrl)) return;
+    const drops = this.list.flatMap((actor) => networkDrops(actor.telemetry.sockets, this.exports.get(actor)).map(({ docId, at, recovered, recoveryMs, export: found }) =>
+      ({ doc: docId, actor: actor.label, at, recovered, recoveryMs, ...(found ? { export: found } : {}) })));
+    if (drops.length > 0) this.testInfo.annotations.push({ type: 'network-drops', description: JSON.stringify(drops) });
+  }
+
+  /**
+   * Off loopback, a doc socket the network dropped near the end of a leg may still be reconnecting, or waiting out its
+   * reconnect delay: its replacement gets up to RECOVERY_MS to reach sync before invariant 3 judges the drop. Nothing
+   * is waited for on loopback.
+   */
+  private async awaitRecoveries(): Promise<void> {
+    if (!this.options.stack || isLoopback(this.options.stack.baseUrl)) return;
+    const deadline = Date.now() + RECOVERY_MS;
+    const pending = () => this.list.some((actor) => !actor.page.isClosed() && awaitingRecovery(actor.telemetry.sockets));
+    while (pending() && Date.now() < deadline) await new Promise((done) => setTimeout(done, 250));
+  }
+
+  /**
+   * Off loopback, a drop recovers only to an identical export (T8.F): each doc whose dropped socket resynced, while its
+   * pane is still open, must show what a fresh load of the doc in the same person's context shows, within EXPORT_MS.
+   * A doc no pane shows any more has no replica left to compare (`closed`).
+   */
+  private async compareExports(): Promise<void> {
+    if (!this.options.stack || isLoopback(this.options.stack.baseUrl)) return;
+    for (const actor of this.list) {
+      const docs = resyncedDocs(actor.telemetry.sockets);
+      if (docs.length === 0) continue;
+      const verdicts = new Map<string, ExportVerdict>();
+      this.exports.set(actor, verdicts);
+      for (const docId of docs) verdicts.set(docId, await this.compareExport(actor, docId));
+    }
+  }
+
+  private async compareExport(actor: Actor, docId: string): Promise<ExportVerdict> {
+    const read = (page: Page): Promise<Shown> => page.evaluate(paneExport, { names: NAMES, docId }).catch(() => null);
+    if (actor.page.isClosed() || (await read(actor.page)) === null) return 'closed';
+    const fresh = await actor.context.newPage();
+    try {
+      await fresh.goto(`/d/${docId}`).catch(() => undefined);
+      const deadline = Date.now() + EXPORT_MS;
+      for (;;) {
+        const [replica, loaded] = [await read(actor.page), await read(fresh)];
+        if (replica === null) return 'closed';
+        if (sameExport(replica, loaded)) return 'same';
+        if (Date.now() >= deadline) return 'different';
+        await new Promise((done) => setTimeout(done, 500));
+      }
+    } finally {
+      await fresh.close().catch(() => undefined);
+    }
+  }
+
+  /** Evidence only: a capture the browser refuses is skipped and noted, never thrown in place of the findings. */
+  private async capture(actor: Actor, name: string): Promise<void> {
+    const shot = await actor.page.screenshot().catch((error: Error) => {
+      this.testInfo.annotations.push({ type: 'capture-skipped', description: `${name}: ${error.message.split('\n')[0]}` });
+      return null;
+    });
+    if (shot) await this.testInfo.attach(name, { body: shot, contentType: 'image/png' });
+  }
+
+  /** Attaches the census and, where recording is allowed, a 2x PNG of each offending actor, then fails the test. */
   private async fail(findings: Finding[], where: string): Promise<never> {
     const census = this.list.map((actor) => ({ label: actor.label, url: actor.page.isClosed() ? null : actor.page.url(), ...actor.telemetry }));
-    await this.testInfo.attach(`${where}-census.json`, { body: JSON.stringify({ findings, census }, null, 2), contentType: 'application/json' });
-    for (const label of new Set(findings.map((f) => f.actor))) {
+    await this.testInfo.attach(`${where}-census.json`, { body: JSON.stringify({ findings, census, engine: engineState() }, null, 2), contentType: 'application/json' });
+    for (const label of this.mayCapture ? new Set(findings.map((f) => f.actor)) : []) {
       const actor = this.list.find((a) => a.label === label);
-      if (actor && !actor.page.isClosed()) {
-        await this.testInfo.attach(`${where}-${label}.png`, { body: await actor.page.screenshot(), contentType: 'image/png' });
-      }
+      if (actor && !actor.page.isClosed() && recordsScreens(this.options.stack)) await this.capture(actor, `${where}-${label}.png`);
     }
     const lines = findings.map((f) => `  invariant ${f.invariant} [${f.actor}] ${f.detail}`);
-    throw new Error(`${where}: ${findings.length} finding(s)\n${lines.join('\n')}`);
+    const message = `${where}: ${findings.length} finding(s)\n${lines.join('\n')}`;
+    // Label only, never a retry: a page whose network process crashed reports the crash itself (T9.48g).
+    const crashed = this.list.find((actor) => browserCrashIn([...actor.telemetry.console.map((c) => c.text), ...actor.telemetry.failed.map((f) => f.failure)]));
+    if (crashed) throw new InfraBlocked(`${message}\n  [${crashed.label}] the browser's network process crashed`);
+    throw new Error(message);
   }
 
-  async dispose(): Promise<void> {
-    await Promise.all(this.list.map((actor) => actor.context.close().catch(() => undefined)));
+  /**
+   * A fixture's teardown: asserts the invariants (unless `assert` is false) and closes every context. A failed WebKit
+   * test, whether its body or the invariants failed, carries the engine evidence (T9.48g). It is reported BLOCKED when
+   * the browser's stderr names an engine fault in its window (engineFaultOf, T9.55c), with the invariants' own message
+   * kept beneath. Label only, never a retry, and the test still fails its job. A passing test whose window holds such a
+   * line only records the count, as an `engine-fault-survived` annotation. A page crash is known here because the
+   * invariants' evaluate on the dead page waits for the engine's report (T9.55g); `settle({ assert: false })` runs no
+   * such wait, so it cannot label a page process abort.
+   */
+  async settle({ assert = true } = {}): Promise<void> {
+    const teardownAt = Date.now();
+    let failed = this.testInfo.status !== this.testInfo.expectedStatus;
+    let error: unknown = null;
+    try {
+      if (assert) await this.assertInvariants();
+    } catch (thrown) {
+      failed = true;
+      error = thrown ?? new Error('the invariants threw nothing');
+    }
+    const webkit = this.browser.browserType().name() === 'webkit';
+    const noted = webkit ? engineFaultsSince(this.madeAt) : [];
+    const fault = webkit
+      ? engineFaultOf({ failed, madeAt: this.madeAt, teardownAt, noted, pages: this.list.map((actor) => ({ label: actor.label, crashes: actor.telemetry.crashes })) })
+      : null;
+    if (!failed && noted.length > 0) {
+      const counts = new Map<string, number>();
+      for (const line of noted) counts.set(line.name, (counts.get(line.name) ?? 0) + 1);
+      this.testInfo.annotations.push({ type: 'engine-fault-survived', description: [...counts].map(([name, n]) => `${n} × ${name}`).join('; ') });
+    }
+    await this.dispose({ capture: failed && webkit });
+    if (fault) {
+      const beneath = error ? `\n  the teardown's error: ${(error as Error).message ?? String(error)}` : '';
+      throw new InfraBlocked(`${fault}${beneath}`);
+    }
+    if (error) throw error;
+  }
+
+  /**
+   * Closes every context, each timed. With `capture` (a failed WebKit test) it first records the engine evidence
+   * (engine.ts) while the pages are still open and attaches it as `engine.json`, before any close can hang, then
+   * attaches the close times as `engine-closes.json`.
+   */
+  async dispose({ capture = false } = {}): Promise<void> {
+    if (capture) {
+      const evidence = {
+        engine: engineState(),
+        pages: this.list.map((actor) => ({ label: actor.label, url: actor.page.isClosed() ? null : actor.page.url(), closed: actor.page.isClosed(), crashes: actor.telemetry.crashes })),
+        probe: await hangProbe(this.browser, this.list, this.options.stack?.baseUrl ?? this.list.map((a) => a.page.url()).find((u) => u.startsWith('http')) ?? null),
+        system: await systemSnapshot(),
+        browserLog: browserLog(),
+      };
+      await this.testInfo.attach('engine.json', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
+    }
+    const closes = await Promise.all(this.list.map(async (actor) => {
+      const start = Date.now();
+      await actor.context.close().catch(() => undefined);
+      return { label: actor.label, ms: Date.now() - start };
+    }));
+    if (capture) {
+      await this.testInfo.attach('engine-closes.json', { body: JSON.stringify({ contextCloses: closes }, null, 2), contentType: 'application/json' });
+    }
   }
 }

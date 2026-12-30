@@ -179,7 +179,7 @@ test('light and dark switch through moss Settings and persist for that viewer on
   const light = await bodyBackground(ada.page);
 
   const choose = async (label: 'Light' | 'Dark') => {
-    await ada.page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await ui.openSettingsDialog(ada.page);
     await ada.page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: label, exact: true }).click();
     await measure.until('theme switch', async () => (await html.getAttribute('data-theme')) === label.toLowerCase());
     await expect(html).toHaveAttribute('data-theme', label.toLowerCase());
@@ -294,7 +294,7 @@ test('no hidden or staged affordance renders in the shell, its menus or Settings
       await expect(page.getByRole('menu')).toBeHidden();
     }
 
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await ui.openSettingsDialog(page);
     await expect(page.getByRole('radiogroup', { name: 'Theme' }), `${actor.label}: Settings opens`).toBeVisible();
     expect(await probeHits(page, 'settings'), `${actor.label}: Settings`).toEqual([]);
     await page.keyboard.press('Escape');
@@ -309,7 +309,9 @@ test('no hidden or staged affordance renders in the shell, its menus or Settings
 });
 
 /** "+ Note", then the new note's id once its pane is live (its title binds in T1.4); `known` are the notes opened before. */
-async function openNewNote(actor: Actor, known: string[] = []): Promise<string> {
+async function openNewNote(actor: Actor, notes: string[] = []): Promise<string> {
+  // A canary pool principal reopens on its last-viewed note (A§4.2), so a pane open before the click is never the new one.
+  const known = [...notes, ...(await ui.paneIds(actor))];
   await actor.page.getByRole('button', { name: 'Create new note' }).click();
   const live = actor.page.locator(`[${EDITOR_PANE_ATTR}][${DOC_STATE_ATTR}="live"]`);
   let docId = '';
@@ -355,21 +357,22 @@ test('no hidden or staged affordance renders on an open note: actions panel, top
 const composerOpens = (page: Page, windowMs = 1_000): Promise<boolean> =>
   page.getByRole('dialog', { name: 'Add comment' }).waitFor({ state: 'attached', timeout: windowMs }).then(() => true, () => false);
 
-test('an open note offers no comment until comments are shared data: no comment button, and ⌘⇧A opens nothing @p:agt-3', async ({ actors }) => {
+test("an open note's toolbars withhold nothing registered, and comments are live: the comment button and ⌘⇧A open the composer @p:agt-3", async ({ actors }) => {
   const [ada] = await twoShells(actors);
   const { page } = ada;
   const docId = await openNewNote(ada);
-  await ui.typeBody(ada, docId, 'A line no comment can hold yet');
+  await ui.typeBody(ada, docId, 'A line a comment can hold');
 
-  // A comment's thread text would live only in an atom that a bound note never saves, so it would vanish on reload.
   await expect(page.getByRole('button', { name: 'Insert slash command' }), "moss's bottom toolbar is on screen").toBeVisible();
   expect.soft(await probeHits(page, 'editor-toolbar'), 'the bottom toolbar').toEqual([]);
   await page.keyboard.press('ControlOrMeta+A');
   await expect(page.getByRole('button', { name: 'Add link' }), 'the selection toolbar is on screen').toBeVisible();
   expect.soft(await probeHits(page, 'editor-toolbar'), 'the selection toolbar').toEqual([]);
-  // Over a selection, moss's ⌘⇧A opens its comment composer.
+  // Comments are shared data since T4.3: the selection toolbar offers moss's comment button, and ⌘⇧A opens the composer.
+  await expect(page.getByRole('button', { name: 'Add comment' }), 'the comment button is on the selection toolbar').toBeVisible();
   await page.keyboard.press('ControlOrMeta+Shift+A');
-  expect.soft(await composerOpens(page), '⌘⇧A opens no comment composer').toBe(false);
+  expect(await composerOpens(page, 5_000), '⌘⇧A opens the comment composer').toBe(true);
+  await page.keyboard.press('Escape');
 });
 
 // Each block with the toolbar control that sits beside moss's comment button. A new canvas opens in its drawing mode,
@@ -383,7 +386,7 @@ const BLOCKS = [
   { query: 'html', option: 'HTML', control: 'Edit HTML', leave: null },
 ];
 
-test('no block toolbar offers a comment until comments are shared data: code, chart, canvas and HTML blocks @p:agt-3', async ({ actors }) => {
+test('no block toolbar offers a withheld affordance: code, chart, canvas and HTML blocks @p:agt-3', async ({ actors }) => {
   const [ada] = await twoShells(actors);
   const { page } = ada;
   const notes: string[] = [];
@@ -408,7 +411,7 @@ test('no block toolbar offers a comment until comments are shared data: code, ch
 const slashLabels = (page: Page): Promise<string[]> =>
   page.locator('button[data-index] .text-sm.font-medium').allTextContents().then((labels) => labels.map((label) => label.trim()));
 
-test('the slash menu offers no hidden or staged command: no Emoji (no OS panel) and no Media (uploads land in M3) @p:agt-3', async ({ actors }) => {
+test('the slash menu offers no hidden command: no Emoji (no OS panel), while Media is offered (T3.1) @p:agt-3', async ({ actors }) => {
   const [ada] = await twoShells(actors);
   const { page } = ada;
   const docId = await openNewNote(ada);
@@ -426,7 +429,7 @@ test('the slash menu offers no hidden or staged command: no Emoji (no OS panel) 
     AFFORDANCES.find((entry) => entry.id === 'emoji-panel')?.probes[0]?.selector ?? '',
   );
   expect(shown, "the slash-menu probe's selector matches a shown command").toBe(1);
-  for (const [query, label] of [['emoji', 'Emoji'], ['media', 'Media']] as const) {
+  for (const [query, label] of [['emoji', 'Emoji']] as const) {
     await page.keyboard.type(query);
     // "Code" leaving the list shows the menu applied the query before the negative check reads it.
     await expect.poll(() => slashLabels(page), { message: `/${query} filters the menu` }).not.toContain('Code');
@@ -435,12 +438,17 @@ test('the slash menu offers no hidden or staged command: no Emoji (no OS panel) 
     for (let i = 0; i < query.length; i += 1) await page.keyboard.press('Backspace');
     await expect.poll(() => slashLabels(page), { message: 'the menu lists every command again' }).toContain('Code');
   }
+  await page.keyboard.type('media');
+  await expect.poll(() => slashLabels(page), { message: '/media offers Media now that uploads land' }).toContain('Media');
   await page.keyboard.press('Escape');
 });
 
 test("the in-app browser offers no back, forward, find or agent action, which a cross-origin page can't serve @p:agt-3", async ({ actors }) => {
   const [ada] = await twoShells(actors);
   const { page } = ada;
+  // The browser frames the page (T3.2); a stand-in answers it, since WebKit logs an unresolvable frame as a console error.
+  await ada.context.route('https://example.invalid/guide', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Guide</title><h1>Guide</h1>' }));
   const docId = await openNewNote(ada);
   await ui.typeBody(ada, docId, 'Read the guide');
   for (let i = 0; i < 'guide'.length; i += 1) await page.keyboard.press('Shift+ArrowLeft');
@@ -454,6 +462,7 @@ test("the in-app browser offers no back, forward, find or agent action, which a 
   await page.getByRole('button', { name: 'Open in Split View', exact: true }).click();
   const close = page.getByRole('button', { name: 'Close browser split tab', exact: true });
   await expect(close, "the in-app browser's header renders").toBeVisible();
+  await expect(page.frameLocator('iframe[src="https://example.invalid/guide"]').locator('h1'), 'the browser frames the page').toHaveText('Guide');
   expect(await probeHits(page, 'browser-split'), "the in-app browser's header").toEqual([]);
   // Positive control: every probe's scope renders with a shown control in it, so an empty result means absence.
   const scopes = new Set(
@@ -471,7 +480,7 @@ test('every DS menu, dialog and tooltip opens inside a data-overlay-surface, eve
   const [ada] = await twoShells(actors);
   const { page } = ada;
 
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await ui.openSettingsDialog(page);
   await expect(page.getByRole('dialog')).toBeVisible();
   await actors.checkpoint('settings-open');
   await page.keyboard.press('Escape');
@@ -497,4 +506,154 @@ test('every DS menu, dialog and tooltip opens inside a data-overlay-surface, eve
   const kinds = new Set(seen.map((record) => record.kind));
   for (const kind of ['portal', 'dialog', 'menu', 'tooltip']) expect(kinds, `a ${kind} opened`).toContain(kind);
   expect(seen.filter((record) => !record.covered), 'surfaces outside a data-overlay-surface').toEqual([]);
+});
+
+// T9.19: the browser's Back and Forward move between notes. A pane going to another note adds one history entry;
+// focus moving between split panes moves the address with it and adds none.
+const historyLength = (page: Page): Promise<number> => page.evaluate(() => window.history.length);
+const addressOf = (docId: string): RegExp => new RegExp(`/d/${docId}$`);
+
+test('split view: clicking between the panes moves the address and adds no history entry; a pane going to another note adds one (T9.19)', async ({ actors }) => {
+  const ada = await openShell(actors, await actors.principal('ada'));
+  actors.solo('one person moves between her own split panes');
+  const { page } = ada;
+  const a = await openNewNote(ada);
+  const b = await openNewNote(ada, [a]);
+  const c = await openNewNote(ada, [a, b]);
+  const row = (docId: string) => page.locator(`[${SIDEBAR_ROW_ATTR}][${DOC_ID_ATTR}="${docId}"]`);
+  // A opens again in the split, then B in its place: each binds once more.
+  ada.expectReconnects(1, a);
+  ada.expectReconnects(1, b);
+
+  await row(a).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open in Split Tab', exact: true }).click();
+  await ui.waitBodyLive(ada, a);
+  await expect.poll(() => ui.paneIds(ada), { message: 'C left, A right' }).toEqual([c, a]);
+  const settled = await historyLength(page);
+  for (const docId of [c, a, c, a]) {
+    await ui.body(ada, docId).click();
+    await expect(page, 'the address follows the focused pane').toHaveURL(addressOf(docId));
+  }
+  expect(await historyLength(page), 'clicking between the panes adds no history entry').toBe(settled);
+
+  // The focused right pane goes to B: that is a visit.
+  await row(b).click();
+  await expect(ui.pane(ada, a), 'the right pane leaves A').toHaveCount(0, { timeout: 15_000 });
+  await ui.waitBodyLive(ada, b);
+  await expect(page).toHaveURL(addressOf(b));
+  expect(await historyLength(page), 'a pane going to another note adds one entry').toBe(settled + 1);
+});
+
+test('split view: Forward to a note trashed while it showed in the other pane leaves the address on the live note still showing (T9.46)', async ({ actors }) => {
+  const ada = await openShell(actors, await actors.principal('ada'));
+  actors.solo('one person moves between her own split panes');
+  const { page } = ada;
+  const a = await openNewNote(ada);
+  const b = await openNewNote(ada, [a]);
+  const c = await openNewNote(ada, [a, b]);
+  const row = (docId: string) => page.locator(`[${SIDEBAR_ROW_ATTR}][${DOC_ID_ATTR}="${docId}"]`);
+  ada.expectReconnects(2, a);
+  ada.expectReconnects(1, b);
+  // Moss's switch back to the pane beside a trashed note binds C once more.
+  ada.expectReconnects(1, c);
+  // C on the left; on the right A, then B (a visit), then Back to A.
+  await row(a).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open in Split Tab', exact: true }).click();
+  await ui.waitBodyLive(ada, a);
+  await expect.poll(() => ui.paneIds(ada), { message: 'C left, A right' }).toEqual([c, a]);
+  await row(b).click();
+  await ui.waitBodyLive(ada, b);
+  await expect(page).toHaveURL(addressOf(b));
+  await page.goBack({ waitUntil: 'commit' });
+  await ui.waitBodyLive(ada, a);
+  await expect.poll(() => ui.paneIds(ada), { message: 'Back shows A on the right' }).toEqual([c, a]);
+  // The left pane, C, takes focus: the live note the address should keep.
+  await ui.body(ada, c).click();
+  await expect(page).toHaveURL(addressOf(c));
+
+  // Her other window trashes B (declared setup: that window's API call); this tab hears it live.
+  const origin = new URL(page.url()).origin;
+  ada.expectHttp(404, `/api/docs/${b}/backlinks`);
+  expect((await ada.context.request.delete(`${origin}/api/docs/${b}`, { headers: { origin } })).status(), 'declared setup: B goes to Trash').toBe(200);
+  await expect(row(b), 'B leaves her notes').toHaveCount(0, { timeout: 5_000 });
+  ada.observations.delete(b);
+  await page.goForward({ waitUntil: 'commit' });
+  await expect(page.getByText(/This note is in Trash/), 'Forward shows B in Trash').toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => ui.paneIds(ada), { message: 'B shows in one pane, beside a live note' }).toContain(b);
+  const [live] = (await ui.paneIds(ada)).filter((id) => id !== b);
+  expect(live, 'a live note still shows in the other pane').toBeDefined();
+  await expect(page, 'the address names the live note still showing, not one that left').toHaveURL(addressOf(live));
+  await ui.waitBodyLive(ada, live);
+});
+
+test("Moss's back arrow is a visit: after A, B, C and the arrow back to B, the browser's Back shows C, then B, then A (T9.19)", async ({ actors }) => {
+  const ada = await openShell(actors, await actors.principal('ada'));
+  actors.solo('one person moves between her own notes');
+  const { page } = ada;
+  const a = await openNewNote(ada);
+  const b = await openNewNote(ada, [a]);
+  const c = await openNewNote(ada, [a, b]);
+  await expect(page).toHaveURL(addressOf(c));
+  // The arrow reopens B, then Back reopens C, B and A.
+  ada.expectReconnects(1, a);
+  ada.expectReconnects(2, b);
+  ada.expectReconnects(1, c);
+  const before = await historyLength(page);
+  await page.evaluate(() => { (window as unknown as { __t919?: boolean }).__t919 = true; });
+  const shows = async (docId: string, when: string) => {
+    await expect(page, `${when}: the address names the note`).toHaveURL(addressOf(docId));
+    await ui.waitBodyLive(ada, docId);
+    await expect.poll(() => ui.paneIds(ada), { message: `${when}: the note is the one pane` }).toEqual([docId]);
+    expect(await page.evaluate(() => Boolean((window as unknown as { __t919?: boolean }).__t919)), `${when}: no page load`).toBe(true);
+  };
+
+  await ui.pane(ada, c).getByRole('button', { name: 'Go back' }).click();
+  await shows(b, "Moss's back arrow");
+  expect(await historyLength(page), "the arrow's move adds one entry").toBe(before + 1);
+  await page.goBack({ waitUntil: 'commit' });
+  await shows(c, 'Back');
+  await page.goBack({ waitUntil: 'commit' });
+  await shows(b, 'Back again');
+  await page.goBack({ waitUntil: 'commit' });
+  await shows(a, 'Back a third time');
+  expect(await historyLength(page), 'Back adds no entry').toBe(before + 1);
+});
+
+// T9.22: the browser tab is named after the focused pane's note, from the same live title as the breadcrumb.
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** "<note> — Moss", with the vault between them when the note lives in the vault on screen (T9.31). */
+const tabOf = (name: string): RegExp => new RegExp(`^${escapeRe(name)} — (?:[^—]+ — )?Moss$`);
+const RENAME_TAB_MS = 1_000;
+
+test('the tab is named after the focused note: "moss" with none open, Untitled for an empty title, a rename within a second, the focused split pane (T9.22)', async ({ actors, stack }) => {
+  const ada = await openShell(actors, await actors.principal('ada'));
+  actors.solo('one person names her own notes');
+  const { page } = ada;
+  // A canary pool principal reopens on its last-viewed note (A§4.2); a fresh one starts on the empty canvas.
+  if (!stack.canary) {
+    await expect(page.locator(`[${EDITOR_PANE_ATTR}]`), 'no note is open yet').toHaveCount(0);
+    expect(await page.title(), 'the empty canvas keeps the page title').toBe('moss');
+  }
+
+  const tok = randomBytes(2).toString('hex');
+  const names = { a: `Apples ${tok}`, b: `Pears ${tok}` };
+  const a = await openNewNote(ada);
+  await expect.poll(() => page.title(), { message: 'a new note with an empty title' }).toMatch(tabOf('Untitled'));
+  await ui.typeTitle(ada, a, names.a);
+  await expect.poll(() => page.title(), { message: 'the tab follows the rename', timeout: RENAME_TAB_MS }).toMatch(tabOf(names.a));
+  const b = await openNewNote(ada, [a]);
+  await expect.poll(() => page.title(), { message: 'the tab names the note now open' }).toMatch(tabOf('Untitled'));
+  await ui.typeTitle(ada, b, names.b);
+  await expect.poll(() => page.title(), { message: 'the tab follows the second rename', timeout: RENAME_TAB_MS }).toMatch(tabOf(names.b));
+
+  // A opens again in the split: it binds once more.
+  ada.expectReconnects(1, a);
+  await page.locator(`[${SIDEBAR_ROW_ATTR}][${DOC_ID_ATTR}="${a}"]`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Open in Split Tab', exact: true }).click();
+  await ui.waitBodyLive(ada, a);
+  await expect.poll(() => ui.paneIds(ada), { message: 'B left, A right' }).toEqual([b, a]);
+  for (const [docId, name] of [[b, names.b], [a, names.a], [b, names.b]] as const) {
+    await ui.body(ada, docId).click();
+    await expect.poll(() => page.title(), { message: `the tab names the focused pane's note, ${name}` }).toMatch(tabOf(name));
+  }
 });

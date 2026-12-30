@@ -2,7 +2,7 @@
 // owner-only probe (A§19).
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migratedD1, type TestD1 } from '../test/d1.ts';
-import { BASE, insertDoc, insertLink, SECRET, signedUpUser, type AuthTestEnv, type TestUser } from '../test/principals.ts';
+import { BASE, insertAgent, insertDoc, insertGrant, insertLink, SECRET, signedUpUser, type AuthTestEnv, type TestUser } from '../test/principals.ts';
 import { d1Projections } from '@moss-multi/sync/projections';
 import { handleApi } from './router.ts';
 
@@ -13,6 +13,7 @@ interface Created {
 
 const created: Created[] = [];
 const probed: string[] = [];
+const exported: string[] = [];
 const renamed: { docId: string; title: string }[] = [];
 let renameFails = false;
 let notificationFails = false;
@@ -27,6 +28,7 @@ const DocDO = {
     create: async (input: unknown) => {
       created.push({ docId: id.name, input });
       await d1Projections(d1.db, publish).title(id.name, (input as { title?: string }).title ?? '');
+      return `Created ${id.name}\n`;
     },
     renameTitle: async (title: string) => {
       if (renameFails) throw new Error('projection unavailable');
@@ -37,6 +39,10 @@ const DocDO = {
     createFromSnapshot: async (input: unknown) => {
       created.push({ docId: id.name, input });
       await d1Projections(d1.db, publish).title(id.name, (input as { title?: string }).title ?? '');
+    },
+    pullMarkdown: async () => {
+      exported.push(id.name);
+      return `Exported ${id.name} {{2+2|4}}\n`;
     },
     probeInstance: async () => {
       probed.push(id.name);
@@ -52,6 +58,7 @@ const PrincipalDO = {
   idFromName: (name: string) => ({ name, toString: () => name }),
   get: (id: { name: string }) => ({
     setName: async () => undefined,
+    takeCreateToken: async () => true,
     takeWriteToken: async () => {
       tokenAsks.push(id.name);
       writeTokens -= 1;
@@ -75,6 +82,7 @@ afterAll(() => d1?.dispose());
 beforeEach(() => {
   created.length = 0;
   probed.length = 0;
+  exported.length = 0;
   renamed.length = 0;
   renameFails = false;
   notificationFails = false;
@@ -116,9 +124,16 @@ describe('POST /api/docs', () => {
     }
   });
 
+  it('answers the created revision\'s export as content, the base the CLI adopts a file against (T7.S4)', async () => {
+    const response = await create(ada.cookie, { title: 'Stem', markdown: 'Body.\n' });
+    expect(response.status).toBe(201);
+    const body = await response.json() as DocBody & { content?: string };
+    expect(body.content).toBe(`Created ${body.doc.id}\n`);
+  });
+
   it('refuses invalid and oversized markdown before creating a doc', async () => {
     expect((await create(ada.cookie, { markdown: 42 })).status).toBe(400);
-    expect((await create(ada.cookie, { markdown: 'é'.repeat(1024 * 1024 + 1) })).status).toBe(413);
+    expect((await create(ada.cookie, { markdown: 'é'.repeat(2 * 1024 * 1024 + 1) })).status).toBe(413);
     expect(created).toEqual([]);
   });
 
@@ -307,5 +322,86 @@ describe('GET /api/docs/:id/access', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ role: 'viewer' });
     }
+  });
+});
+
+describe('GET /api/docs/:id/content (T3.7 Save as Markdown)', () => {
+  const content = (docId: string, cookie: string | null, init: RequestInit = {}, query = '') =>
+    handleApi(new Request(`${BASE}/api/docs/${docId}/content${query}`, { ...init, headers: { ...(cookie ? { cookie } : {}), ...init.headers } }), env);
+
+  it("answers any reader with the DocDO's export as text/markdown, uncached", async () => {
+    const docId = await insertDoc(d1.db, ada);
+    const response = await content(docId, ada.cookie);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe(`Exported ${docId} {{2+2|4}}\n`);
+    const share = await insertLink(d1.db, { docId }, 'viewer');
+    const viaLink = await content(docId, null, {}, `?share=${share}`);
+    expect(viaLink.status, 'an anonymous link reader').toBe(200);
+    expect(exported).toEqual([docId, docId]);
+  });
+
+  it('gives a caller who cannot read the doc the same 404 as a missing doc, without waking the DO', async () => {
+    const docId = await insertDoc(d1.db, ada);
+    const trashed = await insertDoc(d1.db, ada, { deleted: true });
+    const denied = await content(docId, ben.cookie);
+    const missing = await content(crypto.randomUUID(), ben.cookie);
+    expect(denied.status).toBe(404);
+    expect(await denied.text()).toBe(await missing.text());
+    expect((await content(trashed, ada.cookie)).status).toBe(404);
+    expect((await content(docId, null)).status).toBe(401);
+    expect((await content(docId, ada.cookie, { method: 'POST', headers: { origin: BASE } })).status).toBe(405);
+    expect(exported).toEqual([]);
+  });
+});
+
+describe('GET /api/docs and GET /api/vaults (the CLI\'s list and vaults, T7.1)', () => {
+  const get = (path: string, auth: { cookie: string } | { bearer: string } | null) =>
+    handleApi(new Request(`${BASE}${path}`, {
+      headers: auth && 'cookie' in auth ? { cookie: auth.cookie } : auth ? { authorization: `Bearer ${auth.bearer}` } : {},
+    }), env);
+  interface Listed { docs: { id: string; title: string; filename: string; role: string; vaultId: string }[] }
+
+  it('lists the live docs an agent can open, with its owner\'s access, and no trashed or foreign doc @p:agt-1', async () => {
+    const owner = await signedUpUser(env, 'docs-list-owner');
+    const stranger = await signedUpUser(env, 'docs-list-stranger');
+    const mine = await insertDoc(d1.db, owner);
+    const trashed = await insertDoc(d1.db, owner, { deleted: true });
+    const theirs = await insertDoc(d1.db, stranger);
+    const shared = await insertDoc(d1.db, stranger);
+    const agent = await insertAgent(d1.db, owner);
+    await insertGrant(d1.db, { docId: shared }, { id: agent.id, type: 'agent' }, 'commenter');
+    const response = await get('/api/docs', { bearer: agent.key });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const { docs } = (await response.json()) as Listed;
+    const ids = docs.map((doc) => doc.id);
+    expect(ids).toContain(mine);
+    expect(ids).toContain(shared);
+    expect(ids).not.toContain(trashed);
+    expect(ids).not.toContain(theirs);
+    expect(docs.find((doc) => doc.id === mine)).toMatchObject({ title: '', filename: `${mine}.md`, role: 'editor', vaultId: owner.homeId });
+    expect(docs.find((doc) => doc.id === shared)).toMatchObject({ role: 'commenter' });
+    const asOwner = (await (await get('/api/docs', { cookie: owner.cookie })).json()) as Listed;
+    expect(asOwner.docs.find((doc) => doc.id === mine)).toMatchObject({ role: 'owner' });
+  });
+
+  it('lists the caller\'s vaults for a person and an agent', async () => {
+    const owner = await signedUpUser(env, 'docs-vaults-owner');
+    const agent = await insertAgent(d1.db, owner);
+    for (const auth of [{ cookie: owner.cookie }, { bearer: agent.key }]) {
+      const response = await get('/api/vaults', auth);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ vaults: [{ id: owner.homeId, name: 'Home', owned: true }] });
+    }
+  });
+
+  it('answers 401 with no credentials, a share token alone included', async () => {
+    const docId = await insertDoc(d1.db, ada);
+    const share = await insertLink(d1.db, { docId }, 'viewer');
+    expect((await get('/api/docs', null)).status).toBe(401);
+    expect((await get(`/api/docs?share=${share}`, null)).status).toBe(401);
+    expect((await get('/api/vaults', null)).status).toBe(401);
   });
 });

@@ -3,9 +3,11 @@
 // 4401 with no credential or a cookie from another origin, 4404 for a missing or inaccessible doc or a forged or
 // revoked link, 4410 for a trashed one the caller could otherwise open.
 import { CLOSE, encodePartyPrincipal, TRUSTED, type PartyPrincipal } from '@moss-multi/protocol/sync';
+import { ACCOUNT_PARAM } from '@moss-multi/protocol/unsent';
 import { epochKey } from '@moss-multi/sync/access-epoch';
 import { resolveDocAccess } from '../api/access.ts';
 import type { AuthEnv } from '../auth/auth.ts';
+import { addressBucket } from '../auth/client-address.ts';
 import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
 import { createDb } from '../db/client.ts';
 import { crossOriginCookie } from './origin-gate.ts';
@@ -17,6 +19,10 @@ export async function authenticateParty(request: Request, docId: string, env: Au
   const principal = await resolvePrincipal(request, env);
   // Before the doc is looked up, so the close says nothing about whether it exists.
   if (!principal || crossOriginCookie(request, principal, env)) return { ok: false, code: CLOSE.noPrincipal };
+  // A tab that names its account sends only as that account (A§10.6): once the browser's cookie is someone else's, its
+  // session has ended, and nothing it keeps goes out under the other person's name.
+  const account = new URL(request.url).searchParams.get(ACCOUNT_PARAM);
+  if (account !== null && (principal.type !== 'user' || principal.id !== account)) return { ok: false, code: CLOSE.sessionEnded };
   const share = shareTokenOf(request);
   const db = createDb(env.DB);
   // Read before the role, so a change that commits while it is resolved leaves the DocDO a newer epoch to re-check.
@@ -33,6 +39,9 @@ export async function authenticateParty(request: Request, docId: string, env: Au
     [TRUSTED.epoch]: epoch,
   };
   if (principal.type === 'user') headers[TRUSTED.session] = principal.sessionId;
+  // Anonymous answer budgets and socket caps are per link and address (T3.B25).
+  const address = principal.type === 'anonymous' ? addressBucket(request.headers.get('cf-connecting-ip')) : null;
+  if (address) headers[TRUSTED.address] = address;
   // The role and the link's mark come from one read: a socket the link lifted carries it, so revoking the link closes
   // it even when the revocation lands mid-admission; one the link did not lift is not closed by a dead link.
   if (share && (principal.type === 'anonymous' || access.viaLink)) headers[TRUSTED.share] = share;

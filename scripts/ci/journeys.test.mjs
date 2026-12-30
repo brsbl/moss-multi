@@ -29,9 +29,10 @@ describe('groupOf', () => {
     expect(groupOf('j01-registers.spec.ts')).toBe('registers');
     expect(groupOf('j08-share.spec.ts')).toBe('share');
     expect(groupOf('j11-media.spec.ts')).toBe('media');
-    expect(groupOf('j04-hibernation.spec.ts')).toBe('session');
+    expect(groupOf('j04-hibernation.spec.ts')).toBe('hibernation');
     expect(groupOf('j05-trash.spec.ts')).toBe('workspace');
-    expect(groupOf('j18-agents.spec.ts')).toBe('meaning');
+    expect(groupOf('j18-agents.spec.ts')).toBe('cli');
+    expect(groupOf('j18-other.spec.ts')).toBe('meaning');
   });
 
   it('matches whole name segments, and the longest prefix wins', () => {
@@ -115,6 +116,11 @@ describe('shard budget', () => {
     ].join('\n');
     expect(countLegs(text)).toBe(2);
     expect(countLegs("test('a', () => {});\n  test.slow('b', () => {});")).toBe(2);
+  });
+
+  it('takes the legs a spec states when its legs are made in loops', () => {
+    const text = ['// journey-legs: 6', "for (const role of ROLES) for (const drop of DROPS) test(`one ${role} ${drop}`, async () => {});"].join('\n');
+    expect(countLegs(text)).toBe(6);
   });
 
   it("estimates a group as the shard's fixed cost plus its files, scaled by legs declared since they were measured", () => {

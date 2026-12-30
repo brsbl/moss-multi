@@ -8,7 +8,7 @@ import type { Actor, Actors } from '../lib/actors.ts';
 import {
   APP_STATE_ATTR, BODY_BINDING_ATTR, DOC_SOCKET_PATH, DOC_STATE_ATTR, EDITOR_PANE_ATTR, NAMES, ROLE_ATTR, SYNC_UNACKED_ATTR, paneSelector,
 } from '../lib/contract.ts';
-import { cookieHeader, openDocClient } from '../lib/doc-client.ts';
+import { cookieHeader, openDocClient, PROTOCOL_QUERY } from '../lib/doc-client.ts';
 import { acceptInvite, grant } from '../lib/grants.ts';
 import { signIn } from '../lib/principals.ts';
 import { CLOSE } from '../../packages/protocol/src/sync.ts';
@@ -37,7 +37,7 @@ test('j01 setup: Ada shares her note with Ben from the Share dialog, and Ben ope
   await ui.waitAcked(ada, docId);
 
   const dialog = await ui.shareWith(ada, docId, benPrincipal, 'Can edit');
-  await expect(ui.inviteRow(dialog, benPrincipal.email), 'the owner sees the email she shared with, pending until Ben redeems it').toContainText('Invited');
+  await expect(ui.inviteRow(dialog, benPrincipal.email), 'the owner sees the email she shared with, pending until Ben redeems it').toContainText(ui.INVITE_WAITING);
   if (!ada.principal) throw new Error('ada has no principal');
   await expect(ui.accessRow(dialog, ada.principal), 'Ada is listed as the owner').toContainText('Owner');
   await actors.checkpoint('shared');
@@ -50,7 +50,7 @@ test('j01 setup: Ada shares her note with Ben from the Share dialog, and Ben ope
   await ui.waitBodyLive(ben, docId);
   await expect(ui.pane(ben, docId), 'Ben opens the note at the role Ada chose').toHaveAttribute(ROLE_ATTR, 'editor');
   expect(await ui.fieldText(ben, docId, 'body'), "Ben sees Ada's text").toBe(ADA_TEXT);
-  await expect(ui.pane(ben, docId).getByRole('button', { name: 'Share', exact: true }), 'only the owner is offered Share').toHaveCount(0);
+  expect(await ui.offersShare(ben, docId), 'only the owner is offered Share').toBe(false);
   await actors.requireDistinct(2);
 
   await ui.typeBody(ben, docId, BEN_TEXT);
@@ -110,13 +110,16 @@ test('j01 setup: a signed-in stranger opening the note URL gets the denial page;
   await cy.goto(`/d/${docId}`);
   await cy.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: 30_000 });
   await expect(cy.page.getByRole('heading', { name: DENIAL }), 'the stranger sees the denial page').toBeVisible();
+  // Only the next steps that exist (T9.37): back to his notes, or another account; no request-access promise.
+  await expect(cy.page.locator('main').getByRole('button'), 'the denial offers back and another account')
+    .toHaveText(['Go to your notes', 'Use another account']);
   await expect(cy.page.locator('[data-moss-app-shell]'), 'no moss shell opens behind it').toHaveCount(0);
   await expect(cy.page.locator(`[${EDITOR_PANE_ATTR}]`), 'no note opens in its place').toHaveCount(0);
   expect(new URL(cy.page.url()).pathname, 'the address stays on the note').toBe(`/d/${docId}`);
   await actors.checkpoint('denied');
 
   // His own socket to the note, with his cookie and the app's Origin: opened, then closed 4404, never a refused handshake.
-  const url = `${stack.baseUrl.replace(/^http/, 'ws')}${DOC_SOCKET_PATH}${docId}`;
+  const url = `${stack.baseUrl.replace(/^http/, 'ws')}${DOC_SOCKET_PATH}${docId}?${PROTOCOL_QUERY}`;
   expect(await cy.page.evaluate(probe, url), "the stranger's doc socket").toEqual({ opened: true, code: CLOSE.unavailable });
   // The page itself never opened the doc socket and does not retry it.
   await cy.page.waitForTimeout(3_000);
@@ -153,7 +156,7 @@ test('j01 access: a viewer reads the shared note but cannot share, write through
   await expect(ui.body(ben, docId), 'the read-only note remains visible').toBeVisible();
   await expect(ui.body(ben, docId)).toHaveAttribute('contenteditable', 'false');
   expect(await ui.fieldText(ben, docId, 'body')).toBe(ADA_TEXT);
-  await expect(ui.pane(ben, docId).getByRole('button', { name: 'Share', exact: true })).toHaveCount(0);
+  expect(await ui.offersShare(ben, docId)).toBe(false);
 
   const headers = { origin: stack.baseUrl };
   const reshared = await ben.context.request.post(`/api/docs/${docId}/members`, {
@@ -199,10 +202,10 @@ test('j01 discovery: Ben finds a directly shared note in Home without a URL or m
   await expect(row).toBeVisible();
   await expect(ada.page.locator(`[data-sidebar-row][data-doc-id="${docId}"] [draggable="true"]`)).toHaveCount(1);
   await expect(row.locator('[draggable="true"]')).toHaveCount(0);
-  await expect(ben.page.getByRole('button', { name: 'Vault: Home', exact: true })).toBeVisible();
+  await ui.expectVault(ben.page, 'Home');
   await row.click();
   await ui.waitBodyLive(ben, docId);
-  await expect(ben.page.getByRole('button', { name: 'Vault: Home', exact: true })).toBeVisible();
+  await ui.expectVault(ben.page, 'Home');
   await row.click({ button: 'right' });
   await expect(ben.page.getByRole('menuitem', { name: 'Copy Link', exact: true })).toBeVisible();
   await expect(ben.page.getByRole('menuitem', { name: /Move|New folder|Create folder/ })).toHaveCount(0);
@@ -222,11 +225,11 @@ test('j01 discovery: Ben switches to a shared vault and back, with a role badge 
   expect(grant.status()).toBe(201);
   await acceptInvite(ada, { folderId: vault.id }, benPrincipal);
   const ben = await actors.open(benPrincipal);
-  const switcher = ben.page.getByRole('button', { name: 'Vault: Home', exact: true });
-  await switcher.click();
-  const shared = ben.page.getByRole('menuitem', { name: 'Home editor', exact: true });
+  const list = await ui.openVaultList(ben.page);
+  const shared = list.getByRole('menuitemradio', { name: 'Home Can edit', exact: true });
   await expect(shared).toBeVisible();
-  await expect(ben.page.getByRole('menuitem', { name: /New vault|Rename|Delete/ })).toHaveCount(0);
+  // Switching only switches: renaming and trashing a vault live in Settings.
+  await expect(list.getByRole('menuitem', { name: /Rename|Delete|Trash/ })).toHaveCount(0);
   await shared.click();
   const row = ben.page.locator(`[data-sidebar-row][data-doc-id="${docId}"]`);
   await expect(row).toBeVisible();
@@ -234,8 +237,7 @@ test('j01 discovery: Ben switches to a shared vault and back, with a role badge 
   await expect(row).toBeVisible();
   await row.click();
   await ui.waitBodyLive(ben, docId);
-  await switcher.click();
-  await ben.page.getByRole('menuitem', { name: 'Home', exact: true }).click();
+  await ui.switchVault(ben.page, 'Home');
   await expect(row).toHaveCount(0);
   await expect(ui.pane(ben, docId)).toBeVisible();
   await actors.checkpoint('switched-back-with-doc-open');

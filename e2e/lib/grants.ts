@@ -3,9 +3,9 @@
 // email is an invite bound to the email (A§8, T2.8): it grants nothing until the invitee, signed in with that email,
 // redeems it, so declared setup redeems it as following its link would.
 import type { Actor } from './actors.ts';
-import { signIn, type Principal } from './principals.ts';
+import { setupFetch, signIn, type Principal } from './principals.ts';
 
-export type GrantRole = 'viewer' | 'commenter' | 'editor';
+export type GrantRole = 'viewer' | 'commenter' | 'suggester' | 'editor';
 export type InviteTarget = { docId: string } | { folderId: string };
 
 const pathOf = (target: InviteTarget): string =>
@@ -26,7 +26,7 @@ export async function acceptInvite(owner: Actor, target: InviteTarget, member: P
   if (!invite) throw new Error(`no open invite for ${member.email} on ${pathOf(target)}`);
   const token = new URL(invite.url).pathname.replace(/^\/invite\//, '');
   const cookie = (await signIn(origin, member)).map(({ name, value }) => `${name}=${value}`).join('; ');
-  const response = await fetch(`${origin}/api/invites/${token}/accept`, {
+  const response = await setupFetch('setup', `${origin}/api/invites/${token}/accept`, {
     method: 'POST',
     headers: { origin, cookie, accept: 'application/json' },
     signal: AbortSignal.timeout(15_000),
@@ -48,4 +48,16 @@ export async function grant(owner: Actor, target: InviteTarget, member: Principa
 /** `owner` grants `member` a role on the doc. */
 export async function grantDoc(owner: Actor, docId: string, member: Principal, role: GrantRole = 'editor'): Promise<void> {
   await grant(owner, { docId }, member, role);
+}
+
+/** `owner` makes a live share link on the doc at `role` through `POST /api/docs/:id/links`, and returns its token. */
+export async function linkDoc(owner: Actor, docId: string, role: GrantRole = 'viewer'): Promise<string> {
+  const origin = new URL(owner.page.url()).origin;
+  const response = await owner.context.request.post(`${origin}/api/docs/${encodeURIComponent(docId)}/links`, {
+    headers: { origin, 'content-type': 'application/json' },
+    data: { role },
+    timeout: 15_000,
+  });
+  if (!response.ok()) throw new Error(`${owner.label} linking ${docId} at ${role}: ${response.status()} ${(await response.text()).slice(0, 200)}`);
+  return ((await response.json()) as { link: { token: string } }).link.token;
 }

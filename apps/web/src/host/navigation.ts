@@ -2,13 +2,14 @@
 // notices all go through here. `location.assign`, `replace` and `reload` cannot be wrapped (L§4.6), so nothing else in
 // host code calls them. A full load after an auth change drops every in-memory moss and bridge cache. The unload
 // guard stands aside: sign-out and chunk reload have already waited or asked, and an ended session (4401, A§10.5)
-// can never sync what it holds, so asking would not save it.
+// can never sync what it holds, so asking would not save it. Text offered back and not dismissed is the exception
+// (unsavedHere): whatever starts the leave, the browser still asks unless the person already chose to discard it.
 //
 // A notice opens its note in place through moss's own note switch, never a page load, so a sentence typed up to the
 // click is kept whole (L§4.6 navigation mid-typing). From the click until the note is live, keys aimed at nothing are
 // refused visibly rather than landing on the bell or vanishing.
 import { BODY_BINDING_ATTR, DOC_ID_ATTR, DOC_STATE_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { allowUnload, waitForAllAcked } from './collab/unacked.ts';
+import { allowUnload, unsavedHere, waitForAllAcked } from './collab/unacked.ts';
 import { armOpeningGuard } from './opening-guard.ts';
 import { refuseInput } from './refusal.ts';
 
@@ -27,18 +28,24 @@ export function reloadDocument(): void {
 const ACK_WAIT_MS = 5_000;
 export const LEAVE_UNSYNCED = 'Your latest edits haven’t synced yet, so this page stayed open. Try again in a moment.';
 
-/** Leaves for `href` once every edit in the tab is acked; while any is not, the page stays and says why. */
-export async function departTo(href: string): Promise<void> {
+/** Leaves for `href` once every edit in the tab is acked; while any is not, the page stays and says why. True once
+ * the leave has started. */
+export async function departTo(href: string): Promise<boolean> {
   const guard = armOpeningGuard('Opening…');
-  if (await waitForAllAcked(ACK_WAIT_MS)) {
+  if (unsavedHere() === 'unacked') await waitForAllAcked(ACK_WAIT_MS);
+  // Decided after the wait: a suggestion refused during it offers its text back, which lives only in this page.
+  if (unsavedHere() === null) {
     leaveTo(href);
-    return;
+    return true;
   }
   guard.disarm();
   refuseInput(LEAVE_UNSYNCED);
+  return false;
 }
 
-type DocOpener = (docId: string) => void;
+/** Opens a note through moss's switch; a promise of false says it cannot open (gone or no longer shared), and
+ * 'superseded' that the user went elsewhere before it could. */
+type DocOpener = (docId: string) => void | Promise<boolean | 'superseded'>;
 let opener: DocOpener | null = null;
 
 /** The bridge hands moss's in-app note switch (its internal-open subscription) to navigation. */
@@ -53,16 +60,24 @@ export function registerDocOpener(open: DocOpener): () => void {
 const MAX_OPENING_MS = 30_000;
 
 /** Opens a note in this tab, in place; without moss mounted, it is a page load like any other leave. Once its body
- * is bound, a live body takes focus, so keys typed straight on through the switch land in the note that opened. */
-export function openDoc(docId: string): void {
-  if (!opener) {
-    void departTo(`/d/${encodeURIComponent(docId)}`);
-    return;
-  }
+ * is bound, a live body takes focus, so keys typed straight on through the switch land in the note that opened. The
+ * promise is true once the note's body is bound, false when it ends refused or gone (a terminal pane) or never binds,
+ * and 'superseded' when another note was chosen before this one could open. */
+export function openDoc(docId: string): Promise<boolean | 'superseded'> {
+  if (!opener) return departTo(`/d/${encodeURIComponent(docId)}`);
+  let resolve!: (opened: boolean | 'superseded') => void;
+  const result = new Promise<boolean | 'superseded'>((done) => { resolve = done; });
   const guard = armOpeningGuard();
-  const pane = `[${EDITOR_PANE_ATTR}][${DOC_ID_ATTR}="${CSS.escape(docId)}"][${DOC_STATE_ATTR}="live"]`;
+  const ofDoc = `[${EDITOR_PANE_ATTR}][${DOC_ID_ATTR}="${CSS.escape(docId)}"]`;
+  const pane = `${ofDoc}[${DOC_STATE_ATTR}="live"]`;
   const bound = `${pane} [${BODY_BINDING_ATTR}="live"], ${pane} [${BODY_BINDING_ATTR}="readonly"]`;
-  const settle = (body: HTMLElement | null) => {
+  let settled = false;
+  // An open that asks the server first counts no pane, even one already showing the note, until it may open.
+  let answered = true;
+  const settle = (body: HTMLElement | null, superseded = false) => {
+    if (settled) return;
+    settled = true;
+    resolve(superseded ? 'superseded' : body !== null);
     observer.disconnect();
     clearTimeout(timer);
     const active = document.activeElement;
@@ -79,12 +94,24 @@ export function openDoc(docId: string): void {
     guard.disarm();
   };
   const check = () => {
+    if (!answered) return;
     const body = document.querySelector<HTMLElement>(bound);
     if (body) settle(body);
+    else if (document.querySelector(`${ofDoc}[${DOC_STATE_ATTR}="terminal"]`)) settle(null);
   };
   const observer = new MutationObserver(check);
   const timer = setTimeout(() => settle(null), MAX_OPENING_MS);
   observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: [DOC_STATE_ATTR, DOC_ID_ATTR, BODY_BINDING_ATTR] });
-  opener(docId);
+  const asked = opener(docId);
+  if (asked instanceof Promise) {
+    answered = false;
+    void asked.then((opens) => {
+      answered = true;
+      if (opens === 'superseded') settle(null, true);
+      else if (!opens) settle(null);
+      else check();
+    }, () => { answered = true; check(); });
+  }
   check();
+  return result;
 }

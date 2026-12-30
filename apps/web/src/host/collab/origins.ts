@@ -5,6 +5,12 @@ import { DIRTY_TRACKER_DERIVED_TAGS } from '@moss-desktop/renderer/editor/utils/
 
 export const DERIVED_ORIGIN = Symbol('moss-multi:derived');
 
+/**
+ * The takeout of a composition refused at the note's limits (T9.63): not the binding's, so its deletions reach the
+ * editor as a co-editor's do, and no undo stack tracks them.
+ */
+export const LIMIT_ORIGIN = Symbol('moss-multi:limit');
+
 /** Origins the Yjs-to-Lexical path skips: this binding's own writes, plain or derived. */
 export const isOwnOrigin = (origin: unknown, binding: Binding): boolean => origin === binding || origin === DERIVED_ORIGIN;
 

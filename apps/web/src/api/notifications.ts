@@ -2,16 +2,20 @@
 // PrincipalDO, and re-checked against the reader's live access whenever they are read, so a notice about an item they
 // can no longer open is left out, title and all (L§1.6 D-G6). An email is never an authority (PRODUCT ruling 19), so
 // nothing tells an account about an invite before it holds the link: the invite events are an inviter hearing that
-// their invite was accepted, and share notices left from before the ruling.
+// their invite was accepted, and share notices left from before the ruling. Comment notices (T4.4) are a mention and
+// a reply to the reader's thread, written by comments.ts; a suggestion notice (T5.3) is written by suggestions.ts.
 import { inArray, sql } from 'drizzle-orm';
 import type { Principal } from '../auth/principal.ts';
 import { resolvePrincipal } from '../auth/principal.ts';
 import { createDb } from '../db/client.ts';
-import { docs, folders, user } from '../db/schema.ts';
+import { user } from '../db/schema.ts';
 import { json } from '../worker/route.ts';
+import { membershipAccess } from './access.ts';
 import { notify, type InvitesEnv } from './invites.ts';
-import { accessTo } from './members.ts';
 import { NO_STORE, readJsonObject, unauthenticated } from './respond.ts';
+
+const TYPES = ['share-invite', 'invite-accepted', 'mention', 'comment-reply', 'suggestion'] as const;
+type NoticeType = (typeof TYPES)[number];
 
 /** How many of the newest notices the bell shows. */
 export const NOTICE_LIMIT = 50;
@@ -20,7 +24,7 @@ type Reader = Extract<Principal, { type: 'user' }>;
 
 export interface Notice {
   id: string;
-  type: 'share-invite' | 'invite-accepted';
+  type: NoticeType;
   read: boolean;
   createdAt: number;
   /** Who acted: the sharer, or the person who accepted an invite. */
@@ -28,6 +32,10 @@ export interface Notice {
   target: { type: 'doc' | 'folder'; id: string; title: string; kind: 'doc' | 'folder' | 'vault' };
   /** An accepted invite sent to another address than the one it was accepted with. */
   invitedEmail?: string;
+  /** The comment a mention or reply notice is about. */
+  commentId?: string;
+  /** The suggestion a suggestion notice is about. */
+  suggestionId?: string;
 }
 
 interface Row {
@@ -43,6 +51,8 @@ interface Payload {
   targetId: string;
   by: string;
   invitedEmail?: string;
+  commentId?: string;
+  suggestionId?: string;
 }
 
 function parsePayload(text: string): Payload | null {
@@ -54,6 +64,8 @@ function parsePayload(text: string): Payload | null {
       targetId: value.targetId,
       by: value.by,
       ...(typeof value.invitedEmail === 'string' ? { invitedEmail: value.invitedEmail } : {}),
+      ...(typeof value.commentId === 'string' ? { commentId: value.commentId } : {}),
+      ...(typeof value.suggestionId === 'string' ? { suggestionId: value.suggestionId } : {}),
     };
   } catch {
     return null;
@@ -63,27 +75,23 @@ function parsePayload(text: string): Payload | null {
 async function listNotices(d1: D1Database, reader: Reader): Promise<Notice[]> {
   const db = createDb(d1);
   const rows = await db.all<Row>(sql`SELECT id, type, payload_json AS payload, created_at AS createdAt, read_at AS readAt
-    FROM notifications WHERE user_id = ${reader.id} AND type IN ('share-invite', 'invite-accepted')
+    FROM notifications WHERE user_id = ${reader.id} AND type IN (SELECT value FROM json_each(${JSON.stringify(TYPES)}))
     ORDER BY created_at DESC, rowid DESC LIMIT ${NOTICE_LIMIT}`);
-  const live: { row: Row; payload: Payload }[] = [];
-  for (const row of rows) {
+  const parsed = rows.flatMap((row) => {
     const payload = parsePayload(row.payload);
-    if (!payload) continue;
-    // The reader can still open the item through ownership or a grant (a link alone is not membership).
-    if ((await accessTo(db, reader, { type: payload.targetType, id: payload.targetId })) !== null) live.push({ row, payload });
-  }
-  const ids = (type: Payload['targetType']) => [...new Set(live.filter((n) => n.payload.targetType === type).map((n) => n.payload.targetId))];
+    return payload ? [{ row, payload }] : [];
+  });
+  // The reader can still open the item through ownership or a grant (a link alone is not membership), every target
+  // checked at once.
+  const access = await membershipAccess(db, reader, parsed.map(({ payload }) => ({ type: payload.targetType, id: payload.targetId })));
+  const live = parsed.flatMap((n) => {
+    const target = access.get(`${n.payload.targetType}:${n.payload.targetId}`);
+    return target ? [{ ...n, target }] : [];
+  });
   const people = [...new Set(live.map((n) => n.payload.by))];
-  const [docRows, folderRows, userRows] = await Promise.all([
-    ids('doc').length ? db.select({ id: docs.id, title: docs.title }).from(docs).where(inArray(docs.id, ids('doc'))) : [],
-    ids('folder').length ? db.select({ id: folders.id, name: folders.name, kind: folders.kind }).from(folders).where(inArray(folders.id, ids('folder'))) : [],
-    people.length ? db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, people)) : [],
-  ]);
-  const docTitles = new Map(docRows.map((d) => [d.id, d.title.trim() || 'Untitled']));
-  const folderNames = new Map(folderRows.map((f) => [f.id, f]));
+  const userRows = people.length ? await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, people)) : [];
   const names = new Map(userRows.map((u) => [u.id, u]));
-  return live.map(({ row, payload }) => {
-    const folder = folderNames.get(payload.targetId);
+  return live.map(({ row, payload, target }) => {
     const actor = names.get(payload.by);
     const notice: Notice = {
       id: row.id,
@@ -92,10 +100,12 @@ async function listNotices(d1: D1Database, reader: Reader): Promise<Notice[]> {
       createdAt: row.createdAt,
       by: actor?.name ?? 'Someone',
       target: payload.targetType === 'doc'
-        ? { type: 'doc', id: payload.targetId, title: docTitles.get(payload.targetId) ?? 'Untitled', kind: 'doc' }
-        : { type: 'folder', id: payload.targetId, title: folder?.name ?? 'a folder', kind: folder?.kind ?? 'folder' },
+        ? { type: 'doc', id: payload.targetId, title: target.name.trim() || 'Untitled', kind: 'doc' }
+        : { type: 'folder', id: payload.targetId, title: target.name, kind: target.kind },
     };
     if (payload.invitedEmail && actor && payload.invitedEmail !== actor.email.toLowerCase()) notice.invitedEmail = payload.invitedEmail;
+    if (payload.commentId) notice.commentId = payload.commentId;
+    if (payload.suggestionId) notice.suggestionId = payload.suggestionId;
     return notice;
   });
 }

@@ -68,6 +68,10 @@ describe('push', () => {
     expect(push('m0', ['BUILDPLAN.md'])).toMatchObject({ checks: true });
   });
 
+  it('still checks a MIGRATION.md change, because doc-links.test.mjs checks its citations', () => {
+    expect(push('m8', ['MIGRATION.md'])).toMatchObject({ checks: true });
+  });
+
   it('treats unknown changed files (a new branch) as code', () => {
     expect(push('t/T0.2', null)).toMatchObject({ checks: true, build: true });
   });
@@ -284,6 +288,7 @@ describe('isDocsOnlyPath', () => {
     expect(isDocsOnlyPath('docs/design/x.md')).toBe(true);
     expect(isDocsOnlyPath('README.md')).toBe(true);
     expect(isDocsOnlyPath('BUILDPLAN.md')).toBe(false);
+    expect(isDocsOnlyPath('MIGRATION.md')).toBe(false);
     expect(isDocsOnlyPath('e2e/README.md')).toBe(false);
     expect(isDocsOnlyPath('vendor/moss/packages/shared/src/mocks/notes/files/checklist.md')).toBe(false);
     expect(isDocsOnlyPath('package.json')).toBe(false);
@@ -333,11 +338,32 @@ describe('ciOk', () => {
       oracle: { result: results.oracle ?? 'skipped' },
       parity: { result: results.parity ?? 'skipped' },
       viewer: { result: results.viewer ?? 'skipped' },
+      editor: { result: results.editor ?? results.viewer ?? 'skipped' },
+      'editor-host': { result: results['editor-host'] ?? results.checks ?? 'skipped' },
+      memory: { result: results.memory ?? results.checks ?? 'skipped' },
+      canary: { result: results.canary ?? 'skipped' },
+      demo: { result: results.demo ?? 'skipped' },
     };
   }
 
   const checksOnly = { checks: true, build: false, browsers: [] };
   const everything = { checks: true, build: true, browsers: BOTH };
+
+  it('fails when the editor-host artifact job failed or was skipped beside the checks', () => {
+    expect(ciOk(needs(checksOnly, { checks: 'success', 'editor-host': 'failure' })).problems).toEqual(['editor-host: failure (planned to run)']);
+    expect(ciOk(needs(checksOnly, { checks: 'success', 'editor-host': 'skipped' })).problems).toEqual(['editor-host: skipped (planned to run)']);
+  });
+
+  it('fails when the DocDO memory job failed or was skipped beside the checks', () => {
+    expect(ciOk(needs(checksOnly, { checks: 'success', memory: 'failure' })).problems).toEqual(['memory: failure (planned to run)']);
+    expect(ciOk(needs(checksOnly, { checks: 'success', memory: 'skipped' })).problems).toEqual(['memory: skipped (planned to run)']);
+  });
+
+  it('fails when the editor bundle job failed beside the viewer lane', () => {
+    const viewerLane = { checks: true, build: false, browsers: [], viewer: true };
+    expect(ciOk(needs(viewerLane, { checks: 'success', viewer: 'success', editor: 'failure' })).problems).toEqual(['editor: failure (planned to run)']);
+    expect(ciOk(needs(viewerLane, { checks: 'success', viewer: 'success' })).ok).toBe(true);
+  });
 
   it('passes when every planned job passed and the rest were skipped', () => {
     expect(ciOk(needs(checksOnly, { checks: 'success' }))).toEqual({ ok: true, problems: [] });
@@ -371,8 +397,8 @@ describe('ciOk', () => {
 
   it('requires the viewer job when planned', () => {
     const branch = { ...checksOnly, build: true, viewer: true };
-    expect(ciOk(needs(branch, { checks: 'success', build: 'success' })).problems).toEqual(['viewer: skipped (planned to run)']);
-    expect(ciOk(needs(branch, { checks: 'success', build: 'success', viewer: 'failure' })).problems).toEqual(['viewer: failure (planned to run)']);
+    expect(ciOk(needs(branch, { checks: 'success', build: 'success' })).problems).toEqual(['viewer: skipped (planned to run)', 'editor: skipped (planned to run)']);
+    expect(ciOk(needs(branch, { checks: 'success', build: 'success', viewer: 'failure', editor: 'success' })).problems).toEqual(['viewer: failure (planned to run)']);
     expect(ciOk(needs(branch, { checks: 'success', build: 'success', viewer: 'success' })).ok).toBe(true);
   });
 
@@ -393,4 +419,54 @@ it('parallel milestone branches gate the actual closed milestone, while ready mi
   expect(computePlan({ event: 'push', payload: { ref: 'refs/heads/t/T2.1' }, closedMilestone: 1 }).traceMilestone).toBe(1);
   expect(computePlan({ event: 'pull_request', payload: { pull_request: { head: { ref: 'm2' }, base: { ref: 'main' }, draft: false } }, closedMilestone: 0 }).traceMilestone).toBe(2);
   expect(() => computePlan({ event: 'push', closedMilestone: Number.NaN })).toThrow(/closed milestone/);
+});
+
+describe('the canary rehearsal (T8.D)', () => {
+  it('rides every full Chromium lane and a grep naming the canary, never a checks-only run or the nightly', () => {
+    expect(dispatch({}).canary).toBe(true);
+    expect(pr().canary).toBe(true);
+    expect(dispatch({ grep: '@staging', browsers: 'chromium' }).canary).toBe(true);
+    expect(dispatch({ grep: 'j01', browsers: 'chromium' }).canary).toBe(false);
+    expect(dispatch({ browsers: 'webkit' }).canary).toBe(false);
+    expect(push('t/T8.D').canary).toBe(false);
+    expect(nightly().canary).toBe(false);
+    expect(toOutputs(dispatch({}))).toMatch(/^canary=true$/m);
+  });
+
+  it('is required by ci-ok when planned', () => {
+    const plan = dispatch({});
+    const needs = (canary) => ({
+      plan: { result: 'success', outputs: { plan: JSON.stringify(plan) } },
+      checks: { result: 'success' }, build: { result: 'success' }, e2e: { result: 'success' }, macos: { result: 'skipped' },
+      oracle: { result: 'success' }, parity: { result: 'success' }, viewer: { result: 'success' }, editor: { result: 'success' },
+      'editor-host': { result: 'success' }, memory: { result: 'success' }, canary: { result: canary }, demo: { result: 'success' },
+    });
+    expect(ciOk(needs('success')).ok).toBe(true);
+    expect(ciOk(needs('skipped')).problems).toEqual(['canary: skipped (planned to run)']);
+  });
+});
+
+describe('the demo smoke (T8.B2)', () => {
+  it('rides every full Chromium lane and a grep naming the demo, never a checks-only run or the nightly', () => {
+    expect(dispatch({}).demo).toBe(true);
+    expect(pr().demo).toBe(true);
+    expect(dispatch({ grep: 'demo', browsers: 'chromium' }).demo).toBe(true);
+    expect(dispatch({ grep: 'j01', browsers: 'chromium' }).demo).toBe(false);
+    expect(dispatch({ browsers: 'webkit' }).demo).toBe(false);
+    expect(push('t/T8.B2').demo).toBe(false);
+    expect(nightly().demo).toBe(false);
+    expect(toOutputs(dispatch({}))).toMatch(/^demo=true$/m);
+  });
+
+  it('is required by ci-ok when planned', () => {
+    const plan = dispatch({});
+    const needs = (demo) => ({
+      plan: { result: 'success', outputs: { plan: JSON.stringify(plan) } },
+      checks: { result: 'success' }, build: { result: 'success' }, e2e: { result: 'success' }, macos: { result: 'skipped' },
+      oracle: { result: 'success' }, parity: { result: 'success' }, viewer: { result: 'success' }, editor: { result: 'success' },
+      'editor-host': { result: 'success' }, memory: { result: 'success' }, canary: { result: 'success' }, demo: { result: demo },
+    });
+    expect(ciOk(needs('success')).ok).toBe(true);
+    expect(ciOk(needs('failure')).problems).toEqual(['demo: failure (planned to run)']);
+  });
 });

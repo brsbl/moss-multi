@@ -10,9 +10,11 @@ import type { Locator } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
 import {
   APP_STATE_ATTR, BODY_BINDING_ATTR, CONNECTION_BANNER_ATTR, DOC_STATE_ATTR, EDITOR_PANE_ATTR, INPUT_REFUSAL_ATTR, NAMES, SIDEBAR_ROW_ATTR,
-  SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR, TITLE_BINDING_ATTR, TRASH_ROW_ATTR, paneSelector,
+  MODE_ROW_ATTR, REMOTE_CARET_ATTR, REVIEW_BAND_ATTR, ROLE_BAND_ATTR, SUGGEST_MARK_ATTR, SUGGESTIONS_BUTTON_ATTR, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR,
+  TITLE_BINDING_ATTR, TRASH_ROW_ATTR, paneSelector,
 } from '../lib/contract.ts';
 import { grant, grantDoc } from '../lib/grants.ts';
+import { declares } from '../lib/invariants.ts';
 import type { Principal } from '../lib/principals.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { TRASH_COPY } from '../../packages/protocol/src/retention.ts';
@@ -40,8 +42,17 @@ const trashRow = (actor: Actor, docId: string): Locator => actor.page.locator(`[
 const banner = (actor: Actor, docId: string): Locator => ui.pane(actor, docId).locator(`[${CONNECTION_BANNER_ATTR}]`);
 const docSockets = (actor: Actor, docId: string) => actor.telemetry.sockets.filter((socket) => socket.docId === docId && socket.epoch === actor.telemetry.epoch);
 /** 4xx answers this window saw since `since`. */
-const clientErrors = (actor: Actor, since: number) =>
-  actor.telemetry.http.filter((entry) => entry.at >= since && entry.status >= 400 && entry.status < 500).map((entry) => `${entry.status} ${entry.method} ${entry.url}`);
+const clientErrors = (actor: Actor, since: number) => actor.telemetry.http
+  .filter((entry) => entry.at >= since && entry.status >= 400 && entry.status < 500 && !declares(actor.declaredHttp, entry.status, entry.url))
+  .map((entry) => `${entry.status} ${entry.method} ${entry.url}`);
+
+/**
+ * The one 4xx a trash may cause (B178): a backlinks read of the note already on the wire when the trash commits gets
+ * the route's 404. The bridge aborts it and sends none after, so this declares exactly that path; any other 4xx fails.
+ */
+const declareTrashRace = (docId: string, ...actors: Actor[]) => {
+  for (const actor of actors) actor.expectHttp(404, `/api/docs/${docId}/backlinks`);
+};
 
 /** Ada's note with a title and a body, acked, and Ben an editor on it (declared setup). */
 async function sharedNote(actors: Actors, ben: Principal): Promise<{ ada: Actor; docId: string }> {
@@ -54,8 +65,9 @@ async function sharedNote(actors: Actors, ben: Principal): Promise<{ ada: Actor;
   return { ada, docId };
 }
 
-/** Ada trashes the note from its row's context menu in moss's sidebar. */
-async function trashFromSidebar(ada: Actor, docId: string): Promise<void> {
+/** Ada trashes the note from its row's context menu in moss's sidebar; `peers` have it open too. */
+async function trashFromSidebar(ada: Actor, docId: string, ...peers: Actor[]): Promise<void> {
+  declareTrashRace(docId, ada, ...peers);
   await noteRow(ada, docId).click({ button: 'right' });
   await ada.page.getByRole('menuitem', { name: 'Trash', exact: true }).click();
 }
@@ -159,10 +171,33 @@ test('j05-trash: Ada trashes a note while Ben types; everything in Ben goes iner
   await ui.body(ben, docId).click();
   await ben.page.keyboard.press(toEnd);
   const typing = ben.page.keyboard.type(' and Ben keeps typing through it', { delay: 40 });
+  // Ben's typing makes each window re-read the note's backlinks; one in flight when the trash lands answers 404 (a
+  // background read, never shown, declared by trashFromSidebar). Any other 4xx still fails.
+  const inFlight = `/api/docs/${docId}/backlinks`;
   const trashedAt = Date.now();
-  await trashFromSidebar(ada, docId);
+  await trashFromSidebar(ada, docId, ben);
   await expectTerminalInPlace(ben, docId, new RegExp(`^${BODY}`));
   await typing;
+  // Ben's locked window against the copy in Trash: it is ahead when it shows characters the copy does not have, and
+  // then, and only then, it says his last change was not saved.
+  const origin = new URL(ada.page.url()).origin;
+  // The doc closes its sockets before the trash commits, so the copy is read once the trash is in Ada's Trash.
+  const copy = { markdown: '' };
+  await expect.poll(async () => {
+    const kept = await ada.context.request.get(`${origin}/api/trash/${docId}`);
+    if (kept.status() === 200) copy.markdown = ((await kept.json()) as { markdown: string }).markdown;
+    return kept.status();
+  }, { message: 'Ada reads the copy in Trash', timeout: PEER_MS }).toBe(200);
+  const inTrash = copy.markdown.replace(/\n+$/, '');
+  const locked = await ui.fieldText(ben, docId, 'body');
+  expect(locked.startsWith(inTrash), 'the copy in Trash is what Ben\u2019s window shows, or the start of it').toBe(true);
+  const ahead = locked !== inTrash;
+  test.info().annotations.push({ type: 'trash ahead', description: JSON.stringify({ ahead, unsaved: locked.length - inTrash.length }) });
+  expect(await ui.pane(ben, docId).getAttribute(SYNC_UNACKED_ATTR), 'the unsaved mark is set exactly when the window is ahead of Trash').toBe(ahead ? '1' : '0');
+  // Ahead, the words that did not land are also offered back to copy (A§10.6): the notice leads the Recover action.
+  const said = await banner(ben, docId).textContent();
+  if (ahead) expect(said, 'the notice says the last change was not saved exactly when it was not').toMatch(/^This note was moved to Trash\. Your last change was not saved\.(Recover unsaved text \(\d+\))?$/);
+  else expect(said, 'the notice says the last change was not saved exactly when it was not').toBe(TRASH_COPY.peerTrashed);
   const opened = docSockets(ben, docId).length;
   await expectNoKeystrokeLands(ben, docId);
 
@@ -170,7 +205,10 @@ test('j05-trash: Ada trashes a note while Ben types; everything in Ben goes iner
   await expect(noteRow(ben, docId), "and Ben's, without a reload").toHaveCount(0, { timeout: PEER_MS });
   await ben.page.waitForTimeout(NO_RECONNECT_WINDOW_MS);
   expect(docSockets(ben, docId).length, 'a terminal note never reconnects').toBe(opened);
-  for (const actor of [ada, ben]) expect(clientErrors(actor, trashedAt), `${actor.label}: no 4xx after the trash`).toEqual([]);
+  for (const actor of [ada, ben]) {
+    const errors = clientErrors(actor, trashedAt).filter((entry) => !entry.startsWith('404 GET ') || !entry.endsWith(inFlight));
+    expect(errors, `${actor.label}: no 4xx after the trash`).toEqual([]);
+  }
   await actors.checkpoint('trashed-under-ben');
 });
 
@@ -186,7 +224,7 @@ test('j05-trash: Ben, black-holed while the trash lands, goes terminal when his 
 
   // Nothing reaches Ben, not even the DocDO's 4410: his window still thinks it is live.
   sever.blackhole({ swallowCloses: true });
-  await trashFromSidebar(ada, docId);
+  await trashFromSidebar(ada, docId, ben);
   await expect(noteRow(ada, docId)).toHaveCount(0, { timeout: PEER_MS });
   await ui.body(ben, docId).click();
   await ben.page.keyboard.press(toEnd);
@@ -214,7 +252,7 @@ test('j05-trash: a fresh load of a trashed note is the one 404; Ada reads it rea
   expect(other.status()).toBe(201);
   const { doc: { id: otherId } } = (await other.json()) as { doc: { id: string } };
   await expect(noteRow(ada, otherId)).toBeVisible({ timeout: PEER_MS });
-  await trashFromSidebar(ada, docId);
+  await trashFromSidebar(ada, docId, ben);
   await expectTerminalInPlace(ben, docId, BODY);
   await expect(ui.pane(ada, otherId), 'moss opens the next note').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
 
@@ -230,6 +268,10 @@ test('j05-trash: a fresh load of a trashed note is the one 404; Ada reads it rea
   await ben.goto(`/d/${docId}`);
   await expect(ben.page.getByRole('heading', { name: DENIAL }), 'a fresh load gets the denial page').toBeVisible({ timeout: BOOT_TIMEOUT });
   await expect(ben.page.locator(`[${EDITOR_PANE_ATTR}]`)).toHaveCount(0);
+  // Ben waits on an open workspace, so the restore must reach his sidebar live (A§11), with no navigation.
+  await ben.goto('/');
+  await ben.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: BOOT_TIMEOUT });
+  await expect(noteRow(ben, docId), 'not in Ben’s notes while trashed').toHaveCount(0);
 
   // Ada's Trash: the note, when it went there, and its content read-only under the 30-day promise.
   await recordRefusals(ada);
@@ -256,13 +298,12 @@ test('j05-trash: a fresh load of a trashed note is the one 404; Ada reads it rea
   await ada.page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
   await expect(ada.page.getByRole('button', { name: 'Trash', exact: true }), 'moss returns to the notes').toBeVisible();
   await expect(noteRow(ada, docId), 'back in Ada’s notes').toBeVisible({ timeout: PEER_MS });
+  // Before anyone edits the note again, so only the restore's own workspace event can bring it to Ben.
+  await expect(noteRow(ben, docId), 'back in Ben’s notes, live').toBeVisible({ timeout: PEER_MS });
   await ui.openNote(ada, docId);
   await ui.typeBody(ada, docId, ' and Ada after the restore');
   await expect(ui.pane(ada, docId)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: BIND_TIMEOUT });
 
-  await ben.goto('/');
-  await ben.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached', timeout: BOOT_TIMEOUT });
-  await expect(noteRow(ben, docId), 'back in Ben’s notes').toBeVisible({ timeout: PEER_MS });
   await ui.openNote(ben, docId);
   await expect.poll(() => ui.fieldText(ben, docId, 'body'), { timeout: PEER_MS }).toBe(`${BODY} and Ada after the restore`);
   await ui.typeBody(ben, docId, ' then Ben');
@@ -276,6 +317,7 @@ test('j05-trash: a note dropped on the sidebar’s Trash button goes to Trash, a
   const docId = await ui.createNote(ada);
   await ui.typeTitle(ada, docId, 'Dropped on Trash', { enter: true });
   await expect(ui.pane(ada, docId)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: BIND_TIMEOUT });
+  declareTrashRace(docId, ada);
   await noteRow(ada, docId).locator('[draggable="true"]').dragTo(ada.page.getByRole('button', { name: 'Trash', exact: true }));
   await expect(noteRow(ada, docId), 'the dropped note leaves the notes').toHaveCount(0, { timeout: PEER_MS });
   await ada.page.keyboard.press('ControlOrMeta+2');
@@ -307,7 +349,7 @@ test('j05-trash: a code block, a chart and a body H1 survive the trash: no contr
   await expect(benChart.locator('textarea'), 'Ben is editing the chart').toBeVisible();
 
   await expect(noteRow(ada, docId)).toBeVisible({ timeout: PEER_MS });
-  await trashFromSidebar(ada, docId);
+  await trashFromSidebar(ada, docId, ben);
   await expectTerminalInPlace(ben, docId, /^Findings[\s\S]*Details here\./);
   await expectLanguageFixed(ben, ui.pane(ben, docId));
   await expectChartFixed(ben, benChart);
@@ -334,6 +376,7 @@ test('j05-trash: a note trashed while open and then restored comes back live in 
 
   // Her other window trashes the note under this open pane, then restores it (declared setup: that window's API calls).
   const origin = new URL(ada.page.url()).origin;
+  declareTrashRace(docId, ada);
   expect((await ada.context.request.delete(`${origin}/api/docs/${docId}`, { headers: { origin } })).status()).toBe(200);
   await expect(ui.pane(ada, docId), 'the open note goes terminal in place').toHaveAttribute(TERMINAL_REASON_ATTR, 'deleted', { timeout: PEER_MS });
   ada.expectReconnects(1, docId);
@@ -348,6 +391,81 @@ test('j05-trash: a note trashed while open and then restored comes back live in 
   await expect(ui.pane(ada, docId)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: BIND_TIMEOUT });
   expect(await ui.fieldText(ada, docId, 'body')).toBe(`${BODY} and after the restore`);
   await actors.checkpoint('restored-in-place');
+});
+
+test('j05-trash: a note trashed under open windows says so once: the owner’s other window offers Restore, a suggester’s does not, and neither keeps suggestion or presence chrome; presence returns with the restore (T9.46) @p:note-5', async ({ actors }) => {
+  const benPrincipal = await actors.principal('ben');
+  const ada = await openShell(actors, 'ada');
+  const docId = await ui.createNote(ada);
+  await ui.typeTitle(ada, docId, TITLE, { enter: true });
+  await ui.typeBody(ada, docId, BODY);
+  await expect(ui.pane(ada, docId)).toHaveAttribute(SYNC_UNACKED_ATTR, '0', { timeout: BIND_TIMEOUT });
+  await grantDoc(ada, docId, benPrincipal, 'suggester');
+  const ben = await actors.open(benPrincipal, { path: `/d/${docId}` });
+  // A suggester's title stays read-only, so his pane is live once its body is.
+  await expect(ui.pane(ben, docId)).toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await expect(ui.body(ben, docId)).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  const other = await actors.sameAs(ada, { path: `/d/${docId}` });
+  await ui.waitLive(other, docId);
+  await actors.requireDistinct(2);
+  // Ben suggests, so Ada's other window counts an open suggestion and shows his caret.
+  await ui.body(ben, docId).click();
+  await ben.page.keyboard.press(toEnd);
+  await ben.page.keyboard.type(' and a suggestion');
+  await expect(other.page.locator(`[${SUGGESTIONS_BUTTON_ATTR}]`), 'the open suggestion is counted').toHaveCount(1, { timeout: PEER_MS });
+  await expect(ui.pane(other, docId).locator(`[${REMOTE_CARET_ATTR}]`), 'Ben’s caret shows').not.toHaveCount(0, { timeout: PEER_MS });
+  const marks = (actor: Actor) => actor.page.locator(`[${SUGGEST_MARK_ATTR}]`);
+  const paint = (actor: Actor) => actor.page.evaluate(() => ['suggest-insert', 'suggest-delete']
+    .flatMap((name) => [...((CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights?.get(name) ?? [])].map((range) => range.toString())));
+  await expect(marks(other), 'the positive control: Edit mode marks Ben’s pending insertion').not.toHaveCount(0, { timeout: PEER_MS });
+
+  await trashFromSidebar(ada, docId, ben, other);
+  const notices = (actor: Actor) => actor.page.locator(`[${NAMES.retentionNotice}], [${CONNECTION_BANNER_ATTR}]`);
+  for (const actor of [other, ben]) {
+    await expect(ui.pane(actor, docId), `${actor.label}: terminal in place`).toHaveAttribute(TERMINAL_REASON_ATTR, 'deleted', { timeout: PEER_MS });
+    await expect(notices(actor), `${actor.label}: one notice says the note is in Trash`).toHaveCount(1);
+    await expect(actor.page.locator(`[${SUGGESTIONS_BUTTON_ATTR}]`), `${actor.label}: no suggestion count on a note in Trash`).toHaveCount(0);
+    await expect(actor.page.locator(`[${REVIEW_BAND_ATTR}], [${MODE_ROW_ATTR}], [${ROLE_BAND_ATTR}]`), `${actor.label}: no mode or role row`).toHaveCount(0);
+    await expect(ui.pane(actor, docId).locator(`[${REMOTE_CARET_ATTR}]`), `${actor.label}: no caret of someone who is gone`).toHaveCount(0);
+  }
+  // The owner's notice keeps Moss's words and adds Restore; a suggester cannot restore, so his says only what happened.
+  const ownNotice = other.page.locator(`[${NAMES.retentionNotice}]`);
+  await expect(ownNotice).toContainText(TRASH_COPY.trashedNote);
+  await expect(notices(ben)).toHaveText(TRASH_COPY.peerTrashed);
+  await expect(ben.page.getByRole('button', { name: 'Restore', exact: true }), 'no Restore for a suggester').toHaveCount(0);
+  // T9.46: no pending-suggestion mark is left on a note in Trash in the owner's other window.
+  for (const actor of [other]) {
+    await expect(marks(actor), `${actor.label}: no suggestion mark on a note in Trash`).toHaveCount(0);
+    await expect.poll(() => paint(actor), { message: `${actor.label}: no suggestion paint` }).toEqual([]);
+  }
+  // T9.46: the collaborator's card stands where the owner's Moss Trash notice does, with the same warning icon size.
+  for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    for (const actor of [other, ben]) await actor.page.setViewportSize(size);
+    const place = async (notice: Locator) => notice.evaluate((el) => {
+      const icon = el.querySelector('svg')!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      // At 1440 both are one line, so their tops meet; at 390 Moss's longer sentence wraps, so their bottoms do.
+      return { edge: Math.round(window.innerWidth > 600 ? box.top : box.bottom), icon: Math.round(icon.width) };
+    });
+    await expect.poll(async () => [await place(notices(ben)), await place(ownNotice)], { message: `${size.width}: Ben's card matches the owner's Trash notice` })
+      .toEqual([await place(ownNotice), await place(ownNotice)]);
+  }
+  for (const actor of [other, ben]) await actor.page.setViewportSize({ width: 1440, height: 1000 });
+
+  // The restore brings the note back live in every window that had it: each opens one more socket, and Ada's first
+  // window, which Moss moved off the note she trashed, mounts it again.
+  for (const actor of [ada, other, ben]) actor.expectReconnects(1, docId);
+  ada.observations.delete(docId);
+  await ownNotice.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(ui.pane(other, docId), 'Restore brings the note back live in place').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await expect(notices(other), 'and its notice goes').toHaveCount(0);
+  await expect(noteRow(ada, docId), 'back in Ada’s notes').toBeVisible({ timeout: PEER_MS });
+  // T9.46: presence comes back with the note: Ben types again and the owner's other window shows his one caret.
+  await expect(ui.body(ben, docId), 'Ben’s note is live again').toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await ui.body(ben, docId).click();
+  await ben.page.keyboard.press(toEnd);
+  await ben.page.keyboard.type(' again');
+  await expect(ui.pane(other, docId).locator(`[${REMOTE_CARET_ATTR}]`), 'one remote caret, Ben’s').toHaveCount(1, { timeout: PEER_MS });
 });
 
 test('j05-trash: a restore the server refuses shows the server’s sentence, and the note stays in Trash @p:note-5', async ({ actors }) => {
@@ -365,6 +483,13 @@ test('j05-trash: a restore the server refuses shows the server’s sentence, and
   const note = await send('post', '/api/docs', { folderId, title: 'Folder plan' });
   expect(note.status(), 'declared setup: the note').toBe(201);
   const docId = ((await note.json()) as { doc: { id: string } }).doc.id;
+  // Ada's open shell follows the new note and may read its backlinks after the trash lands (the bridge then drops it).
+  ada.expectHttp(404, `/api/docs/${docId}/backlinks`);
+  // It opens the note before the trash, so the trash never lands mid-load: at staging round trips an earlier trash cut
+  // its socket before it connected (T8.2). moss's read of the note's content (the bridge's getContent, which takes a
+  // 404 as "gone") can still be on the wire when the trash lands, at 120 ms round trips in WebKit (run 39126903324).
+  await ui.waitLive(ada, docId);
+  ada.expectHttp(404, `/api/docs/${docId}/content`);
   expect((await send('delete', `/api/folders/${folderId}`)).status(), 'declared setup: the folder goes to Trash').toBe(200);
 
   // Restoring would put the note at the top of Ada's Home, where Ben can't add notes: moss shows why, not "Try again".
@@ -379,4 +504,44 @@ test('j05-trash: a restore the server refuses shows the server’s sentence, and
   await expect(ben.page.getByText(/Try again/), 'never "Try again" for a refusal a retry can’t change').toHaveCount(0);
   await expect(trashRow(ben, docId), 'the note stays in Trash').toBeVisible();
   await expect(ben.page.getByText(/folder is in Trash, so it would return/), 'moss’s notice dismisses itself').toBeHidden({ timeout: 10_000 });
+});
+
+test('j05-trash: on a narrow window, a refused restore’s notice stands clear of the open note’s Trash notice @p:note-5', async ({ actors }) => {
+  const ada = await openShell(actors, 'ada');
+  actors.solo('one owner restores her own trashed note');
+  await ada.page.setViewportSize({ width: 720, height: 800 });
+  const origin = new URL(ada.page.url()).origin;
+  const made = await ada.context.request.post(`${origin}/api/docs`, { headers: { origin }, data: { title: TITLE, markdown: BODY } });
+  expect(made.status(), 'declared setup: a note').toBe(201);
+  const docId = ((await made.json()) as { doc: { id: string } }).doc.id;
+  // As in the folder leg: the shell follows the new note, so the trash waits until it is open (at staging round trips
+  // a trash during the load cut its socket before it connected), and moss's reads of its content and backlinks can
+  // still be on the wire when the trash lands.
+  await ui.waitLive(ada, docId);
+  ada.expectHttp(404, `/api/docs/${docId}/content`);
+  declareTrashRace(docId, ada);
+  expect((await ada.context.request.delete(`${origin}/api/docs/${docId}`, { headers: { origin } })).status(), 'declared setup: it goes to Trash').toBe(200);
+
+  await ada.page.getByRole('button', { name: 'Trash', exact: true }).click();
+  await trashRow(ada, docId).click();
+  const notice = ada.page.locator(`[${NAMES.retentionNotice}]`);
+  await expect(notice, 'the open trashed note says it is in Trash').toContainText(TRASH_COPY.trashedNote, { timeout: BIND_TIMEOUT });
+
+  // The live-note cap refuses the restore (answered here: filling the cap takes thousands of notes).
+  const CAP = 'You have 10,000 notes, the limit. Move some to Trash to restore this one.';
+  await ada.page.route(`**/api/docs/${docId}/restore`, (route) =>
+    route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'note-cap', message: CAP }) }));
+  ada.expectHttp(409, `/api/docs/${docId}/restore`);
+  await trashRow(ada, docId).click({ button: 'right' });
+  await ada.page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
+  const toast = ada.page.getByText(CAP, { exact: true });
+  await expect(toast, 'the refusal shows the server’s sentence').toBeVisible();
+  await expect(notice, 'and the Trash notice stays').toBeVisible();
+  // The refusal's whole card (the sentence's parent) against the Trash notice's card.
+  const [a, b] = [await toast.locator('xpath=..').boundingBox(), await notice.boundingBox()];
+  expect(a && b, 'both are laid out').toBeTruthy();
+  const apart = a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y || a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x;
+  expect(apart, `the notices do not overlap: refusal ${JSON.stringify(a)}, Trash ${JSON.stringify(b)}`).toBe(true);
+  await expect(trashRow(ada, docId), 'the note stays in Trash').toBeVisible();
+  await expect(toast, 'moss’s notice dismisses itself').toBeHidden({ timeout: 10_000 });
 });

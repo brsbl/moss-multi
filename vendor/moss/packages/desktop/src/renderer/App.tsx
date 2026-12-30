@@ -174,8 +174,17 @@ import {
 import { hidden } from '@moss-multi/host/affordances';
 // moss-multi seam: new-note (A§9, R2)
 import { armOpeningGuard } from '@moss-multi/host/opening-guard';
+// moss-multi seam: capabilities (T3.B17): "+ Note" and Cmd/Ctrl+N create only where the caller may add notes
+import { canCreateNote, noteTargetFolder } from '@moss-multi/host/folders';
+// moss-multi seam: notice-stack (T3.B17): a failure notice never covers the open note's Trash notice
+import { standAboveTrashNotice } from '@moss-multi/host/notice-stack';
 // moss-multi seam: phone-shell (T2.7, deviation 11): below 640 px the notes panel overlays the canvas
-import { useNarrow } from '@moss-multi/host/viewport';
+import { COMPACT_ACTIONS_PANEL_CLASS, useNarrow, useBelowMd } from '@moss-multi/host/viewport';
+// moss-multi seam: pin-active-note (T9.48a): a note shown because nothing is chosen becomes the choice
+import { activeNoteSelectionAtom } from '@moss/shared/state/atoms';
+import { pinActiveNote, type PinMemory } from '@moss-multi/host/pin-active-note';
+// moss-multi seam: reselect (T9.91): a press on the open note's row
+import { reselectNote } from '@moss-multi/host/reselect';
 
 const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
 const NOTE_LIST_SYNC_DEBOUNCE_MS = 150;
@@ -983,13 +992,17 @@ export function App() {
     void notesApi.setOpenFileWatchTargets.invoke(noteIds).catch(() => undefined);
   }, [activeNoteId, hasElectronBridge, ipcReady, splitTabNoteId]);
 
+  // moss-multi seam: startup-focus (T9.53): until startup selection picks the tab's first note, the note moss shows
+  // (its newest) is not reported as focused: the host would write it to the address and count the pick as a visit.
+  // The pin effect (pin-active-note, T9.48a) reads the same state.
+  const [startupSelectionDone, setStartupSelectionDone] = useState(false);
   useEffect(() => {
-    if (!hasElectronBridge || !ipcReady) {
+    if (!hasElectronBridge || !ipcReady || !startupSelectionDone) {
       return;
     }
 
     void systemApi.setFocusedNoteId.invoke(focusedNoteId ?? null).catch(() => undefined);
-  }, [focusedNoteId, hasElectronBridge, ipcReady]);
+  }, [focusedNoteId, hasElectronBridge, ipcReady, startupSelectionDone]);
 
   // =========================================================================
   // Quit-flush: main process requests the window to flush before quitting.
@@ -1169,6 +1182,9 @@ export function App() {
   const narrow = useNarrow(); // moss-multi seam: phone-shell (T2.7): opened by its toggle; open while no note is
   const [narrowNotesOpen, setNarrowNotesOpen] = useState(false);
   const narrowNotesVisible = narrow && (narrowNotesOpen || !activeNoteId);
+  const compactActions = useBelowMd(); // moss-multi seam: phone-shell (T2.7): below md the actions panel overlays the note, opened by its toggle
+  const [compactActionsOpen, setCompactActionsOpen] = useState(false);
+  const actionsHidden = compactActions ? !compactActionsOpen : actionsPanelHidden;
   const [showZenTopBar, setShowZenTopBar] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateReadyInfo | null>(null);
   const [selectedContext, setSelectedContext] = useState<string | null>(null);
@@ -1741,12 +1757,14 @@ export function App() {
       navigateToNote(noteId);
       viewSelectionRef.current.notes = noteId;
       didInitializeStartupSelectionRef.current = true;
+      setStartupSelectionDone(true);
     };
 
     const initializeStartupSelection = async (): Promise<void> => {
       let availableNotes = store.get(activeNotesAtom);
       if (availableNotes.length === 0 && !initialNoteId) {
         didInitializeStartupSelectionRef.current = true;
+        setStartupSelectionDone(true);
         return;
       }
 
@@ -1764,6 +1782,7 @@ export function App() {
             }
             if (store.get(activeNoteIdAtom)) {
               didInitializeStartupSelectionRef.current = true;
+              setStartupSelectionDone(true);
               return;
             }
             if (record && record.trashedAt == null) {
@@ -1785,6 +1804,7 @@ export function App() {
       availableNotes = store.get(activeNotesAtom);
       if (availableNotes.length === 0) {
         didInitializeStartupSelectionRef.current = true;
+        setStartupSelectionDone(true);
         return;
       }
 
@@ -1811,6 +1831,14 @@ export function App() {
     windowContext,
     windowContextReady
   ]);
+
+  // moss-multi seam: pin-active-note (T9.48a): with nothing chosen, moss shows the newest note and follows whichever
+  // note a collaborator creates or edits next; the note on screen becomes the choice once startup selection is done.
+  const activeNoteSelection = useAtomValue(activeNoteSelectionAtom);
+  const pinMemoryRef = useRef<PinMemory>({ seen: null });
+  useEffect(() => {
+    pinActiveNote(store, { startupDone: startupSelectionDone, view: appMode, navigate: navigateToNote, memory: pinMemoryRef.current });
+  }, [activeNoteId, activeNoteSelection, appMode, navigateToNote, startupSelectionDone, store]);
 
   const runSerializedNoteSwitch = useCallback((task: () => Promise<void>) => {
     noteSwitchQueueRef.current = noteSwitchQueueRef.current.then(task, task);
@@ -1921,6 +1949,7 @@ export function App() {
 
         // Left-pane path (default): existing behavior
         if (currentNoteId === noteId && targetView === currentView && !heading) {
+          reselectNote(noteId); // moss-multi seam: reselect (T9.91): a pane showing a load error reads the note again
           return;
         }
 
@@ -1955,6 +1984,9 @@ export function App() {
             return;
           }
         }
+        // moss-multi seam: search-elsewhere (T9.18): a result from another vault switched the listing just before;
+        // the store re-reads the listing before the note opens, so the active note resolves to it.
+        if (!store.get(noteEntityAtom(noteId))) await reconcileNotesFromDisk('search-elsewhere', noteId);
 
         setAppMode(targetView);
         viewSelectionRef.current[targetView] = noteId;
@@ -1962,7 +1994,7 @@ export function App() {
         // No swap needed - activeActionTabsAtom auto-derives from activeNoteId
       });
     },
-    [flushBeforeNoteSwitch, navigateToNote, runSerializedNoteSwitch, store]
+    [flushBeforeNoteSwitch, navigateToNote, reconcileNotesFromDisk, runSerializedNoteSwitch, store]
   );
 
   const handleCloseSplitPane = useCallback(
@@ -2602,7 +2634,10 @@ export function App() {
     const subscribe = window.electronAPI.notes.onInternalFileOpen;
     if (typeof subscribe !== 'function') return;
     const cleanup = subscribe((noteId) => {
-      void runSerializedNoteSwitch(async () => {
+      // moss-multi seam: switch-result (T9.19): the opener learns whether the switch happened, so the browser's Back
+      // that asked for it can put the shown note back in the address when it did not.
+      let switched = false;
+      return runSerializedNoteSwitch(async () => {
         try {
           const record = await window.electronAPI.notes.getById(noteId);
           if (record) {
@@ -2622,10 +2657,11 @@ export function App() {
             if (!canSwitch) return;
           }
           navigateToNote(noteId);
+          switched = true;
         } catch (error) {
           console.error('[open-file] Failed to open internal note:', error);
         }
-      });
+      }).then(() => switched);
     });
     return cleanup;
   }, [applyNoteRecordToStore, flushBeforeNoteSwitch, hasElectronBridge, navigateToNote, runSerializedNoteSwitch, store]);
@@ -2860,11 +2896,11 @@ export function App() {
 
     // Always create regular notes in a non-system folder.
     // If the active folder is a system folder, fall back to root.
-    const folders = store.get(backendFoldersAtom);
-    const isBlockedSystemFolder = folders.some(
-      (f) => f.path === activeFolderPath && f.type === 'system'
-    );
-    const targetFolderPath = isBlockedSystemFolder ? 'Notes' : activeFolderPath;
+    // moss-multi seam: capabilities (T3.B17): one target rule with "+ Note", and no create where the caller can't add.
+    const targetFolderPath = noteTargetFolder(activeFolderPath, store.get(backendFoldersAtom));
+    if (!canCreateNote(targetFolderPath)) {
+      return null;
+    }
 
     const finishCreation = (note: MockNote, preloadedRecord?: NoteWithContent): MockNote => {
       insertNote(note);
@@ -2931,6 +2967,8 @@ export function App() {
   ]);
 
   const handleCreateNote = useCallback(async () => {
+    // moss-multi seam: capabilities (T3.B17): Cmd/Ctrl+N where "+ Note" is not offered does nothing, focus included.
+    if (!canCreateNote(noteTargetFolder(activeFolderPath, store.get(backendFoldersAtom)))) return;
     // moss-multi seam: new-note (A§9, R2): the trigger lets go of focus, and keys typed before the note binds are
     // refused visibly rather than lost or pressing "+ Note" again.
     const opening = armOpeningGuard();
@@ -2941,7 +2979,7 @@ export function App() {
     }
     if (await createAndActivateNote({ focusTarget: 'title' })) opening.created();
     else opening.disarm();
-  }, [createAndActivateNote, flushBeforeNoteSwitch]);
+  }, [activeFolderPath, createAndActivateNote, flushBeforeNoteSwitch, store]);
 
   const handleDuplicateNote = useCallback(async (noteId: string) => {
     const canSwitch = await flushBeforeNoteSwitch();
@@ -3905,6 +3943,28 @@ export function App() {
     setNotesPanelHidden(true);
   }, [narrow, setNotesPanelHidden]);
 
+  // moss-multi seam: phone-shell (T2.7): a tap outside the overlaid actions panel closes it
+  useEffect(() => {
+    if (!compactActions || !compactActionsOpen) return;
+    const close = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || target.closest('[data-actions-panel-wrapper], [role="menu"], [role="dialog"], [role="listbox"]')) return;
+      setCompactActionsOpen(false);
+    };
+    window.addEventListener('pointerdown', close, true);
+    return () => window.removeEventListener('pointerdown', close, true);
+  }, [compactActions, compactActionsOpen]);
+
+  // moss-multi seam: phone-shell (T2.7): a note opening from the overlaid notes panel (+ Note, a row) closes it
+  useEffect(() => {
+    if (narrow) setNarrowNotesOpen(false);
+  }, [narrow, activeNoteId]);
+  // moss-multi seam: phone-shell (T2.7): so does a tap on the row of the note already open
+  const handleSelectNoteNarrow = useCallback((noteId: string, heading?: string | null) => {
+    setNarrowNotesOpen(false);
+    handleSelectNote(noteId, heading);
+  }, [handleSelectNote]);
+
   // moss-multi seam: phone-shell (T2.7): a tap outside the overlaid notes panel closes it
   useEffect(() => {
     if (!narrowNotesVisible || !activeNoteId) return;
@@ -3941,10 +4001,10 @@ export function App() {
     onDeleteNote: handleNoteDeleted,
     onRestoreNote: handleNoteRestored,
     onNavigateToNote: handleSelectNote,
-    isActionsPanelHidden: actionsPanelHidden,
+    isActionsPanelHidden: actionsHidden, // moss-multi seam: phone-shell (T2.7)
     isNotesPanelHidden: narrow ? !narrowNotesVisible : notesPanelHidden, // moss-multi seam: phone-shell (T2.7)
     onExpandNotesPanel: () => { if (narrow) { setNarrowNotesOpen(true); return; } zenModeActive ? toggleZenMode() : setNotesPanelHidden(false); },
-    onExpandActionsPanel: () => { zenModeActive ? toggleZenMode() : setActionsPanelHidden(false); },
+    onExpandActionsPanel: () => { if (compactActions) { setCompactActionsOpen(true); return; } zenModeActive ? toggleZenMode() : setActionsPanelHidden(false); }, // moss-multi seam: phone-shell (T2.7)
     isAgentStreaming: hasActiveStreaming,
     onCanvasClick: handlePromptClose,
     // moss-multi seam: hide-registry (A§9)
@@ -3956,9 +4016,9 @@ export function App() {
       // In browser-split the panel renders inside <main> next to the note pane,
       // so it needs its own divider. In the normal placement the canvas area's
       // border-r already draws the seam — no border here to avoid doubling.
-      className={isBrowserSplitOpen ? 'border-l border-border-subtle' : undefined}
-      hidden={actionsPanelHidden}
-      onHiddenChange={setActionsPanelHidden}
+      className={compactActions ? COMPACT_ACTIONS_PANEL_CLASS : isBrowserSplitOpen ? 'border-l border-border-subtle' : undefined} // moss-multi seam: phone-shell (T2.7)
+      hidden={actionsHidden}
+      onHiddenChange={compactActions ? (next) => setCompactActionsOpen(!next) : setActionsPanelHidden}
       width="var(--actions-panel-width, 280px)"
       scrollContainerRef={actionsPanelScrollRef}
       isAgentStreaming={actionTabs.some(tab => tab.isStreaming)}
@@ -4092,7 +4152,7 @@ export function App() {
     ) : (
       <NotesListPanelContent
         ref={notesListRef}
-        onSelectNote={handleSelectNote}
+        onSelectNote={narrow ? handleSelectNoteNarrow : handleSelectNote} // moss-multi seam: phone-shell (T2.7)
         onCreateNote={handleCreateNote}
         onDeleteNote={handleNoteDeleted}
         onDuplicateNote={handleDuplicateNote}
@@ -4203,6 +4263,8 @@ export function App() {
       <SnapshotUiFixtureLayer fixture={automationUiFixture} />
       {operationFailure ? (
         <div
+          key={operationFailure.id /* moss-multi seam: notice-stack (T3.B17): each notice measures where it stands */}
+          ref={standAboveTrashNotice}
           className="pointer-events-none fixed bottom-8 left-1/2 z-50 -translate-x-1/2"
           style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
         >

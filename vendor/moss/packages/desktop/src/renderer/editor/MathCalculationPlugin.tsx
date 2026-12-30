@@ -1,6 +1,7 @@
 // ported-from: packages/desktop/src/renderer/editor/MathCalculationPlugin.tsx @ 762abb777
 // moss-multi seam: local-view (A§10): local computed paint never becomes document content.
 import { $isBoundEditor, isBoundEditor, setNodeView } from '@moss-multi/host/collab/view-state';
+import { paintFormulaDraft } from '@moss-multi/host/formula-chip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
@@ -90,6 +91,8 @@ import {
 interface MathCalculationPluginProps {
   noteId: string;
   onDraftPillActiveChange?: (isActive: boolean) => void;
+  /** moss-multi seam: suggest-formulas (T5.B3): false keeps the commit handlers but never writes recalculated results. */
+  backgroundWrites?: boolean;
 }
 
 const FORMULA_REFERENCE_HOVER_HIDE_DELAY_MS = 80;
@@ -775,7 +778,8 @@ function hasFormulaDraftStyle(style: string): boolean {
 
 export function MathCalculationPlugin({
   noteId,
-  onDraftPillActiveChange
+  onDraftPillActiveChange,
+  backgroundWrites = true
 }: MathCalculationPluginProps) {
   const [editor] = useLexicalComposerContext();
   const activeNotes = useAtomValue(activeNotesAtom);
@@ -1152,7 +1156,11 @@ export function MathCalculationPlugin({
   );
 
   const clearAllDraftStyles = useCallback(() => {
-    if ($isBoundEditor()) { CSS.highlights?.delete('formula-draft'); return; }
+    if ($isBoundEditor()) {
+      // After any queued paint, in order.
+      queueMicrotask(() => { CSS.highlights?.delete('formula-draft'); paintFormulaDraft(editor, []); });
+      return;
+    }
     const root = $getRoot();
 
     const visit = (node: LexicalNode) => {
@@ -1175,7 +1183,7 @@ export function MathCalculationPlugin({
     for (const child of root.getChildren()) {
       visit(child);
     }
-  }, []);
+  }, [editor]);
 
   const applyDraftStylePlan = useCallback((plan: FormulaDraftStylePlan) => {
     if ($isBoundEditor()) {
@@ -1190,6 +1198,7 @@ export function MathCalculationPlugin({
           const range = document.createRange(); range.setStart(text, start); range.setEnd(text, end); ranges.push(range);
         }
         if (typeof Highlight !== 'undefined') CSS.highlights?.set('formula-draft', new Highlight(...ranges));
+        paintFormulaDraft(editor, ranges);
       });
       return;
     }
@@ -1286,11 +1295,11 @@ export function MathCalculationPlugin({
       editor.getEditorState().read(() => applyWorkspaceResultsToEditor(noteId, evaluation as FormulaWorkspaceEvaluation), { editor });
       return;
     }
-    if (!editor.isEditable()) return;
+    if (!editor.isEditable() || !backgroundWrites) return;
     runDerivedEditorUpdate(editor, () => {
       applyWorkspaceResultsToEditor(noteId, evaluation as FormulaWorkspaceEvaluation);
     }, EDITOR_UPDATE_TAGS.derived.formulaWorkspaceRefresh);
-  }, [buildWorkspaceEvaluation, currentNoteTitle, editor, noteId]);
+  }, [backgroundWrites, buildWorkspaceEvaluation, currentNoteTitle, editor, noteId]);
 
   useEffect(() => {
     return editor.registerMutationListener(FormulaNode, (_mutations, { updateTags }) => {

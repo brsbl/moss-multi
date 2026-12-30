@@ -1,34 +1,53 @@
-// /api/docs. POST writes the D1 row in a folder the caller may edit, then DocDO.create seeds the doc (A§9 "+ Note").
+// /api/docs. GET lists the docs the caller can open (the CLI; T7.1). POST writes the D1 row in a folder the caller may edit, then DocDO.create seeds the doc (A§9 "+ Note").
 // GET /api/docs/:id is the doc and the caller's role on it; DELETE and POST /restore are trash.ts; /members is the
 // members API (members.ts) and /links the share links (links.ts); GET /api/docs/:id/instance is the owner-only DO probe
-// (A§19), which reads nothing from the doc. A missing doc and one the caller cannot open get the same 404 on every
-// route (A§8).
+// (A§19), which reads nothing from the doc; GET /api/docs/:id/content is the doc's markdown export (?view=working adds
+// open suggestions) and POST /push a CLI push (push.ts); /suggestions/:sid/* is suggestions.ts; /versions is versions.ts; /comments and its
+// edit, delete, resolve and reactions routes are comments.ts. A missing doc and one the caller cannot open get the same 404 on every route (A§8).
 import { eq } from 'drizzle-orm';
 import { getServerByName } from 'partyserver';
-import { MARKDOWN_CAP_BYTES, REST_WRITE_RATE } from '@moss-multi/protocol/limits';
+import { liftTitleLine } from '@moss-multi/sync/title-line';
+import {
+  COMMENTS_SIDECAR_MAX_BYTES, CREATE_BODY_MAX_BYTES, DOC_CREATE_RATE, MARKDOWN_MAX_BYTES, REST_WRITE_RATE, LIVE_NOTE_CAP,
+} from '@moss-multi/protocol/limits';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
+import { DOC_LIMIT_NOTICE, docLimitOf, renameRefusalOf, type DocLimit } from '@moss-multi/protocol/sync';
 import type { AuthEnv } from '../auth/auth.ts';
-import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
+import { resolvePrincipal, shareTokenOf, type Principal } from '../auth/principal.ts';
 import { createDb, type Db } from '../db/client.ts';
 import { docs } from '../db/schema.ts';
 import type { AppEnv } from '../env.ts';
 import { json } from '../worker/route.ts';
-import { liveLink, resolveDocAccess, resolveFolderAccess } from './access.ts';
+import {
+  accessibleDocs, accessibleFolders, actingUserId, actorLive, editsLiveFolder, liveLink, liveNotesBy, readsLiveDoc, resolveDocAccess,
+  resolveFolderAccess, writeActor, writeActorArgs, type WriteActor,
+} from './access.ts';
+import { admitDuplicateMedia, copyMedia } from './assets.ts';
+import { createComment, deleteComment, editComment, listDocComments, reactComment, resolveComment } from './comments.ts';
+import { admitWorkingExport, handleSuggestion, listSuggestions, SUGGESTION_ROUTE, SUGGESTIONS_ROUTE, workingRateLimited } from './suggestions.ts';
 import { folderNotFound, liveIn, moveDoc, upFrom, vaultOf } from './folders.ts';
 import { handleInviteLinks } from './invites.ts';
 import { handleLinks } from './links.ts';
 import { handleMembers, type MembersEnv } from './members.ts';
 import { restoreDoc, trashDoc } from './trash.ts';
-import { NO_STORE, notFound, readJsonObject, unauthenticated } from './respond.ts';
+import { handlePush, PUSH_ROUTE } from './push.ts';
+import { handleVersions, VERSIONS_ROUTE } from './versions.ts';
+import { handleRemovals, REMOVALS_ROUTE } from './removals.ts';
+import { NO_STORE, notFound, parseJsonObject, readCapped, readJsonObject, refuse, unauthenticated } from './respond.ts';
 import { ensureDefaultVault } from './vaults.ts';
 
-export type DocsEnv = AuthEnv & Pick<AppEnv, 'DocDO' | 'PrincipalDO'> & MembersEnv;
+export type DocsEnv = AuthEnv & Pick<AppEnv, 'DocDO' | 'PrincipalDO'> & MembersEnv & Partial<Pick<AppEnv, 'ASSETS'>>;
 
 const DOC = /^\/api\/docs\/([^/]+)$/;
 const MEMBERS = /^\/api\/docs\/([^/]+)\/members$/;
 const INVITES = /^\/api\/docs\/([^/]+)\/invites$/;
 const LINKS = /^\/api\/docs\/([^/]+)\/links(?:\/([^/]+))?$/;
 const INSTANCE = /^\/api\/docs\/([^/]+)\/instance$/;
+const CONTENT = /^\/api\/docs\/([^/]+)\/content$/;
+const COMMENTS = /^\/api\/docs\/([^/]+)\/comments$/;
+const RESOLVE = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)\/resolve$/;
+const COMMENT = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)$/;
+const REACTIONS = /^\/api\/docs\/([^/]+)\/comments\/([^/]+)\/reactions$/;
 
 export interface DocRecord {
   id: string;
@@ -39,42 +58,100 @@ export interface DocRecord {
   updatedAt: number;
 }
 
-/** Inserts the row only while its folder is still live in its vault (a trash may be under way); null when it isn't. */
-async function insertDoc(env: DocsEnv, db: Db, row: { folderId: string; ownerUserId: string; createdBy: string }): Promise<DocRecord | null> {
+/**
+ * Inserts the row only while its folder is still live in its vault (a trash may be under way), `actor` can still edit
+ * in it, and the acting user has fewer than LIVE_NOTE_CAP live notes, all in the one statement; null when the folder
+ * or the access is gone, `full` at the cap. The cap is the creator's, never the vault's, so a collaborator cannot fill
+ * an owner's vault shut. A duplicate also needs `actor` to still read its live `sourceDocId` in that statement.
+ */
+async function insertDoc(env: DocsEnv, db: Db, actor: WriteActor,
+  row: { folderId: string; ownerUserId: string; createdBy: string; actingUserId: string; sourceDocId?: string }): Promise<DocRecord | 'full' | null> {
   const id = crypto.randomUUID();
   const now = Date.now();
   const doc = { id, folderId: row.folderId, title: '', filename: `pending-${id}.md`, createdAt: now, updatedAt: now };
   const vault = await vaultOf(db, row.folderId);
   const inserted = await env.DB.prepare(`WITH RECURSIVE ${upFrom(1)}
     INSERT INTO docs (id, owner_user_id, created_by, folder_id, title, filename, created_at, updated_at)
-    SELECT ?2, ?3, ?4, ?1, '', ?5, ?6, ?6 WHERE ${liveIn(7)}`)
-    .bind(row.folderId, id, row.ownerUserId, row.createdBy, doc.filename, now, vault).run();
-  return (inserted.meta?.changes ?? 0) > 0 ? doc : null;
+    SELECT ?2, ?3, ?4, ?1, '', ?5, ?6, ?6 WHERE ${liveIn(7)} AND ${liveNotesBy(8)} < ${LIVE_NOTE_CAP} AND ${editsLiveFolder(1, 9)}
+      ${row.sourceDocId ? `AND ${readsLiveDoc(15, 9)}` : ''}`)
+    .bind(row.folderId, id, row.ownerUserId, row.createdBy, doc.filename, now, vault, row.actingUserId, ...writeActorArgs(actor, now),
+      ...(row.sourceDocId ? [row.sourceDocId] : [])).run();
+  if ((inserted.meta?.changes ?? 0) > 0) return doc;
+  const live = await env.DB.prepare(`SELECT ${liveNotesBy(1)} AS n`).bind(row.actingUserId).first<{ n: number }>();
+  return (live?.n ?? 0) >= LIVE_NOTE_CAP ? 'full' : null;
 }
 
-/** Seeds the DocDO through `run`; a failed seed deletes the row (doc-cap is 413), a seeded doc is 201 {doc, role}. */
+/** Why a note insert whose checks passed wrote nothing: the caller's credential or access to the folder went first. */
+async function refuseInsert(env: DocsEnv, db: Db, principal: Principal, actor: WriteActor, folderId: string): Promise<Response> {
+  if (!(await actorLive(env.DB, actor))) return unauthenticated();
+  const folder = await resolveFolderAccess(db, principal, folderId, actor.shareToken);
+  if (folder && !folder.deleted && !roleAtLeast(folder.role, 'editor')) {
+    return json({ error: 'forbidden', message: 'You can view this folder but not add notes to it.' }, 403, NO_STORE);
+  }
+  return folderNotFound();
+}
+
+const noteCap = () => refuse(409, 'note-cap',
+  `You have ${LIVE_NOTE_CAP.toLocaleString('en-US')} notes, the limit. Move some to Trash to make new ones.`);
+
+/** 413 doc-cap; past the text or structure limit it names the limit and says so (A§5.1). */
+const docCap = (limit: DocLimit = 'state') =>
+  json(limit === 'state' ? { error: 'doc-cap' } : { error: 'doc-cap', limit, message: DOC_LIMIT_NOTICE[limit] }, 413, NO_STORE);
+
+/**
+ * Seeds the DocDO through `run`; a failed seed deletes the row (doc-cap is 413), a seeded doc is 201 {doc, role}, plus
+ * `content` when `run` answers the created revision's export.
+ */
 async function seeded(db: Db, doc: DocRecord, role: string, run: () => Promise<unknown>): Promise<Response> {
+  let content: unknown;
   try {
-    await run();
+    content = await run();
   } catch (error) {
     await db.delete(docs).where(eq(docs.id, doc.id));
-    if (error instanceof Error && error.message === 'doc-cap') return json({ error: 'doc-cap' }, 413, NO_STORE);
+    const limit = docLimitOf(error);
+    if (limit) return docCap(limit);
+    if (error instanceof Error && error.message === 'media-refused') return notFound();
     throw error;
   }
   const [projected] = await db.select({ id: docs.id, folderId: docs.folderId, title: docs.title, filename: docs.filename, createdAt: docs.createdAt, updatedAt: docs.updatedAt }).from(docs).where(eq(docs.id, doc.id));
-  return json({ doc: projected, role }, 201, NO_STORE);
+  return json({ doc: projected, role, ...(typeof content === 'string' ? { content } : {}) }, 201, NO_STORE);
+}
+
+/**
+ * One note minted by the acting user (an agent's owner, so their keys share it), taken before any row, DocDO or media
+ * work (A§5.2, A§18); the 429 to send past DOC_CREATE_RATE or DOC_CREATE_DAILY.
+ */
+async function takeCreateToken(env: DocsEnv, principal: Exclude<Principal, { type: 'anonymous' }>): Promise<Response | null> {
+  const userId = actingUserId(principal)!;
+  const taken = await (await getServerByName(env.PrincipalDO, userId)).takeCreateToken();
+  if (taken === true) return null;
+  const waitMs = Number(taken);
+  const message = waitMs > DOC_CREATE_RATE.windowMs
+    ? 'You’ve made a lot of new notes today. Try again later.'
+    : 'Too many new notes at once. Wait a minute and try again.';
+  return json({ error: 'rate-limited', message }, 429, { ...NO_STORE, 'retry-after': String(Math.max(1, Math.ceil(waitMs / 1000))) });
 }
 
 async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   const principal = await resolvePrincipal(request, env);
   if (!principal || principal.type === 'anonymous') return unauthenticated();
   const userId = principal.type === 'agent' ? principal.ownerUserId : principal.id;
-  const body = await readJsonObject(request);
+  // The token is charged before the body is read, and an oversized body is refused before either.
+  if (Number(request.headers.get('content-length') ?? 0) > CREATE_BODY_MAX_BYTES) return docCap();
+  const throttled = await takeCreateToken(env, principal);
+  if (throttled) return throttled;
+  const text = await readCapped(request, CREATE_BODY_MAX_BYTES);
+  if (text === 'too-large') return docCap();
+  const body = text === null ? null : parseJsonObject(text);
   if (!body) return json({ error: 'bad-request' }, 400);
   if ('markdown' in body && typeof body.markdown !== 'string') return json({ error: 'bad-request' }, 400, NO_STORE);
-  if (typeof body.markdown === 'string' && new TextEncoder().encode(body.markdown).byteLength > MARKDOWN_CAP_BYTES) {
-    return json({ error: 'doc-cap' }, 413, NO_STORE);
+  if (typeof body.markdown === 'string' && new TextEncoder().encode(body.markdown).byteLength > MARKDOWN_MAX_BYTES) return docCap();
+  // Moss interchange: a comments.json sidecar for the markdown's `%%m:` markers (comments.md §13).
+  const sidecar = body.comments;
+  if (sidecar !== undefined && (typeof sidecar !== 'object' || sidecar === null || Array.isArray(sidecar) || typeof body.markdown !== 'string')) {
+    return json({ error: 'bad-request' }, 400, NO_STORE);
   }
+  if (sidecar !== undefined && new TextEncoder().encode(JSON.stringify(sidecar)).byteLength > COMMENTS_SIDECAR_MAX_BYTES) return docCap();
   const db = createDb(env.DB);
   const folderId = typeof body.folderId === 'string' ? body.folderId : await ensureDefaultVault(db, userId);
   // Editors create in a shared folder or vault; the vault's owner owns the doc and created_by records who made it.
@@ -83,20 +160,48 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   if (!roleAtLeast(folder.role, 'editor')) {
     return json({ error: 'forbidden', message: 'You can view this folder but not add notes to it.' }, 403, NO_STORE);
   }
-  const title = typeof body.title === 'string' ? body.title.trim() : '';
-  const doc = await insertDoc(env, db, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id });
-  if (!doc) return folderNotFound();
+  let title = typeof body.title === 'string' ? body.title.trim() : '';
+  let markdown = typeof body.markdown === 'string' ? body.markdown : undefined;
+  // `titleLine`: a leading `# Title` line is the note's name, not a body H1 (moss interchange, A§12).
+  if (body.titleLine === true && markdown !== undefined) {
+    const lifted = liftTitleLine(markdown, title || undefined);
+    markdown = lifted.markdown;
+    title = lifted.title ?? '';
+  }
+  const actor = writeActor(principal, shareTokenOf(request))!;
+  const doc = await insertDoc(env, db, actor, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId });
+  if (doc === 'full') return noteCap();
+  if (!doc) return refuseInsert(env, db, principal, actor, folderId);
   const stub = await getServerByName(env.DocDO, doc.id);
-  return seeded(db, doc, folder.role, async () => {
-    await stub.create({ folderId, ownerId: folder.ownerUserId, ...(title ? { title } : {}),
-      ...(typeof body.markdown === 'string' ? { markdown: body.markdown } : {}) });
-  });
+  // `content`: the created revision's export, the base the CLI adopts a file against (A§17).
+  return seeded(db, doc, folder.role, () => stub.create({ folderId, ownerId: folder.ownerUserId, ...(title ? { title } : {}),
+    ...(markdown !== undefined ? { markdown } : {}),
+    ...(sidecar !== undefined ? { comments: sidecar as Record<string, unknown>, author: principal.id } : {}) }));
+}
+
+/**
+ * GET /api/docs: every live doc a signed-in person or an agent can open, through the discovery closure lists use
+ * (A§8), newest first. The CLI's `list` and its title-prefix references read it (T7.1). A share token alone lists nothing.
+ */
+async function listDocs(request: Request, env: DocsEnv): Promise<Response> {
+  const principal = await resolvePrincipal(request, env);
+  if (!principal || principal.type === 'anonymous') return unauthenticated();
+  const db = createDb(env.DB);
+  const folders = await accessibleFolders(db, principal);
+  const vaultOfFolder = new Map(folders.map((folder) => [folder.id, folder.vaultId]));
+  const rows = (await accessibleDocs(db, principal, folders)).map((doc) => ({
+    id: doc.id, title: doc.title, filename: doc.filename, folderId: doc.folderId, vaultId: vaultOfFolder.get(doc.folderId) ?? null,
+    role: doc.role, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
+  })).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  return json({ docs: rows }, 200, NO_STORE);
 }
 
 /** Duplicate content at one server snapshot; grants stay on the source and folder access is inherited. */
 async function duplicateDoc(request: Request, env: DocsEnv, docId: string): Promise<Response> {
   const principal = await resolvePrincipal(request, env);
   if (!principal || principal.type === 'anonymous') return unauthenticated();
+  const throttled = await takeCreateToken(env, principal);
+  if (throttled) return throttled;
   const db = createDb(env.DB);
   const access = await resolveDocAccess(db, principal, docId, shareTokenOf(request));
   if (!access || access.deleted) return notFound();
@@ -112,13 +217,27 @@ async function duplicateDoc(request: Request, env: DocsEnv, docId: string): Prom
     folder = await resolveFolderAccess(db, principal, folderId);
   }
   if (!folder || folder.deleted || !roleAtLeast(folder.role, 'editor')) return notFound();
+  // The copy's media enter the target vault through the same admission as an upload (A§16).
+  const refused = await admitDuplicateMedia(request, env, principal, docId, folderId);
+  if (refused) return refused;
   const original = await getServerByName(env.DocDO, docId);
   const snapshot = await original.snapshotForDuplicate();
   const title = `${snapshot.title.trim() || 'Untitled'} copy`;
-  const doc = await insertDoc(env, db, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id });
-  if (!doc) return folderNotFound();
+  const actor = writeActor(principal, shareTokenOf(request))!;
+  // The copy is made only while the caller still reads the source it snapshotted, media or none.
+  const doc = await insertDoc(env, db, actor,
+    { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId, sourceDocId: docId });
+  if (doc === 'full') return noteCap();
+  if (!doc) {
+    const still = await resolveDocAccess(db, principal, docId, shareTokenOf(request));
+    return still && !still.deleted ? refuseInsert(env, db, principal, actor, folderId)
+      : refuse(404, 'not-found', 'That note is no longer available, or you don’t have access to it.');
+  }
   const owner = folder.ownerUserId;
   return seeded(db, doc, folder.role, async () => {
+    // The copy's media are the source's own record, so it shows the same files wherever it lands (A§16), placed only
+    // while the caller can still edit the copy.
+    if (!(await copyMedia(env.DB, docId, doc.id, actor))) throw new Error('media-refused');
     const target = await getServerByName(env.DocDO, doc.id);
     await target.createFromSnapshot({ folderId, ownerId: owner, title }, snapshot.state, snapshot.payloads);
   });
@@ -150,6 +269,13 @@ async function patchDoc(request: Request, env: DocsEnv, docId: string): Promise<
   return renameDoc(request, env, docId, body);
 }
 
+/** Who renames, as the DocDO re-resolves a socket: a signed-in caller carries a link only when it lifted the role. */
+function renameCaller(principal: Principal, liftingLink: string | null) {
+  if (principal.type === 'anonymous') return { kind: 'anonymous' as const, principalId: principal.id, sessionId: null, shareToken: principal.shareToken };
+  if (principal.type === 'agent') return { kind: 'agent' as const, principalId: principal.id, sessionId: null, shareToken: liftingLink };
+  return { kind: 'user' as const, principalId: principal.id, sessionId: principal.sessionId, shareToken: liftingLink };
+}
+
 async function renameDoc(request: Request, env: DocsEnv, docId: string, body: Record<string, unknown> | null): Promise<Response> {
   const principal = await resolvePrincipal(request, env);
   if (!principal) return unauthenticated();
@@ -158,17 +284,41 @@ async function renameDoc(request: Request, env: DocsEnv, docId: string, body: Re
   if (!roleAtLeast(access.role, 'editor')) return json({ error: 'forbidden' }, 403, NO_STORE);
   if (!body || typeof body.title !== 'string') return json({ error: 'bad-request' }, 400, NO_STORE);
   try {
-    // Per identity, not per doc: a rename diffs caller text, so one principal cannot spread a flood across docs.
-    const principalDO = await getServerByName(env.PrincipalDO, principal.id);
+    // Per person, not per doc: a rename diffs caller text, so one person (and their agents) cannot spread a flood across docs.
+    const principalDO = await getServerByName(env.PrincipalDO, actingUserId(principal) ?? principal.id);
     if (!(await principalDO.takeWriteToken())) {
       return json({ error: 'rate-limited' }, 429, { ...NO_STORE, 'retry-after': String(REST_WRITE_RATE.windowMs / 1000) });
     }
     const stub = await getServerByName(env.DocDO, docId);
-    await stub.renameTitle(body.title);
+    // The DocDO re-resolves this caller in the turn that writes, so a revocation or trash that commits meanwhile wins.
+    await stub.renameTitle(body.title, renameCaller(principal, access.viaLink ? shareTokenOf(request) : null));
     return readDoc(request, env, docId);
-  } catch {
+  } catch (error) {
+    const limit = docLimitOf(error);
+    if (limit) return docCap(limit);
+    if (renameRefusalOf(error)) return notFound();
     return json({ error: 'unavailable' }, 503, NO_STORE);
   }
+}
+
+/** GET /api/docs/:id/content: the doc as a `.md` file through the one converter (A§12), for any reader (T3.7). */
+async function readContent(request: Request, env: DocsEnv, docId: string): Promise<Response> {
+  const principal = await resolvePrincipal(request, env);
+  if (!principal) return unauthenticated();
+  const access = await resolveDocAccess(createDb(env.DB), principal, docId, shareTokenOf(request));
+  if (!access || access.deleted) return notFound();
+  // `?view=working` adds every valid open suggestion; the default is the clean body (docs/design/suggestions.md §4.7).
+  const working = new URL(request.url).searchParams.get('view') === 'working';
+  if (working) {
+    // Metered before the DocDO is reached (I5); past its per-doc bound the DocDO answers null.
+    const refused = await admitWorkingExport(request, env, principal);
+    if (refused) return refused;
+  }
+  const stub = await getServerByName(env.DocDO, docId);
+  // A clean export is what a pull holds, so the DocDO keeps it as a push base (A§17).
+  const markdown = working ? await stub.exportWorking() : await stub.pullMarkdown();
+  if (markdown === null) return workingRateLimited();
+  return new Response(markdown, { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8', ...NO_STORE } });
 }
 
 async function docInstance(request: Request, env: DocsEnv, docId: string): Promise<Response> {
@@ -185,7 +335,10 @@ const only = (method: string, request: Request, run: () => Promise<Response>): P
 
 export async function handleDocs(request: Request, env: DocsEnv): Promise<Response> {
   const { pathname } = new URL(request.url);
-  if (pathname === '/api/docs') return only('POST', request, () => createDoc(request, env));
+  if (pathname === '/api/docs') {
+    if (request.method === 'GET') return listDocs(request, env);
+    return request.method === 'POST' ? createDoc(request, env) : json({ error: 'method-not-allowed' }, 405, { allow: 'GET, POST' });
+  }
   const duplicate = /^\/api\/docs\/([^/]+)\/duplicate$/.exec(pathname);
   if (duplicate) return only('POST', request, () => duplicateDoc(request, env, duplicate[1]));
   const restore = /^\/api\/docs\/([^/]+)\/restore$/.exec(pathname);
@@ -209,7 +362,33 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
     const access = await resolveDocAccess(createDb(env.DB), principal, accessMatch[1], shareTokenOf(request));
     return access ? json({ role: access.role, deleted: access.deleted }, 200, NO_STORE) : notFound();
   });
-
+  const comments = COMMENTS.exec(pathname);
+  if (comments) {
+    if (request.method === 'GET') return listDocComments(request, env, comments[1]);
+    return only('POST', request, () => createComment(request, env, comments[1]));
+  }
+  const resolve = RESOLVE.exec(pathname);
+  if (resolve) return only('POST', request, () => resolveComment(request, env, resolve[1], resolve[2]));
+  const reactions = REACTIONS.exec(pathname);
+  if (reactions) return only('POST', request, () => reactComment(request, env, reactions[1], reactions[2]));
+  const one = COMMENT.exec(pathname);
+  if (one) {
+    if (request.method === 'PATCH') return editComment(request, env, one[1], one[2]);
+    if (request.method === 'DELETE') return deleteComment(request, env, one[1], one[2]);
+    return json({ error: 'method-not-allowed' }, 405, { allow: 'PATCH, DELETE' });
+  }
+  const versions = VERSIONS_ROUTE.exec(pathname);
+  if (versions) return handleVersions(request, env, versions);
+  const removals = REMOVALS_ROUTE.exec(pathname);
+  if (removals) return handleRemovals(request, env, removals);
+  const listed = SUGGESTIONS_ROUTE.exec(pathname);
+  if (listed) return listSuggestions(request, env, listed[1]);
+  const suggestion = SUGGESTION_ROUTE.exec(pathname);
+  if (suggestion) return handleSuggestion(request, env, suggestion[1], suggestion[2], suggestion[3] as 'preview' | 'accept' | 'reject' | 'withdraw');
+  const pushed = PUSH_ROUTE.exec(pathname);
+  if (pushed) return handlePush(request, env, pushed[1]);
+  const content = CONTENT.exec(pathname);
+  if (content) return only('GET', request, () => readContent(request, env, content[1]));
   const instance = INSTANCE.exec(pathname);
   if (instance) return only('GET', request, () => docInstance(request, env, instance[1]));
   return notFound();
