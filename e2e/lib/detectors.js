@@ -77,7 +77,8 @@ export function markerLeak({ names }) {
 
 /**
  * Invariant 9: nothing under a binding that is not live is focusable, editable or focused, except a read-only tab
- * group's tabs and a block's Add comment control in a `readonly` body (a commenter comments on blocks).
+ * group's tabs and a block's comment controls in a `readonly` body (a commenter comments on blocks, and picks the part of
+ * a picture a comment covers), which may also hold focus there.
  * @param {{ names: Names }} arg
  * @returns {string[]}
  */
@@ -103,7 +104,9 @@ export function editableUnbound({ names }) {
         }
       }
       const active = document.activeElement;
-      if (active && field.contains(active) && !active.matches(navigation)) found.push(`${where}: holds focus`);
+      if (active && field.contains(active) && !active.matches(navigation) && !(state === 'readonly' && active.closest(`[${names.commentEntry}]`))) {
+        found.push(`${where}: holds focus`);
+      }
     }
   }
   return found;

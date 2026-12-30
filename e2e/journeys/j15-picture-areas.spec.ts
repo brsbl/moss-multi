@@ -13,13 +13,15 @@ const BIND_TIMEOUT = 15_000;
 const PEER_TIMEOUT = 10_000;
 const SUBMIT = 'ControlOrMeta+Enter';
 const SEED = ['A mood board.', '![The pattern](assets/pattern.png)', 'Words under the picture.'].join('\n\n');
+/** Long enough to scroll on a phone. */
+const LONG = [SEED, ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} under the board.`)].join('\n\n');
 
 interface Row { id: string; text: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string }; pictureChanged?: boolean }
 
-async function board(actors: Actors, baseUrl: string, viewport?: { width: number; height: number; mobile?: boolean }): Promise<{ id: string; ada: Actor }> {
+async function board(actors: Actors, baseUrl: string, viewport?: { width: number; height: number; mobile?: boolean }, markdown = SEED): Promise<{ id: string; ada: Actor }> {
   const adaPrincipal = await actors.principal('ada');
   const ada = await actors.session(adaPrincipal, viewport ? { viewport } : {});
-  const created = await ada.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown: SEED } });
+  const created = await ada.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown } });
   expect(created.status()).toBe(201);
   const { doc: { id } } = await created.json() as { doc: { id: string } };
   const uploaded = await ada.context.request.post(`/api/docs/${id}/assets?filename=pattern.png`, {
@@ -86,6 +88,18 @@ async function drag(actor: Actor, pick: Locator, [x0, y0, x1, y1]: [number, numb
   await actor.page.mouse.up();
 }
 
+/** Opens the thread `commentId` from its gutter icon, once its part is painted. */
+async function openFromIcon(actor: Actor, id: string, commentId: string): Promise<Locator> {
+  await expect(picture(actor, id).locator(`[data-comment-area="${commentId}"]`), `${actor.label}: the part is painted`).toHaveCount(1, { timeout: PEER_TIMEOUT });
+  const icon = actor.page.locator(`[data-comment-gutter-id="${commentId}"]`);
+  const card = actor.page.locator('.moss-comment-popover');
+  await expect(async () => {
+    if (await card.count() === 0) await icon.click();
+    await expect(card).toBeVisible({ timeout: 2_000 });
+  }, `${actor.label}: the icon opens the thread`).toPass({ timeout: PEER_TIMEOUT });
+  return card;
+}
+
 const near = (value: number | undefined, to: number) => value !== undefined && Math.abs(value - to) < 0.02;
 
 test('j15-picture-areas: a drag comments on part of a picture and a click on all of it; a commenter sees the part at rest and opens it from its icon at its height @p:mean-1 @p:ppl-2', async ({ actors, stack }) => {
@@ -98,7 +112,8 @@ test('j15-picture-areas: a drag comments on part of a picture and a click on all
   await expect(picture(ada, id).locator('[data-comment-area-draft]'), 'and goes when it closes').toHaveCount(0);
 
   const pick = await addComment(cara, id);
-  await pick.click();
+  // Forced for the same reason as the button: the read-only body is aria-disabled.
+  await pick.click({ force: true });
   await expect(picture(cara, id).locator('[data-comment-area-draft]'), 'a click picks no part').toHaveCount(0);
   await send(cara, 'All of it.');
 
@@ -121,9 +136,7 @@ test('j15-picture-areas: a drag comments on part of a picture and a click on all
   }
 
   // Opened from its icon: moss's card, and the part shows the open lines.
-  await cara.page.locator(`[data-comment-gutter-id="${part.id}"]`).click();
-  const card = cara.page.locator('.moss-comment-popover');
-  await expect(card).toBeVisible();
+  const card = await openFromIcon(cara, id, part.id);
   await expect(card).toContainText('This part.');
   await expect(picture(cara, id).locator(`[data-comment-area="${part.id}"]`)).toHaveClass(/comment-highlight-active/);
   await expect(cara.page.locator('[data-area-edge]'), 'no edges for someone else\'s comment').toHaveCount(0);
@@ -138,8 +151,7 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   await expect.poll(async () => (await rows(ada, id)).length, { timeout: PEER_TIMEOUT }).toBe(1);
   const [made] = await rows(ada, id);
 
-  await ada.page.locator(`[data-comment-gutter-id="${made!.id}"]`).click();
-  await expect(ada.page.locator('.moss-comment-popover')).toBeVisible();
+  await openFromIcon(ada, id, made!.id);
   const right = picture(ada, id).locator('[data-area-edge="right"]');
   await expect(right, 'the author gets edges on the open part').toBeVisible();
   const edge = (await right.boundingBox())!;
@@ -158,8 +170,7 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the shorter part is stored', timeout: PEER_TIMEOUT }).toBeLessThan(before);
 
   // Someone else is not offered the edges, and the server refuses their reshape.
-  await ben.page.locator(`[data-comment-gutter-id="${made!.id}"]`).click();
-  await expect(ben.page.locator('.moss-comment-popover')).toBeVisible();
+  await openFromIcon(ben, id, made!.id);
   await expect(ben.page.locator('[data-area-edge]')).toHaveCount(0);
   ben.expectHttp(403, `/api/docs/${id}/comments/${made!.id}`);
   const refused = await ben.context.request.patch(`/api/docs/${id}/comments/${made!.id}`, { headers: { origin: stack.baseUrl }, data: { area: { x: 0, y: 0, w: 1, h: 1 } } });
@@ -185,7 +196,8 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
 });
 
 test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on all of it, and a swipe over the picture scrolls @p:mean-1', async ({ actors, stack, browserName }) => {
-  const { id, ada } = await board(actors, stack.baseUrl, { width: 390, height: 844, mobile: true });
+  actors.solo('one person on a phone picks parts of a picture; two people are covered by the legs above');
+  const { id, ada } = await board(actors, stack.baseUrl, { width: 390, height: 844, mobile: true }, LONG);
 
   // A tap after Add comment: the whole picture.
   const tapped = await addComment(ada, id, true);
