@@ -421,6 +421,14 @@ test('j15-picture-areas: with the switch off a part shows as a comment on the wh
   await expect(area, 'on: the part is back').toHaveCount(1, { timeout: PEER_TIMEOUT });
 });
 
+/** Selects the picture as a person does, from the note: the caret in it, then a click on the picture. */
+async function selectPicture(actor: Actor, id: string): Promise<void> {
+  await ui.body(actor, id).getByText('A mood board.', { exact: true }).click();
+  await picture(actor, id).locator('img').click();
+  await actor.page.keyboard.press('Escape');
+  await expect(actor.page.locator('[data-moss-media-lightbox]')).toHaveCount(0);
+}
+
 /** Cuts what is selected in `actor`'s body, as a cut does, and returns what it put on the clipboard. */
 async function cutSelection(actor: Actor, id: string): Promise<Record<string, string>> {
   return ui.body(actor, id).evaluate((element) => {
@@ -448,11 +456,11 @@ test('j15-picture-areas: a picture cut and pasted somewhere else keeps its comme
   const [made] = await rows(ada, id);
   await expect(picture(ada, id).locator(`[data-comment-area="${made!.id}"]`)).toHaveCount(1, { timeout: PEER_TIMEOUT });
 
-  // A click on the picture selects it (and opens it full size); Escape closes the full view and keeps the selection.
-  await picture(ada, id).locator('img').click();
-  await ada.page.keyboard.press('Escape');
-  await expect(ada.page.locator('[data-moss-media-lightbox]')).toHaveCount(0);
+  // With the caret in the note, a click on the picture selects it (and opens it full size); Escape closes the full
+  // view and keeps the selection.
+  await selectPicture(ada, id);
   const clipboard = await cutSelection(ada, id);
+  expect(Object.keys(clipboard), 'the cut put the picture on the clipboard').toContain('application/x-lexical-editor');
   await expect(picture(ada, id), 'the cut takes the picture out').toHaveCount(0);
   await expect.poll(async () => (await rows(ada, id))[0]?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
 
@@ -468,8 +476,7 @@ test('j15-picture-areas: a picture cut and pasted somewhere else keeps its comme
   expect(pasted.y, 'the picture is under the last line now').toBeGreaterThan(lastLine.y);
 
   // Removed and not put back, it stays detached and named by its picture.
-  await picture(ada, id).locator('img').click();
-  await ada.page.keyboard.press('Escape');
+  await selectPicture(ada, id);
   await cutSelection(ada, id);
   await expect.poll(async () => (await rows(ada, id))[0], { timeout: PEER_TIMEOUT }).toMatchObject({ status: 'orphaned', pictureLabel: 'The pattern', area: made!.area });
 });
