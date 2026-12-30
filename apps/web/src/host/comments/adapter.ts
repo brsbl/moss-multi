@@ -3,6 +3,7 @@
 // through a `moss-multi seam: comments` instead. Positions come from the painter's ranges, identities from the doc's
 // model, and every write goes through the REST API. An editor with no binding (the file-backed editor bundle) keeps
 // moss's own path: each seam asks `bound` first, and the readers answer null for it.
+import type { PictureArea } from '@moss-multi/protocol/picture-area';
 import { can } from '@moss-multi/protocol/roles';
 import { $getSelection, $isRangeSelection, type LexicalEditor } from 'lexical';
 import { useSyncExternalStore } from 'react';
@@ -43,16 +44,34 @@ export function useNoteBound(noteId: string): boolean {
  */
 type Target = { text: Minted | null } | { block: string };
 const stashed = new WeakMap<LexicalEditor, Target>();
+/** The editor each note's composer last opened in, for the words it keeps on the device (kept-boxes.ts). */
+const openedIn = new Map<string, LexicalEditor>();
 
 /** The composer is opening on the current selection: mint it now (comments.md §4 "mints at open"). */
 export function stashCommentSelection(editor: LexicalEditor): void {
   const painter = painterOf(editor);
   stashed.set(editor, { text: painter ? mintCurrent(editor, painter.binding) : null });
+  if (painter) openedIn.set(painter.docId, editor);
 }
 
 /** The composer is opening on the block `nodeKey` (a block header's Add comment). */
 export function stashCommentBlock(editor: LexicalEditor, nodeKey: string): void {
   stashed.set(editor, { block: nodeKey });
+  const painter = painterOf(editor);
+  if (painter) openedIn.set(painter.docId, editor);
+}
+
+/** What note `noteId`'s new-comment box is on now: the words minted at open, or the block and its part. */
+export function composerTarget(noteId: string): { anchor: Minted; area?: PictureArea } | null {
+  const editor = openedIn.get(noteId);
+  const painter = editor && painterOf(editor);
+  const target = editor && stashed.get(editor);
+  if (!editor || !painter || painter.docId !== noteId || !target) return null;
+  if ('text' in target) return target.text ? { anchor: target.text } : null;
+  const anchor = editor.getEditorState().read(() => $mintNode(painter.binding, target.block));
+  if (!anchor) return null;
+  const area = draftArea(editor, target.block);
+  return area ? { anchor, area } : { anchor };
 }
 
 /**

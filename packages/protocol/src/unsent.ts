@@ -13,6 +13,9 @@ export const DEVICE_KEY_PATH = '/api/me/device-key';
 /** The IndexedDB database and object store holding them. */
 export const UNSENT_DB = 'moss-multi-unsent';
 export const UNSENT_STORE = 'edits';
+/** Words typed in comment boxes, sealed the same way, in a database of their own (docs/design/comments.md §16). */
+export const COMMENT_DRAFTS_DB = 'moss-multi-comment-drafts';
+export const COMMENT_DRAFTS_STORE = 'boxes';
 
 /** A kept edit waits to be sent, or was offered back in Recover unsaved text and waits for Dismiss. */
 export type UnsentState = 'pending' | 'handed-back';

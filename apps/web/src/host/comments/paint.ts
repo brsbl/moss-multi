@@ -17,6 +17,7 @@ import { scopeHighlights } from '../highlight-scope.ts';
 import { areaRect, notifyAreas, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
 import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
+import { restoreWhenBound } from './kept-boxes.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
 
 const COLORS = [0, 3, 4] as const;
@@ -140,6 +141,12 @@ class Painter {
     this.painted = next;
     refreshHighlights();
     notifyPaint(this.editor);
+  }
+
+  /** Where `anchor` is in this editor now: its words' range, or its block's key; null when it is not there. */
+  place(anchor: Anchor): Omit<Painted, 'color'> | null {
+    const root = this.editor.getRootElement();
+    return root ? this.editor.getEditorState().read(() => this.#resolve(anchor, root)) : null;
   }
 
   /** The DOM range (or decorator wrapper) of an anchored record, or null while it does not resolve in this editor. */
@@ -273,6 +280,8 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
   const painter = new Painter(editor, binding);
   painters.set(editor, painter);
   const stops = [
+    // The words a box of this note kept on the device come back in it once the body is bound (kept-boxes.ts).
+    restoreWhenBound(editor, binding.id),
     // An update that moved text repaints at once, after the binding's own listener synced it to Yjs and before the
     // browser renders: Lexical rewrites a text node's data, which collapses the ranges painted on it, so a deferred
     // pass would leave a frame without the highlight. A selection-only update moves no text.

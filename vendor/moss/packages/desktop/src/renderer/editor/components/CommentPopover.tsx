@@ -62,6 +62,8 @@ import {
   submitted, useCanComment, useNoteBound, usePictureChanged,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
+// moss-multi seam: kept-boxes (comments.md §16): a reply or an edit being typed is kept on the device as it is typed
+import { doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply } from '@moss-multi/host/comments/kept-boxes';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
 
 const TOOLBAR_HEIGHT = 72;
@@ -751,12 +753,19 @@ export function CommentPopover({
     (target: NoteComment) => {
       pendingEditScrollTopRef.current = scrollRef.current?.scrollTop ?? null;
       // moss-multi seam: comments: a bound comment's failed edit starts from the text that was not saved
-      setEditText((shared ? failedDraftText(noteId, `edit:${target.id}`) : null) ?? target.text);
+      setEditText((shared ? failedDraftText(noteId, `edit:${target.id}`) ?? keptEdit(noteId, target.id) : null) ?? target.text);
       setEditImageUrls(target.imageUrls ?? (target.imageUrl ? [target.imageUrl] : []));
       setEditingId(target.id);
     },
     [noteId, shared]
   );
+
+  // moss-multi seam: kept-boxes (comments.md §16): a thread whose comment kept an edit opens it again with its words
+  useEffect(() => {
+    if (!open || !shared || editingId) return;
+    const kept = [root, ...replies].find((entry) => isMine(entry) && keptEdit(noteId, entry.id) !== null);
+    if (kept) startEdit(kept);
+  }, [open, shared, root.id]); // eslint-disable-line react-hooks/exhaustive-deps -- once per open thread
 
   useLayoutEffect(() => {
     const expectedScrollTop = pendingEditScrollTopRef.current;
@@ -812,6 +821,7 @@ export function CommentPopover({
           const seq = (editSaveSeqRef.current.get(target.id) ?? 0) + 1;
           editSaveSeqRef.current.set(target.id, seq);
           void answer.then((result) => {
+            if (result.ok) doneEdit(noteId, target.id, trimmedText); // moss-multi seam: kept-boxes
             if (!result.ok || editSaveSeqRef.current.get(target.id) !== seq || editTextRef.current.trim() !== trimmedText) return;
             setEditingId((current) => (current === target.id ? null : current));
           });
@@ -824,10 +834,24 @@ export function CommentPopover({
   );
 
   const handleCancelEdit = useCallback(() => {
+    if (editingId) doneEdit(noteId, editingId, null); // moss-multi seam: kept-boxes: Cancel discards the edit's words
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
-  }, []);
+  }, [editingId, noteId]);
+
+  // moss-multi seam: kept-boxes (comments.md §16): each change to an edit is kept, against the comment's own text
+  const handleEditTextChange = useCallback((value: string) => {
+    setEditText(value);
+    const edited = editingId ? commentsMap[editingId] : undefined;
+    if (shared && edited) keepEdit(noteId, edited.id, value, edited.text);
+  }, [commentsMap, editingId, noteId, shared]);
+
+  // moss-multi seam: kept-boxes: each change to the reply box is kept
+  const handleReplyTextChange = useCallback((value: string) => {
+    setReplyText(value);
+    if (shared) keepReply(noteId, root.id, value);
+  }, [noteId, root.id, shared]);
 
   const handleEditTransitionRunnerChange = useCallback(
     (commentId: string, runner: ((update: () => void) => void) | null) => {
@@ -931,6 +955,7 @@ export function CommentPopover({
       const images = replyImageUrls;
       const rootId = root.id;
       void answer?.then((result) => {
+        if (result.ok) sentReply(noteId, rootId, text); // moss-multi seam: kept-boxes
         if (result.ok || replyRootRef.current !== rootId) return;
         if (!replyTextRef.current.trim()) setReplyImageUrls(images);
       });
@@ -948,9 +973,19 @@ export function CommentPopover({
       if (!failed.length) return;
       for (const draft of failed) offeredRef.current.add(draft.id);
       // An updater, so replies that fail in the same tick all come back
-      setReplyText(current => failed.reduce((text, draft) => withFailed(text, draft.text), current));
+      setReplyText(current => {
+        const next = failed.reduce((text, draft) => withFailed(text, draft.text), current);
+        keepReply(noteId, root.id, next); // moss-multi seam: kept-boxes
+        return next;
+      });
       setReplyResetSignal(s => s + 1);
     };
+    // moss-multi seam: kept-boxes (comments.md §16): the reply this thread's box kept comes back in it
+    const keptWords = keptReply(noteId, root.id);
+    if (keptWords && !replyTextRef.current.trim()) {
+      setReplyText(keptWords);
+      setReplyResetSignal(s => s + 1);
+    }
     offer();
     // Failures arriving close together rewrite the box once per frame, not once each
     let frame = 0;
@@ -1259,7 +1294,7 @@ export function CommentPopover({
                 editFooterPortalTarget={
                   editingId === root.id && isEditingLastComment ? editFooterHost : null
                 }
-                onEditTextChange={setEditText}
+                onEditTextChange={handleEditTextChange}
                 onStartEdit={() => startEdit(root)}
                 onCancelEdit={handleCancelEdit}
                 onSaveEdit={text => handleSave(root, text)}
@@ -1291,7 +1326,7 @@ export function CommentPopover({
                   editFooterPortalTarget={
                     editingId === reply.id && isEditingLastComment ? editFooterHost : null
                   }
-                  onEditTextChange={setEditText}
+                  onEditTextChange={handleEditTextChange}
                   onStartEdit={() => startEdit(reply)}
                   onCancelEdit={handleCancelEdit}
                   onSaveEdit={text => handleSave(reply, text)}
@@ -1336,7 +1371,7 @@ export function CommentPopover({
                   >
                     <CommentTextInput
                       value={replyText}
-                      onChange={setReplyText}
+                      onChange={handleReplyTextChange}
                       onSubmit={handleReplySubmit}
                       submitDisabled={!replyText.trim() && replyImageUrls.length === 0}
                       placeholder="Reply..."

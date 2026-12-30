@@ -9,8 +9,8 @@ import { useSyncExternalStore } from 'react';
 import { markKept } from '../collab/unacked.ts';
 
 /** Why a thread could not keep a text: its first comment is gone, or the person can no longer comment. */
-export type HeldCause = 'deleted' | 'read-only';
-export type HeldKind = 'reply' | 'edit';
+export type HeldCause = 'deleted' | 'read-only' | 'gone';
+export type HeldKind = 'reply' | 'edit' | 'comment';
 export interface HeldText { id: number; kind: HeldKind; cause: HeldCause; text: string; at: number }
 
 /**
@@ -80,15 +80,21 @@ function notify(): void {
   for (const listener of [...listeners]) listener();
 }
 
+/** What a dismissal lets go of besides the offered text: words the device kept for it (kept-boxes.ts). */
+const releases = new Map<number, () => void>();
+
 /**
  * Takes a thread view's texts: the reply box's and an edit's that still needs a save, each kept as typed unless it is
- * blank. True when it took anything.
+ * blank, and words kept on the device for a new comment whose passage is gone (comment), which `release` lets go of
+ * once she dismisses them. True when it took anything.
  */
-export function handBack(docId: string, cause: HeldCause, reply: string, edit: string): boolean {
+export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, comment = '', release?: () => void): boolean {
   const taken: HeldText[] = [];
   const at = Date.now();
   if (edit.trim()) taken.push({ id: nextId++, kind: 'edit', cause, text: edit, at });
   if (reply.trim()) taken.push({ id: nextId++, kind: 'reply', cause, text: reply, at });
+  if (comment.trim()) taken.push({ id: nextId++, kind: 'comment', cause, text: comment, at });
+  if (release) for (const entry of taken) releases.set(entry.id, release);
   if (!taken.length) return false;
   held.set(docId, [...(held.get(docId) ?? []), ...taken]);
   // Only this window has it: a reload or a closed tab asks first, as for a closed suggestion's text.
@@ -105,6 +111,8 @@ export function dismissHeld(docId: string, id: number): void {
   const all = held.get(docId) ?? [];
   const left = all.filter((entry) => entry.id !== id);
   if (left.length === all.length) return;
+  releases.get(id)?.();
+  releases.delete(id);
   if (left.length) held.set(docId, left);
   else {
     held.delete(docId);
@@ -130,10 +138,17 @@ const BECAUSE: Record<HeldCause, Record<HeldKind, string>> = {
   deleted: {
     reply: 'The comment you were replying to was deleted, so your reply was not added.',
     edit: 'A comment in this thread was deleted while you were editing, so your changes were not saved.',
+    comment: 'What you were commenting on was deleted, so your comment was not added.',
   },
   'read-only': {
     reply: 'You can’t comment on this note now, so your reply was not added.',
     edit: 'You can’t comment on this note now, so your changes to your comment were not saved.',
+    comment: 'You can’t comment on this note now, so your comment was not added.',
+  },
+  gone: {
+    reply: 'The thread you were replying to is gone, so your reply was not added.',
+    edit: 'The comment you were editing is gone, so your changes were not saved.',
+    comment: 'What you were commenting on is no longer in this note, so your comment was not added.',
   },
 };
 
