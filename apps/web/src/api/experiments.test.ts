@@ -22,7 +22,7 @@ let ben: TestUser;
 
 beforeAll(async () => {
   d1 = await migratedD1();
-  env = { DB: d1.db, BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: BASE, PrincipalDO: PrincipalDO as never } as typeof env;
+  env = { DB: d1.db, BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: BASE, DocDO: {} as never, PrincipalDO: PrincipalDO as never };
   ada = await signedUpUser(env, 'experiments-ada');
   ben = await signedUpUser(env, 'experiments-ben', 'Ben');
 }, 60_000);
