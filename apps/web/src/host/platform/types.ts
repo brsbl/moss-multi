@@ -27,19 +27,40 @@ export interface HostSockets {
   query(path: string, query: Record<string, string>): Record<string, string> | Promise<Record<string, string>>;
 }
 
+/** How a save ended: Moss says "Saved" only for 'saved'. A browser download can't tell, so the web answers 'saved'. */
+export type SaveResult = 'saved' | 'canceled' | 'failed';
+
+/** Save as PDF: the app hands the host what to print, and the host prints it its own way. */
+export interface HostPrint {
+  /** Keeps what to print (Moss's serialized note) and returns its id. */
+  prepare(payload: Record<string, unknown>): string;
+  /** What `prepare` kept under `id`, for the print page; null when it is gone. */
+  job(id: string): unknown;
+  /** Prints the job `id`, whose pictures load through the page's share link `share`; false when printing couldn't start. */
+  print(id: string, share: string | null): boolean;
+}
+
 export interface HostFiles {
   /** The file chooser behind "/media → From computer"; `[]` when dismissed. */
   choose(accept: string): Promise<File[]>;
-  /** Saves `body` where this app saves files: the browser's downloads, or a native save. */
-  download(filename: string, body: Blob): void;
-  /** Prints the print page at the app path `path` from a hidden frame of this page; false when it cannot. */
-  printInPlace(path: string): boolean;
+  /** Saves `body` where this app saves files: the browser's downloads, or a native save dialog. */
+  download(filename: string, body: Blob): Promise<SaveResult>;
+  print: HostPrint;
+}
+
+/** What the app gives its host when it starts (install). */
+export interface HostApp {
+  /** A native menu command ('new-note', 'new-window', 'edit-image-alt-text', …): the one way commands reach the app. */
+  command(name: string): void;
+  /** Whether the app may close now without losing words, the same decision as Reload (reload-guard.ts): it waits for
+   * unsent words to be stored on the device; false means the person must be asked first. */
+  mayLeave(): Promise<boolean>;
 }
 
 export interface HostPlatform {
   readonly kind: HostKind;
   /** Runs once, first thing in the client entry, before anything fetches or routes. */
-  install(): void;
+  install(app: HostApp): void;
   address: HostAddress;
   /** The router's history; undefined uses the browser's own. */
   history?(): RouterHistory;
@@ -47,10 +68,9 @@ export interface HostPlatform {
   files: HostFiles;
   /** Opens a link that leaves the app (a website, a provider's sign-in) where this app opens those. */
   openExternal(url: string): void;
-  /** Native menu commands ('new-note', 'new-window', …); the web has none. Returns the unsubscriber. */
-  onCommand(listener: (command: string) => void): () => void;
-  /** Leaving with words not yet sent: 'ask' lets the browser ask first; 'go' leaves, the words kept on the device. */
-  unsentOnLeave: 'ask' | 'go';
+  /** Who guards leaving with words not yet saved: 'browser', the page's own prompt on reload or close; 'host', the host,
+   * which asks `HostApp.mayLeave` before it closes the window or quits. */
+  leave: 'browser' | 'host';
   /** A server that has moved past this client: 'reload' loads the newer one; 'update-app' says this app needs updating,
    * since reloading would load the same client again. */
   outdated: 'reload' | 'update-app';

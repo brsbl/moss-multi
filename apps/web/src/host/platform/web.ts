@@ -1,10 +1,13 @@
 // The web site's host (types.ts): Moss at its own origin. Every address is the page's own, sockets need nothing more,
 // files go through the browser. This is what the client did before the contract existed, unchanged.
-import type { HostPlatform } from './types.ts';
+import type { HostPlatform, HostPrint, SaveResult } from './types.ts';
 
 export const PDF_EXPORT_FRAME_ATTR = 'data-pdf-export-frame';
+/** The one PDF export job a tab holds: the next Save as PDF replaces it, so session storage never accumulates. */
+const PDF_SESSION_KEY = 'moss-multi:pdf-export';
 
-function printInPlace(path: string): boolean {
+/** Prints the print page at `path` from a hidden frame of this page, which prints itself once ready (host/pdf-print.ts). */
+export function printInPlace(path: string): boolean {
   document.querySelector(`iframe[${PDF_EXPORT_FRAME_ATTR}]`)?.remove();
   const frame = Object.assign(document.createElement('iframe'), { src: path, title: 'Save as PDF', tabIndex: -1 });
   frame.setAttribute(PDF_EXPORT_FRAME_ATTR, '');
@@ -17,7 +20,8 @@ function printInPlace(path: string): boolean {
   return true;
 }
 
-function download(filename: string, body: Blob): void {
+/** Saves through the browser's downloads, which say nothing back: 'saved' once handed over. */
+export async function download(filename: string, body: Blob): Promise<SaveResult> {
   const href = URL.createObjectURL(body);
   const link = Object.assign(document.createElement('a'), { href, download: filename });
   link.style.display = 'none';
@@ -25,6 +29,61 @@ function download(filename: string, body: Blob): void {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  return 'saved';
+}
+
+function sessionStore(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The opener's session storage, when an opener of this origin exists. */
+function openerStore(): Storage | null {
+  try {
+    const opener = window.opener as Window | null;
+    return opener && opener.location.origin === window.location.origin ? opener.sessionStorage : null;
+  } catch {
+    return null; // an opener on another origin
+  }
+}
+
+/**
+ * Browser print (R4): the job reaches the /pdf-export page through session storage, which a tab opened with an opener
+ * copies (and can read from its opener); that page prints once Moss's PdfExportApp is ready. In a page another site
+ * frames, a new tab holds none of the frame's session, so the print page is a hidden frame of this page instead.
+ */
+export function browserPrint(page: (path: string) => string, framed = () => window.self !== window.top): HostPrint {
+  return {
+    prepare: (payload) => {
+      const id = crypto.randomUUID();
+      try {
+        sessionStore()?.setItem(PDF_SESSION_KEY, JSON.stringify({ id, payload }));
+      } catch {
+        // storage refused: the print page finds no job and says so
+      }
+      return id;
+    },
+    job: (id) => {
+      for (const store of [sessionStore(), openerStore()]) {
+        try {
+          const held = JSON.parse(store?.getItem(PDF_SESSION_KEY) ?? 'null') as { id?: string; payload?: unknown } | null;
+          if (held?.id === id) return held.payload ?? null;
+        } catch {
+          // unreadable: not this job
+        }
+      }
+      return null;
+    },
+    print: (id, share) => {
+      const query = new URLSearchParams({ pdfExportSessionId: id });
+      if (share) query.set('share', share);
+      const path = page(`/pdf-export?${query}`);
+      return framed() ? printInPlace(path) : window.open(path, '_blank') !== null;
+    },
+  };
 }
 
 export const webPlatform: HostPlatform = {
@@ -54,12 +113,11 @@ export const webPlatform: HostPlatform = {
     query: (_path, query) => query,
   },
   // Loaded when first asked, so this module stays light for the entry chunk's reads (collab/unacked.ts).
-  files: { choose: (accept) => import('../media/uploads.ts').then(({ chooseFilesInBrowser }) => chooseFilesInBrowser(accept)), download, printInPlace },
+  files: { choose: (accept) => import('../media/uploads.ts').then(({ chooseFilesInBrowser }) => chooseFilesInBrowser(accept)), download, print: browserPrint((path) => path) },
   openExternal: (url) => {
     window.open(url, '_blank', 'noopener');
   },
-  onCommand: () => () => undefined,
-  unsentOnLeave: 'ask',
+  leave: 'browser',
   outdated: 'reload',
   outdatedCopy: null,
   socialSignIn: 'redirect',

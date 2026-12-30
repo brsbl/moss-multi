@@ -11,8 +11,8 @@ let leaving = false;
 /** A reload or tab close would discard edits only this window holds, so the browser asks first. */
 function guardUnload(event: BeforeUnloadEvent): void {
   if (leaving || (holding.size === 0 && keeping.size === 0)) return;
-  // An app that keeps unsent words on the device (the desktop app) lets the quit go ahead.
-  if (platform.unsentOnLeave === 'go' && keeping.size === 0) return;
+  // An app whose host guards its quit has already asked HostApp.mayLeave (platform/types.ts).
+  if (platform.leave === 'host') return;
   event.preventDefault();
   event.returnValue = '';
 }

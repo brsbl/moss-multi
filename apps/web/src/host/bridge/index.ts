@@ -13,6 +13,7 @@ import { askDocAccess, rememberRole, startRoleRead } from '../access.ts';
 import { onNativeMenuCommand } from '../media/image-menu.ts';
 import { createImagesApi } from '../media/uploads.ts';
 import { appPathname, appShareToken, openSocket, platform } from '../platform/index.ts';
+import type { HostPrint, SaveResult } from '../platform/types.ts';
 import { createWebEmbedPreviewApi } from '../embeds/web-embed-preview.ts';
 import { waitForAllAcked } from '../collab/unacked.ts';
 import { setWikiCandidates } from '../wiki-links.ts';
@@ -87,24 +88,16 @@ export interface WorkspaceListing {
   docs: ApiDoc[];
 }
 
-type SessionStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /** The browser behind the bridge; injected in unit tests. */
 export interface BrowserHooks {
   origin: string;
   /** A new tab with no opener. */
   open(url: string): void;
-  /** A new tab that keeps this one as its opener; false when the browser blocked it. */
-  openWindow(url: string): boolean;
-  /** True in a page another site frames, whose session a new tab would not have (auth/frame.ts). */
-  framed: boolean;
-  /** Loads the print page in a hidden frame of this page, which prints itself once ready (host/pdf-print.ts). */
-  printInPlace(url: string): boolean;
-  /** Saves `body` through the browser's downloads. */
-  download(filename: string, body: Blob): void;
-  /** This tab's session storage, and its opener's when an opener of this origin exists. */
-  session: SessionStore | null;
-  openerSession(): Pick<Storage, 'getItem'> | null;
+  /** Save as PDF, the host's way (platform/types.ts HostPrint). */
+  print: HostPrint;
+  /** Saves `body` where the app saves files, and says how it ended. */
+  download(filename: string, body: Blob): Promise<SaveResult>;
   /** A new history entry at `path`, the browser's Back returning to this one (T9.19). */
   pushPath(path: string): void;
   replacePath(path: string): void;
@@ -165,8 +158,6 @@ const BACKLINK_WATCH = 4;
 export const BACKLINK_AWAIT_MS = 2_000;
 const layoutKey = (id: string) => `moss-multi:layout:${id}`;
 const collapsedKey = (id: string) => `moss-multi:collapsed-headings:${id}`;
-/** The one PDF export session a tab holds: the next Save as PDF replaces it, so session storage never accumulates. */
-const PDF_SESSION_KEY = 'moss-multi:pdf-export';
 /** Marks the hidden print frame Save as PDF loads in a page another site frames. */
 export { PDF_EXPORT_FRAME_ATTR } from '../platform/web.ts';
 /** How long Save as Markdown waits for unacked edits before refusing. */
@@ -267,12 +258,8 @@ function writeJson(storage: BridgeOptions['storage'], key: string, value: unknow
 export const inertBrowser: BrowserHooks = {
   origin: 'http://localhost',
   open: noop,
-  openWindow: () => false,
-  framed: false,
-  printInPlace: () => false,
-  download: noop,
-  session: null,
-  openerSession: () => null,
+  print: { prepare: () => '', job: () => null, print: () => false },
+  download: async () => 'saved',
   pushPath: noop,
   replacePath: noop,
   onPopState: () => noop,
@@ -717,16 +704,9 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     return stored === 'light' || stored === 'dark' ? stored : 'system';
   };
   const docUrl = (id: string) => new URL(withShare(`/d/${encodeURIComponent(id)}`), browser.origin).href;
-  /** moss's preview window id: any number for an opened tab, null when the browser blocked it. */
-  // The print tab loads the note's media through the share link too (B171). In a frame on another site, a new tab
-  // holds none of the frame's session, so its media would not load: the print page is a hidden frame of this page.
-  const pdfTab = (sessionId: string): number | null => {
-    const query = new URLSearchParams({ pdfExportSessionId: sessionId });
-    const token = share();
-    if (token) query.set('share', token);
-    const url = `/pdf-export?${query}`;
-    return (browser.framed ? browser.printInPlace(url) : browser.openWindow(url)) ? 1 : null;
-  };
+  /** moss's preview window id: any number once printing started, null when the host couldn't start it. The print page
+   * loads the note's media through the share link too (B171). */
+  const pdfTab = (sessionId: string): number | null => (browser.print.print(sessionId, share()) ? 1 : null);
 
   // Folders (A§9): moss names a folder by its `Notes/...` path; the refreshed id↔path map turns it into a server id.
   const idForPath = (path: string): string | null => {
@@ -1022,22 +1002,13 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         }
       },
       showInFinder: none,
-      // Save as PDF is browser print (R4): the session reaches the /pdf-export tab through session storage, which a tab
-      // opened with an opener copies; that tab prints once moss's PdfExportApp is ready (host/pdf-print.ts).
-      getPdfExportSession: async (sessionId: string) => {
-        for (const store of [browser.session, browser.openerSession()]) {
-          const held = readJson<{ id: string; payload: unknown }>(store as BridgeOptions['storage'], PDF_SESSION_KEY);
-          if (held?.id === sessionId) return held.payload;
-        }
-        return null;
-      },
+      // Save as PDF: moss's serialized note is handed to the host, which prints it (platform/types.ts HostPrint).
+      getPdfExportSession: async (sessionId: string) => browser.print.job(sessionId) ?? null,
       createPdfExportSession: async (noteId: string, input: Record<string, unknown> = {}) => {
         // PdfExportApp renders the serialized state and never reads renderedHtml, the largest field.
         const payload: Record<string, unknown> = { noteId, ...input };
         delete payload.renderedHtml;
-        const id = crypto.randomUUID();
-        writeJson(browser.session, PDF_SESSION_KEY, { id, payload });
-        return id;
+        return browser.print.prepare(payload);
       },
       openPdfExportPreview: async (sessionId: string) => pdfTab(sessionId),
       openPdfExportRenderSurface: async (sessionId: string) => pdfTab(sessionId),
@@ -1051,8 +1022,10 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         }
         const response = await request(`/api/docs/${encodeURIComponent(id)}/content`, { headers: { accept: 'text/markdown' } });
         if (!response.ok) throw new Error('The note couldn’t export right now. Try again.');
-        browser.download(markdownFileName(input.title ?? ''), new Blob([await response.arrayBuffer()], { type: 'text/markdown' }));
-        return { canceled: false };
+        const saved = await browser.download(markdownFileName(input.title ?? ''), new Blob([await response.arrayBuffer()], { type: 'text/markdown' }));
+        // Moss says "Saved" for anything not canceled, so a save that failed is an error, never a quiet success.
+        if (saved === 'failed') throw new Error('The note couldn’t be saved. Try again.');
+        return { canceled: saved === 'canceled' };
       },
       onExternalFileOpen: silent,
       onInternalFileOpen: (callback?: Listener<[string]>) => {
@@ -1232,12 +1205,8 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
       moveWindowDrag: none,
       endWindowDrag: none,
       onGlobalShortcutActivated: silent,
-      // The image context menu's Edit Alt Text, and the app's own native menu where it has one (platform).
-      onNativeMenuCommand: (callback: (command: string) => void) => {
-        const offImage = onNativeMenuCommand(callback);
-        const offHost = platform.onCommand(callback);
-        return () => { offImage(); offHost(); };
-      },
+      // The app's one command channel: the image context menu's Edit Alt Text, and a host's native menu (HostApp.command).
+      onNativeMenuCommand: (callback: (command: string) => void) => onNativeMenuCommand(callback),
       waitForReady: async () => {
         await notes().catch(() => undefined);
       },
@@ -1295,32 +1264,14 @@ function localStorageOrNull(): Storage | null {
   }
 }
 
-function sessionStorageOrNull(): Storage | null {
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
 
 function windowBrowser(): BrowserHooks {
   const { address, files } = platform;
   return {
     origin: address.publicOrigin(),
     open: (url) => platform.openExternal(url),
-    openWindow: (url) => window.open(address.page(url), '_blank') !== null,
-    framed: window.self !== window.top,
-    printInPlace: (url) => files.printInPlace(address.page(url)),
+    print: files.print,
     download: (filename, body) => files.download(filename, body),
-    session: sessionStorageOrNull(),
-    openerSession: () => {
-      try {
-        const opener = window.opener as Window | null;
-        return opener && opener.location.origin === window.location.origin ? opener.sessionStorage : null;
-      } catch {
-        return null; // an opener on another origin
-      }
-    },
     // Moss keeps its own back and forward (A§9 navigation), so the address changes without the router: TanStack wraps
     // window.history.replaceState, and the route change it reports would remount moss's whole App.
     replacePath: (path) => History.prototype.replaceState.call(window.history, window.history.state, '', address.page(path)),
