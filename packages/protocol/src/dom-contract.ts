@@ -37,6 +37,11 @@ export const SYNC_UNACKED_ATTR = 'data-sync-unacked';
 
 /** On the connection indicator, in the pane's top bar. */
 export const CONNECTION_ATTR = 'data-connection';
+/**
+ * Also on it: `kept` while this note's unacked edits are kept on the device (they outlive the tab), `window` while
+ * only this window holds them (no storage, it failed, or a frame on another site whose storage may not last).
+ */
+export const UNSENT_DEVICE_ATTR = 'data-unsent-device';
 export const CONNECTION_STATES = ['online', 'reconnecting', 'offline'] as const;
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
 
@@ -137,6 +142,8 @@ export const SUGGEST_CHIP_ATTR = 'data-suggest-chip';
 export const SUGGEST_TOGGLE_ATTR = 'data-suggest-toggle';
 /** The card offering back unsaved text: a closed suggestion's, and a comment thread's (COMMENT_HELD_ATTR) beside it. */
 export const SUGGEST_UNSAVED_ATTR = 'data-suggest-unsaved';
+/** In that card: text kept on the device that could not be sent, valued with its reason (protocol/unsent.ts). */
+export const UNSENT_HANDBACK_ATTR = 'data-unsent-handback';
 export const SUGGEST_MARK_ATTR = 'data-suggest-mark';
 /** The band at the canvas's bottom while someone who can edit or suggest is in Review. */
 export const REVIEW_BAND_ATTR = 'data-review-band';
