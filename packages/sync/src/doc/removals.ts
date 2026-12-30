@@ -352,7 +352,6 @@ export class RemovalLog {
   restored(id: string, restore: RemovalRestore, doc: Y.Doc, markdown?: string): 'ok' | 'missing' | 'already' {
     const event = this.get(id);
     if (!event || !Number.isInteger(restore.passage) || restore.passage < 0 || restore.passage >= event.passages.length) return 'missing';
-    const passage = event.passages[restore.passage]!;
     const had = event.restored.find((entry) => entry.passage === restore.passage);
     // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
     if (had && stands(had, doc, restore.at)) return 'already';
