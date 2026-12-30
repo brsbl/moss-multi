@@ -39,8 +39,11 @@ export interface EditStore {
   claim(account: string, doc: string, live: (owner: string) => boolean, owner: string): Promise<StoredEdit[]>;
   /** Every edit of the account. */
   clear(account: string): Promise<void>;
-  /** Called once if the browser takes the store away (eviction, a cleared site): nothing more can be kept. */
-  onLost(listener: () => void): void;
+  /**
+   * Called once if the browser takes the store away (eviction, a cleared site): nothing more can be kept. Returns the
+   * unsubscribe, which a session calls when it ends so the store never holds it.
+   */
+  onLost(listener: () => void): () => void;
 }
 
 const byKey = (a: StoredEdit, b: StoredEdit) => a.key - b.key;
@@ -88,7 +91,18 @@ export class MemoryEditStore implements EditStore {
     for (const row of await this.list(account)) this.rows.delete(row.key);
   }
 
-  onLost(): void {}
+  /** Who listens for a loss: tests read its size, and `lose› plays one. */
+  readonly lostListeners = new Set<() => void>();
+
+  onLost(listener: () => void): () => void {
+    this.lostListeners.add(listener);
+    return () => this.lostListeners.delete(listener);
+  }
+
+  lose(): void {
+    for (const listener of [...this.lostListeners]) listener();
+    this.lostListeners.clear();
+  }
 }
 
 const BY_NOTE = 'by-note';
@@ -126,9 +140,13 @@ class IdbEditStore implements EditStore {
     for (const listener of this.#lost) listener();
   }
 
-  onLost(listener: () => void): void {
-    if (this.#gone) listener();
-    else this.#lost.add(listener);
+  onLost(listener: () => void): () => void {
+    if (this.#gone) {
+      listener();
+      return () => {};
+    }
+    this.#lost.add(listener);
+    return () => this.#lost.delete(listener);
   }
 
   #tx(mode: IDBTransactionMode): { tx: IDBTransaction; store: IDBObjectStore } {
