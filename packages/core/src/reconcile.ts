@@ -77,7 +77,8 @@ const WEIGHED_CELL_BUDGET = 10_000;
 /** A text that keeps this share of the smaller text's word characters is the same text, edited; under it, another text. */
 const SAME_TEXT = 0.25;
 
-const UNSPACED = '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}';
+/** Scripts written without spaces between words, as regex classes. */
+export const UNSPACED = '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}';
 /** A word: a run of letters, digits and marks; a character of a script written without spaces is a word of its own. */
 const WORD_SOURCE = `[${UNSPACED}]|(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`;
 const wordPattern = () => new RegExp(WORD_SOURCE, 'gu');

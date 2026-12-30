@@ -25,7 +25,8 @@ export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
 /**
  * One place a push record changes, ids as `client:clock`. `[left, right, held]`: the old characters on either side
  * (null at a parent's edge) and the old text between them as `client:clock:len` runs, the changed words whole.
- * `[block]`: a block the record removes whole.
+ * `[block]`: a block the record removes whole, or an empty one it writes into (`#name` for a doc's root): what is
+ * live in it is only what the record removes.
  */
 export type Spot = [left: string | null, right: string | null, held: string] | [block: string];
 
@@ -895,9 +896,11 @@ function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<stri
     for (const spot of list) {
       if (!Array.isArray(spot)) return false;
       if (spot.length === 1) {
-        const block = charAt(store, spot[0]);
-        if (!block || !(block.item.content instanceof Y.ContentType)) return false;
-        if (!allRemoved(block.item.content.type, new SpanIndex(t.groups.flatMap((group) => group.spans)))) return false;
+        const key = spot[0];
+        const root = typeof key === 'string' && key.startsWith('#') ? t.doc.share.get(key.slice(1)) : undefined;
+        const block = root ? null : charAt(store, key);
+        const type = root ?? (block?.item.content instanceof Y.ContentType ? block.item.content.type : null);
+        if (!type || !allRemoved(type, new SpanIndex(t.groups.flatMap((group) => group.spans)))) return false;
         continue;
       }
       const [l, r, held] = spot;

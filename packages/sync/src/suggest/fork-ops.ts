@@ -5,6 +5,7 @@
 // instead of landing mixed with its words: a spot covers the whole words a change touches, and a block removed whole.
 import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
+import { UNSPACED } from '@moss-multi/core/reconcile';
 import { deleteUpdate, type IdSpan, type Spot } from '@moss-multi/core/suggest/apply';
 
 const idOf = (client: number, clock: number): string => `${client}:${clock}`;
@@ -42,7 +43,8 @@ function removedIn(doc: Y.Doc, item: Y.Item): boolean {
 
 interface Unit { item: Y.Item; off: number; changed: boolean }
 
-const WORD = /[\p{L}\p{N}]/u;
+/** A word character as reconcile reads one: a character of a script written without spaces is a word of its own. */
+const WORD = new RegExp(`(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}]`, 'u');
 const isWord = (unit: Unit): boolean => unit.item.content instanceof Y.ContentString && WORD.test(unit.item.content.str[unit.off] ?? '');
 
 /** Old characters as `client:clock:len` runs, one space between: what a spot holds between its sides. */
@@ -145,13 +147,20 @@ export function forkBodyOps(doc: Y.Doc, live: Y.Doc, client: number, update: Uin
         if (!item.deleted) inserts.add(units.length);
         continue;
       }
-      if (!item.deleted) open = false;
-      if (parts || !item.deleted) for (let off = 0; off < item.length; off++) units.push({ item, off, changed: !!parts });
+      if (!item.deleted) {
+        open = false;
+        for (let off = 0; off < item.length; off++) units.push({ item, off, changed: false });
+      } else if (parts) {
+        // Yjs merges adjacent tombstones: only the parts this fork removed were live.
+        for (const part of parts) for (let off = part.clock - item.id.clock; off < part.clock - item.id.clock + part.len; off++) units.push({ item, off, changed: true });
+      }
     }
     // Inside a block the fork made or removed, only the block itself is a change.
     const holder = parent._item;
     if (holder !== null && (holder.id.client === client || holder.deleted)) continue;
-    spots.push(...spotsOf(units, inserts));
+    // Text written into an empty block or doc: it must still be empty.
+    if (units.length === 0 && inserts.size > 0) spots.push([holder ? idOf(holder.id.client, holder.id.clock) : `#${Y.findRootTypeKey(parent)}`]);
+    else spots.push(...spotsOf(units, inserts));
   }
   // A block the fork removes whole: text typed into it since would go with it. The mirror has collected its contents,
   // so it is read in `live`, and only the outermost one is named.

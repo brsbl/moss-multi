@@ -64,11 +64,25 @@ it('typing inside or against the words a suggestion replaces makes it outdated; 
 });
 
 it('typing elsewhere on the same line leaves the suggestion valid, and accepting keeps both', async () => {
-  const opened = await seeded('Dinner at 6 with Ana tonight.');
-  const id = await suggest(opened, (text) => text.replace('at 6 with', 'at 5:30 with'));
-  await edit(opened, (text) => text.replace('tonight.', 'tonight, maybe.'));
+  for (const [seed, from, to, before, typed] of [
+    ['Dinner at 6 with Ana tonight.', 'at 6 with', 'at 5:30 with', 'tonight.', 'tonight, maybe.'],
+    // Han is written without spaces: each character is a word of its own, so the sentence is not one word.
+    ['我们明天去北京看朋友。', '北京', '上海', '我们', '下周我们'],
+  ] as const) {
+    const opened = await seeded(seed);
+    const id = await suggest(opened, (text) => text.replace(from, to));
+    await edit(opened, (text) => text.replace(before, typed));
+    expect(await accept(opened, id), seed).toMatchObject({ ok: true });
+    expect(await opened.dobj.exportMarkdown()).toBe(`${seed.replace(before, typed).replace(from, to)}\n`);
+  }
+});
+
+it('a suggestion on a word someone shortened before the pull stays valid', async () => {
+  const opened = await seeded('Two bookings today.');
+  await edit(opened, (text) => text.replace('bookings', 'booking'));
+  const id = await suggest(opened, (text) => text.replace('booking', 'book'));
   expect(await accept(opened, id)).toMatchObject({ ok: true });
-  expect(await opened.dobj.exportMarkdown()).toBe('Dinner at 5:30 with Ana tonight, maybe.\n');
+  expect(await opened.dobj.exportMarkdown()).toBe('Two book today.\n');
 });
 
 it('a suggestion that removes a paragraph is outdated once someone adds to it; her sentence stays', async () => {
