@@ -333,7 +333,7 @@ describe('undo near the structure limit, alone', () => {
   /** Her Cmd+Z: the body's undo of the binding's writes. */
   const undoOf = (pane: Pane) => new Y.UndoManager(pane.doc.get('root', Y.XmlText), { trackedOrigins: new Set([pane.lexical.binding]), captureTimeout: 0 });
 
-  async function nearTheCap(): Promise<{ opened: Opened; ada: Pane; before: string; limits: DocLimits; undo: Y.UndoManager }> {
+  async function nearTheCap(cap: number | null): Promise<{ opened: Opened; ada: Pane; before: string; limits: DocLimits; undo: Y.UndoManager }> {
     const limits = { ...DocDO.limits } as DocLimits;
     class Capped extends DocDO {
       static override limits = limits;
@@ -343,8 +343,9 @@ describe('undo near the structure limit, alone', () => {
     const undo = undoOf(ada);
     onTestFinished(() => undo.destroy());
     const before = await opened.dobj.exportMarkdown();
-    // A handful of structs of room: putting the passage back as new text would not fit beside a held copy of it.
-    limits.structCap = structsOf(opened.dobj.document) + 8;
+    // Exactly the room m9 needs to admit her Cmd+Z (as published Yjs puts the passage back, a copy): a held copy of what
+    // she removed must not take any of it.
+    if (cap !== null) limits.structCap = cap;
     edit(ada.editor, () => {
       const lines = $getRoot().getChildren();
       for (const line of lines.slice(1, -1)) line.remove();
@@ -354,8 +355,25 @@ describe('undo near the structure limit, alone', () => {
     return { opened, ada, before, limits, undo };
   }
 
+  /**
+   * The structures the note holds after her Cmd+Z once the server has let the passage go, as m9 holds them: the
+   * smallest cap under which m9 admits it (m9-undo-cap.test.ts on m9 finds the same count; m9 refuses it below).
+   */
+  async function m9Needs(): Promise<number> {
+    const { opened, ada, undo } = await nearTheCap(null);
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
+    undo.undo();
+    await ada.sync();
+    expect(refusals(ada.socket)).toEqual([]);
+    const needs = structsOf(opened.dobj.document);
+    console.log('KEEP-CAP her Cmd+Z of the passage needs a structure cap of ' + needs);
+    return needs;
+  }
+
   it('let go early (her window answered its release), her Cmd+Z puts the passage back as a copy, refused nothing', async () => {
-    const { opened, ada, before, undo } = await nearTheCap();
+    const { opened, ada, before, undo } = await nearTheCap(await m9Needs());
     vi.advanceTimersByTime(1_000);
     await ada.down();
     await ada.release();
@@ -369,7 +387,7 @@ describe('undo near the structure limit, alone', () => {
   });
 
   it('still held (Cmd+Z before the release arrives), her Cmd+Z puts the passage back, refused nothing', async () => {
-    const { opened, ada, before, undo } = await nearTheCap();
+    const { opened, ada, before, undo } = await nearTheCap(await m9Needs());
     expect(skeletonRows(opened.backing).length, 'held for her undo').toBeGreaterThan(0);
     undo.undo();
     await ada.sync();
@@ -379,7 +397,7 @@ describe('undo near the structure limit, alone', () => {
   });
 
   it('a release that crosses her Cmd+Z in flight is harmless: the undo lands in place before her answer', async () => {
-    const { opened, ada, before, undo } = await nearTheCap();
+    const { opened, ada, before, undo } = await nearTheCap(await m9Needs());
     vi.advanceTimersByTime(1_000);
     undo.undo();
     ada.lexical.flush();

@@ -516,8 +516,8 @@ const KEPT = [
   { what: 'a table row', type: 'tablerow', block: 'zeta row', word: 'benkeptcell' },
   { what: 'a heading', type: 'heading', block: 'Heading Ada', word: 'benkeptheading' },
   { what: 'a quote', type: 'quote', block: 'Quote line', word: 'benkeptquote' },
-  // A code block is a decorator: its code is an attribute of the block, not text in it.
-  { what: 'a code block', type: 'code-block', block: 'code line', word: 'benkeptcode', attribute: '__code' },
+  // A code block's text lives in its payload doc, not in the note: a removal leaves it withheld there, not kept in the
+  // note (docs/ARCHITECTURE.md §10.12, blocks whose text is not typed content). The note still holds code blocks for m9.
   { what: 'a checklist item', type: 'listitem', block: 'Check item Ada', word: 'benkeptcheck' },
   { what: 'a nested list item', type: 'listitem', block: 'Nested item', word: 'benkeptnested' },
   { what: 'a callout', type: /callout/, block: 'Callout words', word: 'benkeptcallout' },

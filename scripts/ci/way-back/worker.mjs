@@ -9,6 +9,7 @@ import { anchorText } from '@moss-multi/core/anchor-frame';
 import { encodePartyPrincipal, TRUSTED } from '@moss-multi/protocol/sync';
 import { sha256Hex } from '../src/doc/bases.ts';
 import { DocDO } from '../src/doc-do.ts';
+import { exportDocMarkdown } from '../src/server-doc.ts';
 
 const OWNER = { id: 'ada', role: 'owner' };
 
@@ -24,6 +25,40 @@ export class WayBackDocDO extends DocDO {
 
   /** What a person can read of the note: its export, its comments with the text each paints, its versions, its open suggestions. */
   async wbRead() {
+    // Loaded without an export, then a copy exported first: an export that would write to the note says what it would
+    // write (the instance's own export drops the instance before anything here could read it).
+    await this.listComments({ reviewer: OWNER });
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.document));
+    const ahead = Y.encodeStateVector(copy);
+    const deletedBefore = Y.createDeleteSetFromStructStore(copy.store);
+    try {
+      exportDocMarkdown(copy, this.name);
+    } catch (error) {
+      if (!String(error).includes('wrote to the doc')) throw error;
+      const wrote = Y.decodeUpdate(Y.encodeStateAsUpdate(copy, ahead));
+      const deletedAfter = Y.createDeleteSetFromStructStore(copy.store);
+      const was = (client, clock) => (deletedBefore.clients.get(client) ?? []).some((r) => clock >= r.clock && clock < r.clock + r.len);
+      const newly = [];
+      for (const [client, ranges] of deletedAfter.clients) {
+        for (const r of ranges) if (!was(client, r.clock)) newly.push(client + ':' + r.clock + '+' + r.len);
+      }
+      const describe = (id) => {
+        const item = id ? Y.getItem(copy.store, id) : null;
+        if (!item) return JSON.stringify(id);
+        const parent = item.parent?._item ? item.parent._item.id.client + ':' + item.parent._item.id.clock : 'root';
+        const kind = item.content.constructor.name + (item.content.str !== undefined ? ' ' + JSON.stringify(item.content.str) : '') + (item.parentSub ? ' key ' + item.parentSub : '');
+        return item.id.client + ':' + item.id.clock + ' ' + kind + ' in ' + parent + (item.deleted ? ' (deleted)' : '');
+      };
+      const structs = wrote.structs.map((struct) => (struct.content ? struct.content.constructor.name : struct.constructor.name) + (struct.parentSub ? ' key ' + struct.parentSub : '') + ' after ' + describe(struct.origin) + ' before ' + describe(struct.rightOrigin));
+      const deletes = newly.slice(0, 20).map((range) => {
+        const [client, rest] = range.split(':');
+        return range + ' = ' + describe({ client: Number(client), clock: Number(rest.split('+')[0]) });
+      });
+      throw new Error(String(error) + '; a copy export wrote ' + JSON.stringify(structs.slice(0, 30)) + ' and deleted ' + JSON.stringify(deletes), { cause: error });
+    } finally {
+      copy.destroy();
+    }
     const before = Y.encodeStateVector(this.document);
     let markdown;
     try {
