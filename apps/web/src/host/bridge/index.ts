@@ -1310,8 +1310,9 @@ function windowBrowser(): BrowserHooks {
       const frame = Object.assign(document.createElement('iframe'), { src: url, title: 'Save as PDF', tabIndex: -1 });
       frame.setAttribute(PDF_EXPORT_FRAME_ATTR, '');
       frame.setAttribute('aria-hidden', 'true');
-      // Off screen but laid out at a page's width, so the note renders as it prints; it goes once printing ends.
-      frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;';
+      // Laid out at a page's width inside the viewport, under the app and transparent: a browser throttles an off-screen
+      // frame's animation frames, which PdfExportApp waits on. It goes once printing ends.
+      frame.style.cssText = 'position:fixed;left:0;top:0;width:1024px;height:768px;border:0;opacity:0;pointer-events:none;z-index:-1;';
       frame.addEventListener('load', () => frame.contentWindow?.addEventListener('afterprint', () => frame.remove(), { once: true }));
       document.body.appendChild(frame);
       return true;
