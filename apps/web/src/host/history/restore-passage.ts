@@ -1,8 +1,7 @@
 // Restore one removed passage (A§14): an ordinary edit by this person in the live editor, so Cmd+Z undoes it and it
 // never overwrites anyone's newer words. Whole lines go back as the blocks they were, built by Moss's own markdown
 // import from the note as it was and put in at their own spot: a list item back into its list, a table row into its
-// table, a line into its tab or callout, a line of code into its code block. If that block is gone it is made again
-// around them. Words inside a line are pasted through Moss's own markdown paste where they were. If the place is gone,
+// table, a line into its tab or callout. If that block is gone it is made again around them. Words inside a line are pasted through Moss's own markdown paste where they were. If the place is gone,
 // the nearest surviving place is used: the block it sat in, then the line beside it, then the end of the note. The pane
 // scrolls there.
 import { $getAnchorAndFocusForUserState, type UserState } from '@lexical/yjs';
@@ -105,6 +104,23 @@ function marked(source: string, start: number, end: number): string {
   return source.slice(0, open) + OPEN + source.slice(open, close) + CLOSE + source.slice(close);
 }
 
+/** Whether a table line ends with a pipe of its own, not an escaped one. */
+function closedRow(line: string): boolean {
+  const end = line.trimEnd();
+  return end.endsWith('|') && !end.endsWith('\\|');
+}
+
+/** The cells of a table line: its pipes, less escaped ones and the outer two. */
+function cellsOf(line: string): number {
+  let pipes = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    if (line[index] === '\\') index += 1;
+    else if (line[index] === '|') pipes += 1;
+  }
+  const trimmed = line.trim();
+  return Math.max(1, pipes - (trimmed.startsWith('|') ? 1 : 0) - (closedRow(trimmed) ? 1 : 0) + 1);
+}
+
 interface Structure {
   /** The blocks (or, inside a code block, the text) the passage was, as Lexical JSON. */
   units: SerializedLexicalNode[];
@@ -112,8 +128,6 @@ interface Structure {
   chain: SerializedLexicalNode[];
   /** The parent's type ('root' at the top). */
   parentType: string;
-  /** Text inside a block that keeps other content (a line of code): put in as text. */
-  text: string | null;
 }
 
 const $json = (node: LexicalNode): SerializedLexicalNode => {
@@ -135,11 +149,13 @@ export function structureOf(passage: RestorablePassage, before: string | null): 
   let text = marked(source, inBefore ? passage.start : 0, inBefore ? passage.end : source.length);
   const alone = !inBefore && TABLE_LINE.test(passage.markdown) && !passage.markdown.split('\n').some(isTableDivider);
   if (alone) {
-    // A row on its own is no table to the import: a divider after it makes one, its cells read as the row's.
-    const nl = text.indexOf('\n');
-    const first = nl === -1 ? text : text.slice(0, nl);
-    const divider = '|' + ' --- |'.repeat(Math.max(1, first.split('|').length - 2));
-    text = nl === -1 ? text + '\n' + divider : first + '\n' + divider + text.slice(nl);
+    // A row on its own is no table to the import: each line gets its closing pipe, and a divider after the first makes
+    // a table whose cells are the row's (an escaped pipe is a cell's text, not a cell's end).
+    const rows = passage.markdown.split('\n').map((line) => (closedRow(line) ? line : line.trimEnd() + ' |'));
+    const divider = '|' + ' --- |'.repeat(Math.max(1, cellsOf(rows[0] ?? '')));
+    const joined = rows.join('\n');
+    const lines = marked(joined, 0, joined.length).split('\n');
+    text = [lines[0] ?? '', divider, ...lines.slice(1)].join('\n');
   }
   let structure: Structure | null = null;
   try {
@@ -183,12 +199,12 @@ export function structureOf(passage: RestorablePassage, before: string | null): 
       const units = kids.slice(Math.min(...tops.map((top) => kids.indexOf(top))), Math.max(...tops.map((top) => kids.indexOf(top))) + 1);
       const chain: SerializedLexicalNode[] = [];
       for (let up: ElementNode | null = parent; up && !$isRootNode(up); up = up.getParent()) chain.push({ ...up.exportJSON(), children: [] } as SerializedLexicalNode);
-      const textual = units.some((unit) => !$isElementNode(unit));
+      // Words that are not whole blocks of their own go back by paste.
+      if (units.some((unit) => !$isElementNode(unit))) return;
       structure = {
         units: units.map((unit) => (alone ? bodyRow($json(unit)) : $json(unit))),
         chain,
         parentType: $isRootNode(parent) ? 'root' : parent.getType(),
-        text: textual ? units.map((unit) => ($isLineBreakNode(unit) ? '\n' : unit.getTextContent())).join('') : null,
       };
     }, { discrete: true });
   } catch {
@@ -223,37 +239,6 @@ function $pointAt(binding: Binding, relative: RelativePosition) {
 
 const $isEmptyBlock = (node: LexicalNode) =>
   $isElementNode(node) && node.getTextContent().trim() === '' && node.getChildren().every((child) => $isTextNode(child) || $isLineBreakNode(child));
-
-/** A line of code (or text kept beside other content) back into its block, with its own line end. */
-function $insertText(binding: Binding, passage: RestorablePassage, text: string): string | null {
-  const at = resolver(binding)(passage.place.inline);
-  const point = at ? $pointAt(binding, at.relative) : null;
-  if (!point) return null;
-  let block: LexicalNode | null = $getNodeByKey(point[0]);
-  while (block && !$isRootNode(block) && block.getType() !== 'code') block = block.getParent();
-  if (!block || $isRootNode(block) || !$isElementNode(block)) return null;
-  let offset = 0;
-  const children = block.getChildren();
-  for (let index = 0; index < children.length; index += 1) {
-    const child = children[index]!;
-    if (point[2] === 'element' && point[0] === block.getKey() && index === point[1]) break;
-    if (child.getKey() === point[0]) {
-      offset += point[1];
-      break;
-    }
-    offset += child.getTextContentSize();
-  }
-  const full = block.getTextContent();
-  const head = full.slice(0, offset);
-  const rest = full.slice(offset);
-  const inserted = head === '' || head.endsWith('\n') ? (rest === '' ? text : text + '\n') : '\n' + text;
-  const selection = $createRangeSelection();
-  selection.anchor.set(point[0], point[1], point[2]);
-  selection.focus.set(point[0], point[1], point[2]);
-  $setSelection(selection);
-  selection.insertRawText(inserted);
-  return block.getKey();
-}
 
 /** Whole lines back as the blocks they were, at their own spot; their block made again when it is gone. */
 function $insertBlocks(binding: Binding, passage: RestorablePassage, structure: Structure): string | null {
@@ -392,7 +377,7 @@ export function restorePassage(editor: LexicalEditor, passage: RestorablePassage
     if (structure) {
       let key: string | null = null;
       editor.update(() => {
-        key = structure.text !== null ? $insertText(binding, passage, structure.text) : $insertBlocks(binding, passage, structure);
+        key = $insertBlocks(binding, passage, structure);
       }, { discrete: true });
       if (key) {
         blockElement(editor, key)?.scrollIntoView({ block: 'center' });

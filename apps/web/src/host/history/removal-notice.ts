@@ -3,6 +3,9 @@
 // person's own; a run that turned out to remove nothing (an undo, a block changed into another kind) takes its pill
 // back. Missing or dismissing the pill loses nothing: the same deletion event is in Version history, which shows a dot.
 import type { RemovalBroadcast } from '@moss-multi/protocol/sync';
+import type { LexicalEditor } from 'lexical';
+import { getState } from 'yjs';
+import { bindingOf } from '../collab/binding-registry.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { showActionFeedback, withdrawActionFeedback } from '../collab/feedback.ts';
 import { sessionFetch } from '../session-fetch.ts';
@@ -70,6 +73,23 @@ export async function releaseRestore(docId: string, id: string, passage: number)
   }).catch(() => undefined);
 }
 
+/**
+ * Tells the server what a restore put in (this editor's Yjs client and the clocks it wrote), once it is in: the
+ * restore stands while any of it is in the note, so an undo, by Cmd+Z or the pill's Undo, frees it.
+ */
+async function attachRestore(docId: string, id: string, passage: number, items: { client: number; from: number; to: number }): Promise<void> {
+  await sessionFetch(restoredUrl(docId, id), {
+    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ passage, items }),
+  }).catch(() => undefined);
+}
+
+/** This editor's next clock: what a restore writes starts here. */
+const clockOf = (editor: LexicalEditor): { client: number; clock: number } | null => {
+  const doc = bindingOf(editor)?.doc;
+  return doc ? { client: doc.clientID, clock: getState(doc.store, doc.clientID) } : null;
+};
+
 /** Restores in flight, per note and event: a second press while one runs does nothing. */
 const restoring = new Set<string>();
 
@@ -104,10 +124,15 @@ export async function restoreRemoval(docId: string, id: string, only?: number): 
       if (claim === 'already') already += 1;
       if (claim !== 'ok') continue;
       const passage = removal.passages[index]!;
+      const from = clockOf(editor);
       if (!restorePassage(editor, passage, removal.before)) {
         void releaseRestore(docId, id, index);
         continue;
       }
+      // The paste's edit reaches the Y.Doc after its update commits.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const to = clockOf(editor);
+      if (from && to && to.client === from.client && to.clock > from.clock) void attachRestore(docId, id, index, { client: from.client, from: from.clock, to: to.clock });
       any = true;
       cut ||= passage.cut === true;
     }

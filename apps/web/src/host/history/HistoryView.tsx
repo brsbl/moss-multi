@@ -32,7 +32,7 @@ import { diffStats, diffText } from './diff.ts';
 import { markHistorySeen } from './history-dot.ts';
 import { restoreRemoval } from './removal-notice.ts';
 import { RESTORE_LABEL, type RestorablePassage } from './restore-passage.ts';
-import { struckMarkdown, struckPassages } from './struck.ts';
+import { plainText, struckMarkdown, struckPassages } from './struck.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
@@ -291,7 +291,7 @@ function removalLabel(r: RemovalMeta, me: string | null): string {
 
 /** The first words of a removed passage, as plain text for a row. */
 const snippetOf = (r: RemovalMeta): string => {
-  const text = (r.passages[0]?.markdown ?? '').replace(/!\[[^\]]*\]\([^)]*\)/g, 'image').replace(/[#>*_~`[\]()-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = plainText(r.passages[0]?.markdown ?? '');
   return text.length > 60 ? text.slice(0, 59) + '…' : text;
 };
 
@@ -468,7 +468,7 @@ function VersionReader({ docId, id, text }: { docId: string; id: string; text: V
 
 /** A passage's first words, for its own Restore when an event has several. */
 const passageSnippet = (markdown: string) => {
-  const plain = markdown.replace(/[#>*_~`|[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  const plain = plainText(markdown);
   return plain.length > 80 ? plain.slice(0, 79) + '…' : plain;
 };
 
@@ -598,6 +598,8 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   useEffect(() => {
     if (!want) return;
     setSelectedId(want);
+    // A link to a version opens that version, also on a phone.
+    setNarrowList(false);
     setRestoreError(null);
     setRemovalId(null);
     if (list.state === 'ready' && !list.value.versions.some((v) => v.id === want)) setListRound((r) => r + 1);

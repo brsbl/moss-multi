@@ -22,7 +22,7 @@ import {
 import {
   attachmentFrom, classifySync, connectCode, deletesCovered, EVERYONE, parseFrame, revocationCode, stateBytesAfter, windowed, WriteRate, type Attachment, type DeleteSet,
 } from './doc/admission.ts';
-import { attach, attachmentOf, awarenessTooLarge, awarenessFrame, receivePresence, leavePresence, sendPresence } from './doc/awareness.ts';
+import { attach, attachmentOf, awarenessTooLarge, awarenessFrame, hasPresence, receivePresence, leavePresence, sendPresence } from './doc/awareness.ts';
 import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from '@moss-multi/protocol/presence';
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
@@ -53,7 +53,7 @@ import {
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
 import { captureContent, restoreContent, type RestoredSpans, type VersionContent } from './doc/version-content.ts';
-import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type Remover } from './doc/removals.ts';
+import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type RestoredItems, type Remover } from './doc/removals.ts';
 import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
 import { landPush } from './push.ts';
@@ -602,6 +602,8 @@ export class DocDO extends YServer<SyncEnv> {
   #versions: VersionStore | null = null;
   /** Deletion events, who wrote what, and who last saw History (A§14). */
   #removals: Removals | null = null;
+  /** People one of whose sockets showed the note in a pane during this visit (A§14): their leaving is seeing it. */
+  readonly #viewed = new Set<string>();
   #bases: BaseCache | null = null;
   /** Updates since the last auto version, and who made them; persisted in meta so a wake keeps them (A§14). */
   #versionUpdates = 0;
@@ -1236,13 +1238,16 @@ export class DocDO extends YServer<SyncEnv> {
   override async onClose(connection: Connection): Promise<void> {
     const nonce = attachmentOf(connection)?.nonce;
     if (nonce) this.#ingest?.expireConnection(nonce);
-    // A person's last socket leaving settles their removals and marks the note seen by them as it is (A§14).
+    // A person's last socket leaving settles their removals and, when one of their sockets showed the note in a pane
+    // (it had presence: a caret), marks the note seen by them as it is (A§14). A socket with no pane (one sending unsent
+    // words in the background) sees nothing.
     const leaving = attachmentOf(connection);
+    if (leaving && leaving.kind !== 'anonymous' && hasPresence(connection)) this.#viewed.add(leaving.principalId);
     if (leaving && leaving.kind !== 'anonymous'
       && ![...this.#all()].some((other) => other !== connection && isOpen(other) && attachmentOf(other)?.principalId === leaving.principalId)) {
       try {
         this.#removals?.settle(leaving.principalId);
-        this.#removals?.log.seen(leaving.principalId, Date.now());
+        if (this.#viewed.delete(leaving.principalId)) this.#removals?.log.seen(leaving.principalId, Date.now());
       } catch (error) {
         console.error('DocDO could not settle removals on close', error);
       }
@@ -2278,12 +2283,11 @@ export class DocDO extends YServer<SyncEnv> {
     return { ok: true, version: { ...meta, title: content.title, markdown: content.markdown } };
   }
 
-  /** Events with only the restores that still stand: an undone one no longer counts (the note is read once). */
+  /** Events with only the restores that still stand: an undone one (what it put in is gone) no longer counts. */
   #standing<T extends RemovalMeta>(log: RemovalLog, events: T[]): T[] {
     if (!events.some((event) => event.restored.length)) return events;
-    const markdown = this.#capture().markdown;
     const now = Date.now();
-    return events.map((event) => (event.restored.length ? { ...event, restored: log.standing(event, markdown, now) } : event));
+    return events.map((event) => (event.restored.length ? { ...event, restored: log.standing(event, this.document, now) } : event));
   }
 
   /** The note's deletion events, newest first, for any reader (A§14). */
@@ -2318,13 +2322,15 @@ export class DocDO extends YServer<SyncEnv> {
    * back in the note are not pasted again (409 already-restored). With undo, their restore was undone or never
    * landed, and it can be restored again. History says who restored it.
    */
-  async removalRestored(input: { id: string; passage: number; byName: string; undo?: boolean; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true } | ReviewRefusal> {
+  async removalRestored(input: { id: string; passage: number; byName: string; undo?: boolean; items?: RestoredItems; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true } | ReviewRefusal> {
     const result = await this.#review(input, 'editor', (reviewer) => {
       const log = this.#removals?.log;
       if (!log) return 'missing' as const;
       if (input.undo) return log.release(input.id, input.passage, reviewer.id) ? 'ok' as const : 'missing' as const;
+      // What the restore put in: from then on it stands while that is in the note, and an undo frees it.
+      if (input.items) return log.attach(input.id, input.passage, reviewer.id, input.items) ? 'ok' as const : 'missing' as const;
       this.#removals?.settleById(input.id);
-      return log.restored(input.id, { passage: input.passage, by: reviewer.id, byName: input.byName, at: Date.now() }, this.#capture().markdown);
+      return log.restored(input.id, { passage: input.passage, by: reviewer.id, byName: input.byName, at: Date.now() }, this.document, this.#capture().markdown);
     });
     if (result === 'missing') return { ok: false, status: 404, reason: 'not-found' };
     if (result === 'already') return { ok: false, status: 409, reason: 'already-restored' };

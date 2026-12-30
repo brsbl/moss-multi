@@ -4,10 +4,11 @@
 // someone else wrote are removed. History's dot: someone else changed the note since you last saw it, never you.
 import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, type ElementNode, type LexicalNode, type TextNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
 import { $importNoteBody } from '../../src/converter/index.ts';
 import { sha256Hex } from '../../src/doc/bases.ts';
-import { ANNOUNCE_MS, REMOVAL_SETTLE_MS, RESTORE_GRACE_MS, type RemovalMeta } from '../../src/doc/removals.ts';
+import { ANNOUNCE_MS, REMOVAL_SETTLE_MS, RESTORE_CLAIM_MS, type RemovalMeta } from '../../src/doc/removals.ts';
 import { DocDO } from '../../src/doc-do.ts';
 import { openDoc, start, wake, type Opened } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
@@ -22,7 +23,19 @@ afterEach(() => {
 
 const ADA = { id: 'ada', role: 'editor' as const, name: 'Ada' };
 const BEN = { id: 'ben', role: 'editor' as const, name: 'Ben' };
+const CAROL = { id: 'carol', role: 'editor' as const, name: 'Carol' };
 const AGENT = { id: 'agent-1', name: 'Scribe' };
+
+/** A pane's presence frame for client, as Ada: a socket with a caret. */
+function presence(client: number): Uint8Array {
+  const value = { name: 'Ada', color: '#abcdef', user: { principalId: 'ada', name: 'Ada', isAgent: false, color: '#abcdef', colorSettled: true } };
+  const body = encoding.createEncoder();
+  encoding.writeVarUint(body, 1); encoding.writeVarUint(body, client); encoding.writeVarUint(body, 1);
+  encoding.writeVarString(body, JSON.stringify(value));
+  const out = encoding.createEncoder(); encoding.writeVarUint(out, 1);
+  encoding.writeVarUint8Array(out, encoding.toUint8Array(body));
+  return encoding.toUint8Array(out);
+}
 
 function update(client: LiveClient, fn: () => void): void {
   client.editor.update(fn, { discrete: true });
@@ -323,8 +336,8 @@ describe('deletion messages and restores @p:mean-3', () => {
     const [event] = await removals(opened);
     const claim = () => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA });
     expect((await claim()).ok).toBe(true);
-    // The words never came back (the restore was undone): past the grace it stands no more.
-    await vi.advanceTimersByTimeAsync(RESTORE_GRACE_MS + 1);
+    // Its words never came, nor word of what it put in: past the claim it stands no more.
+    await vi.advanceTimersByTimeAsync(RESTORE_CLAIM_MS + 1);
     expect((await removals(opened))[0]!.restored).toEqual([]);
     expect((await claim()).ok).toBe(true);
     // Ben undoes his own deletion: the words are back, so restoring them again is refused.
@@ -334,9 +347,92 @@ describe('deletion messages and restores @p:mean-3', () => {
       $getRoot().append(again);
     });
     await syncAll(ben, ada);
-    await vi.advanceTimersByTimeAsync(RESTORE_GRACE_MS + 1);
+    await vi.advanceTimersByTimeAsync(RESTORE_CLAIM_MS + 1);
     expect(await claim()).toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
   });
+
+  it('tracks a restore by what it put in: edits around it keep it, an undo frees it', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ben, () => $last().remove());
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const [event] = await removals(opened);
+    const claim = (reviewer: typeof ADA | typeof BEN) => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: reviewer.name, reviewer });
+    expect((await claim(ADA)).ok).toBe(true);
+    const from = Y.getState(ada.doc.store, ada.doc.clientID);
+    update(ada, () => {
+      const back = $createParagraphNode();
+      back.append($createTextNode('Second line Ada typed.'));
+      $getRoot().append(back);
+    });
+    const to = Y.getState(ada.doc.store, ada.doc.clientID);
+    await syncAll(ada, ben);
+    const items = { client: ada.doc.clientID, from, to };
+    expect((await opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA, items })).ok).toBe(true);
+    // Its words edited, so they no longer read as the passage, and long past the claim: it still stands.
+    update(ada, () => $text($last()).setTextContent('Second line, now edited.'));
+    update(ada, () => $getRoot().getFirstChildOrThrow<ElementNode>().append($createTextNode(' More.')));
+    await syncAll(ada, ben);
+    await vi.advanceTimersByTimeAsync(RESTORE_CLAIM_MS + 1);
+    expect(await claim(BEN)).toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+    const restoredOf = async () => (await removals(opened)).find((e) => e.id === event!.id)!.restored;
+    expect((await restoredOf()).map((entry) => entry.by)).toEqual(['ada']);
+    // Undone: what it put in is gone, so it can be restored again.
+    update(ada, () => $last().remove());
+    await syncAll(ada, ben);
+    expect(await restoredOf()).toEqual([]);
+    expect((await claim(BEN)).ok).toBe(true);
+  });
+
+  it('does not take a long passage that also sits elsewhere in the note as restored', async () => {
+    const { opened, ada, ben } = await shared();
+    const long = 'This sentence is long enough to pass forty characters easily.';
+    update(ada, () => {
+      const copy = $createParagraphNode();
+      copy.append($createTextNode('Quoted: ' + long + ' (copy)'));
+      $getRoot().getFirstChildOrThrow().insertBefore(copy);
+      const line = $createParagraphNode();
+      line.append($createTextNode(long));
+      $getRoot().append(line);
+    });
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    update(ben, () => $last().remove());
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const [event] = await removals(opened);
+    expect(event!.passages[0]!.markdown).toBe(long);
+    expect((await opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA })).ok).toBe(true);
+  });
+
+  for (const [kind, first, second, words] of [
+    ['list items', 'item two', 'item three', ['- item two', '- item three']],
+    ['table rows', 'Apples', 'Pears', ['| Apples | 3 |', '| Pears | 5 |']],
+  ] as const) {
+    it('makes one event each when two people delete neighbouring ' + kind + ' at once', async () => {
+      const { opened, ada, ben } = await shared();
+      const carol = await LiveClient.open(opened, CAROL);
+      onTestFinished(() => carol.dispose());
+      update(ada, () => $importNoteBody(['Intro.', '', '- item one', '- item two', '- item three', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', 'End.'].join('\n')));
+      await syncAll(ada, ben, carol);
+      await syncAll(ada, ben, carol);
+      const $cut = (text: string) => {
+        let node: LexicalNode | null = $getRoot().getAllTextNodes().find((t) => t.getTextContent() === text) ?? null;
+        while (node && node.getType() !== 'listitem' && node.getType() !== 'tablerow') node = node.getParent();
+        node!.remove();
+      };
+      update(ben, () => $cut(first));
+      update(carol, () => $cut(second));
+      await syncAll(ben, carol, ada);
+      await syncAll(ben, carol, ada);
+      await settled(ada, ben, carol);
+      const events = await removals(opened);
+      expect(events.map((event) => [event.by, event.passages.map((p) => p.markdown.replace(/\s+/g, ' '))]).sort()).toEqual([
+        ['ben', [words[0]]],
+        ['carol', [words[1]]],
+      ]);
+    });
+  }
 
   it('saves the version before a deletion at the auto versions\' pace, not once per run', async () => {
     const { opened, ada, ben } = await shared();
@@ -400,7 +496,8 @@ describe("History's dot @p:mean-3", () => {
       if (!result.ok) throw new Error('refused');
       return result.unseen;
     };
-    // Both were here while it changed.
+    // Both were here while it changed: Ada's pane leaving is seeing it.
+    await ada.socket.deliver(presence(ada.doc.clientID));
     await ada.socket.drop();
     expect(await dot(ADA)).toBe(false);
     vi.advanceTimersByTime(10_000);
@@ -410,5 +507,25 @@ describe("History's dot @p:mean-3", () => {
     expect(await dot(BEN), 'his own edits never raise it').toBe(false);
     expect(await dot(ADA, true), 'opening History is seeing it').toBe(false);
     expect(await dot(ADA)).toBe(false);
+  });
+
+  it('is not cleared by a session with no pane, as one sending unsent words in the background', async () => {
+    const { opened, ada, ben } = await shared();
+    const dot = async () => {
+      const result = await opened.dobj.historySeen({ seen: false, reviewer: ADA });
+      if (!result.ok) throw new Error('refused');
+      return result.unseen;
+    };
+    await ada.socket.deliver(presence(ada.doc.clientID));
+    await ada.socket.drop();
+    vi.advanceTimersByTime(10_000);
+    update(ben, () => $text($last()).setTextContent('Second line Ada typed, and Ben added this.'));
+    await syncAll(ben);
+    expect(await dot()).toBe(true);
+    await ada.reconnect();
+    await syncAll(ada, ben);
+    vi.advanceTimersByTime(10_000);
+    await ada.socket.drop();
+    expect(await dot(), 'she never saw it').toBe(true);
   });
 });

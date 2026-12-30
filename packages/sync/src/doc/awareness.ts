@@ -29,6 +29,9 @@ export const awarenessTooLarge = (bytes: number, maxBytes: number): boolean => b
 function clientId(connection: Connection): number | undefined {
   return (connection.state as { presenceClientId?: number } | null)?.presenceClientId;
 }
+
+/** Whether the socket showed presence (a pane's caret): a session with no pane never does. */
+export const hasPresence = (connection: Connection): boolean => clientId(connection) !== undefined;
 function admittedClock(connection: Connection): number {
   return (connection.state as { presenceClock?: number } | null)?.presenceClock ?? -1;
 }
