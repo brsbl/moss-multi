@@ -8,7 +8,7 @@ import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
 import { $importNoteBody } from '../../src/converter/index.ts';
 import { sha256Hex } from '../../src/doc/bases.ts';
-import { ANNOUNCE_MS, isBack, occurrences, REMOVAL_SETTLE_MS, RESTORE_CLAIM_MS, type RemovalMeta } from '../../src/doc/removals.ts';
+import { alreadyBack, ANNOUNCE_MS, isBack, occurrences, REMOVAL_SETTLE_MS, RESTORE_CLAIM_MS, type RemovalMeta } from '../../src/doc/removals.ts';
 import { DocDO } from '../../src/doc-do.ts';
 import { openDoc, start, wake, type Opened } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
@@ -615,6 +615,69 @@ describe('deletion messages and restores @p:mean-3', () => {
     await syncAll(ada, ben, carol);
     expect((await claim(events[1]!)).ok, 'only one of the two is back').toBe(true);
     expect(await claim(events[1]!), 'a second click').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
+  });
+
+  // Every case the reviews raised. A case the copies cannot tell apart restores.
+  const RESTORE = false;
+  const BACK = true;
+  it.each([
+    ['nothing of it is back', { back: false, now: 0, before: 1 }, RESTORE],
+    ['the same words typed elsewhere, not where they were', { back: false, now: 1, before: 1 }, RESTORE],
+    ['Ben undid his deletion', { back: true, now: 1, before: 1 }, BACK],
+    ['Ben undid it and someone typed another copy', { back: true, now: 2, before: 1 }, BACK],
+    ['a table row Ben undid after its padding changed', { back: true, now: 1, before: 1 }, BACK],
+    ['Ben deleted one of two identical neighbouring lines', { back: true, now: 1, before: 2 }, RESTORE],
+    ['Ben deleted one of two identical neighbouring lines and undid it', { back: true, now: 2, before: 2 }, BACK],
+    ['Ben then Carol each deleted one, Ben undid: Carol\'s', { back: true, now: 1, before: 1, elsewhere: 1 }, RESTORE],
+    ['Ben then Carol each deleted one, Ben undid: Ben\'s, which cannot be told from Carol undoing', { back: true, now: 1, before: 2, elsewhere: 1, takenLater: 1 }, RESTORE],
+    ['Carol then Ben each deleted one, Ben undid: Carol\'s', { back: true, now: 1, before: 2, elsewhere: 1, takenLater: 1 }, RESTORE],
+    ['two identical lines apart, Ben then Carol deleted one each, Ben undid: Ben\'s', { back: true, now: 1, before: 2, takenLater: 1 }, BACK],
+    ['two identical lines apart, Ben then Carol deleted one each, Ben undid: Carol\'s', { back: false, now: 1, before: 1 }, RESTORE],
+    ['Ben undid, then a copy elsewhere was deleted', { back: true, now: 1, before: 2, takenLater: 1 }, BACK],
+    ['a copy elsewhere was deleted earlier and is still gone, then Ben undid: cannot be told from its undo', { back: true, now: 1, before: 1, elsewhere: 1 }, RESTORE],
+    ['two people each deleted one of two identical lines, the first restored: the second', { back: true, now: 1, before: 1, restored: 1 }, RESTORE],
+    ['the same, deleted in the other order', { back: true, now: 1, before: 2, restored: 1, takenLater: 1 }, RESTORE],
+    ['Ben undid, a copy elsewhere was deleted and then restored', { back: true, now: 2, before: 2, restored: 1, takenLater: 1 }, BACK],
+    ['Ben deleted both copies at once, one restored: the other', { back: true, now: 1, before: 2, restored: 1 }, RESTORE],
+  ])('already back: %s', (_, copies, expected) => {
+    expect(alreadyBack({ restored: 0, elsewhere: 0, takenLater: 0, ...copies })).toBe(expected);
+  });
+
+  it('restores one of two identical neighbouring lines Ben deleted: the other copy is not his line back', async () => {
+    const { opened, ada, ben } = await shared();
+    update(ada, () => $lines('Twice said.', 'Twice said.', 'End.'));
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    update(ben, () => $getRoot().getChildren().find((n) => n.getTextContent() === 'Twice said.')!.remove());
+    await syncAll(ben, ada);
+    await settled(ada, ben);
+    const [event] = await removals(opened);
+    expect(await opened.dobj.exportMarkdown(), 'declared setup: one copy left').toContain('Twice said.');
+    expect((await opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA })).ok).toBe(true);
+  });
+
+  it('restores Carol\'s copy when Ben and then Carol each deleted one of two identical lines and Ben undid his', async () => {
+    const { opened, ada, ben } = await shared();
+    const carol = await LiveClient.open(opened, CAROL);
+    onTestFinished(() => carol.dispose());
+    update(ada, () => $lines('Twice said.', 'Twice said.', 'End.'));
+    await syncAll(ada, ben, carol);
+    await syncAll(ada, ben, carol);
+    const copies = () => $getRoot().getChildren().filter((n) => n.getTextContent() === 'Twice said.');
+    update(ben, () => copies()[0]!.remove());
+    await syncAll(ben, ada, carol);
+    await settled(ada, ben, carol);
+    update(carol, () => copies()[0]!.remove());
+    await syncAll(carol, ada, ben);
+    await settled(ada, ben, carol);
+    ben.undo.undo();
+    await syncAll(ben, ada, carol);
+    await syncAll(ben, ada, carol);
+    const events = await removals(opened);
+    const hers = events.find((event) => event.by === 'carol')!;
+    expect(events.map((event) => event.by).sort(), 'declared setup').toEqual(['ben', 'carol']);
+    expect(await opened.dobj.exportMarkdown(), 'declared setup: his copy is back').toContain('Twice said.');
+    expect((await opened.dobj.removalRestored({ id: hers.id, passage: 0, byName: 'Ada', reviewer: ADA })).ok).toBe(true);
   });
 
   it('counts a passage in the note spacing aside, as isBack reads it', () => {
