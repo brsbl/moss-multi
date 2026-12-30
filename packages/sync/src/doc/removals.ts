@@ -710,12 +710,27 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
   const comments = parse<Record<string, unknown>>(before.comments, {});
   const passages: RemovedPassage[] = [];
   let budget = REMOVAL_PASSAGES_MAX;
-  for (const { start: rawStart, end: rawEnd } of found) {
-    // Whole lines keep their line ends out of the passage; words keep their own spacing.
+  // Lines gone side by side are one span; when it is not all the remover's (someone else deleted the line beside it at
+  // the same time), each line is judged on its own.
+  const spansOf = (rawStart: number, rawEnd: number): { start: number; end: number }[] => {
     let start = rawStart;
     let end = rawEnd;
     while (start < end && before.markdown[start] === '\n') start += 1;
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
+    const markdown = before.markdown.slice(start, end);
+    if (!/\n\s*\n/.test(markdown) || evidenced(markdown, bag, scan.embeds)) return [{ start, end }];
+    const parts: { start: number; end: number }[] = [];
+    const blank = /\n\s*\n/g;
+    let from = start;
+    for (let match = blank.exec(markdown); match; match = blank.exec(markdown)) {
+      parts.push({ start: from, end: start + match.index });
+      from = start + match.index + match[0].length;
+    }
+    parts.push({ start: from, end });
+    return parts;
+  };
+  for (const { start, end } of found.flatMap((span) => spansOf(span.start, span.end))) {
+    // Whole lines keep their line ends out of the passage; words keep their own spacing.
     const markdown = before.markdown.slice(start, end);
     if (!markdown.trim() || !evidenced(markdown, bag, scan.embeds) || inserted.includes(markdown.trim())) continue;
     const whole = (start === 0 || before.markdown[start - 1] === '\n') && (end === before.markdown.length || before.markdown[end] === '\n');
