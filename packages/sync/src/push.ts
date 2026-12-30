@@ -91,16 +91,47 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       if (whole) {
         swaps.set(start!, { end: start! + (ri - r), blocks: live.slice(l, li) });
       } else if (ri - r === li - from && before !== undefined && after !== undefined && (cells ? after > before : after === before + 2 && ri - r === 1)) {
-        // In place between their kept neighbours, some edited by the push: an untouched node is swapped back, an edited
-        // one keeps its untouched children. In a table's rows or a row's cells the target may hold more or fewer there
-        // (a row added or removed beside edited ones): they pair in order, and a target node past the run stays new.
-        const pairs = Math.min(ri - r, after - before - 1);
-        for (let k = 0; k < pairs; k++) {
-          const at = before + 1 + k;
-          const node = kept.get(r + k) === at ? live[from + k]! : reuseBlock(live[from + k]!, reimported[r + k]!, target[at]!);
-          swaps.set(at, { end: at + 1, blocks: k === 0 ? [...leading, node] : [node] });
+        // In place between their kept neighbours, some edited by the push: an untouched node is swapped back where the
+        // target kept it, an edited one keeps its untouched children. In a table's rows or a row's cells the target may
+        // hold more or fewer there (a row added or removed beside edited ones): each untouched node is matched by what
+        // it is, and each edited one with the target node between its matched neighbours that shares the most children
+        // with it (the first, on a tie); a target node left over stays new.
+        const placed: (number | undefined)[] = [];
+        const taken = new Set<number>();
+        for (let k = 0, last = before; k < ri - r; k++) {
+          const at = kept.get(r + k);
+          if (at === undefined || at <= last || at >= after) continue;
+          placed[k] = at;
+          taken.add(at);
+          last = at;
         }
-        if (pairs === 0 && leading.length) swaps.set(before + 1, { end: before + 1, blocks: leading });
+        let low = before;
+        for (let k = 0; k < ri - r; k++) {
+          if (placed[k] !== undefined) {
+            low = placed[k]!;
+            swaps.set(low, { end: low + 1, blocks: [live[from + k]!] });
+            continue;
+          }
+          let high = after;
+          for (let next = k + 1; next < ri - r; next++) if (placed[next] !== undefined) { high = placed[next]!; break; }
+          const own = new Set((childrenOf(reimported[r + k]!) ?? []).map(fullOf));
+          let best = -1;
+          let bestShared = -1;
+          for (let at = low + 1; at < high; at++) {
+            if (taken.has(at)) continue;
+            const shared = (childrenOf(target[at]!) ?? []).filter((child) => own.has(fullOf(child))).length;
+            if (shared > bestShared) { best = at; bestShared = shared; }
+          }
+          if (best < 0) continue;
+          taken.add(best);
+          low = best;
+          swaps.set(best, { end: best + 1, blocks: [reuseBlock(live[from + k]!, reimported[r + k]!, target[best]!)] });
+        }
+        if (leading.length) {
+          const first = swaps.get(before + 1);
+          if (first && first.end > before + 1) first.blocks = [...leading, ...first.blocks];
+          else swaps.set(before + 1, { end: before + 1, blocks: leading });
+        }
       } else {
         return null;
       }

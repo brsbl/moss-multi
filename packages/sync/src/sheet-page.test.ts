@@ -201,6 +201,32 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     expect(exported(ben), 'both see the same').toBe(exported(live));
   });
 
+  const BELT = '| Belt | Linen | Added. |';
+  const rowEdits = {
+    'a row inserted between the two picture rows, with a caption under the second picture': (file: string) => file
+      .replace('| Like one. |\n', () => `| Like one. |\n${BELT}\n`)
+      .replace('![b.png](assets/b.png)', () => '![b.png](assets/b.png)\\n\\nUnder b'),
+    'the first picture row removed': (file: string) => file.replace(/^\| \\n!\[a\.png\][^\n]*\n/m, () => ''),
+  };
+  for (const [change, edit] of Object.entries(rowEdits)) {
+    it(`on a Sheet, ${change}, lands, and words typed meanwhile in the other picture's empty line stay`, () => {
+      const live = dropped(`${SHEET}${WIDTHS}\n`);
+      const base = exported(live);
+      const ben = copyOf(live);
+      const typed = bodyState(ben);
+      cellAt(typed, 2).children![0]!.children = [{ type: 'text', text: 'Typed', detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+      reconcileBody(ben, typed, 'typing');
+      const next = edit(base);
+      expect(next, 'the change is made').not.toBe(base);
+      expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+      expect(exported(live), 'the push lands as written').toBe(next);
+      Y.applyUpdate(live, Y.encodeStateAsUpdate(ben));
+      Y.applyUpdate(ben, Y.encodeStateAsUpdate(live));
+      expect(exported(live), 'Ben\'s words stay, before the picture').toBe(next.replace('| \\n![b.png]', () => '| Typed\\n\\n![b.png]'));
+      expect(exported(ben), 'both see the same').toBe(exported(live));
+    });
+  }
+
   it('still refuses a push that writes a cell the way moss would not store it', () => {
     const live = dropped(`${SHEET}${WIDTHS}\n`);
     const base = exported(live);

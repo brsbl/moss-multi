@@ -355,15 +355,16 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await table(ada, docId).getByText('Serif', { exact: true }).click();
   await expect.poll(() => ada.page.locator('[data-moss-table-resize-visible-handle]').count(), { message: 'the columns have edges to drag', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
 
-  // Each picture landed as its own edit: undo takes them back, one each, and redo puts them back.
+  // Each picture landed as its own edit: undo takes them back, one each, and redo puts them back. The row the drop
+  // added is not part of an undo, so it stays, empty: words anyone typed in it are never undone with the pictures.
   await ui.waitAcked(ada, docId);
   await caretInCell(ada, docId, 1, 1);
   const press = async (keys: string, times: number) => {
     for (let time = 0; time < times; time += 1) await ui.body(ada, docId).press(keys);
   };
   await press('ControlOrMeta+z', 3);
-  const undone = [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.']];
-  await expect.poll(() => cells(ada, docId), { message: 'undo takes back every dropped picture', timeout: PEER_TIMEOUT }).toEqual(undone);
+  const undone = [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], ['', '', '']];
+  await expect.poll(() => cells(ada, docId), { message: 'undo takes back every dropped picture; the row it added stays', timeout: PEER_TIMEOUT }).toEqual(undone);
   await press('ControlOrMeta+Shift+z', 3);
   await expect.poll(() => cells(ada, docId), { message: 'redo puts every picture back', timeout: PEER_TIMEOUT }).toEqual([
     TITLES,

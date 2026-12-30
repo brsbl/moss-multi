@@ -130,6 +130,15 @@ describe('a note added under every picture of a board is no deletion @p:agt-1 @p
     });
   }
 
+  it('other writing keeps the character diff: the same change to every line of prose is one replacement, as before', () => {
+    const prose = (note: boolean) => Array.from({ length: 24 }, (_, r) => [0, 1, 2].map((c) => {
+      const id = String(r * 3 + c + 1).padStart(2, '0');
+      return `Coat ${id} in wool${note ? `, source shop.example/coat-${id}, note warm, long` : ''}`;
+    }).join('. ')).join('\n');
+    const landed = computeMergedTarget(prose(false), prose(false), prose(true));
+    expect(landed.deletedRatio, 'read as replacing the lines').toBeGreaterThan(0.9);
+  });
+
   it('still refuses a push that deletes most of the board', () => {
     const refused = computeMergedTarget(base, base, board(3, () => ''), { refuseDegenerate: true });
     expect(refused.degenerate).toBe(true);

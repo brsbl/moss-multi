@@ -291,11 +291,18 @@ function lineStarts(text: string, from: number, to: number): number[] {
   return starts;
 }
 
+/** Whether every line of text[from, to) is a table row. */
+function tableRows(text: string, from: number, to: number): boolean {
+  const starts = lineStarts(text, from, to);
+  for (let k = 0; k < starts.length - 1; k++) if (!text.startsWith('|', starts[k]!)) return false;
+  return from < to;
+}
+
 /** A word, a run of spaces, or any other single character: one regex step each, so the scan is linear. */
 const WORD = /[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu;
 
 /**
- * The runs of a line pair too changed for a character diff (a note added after every picture of a row), diffed by
+ * The runs of a pair of table rows too changed for a character diff (a note added after every picture of a row), diffed by
  * word: a few long insertions are a short word diff. Past the region's limit too, the line is replaced whole.
  */
 function wordRuns(base: string, side: string, start: number, end: number, from: number, to: number, budget: MergeBudget, out: Run[]): void {
@@ -332,7 +339,7 @@ function coarseRuns(base: string, side: string, region: Run, budget: MergeBudget
     const a = codePoints(base, baseStarts[k]!, baseStarts[k + 1]!);
     const b = codePoints(side, sideStarts[k]!, sideStarts[k + 1]!);
     const fine = tokenRuns(a, b, false, own, false);
-    if (fine.some((run) => run.coarse)) wordRuns(base, side, baseStarts[k]!, baseStarts[k + 1]!, sideStarts[k]!, sideStarts[k + 1]!, own, out);
+    if (fine.some((run) => run.coarse) && base.startsWith('|', baseStarts[k]!) && side.startsWith('|', sideStarts[k]!)) wordRuns(base, side, baseStarts[k]!, baseStarts[k + 1]!, sideStarts[k]!, sideStarts[k + 1]!, own, out);
     else unitRuns(fine, unitSize(a), unitSize(b), baseStarts[k]!, sideStarts[k]!, out);
   }
   if (baseStarts[pairs]! < region.end || sideStarts[pairs]! < region.to) {
@@ -371,9 +378,10 @@ function sideEdits(base: string, side: string, budget: MergeBudget, strict: bool
     const a = codePoints(base, region.start, region.end);
     const b = codePoints(side, region.from, region.to);
     const fine = tokenRuns(a, b, false, budget, strict);
-    // A character diff that gave up would replace the whole region, and a run of lines each slightly changed (a note
-    // added under every picture of a board) would read as its deletion: its lines are compared in pairs instead.
-    if (fine.some((run) => run.coarse)) {
+    // A character diff that gave up would replace the whole region, and a run of table rows each slightly changed (a
+    // note added under every picture of a board) would read as its deletion: its rows are compared in pairs instead.
+    // Other writing keeps the character diff's answer.
+    if (fine.some((run) => run.coarse) && tableRows(base, region.start, region.end) && tableRows(side, region.from, region.to)) {
       coarseRuns(base, side, region, budget, strict, runs);
       continue;
     }
