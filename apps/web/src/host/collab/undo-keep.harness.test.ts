@@ -43,6 +43,24 @@ async function both(ada: Pane, ben: Pane, want: string, message: string) {
   expect.soft(ben.text(), message + " (ben)").toBe(want);
 }
 
+
+/** KEEPDBG: the root's blocks and their children, with ids and deleted flags; and the stacks. */
+function dump(label: string, at: Pane, undo?: Y.UndoManager): void {
+  const root = at.doc.get('root', Y.XmlText);
+  const items: unknown[] = [];
+  for (let item = root._start; item; item = item.right) {
+    const kids: unknown[] = [];
+    if (item.content instanceof Y.ContentType) {
+      for (let kid = (item.content.type as Y.XmlText)._start; kid; kid = kid.right) {
+        kids.push([kid.id.client % 1000, kid.id.clock, kid.content.constructor.name.replace('Content', ''), kid.content instanceof Y.ContentString ? kid.content.str : '', kid.deleted ? 'D' : 'L', kid.redone ? [kid.redone.client % 1000, kid.redone.clock] : null]);
+      }
+    }
+    items.push({ id: [item.id.client % 1000, item.id.clock], c: item.content.constructor.name.replace('Content', ''), d: item.deleted, info: item.info, diedHere: (item as Y.Item & { _diedHere?: boolean })._diedHere, redone: item.redone ? [item.redone.client % 1000, item.redone.clock] : null, kids });
+  }
+  const ds = (set: Y.DeleteSet) => [...set.clients].map(([client, ranges]) => [client % 1000, ranges.map((range) => [range.clock, range.len])]);
+  const stacks = undo ? { undo: undo.undoStack.map((step) => ({ ins: ds(step.insertions), del: ds(step.deletions) })), redo: undo.redoStack.map((step) => ({ ins: ds(step.insertions), del: ds(step.deletions) })) } : null;
+  console.log('KEEPDBG dump ' + label + ' ' + JSON.stringify({ items, stacks, flag: (at.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace }));
+}
 const block = (index: number) => $getRoot().getChildAtIndex(index) as ElementNode;
 
 describe('the deleter\'s undo with a co-editor in the note, over the server', () => {
@@ -115,13 +133,19 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
     edit(ada.at.editor, () => block(1).remove());
     await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    dump('after delete', ada.at, ada.undo);
     expect.soft(ada.undo.undoStack.length, 'one step').toBe(1);
     ada.undo.stopCapturing();
     ada.press('undo');
+    dump('after undo, local', ada.at, ada.undo);
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
+    dump('after undo, synced', ada.at, ada.undo);
     ada.press('redo');
+    dump('after redo, local', ada.at, ada.undo);
     await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
+    dump('after redo, synced', ada.at, ada.undo);
     ada.press('undo');
+    dump('after second undo, local', ada.at, ada.undo);
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words');
   });
 
