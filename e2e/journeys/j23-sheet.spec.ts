@@ -333,6 +333,11 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   expect(box!.width, 'the table is wider than a prose line').toBeGreaterThan(lane!.width * 0.9);
   const border = await table(ada, docId).locator('td').first().evaluate((cell) => getComputedStyle(cell).borderTopWidth + ' ' + getComputedStyle(cell).borderLeftWidth);
   expect(border, 'cells have no borders').toBe('0px 0px');
+  const room = await table(ada, docId).locator('tr').nth(1).locator('td').evaluateAll((row) => row.map((cell) => {
+    const style = getComputedStyle(cell);
+    return Math.round(cell.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+  }));
+  expect(Math.max(...room) - Math.min(...room), 'with no widths set, each column holds equally wide content').toBeLessThanOrEqual(1);
 
   // Four pictures dropped on the first picture cell; the gif's upload is refused and keeps its cell.
   // The gif's upload is refused (a 4xx: a 5xx is always a finding), as a file the server will not take is.
@@ -893,7 +898,7 @@ for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], [
     })));
     const width = Math.round((await table(ada, docId).boundingBox())!.width);
     expect(stacked.map((cell) => cell.display), 'each cell is a row of its own').toEqual(stacked.map(() => 'block'));
-    expect(stacked.map((cell) => cell.title), 'the first row sits under the titles themselves; later cells show theirs').toEqual(['none', 'none', 'none', '"Picture"', '"Type"', '"Notes"']);
+    expect(stacked.map((cell) => cell.title), 'the first row sits under the titles themselves; later cells show theirs, an empty one none').toEqual(['none', 'none', 'none', 'none', '"Type"', '"Notes"']);
     for (const cell of stacked) expect(Math.abs(cell.width - width), 'a stacked cell takes the whole width').toBeLessThanOrEqual(2);
     // Each title is its own cell, over the first row's cell in its column.
     const order = await table(ada, docId).evaluate((element) => [...element.querySelectorAll('th, td')]

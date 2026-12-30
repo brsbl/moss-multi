@@ -90,8 +90,9 @@ column someone deletes behaves as on any table: the words go with the column, an
 
 At a canvas width of 600 px or less (a side panel, bb's panel, a phone) each table's rows stack into one column. The column
 titles stay the header row's own cells, so they are edited where they are: each sits over its column's cell in the
-first row, and every later cell shows its column's title above it (`host/sheet/paint.ts` writes the title onto each
-cell; `sheet.css` shows it and orders the cells). Stacked, the table has one column and no column edges to drag
+first row, and every later cell shows its column's title above it, unless it is empty (`host/sheet/paint.ts` writes
+the title onto each cell; `sheet.css` shows it and orders the cells). An empty cell keeps its empty line, to tap and
+write in. Stacked, the table has one column and no column edges to drag
 (`TableColumnResizePlugin`). The page takes a phone's side margins there at any window width, so a Sheet in a
 narrow panel keeps its width for pictures.
 
@@ -104,7 +105,7 @@ Every Sheet spacing, column-title and divider value is a custom property at the 
 | `--sheet-page-max-width` | none | the page's width; an ordinary note stops at Moss's blocks lane |
 | `--sheet-margin-left`, `--sheet-margin-right` | 3rem, 5rem | the page's side margins; the right one holds the comment gutter's icons |
 | `--sheet-narrow-margin-left`, `--sheet-narrow-margin-right` | 1.5rem, 2.25rem | the side margins at 600 px or less, a phone's |
-| `--sheet-column-gap` | 32px | after each column but the last |
+| `--sheet-column-gap` | 32px | between two columns, split between their cells so equal columns hold equal content |
 | `--sheet-row-gap` | 48px | below each row |
 | `--sheet-media-gap` | 8px | below a picture in a cell |
 | `--sheet-paragraph-gap` | 4px | below each paragraph in a cell |
