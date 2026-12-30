@@ -26,7 +26,8 @@ export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
  * One place a push record changes, ids as `client:clock`. `[left, right, held]`: the old characters on either side
  * (null at a parent's edge) and the old text between them as `client:clock:len` runs, the changed words whole.
  * `[block]`: a block the record removes whole, or an empty one it writes into (`#name` for a doc's root): what is
- * live in it is only what the record removes.
+ * live in it is only what the record removes. `[=state]`: a payload the record drops with its block holds nothing
+ * newer than this state vector (`client:clock` pairs).
  */
 export type Spot = [left: string | null, right: string | null, held: string] | [block: string];
 
@@ -506,7 +507,7 @@ export function applyRecord(mirror: Y.Doc, record: SuggestionRecord, options: Ap
 
   // G5 (a) and (b) read each doc as it was before the record, so they run first and report after G1–G4.
   const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state))
-    || (record.meta.spots !== undefined && !spotsUntouched(targets, record.meta.spots));
+    || (record.meta.spots !== undefined && !spotsUntouched(targets, record.meta.spots, options.payloads));
 
   // Applied as a remote update, as accept lands it on the live doc, so Yjs's follow-on transactions (a Y.Text's
   // formatting cleanup) run here too; every transaction's deletes are collected, the follow-ons' included.
@@ -855,6 +856,13 @@ function charAt(store: Y.Doc['store'], key: string | null): { item: Y.Item; offs
   return struct instanceof Y.Item && struct.parentSub === null ? { item: struct, offset: clock - struct.id.clock } : undefined;
 }
 
+/** Whether `store` holds a struct past `state`, `client:clock` pairs. */
+function newerThan(store: Y.Doc['store'], state: string): boolean {
+  const before = new Map(state.split(' ').filter(Boolean).map((pair) => pair.split(':').map(Number) as [number, number]));
+  for (const client of store.clients.keys()) if (Y.getState(store, client) > (before.get(client) ?? 0)) return true;
+  return false;
+}
+
 /** Whether every live item inside `type`, at any depth, is one `removed` covers. */
 function allRemoved(type: Y.AbstractType<unknown>, removed: SpanIndex): boolean {
   for (let item = type._start; item; item = item.right) {
@@ -887,11 +895,18 @@ function heldBetween(left: { item: Y.Item; offset: number } | null, right: { ite
  * G5 (d): the text at each spot is still the old text it held, so nothing was typed into, deleted from or replaced in
  * the words a push changes, and a block it removes whole holds nothing new.
  */
-function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>): boolean {
+function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>, payloads?: PayloadMirrors): boolean {
   if (!spots || typeof spots !== 'object') return false;
   for (const [doc, list] of Object.entries(spots)) {
     const t = targets.get(doc);
-    if (!t || !Array.isArray(list)) return false;
+    if (!Array.isArray(list)) return false;
+    if (!t) {
+      // A payload the record does not write: only a dropped one's state is named.
+      const only = list.length === 1 && Array.isArray(list[0]) && list[0].length === 1 ? list[0][0] : null;
+      if (typeof only !== 'string' || !only.startsWith('=') || !PAYLOAD_ID.test(doc) || !payloads) return false;
+      if (payloads.known(doc) && newerThan(payloads.doc(doc).store, only.slice(1))) return false;
+      continue;
+    }
     const store = t.doc.store;
     for (const spot of list) {
       if (!Array.isArray(spot)) return false;

@@ -102,3 +102,19 @@ it('a suggestion that changes two separate words of one code block previews and 
   expect(await accept(opened, id)).toMatchObject({ ok: true });
   expect((await opened.dobj.exportMarkdown()).trimEnd()).toBe(expected.trimEnd());
 });
+
+it('a suggestion that removes a code block is outdated once someone adds a line to it; her line stays', async () => {
+  const CODE = 'Intro.\n\n```javascript\nconst alpha = 1;\n```\n\nEnd.';
+  const drop = (text: string) => text.replace(/```javascript[\s\S]*?```\n\n/, '');
+  const untouched = await seeded(CODE);
+  expect(await accept(untouched, await suggest(untouched, drop)), 'untouched, it accepts').toMatchObject({ ok: true });
+  expect(await untouched.dobj.exportMarkdown()).toBe('Intro.\n\nEnd.');
+  const opened = await seeded(CODE);
+  const id = await suggest(opened, drop);
+  await edit(opened, (text) => text.replace('const alpha = 1;', 'const alpha = 1;\nconst beta = 2;'));
+  const typed = await opened.dobj.exportMarkdown();
+  expect(typed).toContain('const beta = 2;');
+  expect(await opened.dobj.previewSuggestion({ id, reviewer: ADA })).toMatchObject({ ok: false, reason: 'outdated' });
+  expect(await accept(opened, id)).toMatchObject({ ok: false });
+  expect(await opened.dobj.exportMarkdown()).toBe(typed);
+});

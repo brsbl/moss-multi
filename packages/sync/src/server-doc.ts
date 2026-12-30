@@ -11,7 +11,7 @@ import {
 } from 'lexical';
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
-import type { Spot } from '@moss-multi/core/suggest/apply';
+import { regRefs, type Spot } from '@moss-multi/core/suggest/apply';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
 import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
 import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
@@ -241,6 +241,15 @@ export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: 
     if (updates.length) add('body', mirror.doc, live, Y.mergeUpdates(updates));
     // A payload's removed blocks are not read in a live copy: its contents are text runs, never nested blocks.
     for (const [id, update] of mirror.written()) add(id, mirror.payload(id), mirror.payload(id), update);
+    if (spots) {
+      // A payload dropped with its block (a code block removed): a line typed into it since would go with it.
+      const kept = regRefs(mirror.doc);
+      const source = payloadSourceOf(live);
+      for (const id of regRefs(live).keys()) {
+        const state = kept.has(id) || spots[id] ? null : source.read(id);
+        if (state) spots[id] = [[`=${[...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))].map(([c, k]) => `${c}:${k}`).join(' ')}`]];
+      }
+    }
     verify?.(mirror);
     return ops;
   } finally {
