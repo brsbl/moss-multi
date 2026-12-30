@@ -13,19 +13,22 @@ frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`).
 ## Pictures
 
 Moss places several dropped, pasted or chosen media where one goes. On a Sheet's table (`host/sheet/fill.ts`) they go
-one per cell. Where they go is held when she drops, pastes or opens the picker, not read when the uploads end: the
-first goes where moss puts it, in the cell she chose, while that cell holds what it held then; each next one goes into
-the next empty body cell, in reading order and in the order given, with rows added at the end as needed. A cell that is
-gone, or that someone has written in or put a picture in meanwhile, is passed over: its picture takes the next empty
-cell. So nothing lands over words, and two people dropping on the same cell at once each get cells of their own. When
-two people's pictures land in the same cell before either has seen the other's, the one Yjs ordered first (the lower
-client id) keeps the cell and the other's moves on to the next empty one, by the same rule on both sides
-(`registerSheetFillSettle`). They
-land in one editor update, so one undo takes them all back. A failed upload keeps its cell empty, so the others neither
-shift nor drop. Until they land, leaving the page asks first, as for edits not yet saved (`host/collab/unacked.ts`).
-Seams: `MediaDropPlugin` (drop), `VideoPastePlugin` (paste) and the slash menu's "From computer" (`registry.ts`, which
-holds the place before the picker opens, with `host/media/pick-slots.ts` keeping a failed pick's slot). Moss's upload
-code is unchanged.
+one per cell. Where they go is held when she drops, pastes or opens the picker: the cell, by its node, never the
+selection. Each lands as its own upload finishes: the first in the cell she chose while it holds what it held then,
+each next one in the next empty body cell after the last one's, in reading order and in the order given, with rows
+added at the end as needed. A cell that someone has written in or put a picture in meanwhile, or that is gone with its
+row or column, is passed over for the next empty cell from the place it had; with no table left, a picture goes on a
+new line at the end of the note. So nothing lands over words, a picture that uploaded always lands where she can see
+it, and someone dropping after another person's drop has arrived gets cells of their own. Two drops on the same cell at
+the same instant, before either has arrived at the other, both land in that cell, as on any table: nothing is lost
+and nothing moves afterwards. A failed upload keeps its cell empty, so the others neither shift nor drop. Each picture
+is its own edit, as moss's single-file drop is.
+
+Until the last one lands, leaving the page asks first, as for edits not yet saved, and moss's note switch waits for it
+(`host/sheet/landing.ts`, called from `flushBeforeNoteSwitch`); past 15 s the note stays open and says why, as for a
+save that failed. Seams: `MediaDropPlugin` (drop), `VideoPastePlugin` (paste), the slash menu's "From computer"
+(`registry.ts`, which holds the place before the picker opens, with `host/media/pick-slots.ts` keeping a failed
+pick's slot) and moss's `App` (the switch). Moss's upload code is unchanged.
 
 A picture is drawn as moss draws it, at most its cell's width and moss's picture height. The table lays out at fixed
 column widths, so a cell's width never depends on its pictures.
@@ -34,9 +37,10 @@ column widths, so a cell's width never depends on its pictures.
 
 A table's `__colWidths` never rides the wire: on an ordinary note each person keeps their own widths, as before. A
 Sheet's widths live beside the body, in the doc's `sheetWidths` map (`packages/sync/src/sheet-widths.ts`): one entry
-per column, keyed by the Yjs identity of the column's title cell. A resize writes only the columns it changed
-(`host/sheet/widths.ts`), so two people resizing different columns both keep theirs; a resize measured in one window
-is written in the map's own scale, so windows of different widths agree on the proportions. The table takes the shared
+per column, keyed by the Yjs identity of the column's title cell. A drag writes only the columns it changed
+(`host/sheet/widths.ts`), the two beside the edge dragged, measured against the widths the table showed when the drag
+began, and written in proportion with what the map holds (the first widths written add up to 960). So two people
+dragging different edges at once, in windows of any size, both keep theirs. The table takes the shared
 widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
 or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
 the table has no widths and its columns are equal.
@@ -57,7 +61,8 @@ says `page: sheet`. An ordinary note's export stays free of it. Widths render as
 
 Because the widths are not in the body, a server that does not know them compares and keeps a Sheet's table as it does
 any table: going back to such a server loses the shared widths, and no word, picture or comment
-(`scripts/ci/sheet-way-back.mjs`).
+(`scripts/ci/sheet-way-back.mjs`). Going back while a window still holds a Sheet's edits it has not sent (made
+offline) is not covered: the older server refuses that window's update for the widths in it.
 
 ## Columns
 

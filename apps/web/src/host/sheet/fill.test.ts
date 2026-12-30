@@ -1,14 +1,16 @@
-// Pictures dropped, pasted or chosen on a Sheet go one per cell, in the order given, filling the next empty cells and
-// adding rows as needed, in one update; a failed upload keeps its cell (docs/design/sheet-page.md). Where they go is
-// held from the drop: a cell someone wrote in or filled meanwhile is passed over, never written over, and until they
-// land a leave asks first.
+// Pictures dropped, pasted or chosen on a Sheet go one per cell, in the order given, each as its upload finishes,
+// filling the next empty cells and adding rows as needed; a failed upload keeps its cell (docs/design/sheet-page.md).
+// Where they go is held from the drop, by the cell: a cell someone wrote in or filled meanwhile is passed over, never
+// written over; a cell, column or table gone sends them on, never into the selection; until they land a leave asks
+// first and a note switch waits.
 // @p:note-8
 import { $createTableNodeWithDimensions, $isTableNode, type TableCellNode } from '@lexical/table';
 import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type LexicalNode } from 'lexical';
 import { unsavedHere } from '../collab/unacked.ts';
 import { describe, expect, it } from 'vitest';
 import { createConverterEditor } from '@moss-multi/sync/converter';
-import { $fillCellsWithMedia, holdSheetFill, type SheetFill } from './fill.ts';
+import { holdSheetFill } from './fill.ts';
+import { SHEET_FILL_UNLANDED, sheetFillsLanded } from './landing.ts';
 import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
 
 /** A medium, as a labelled paragraph: the fill places nodes, whatever they are. */
@@ -35,48 +37,28 @@ const rowsOf = (editor: ReturnType<typeof createConverterEditor>): string[][] =>
 const TITLES = ['Picture', 'Type', 'Notes'];
 
 describe('several pictures go one per cell @p:note-8', () => {
-  it('fills the next empty cells in order, keeps a failed one\'s cell and adds rows', () => {
+  it('fills the next empty cells in order as each lands, keeps a failed one\'s cell and adds rows', () => {
     const editor = sheet([TITLES, ['', 'Serif', ''], ['', '', '']]);
-    editor.update(() => {
-      const table = $sheetTable()!;
-      const start = $bodyCells(table)[0]!;
-      $fillCellsWithMedia(table, start, [medium('1'), null, medium('3'), medium('4'), medium('5'), medium('6')], (node) => start.append(node));
-    }, { discrete: true });
-    expect(rowsOf(editor)).toEqual([
-      TITLES,
-      ['[1]', 'Serif', ''],
-      ['[3]', '[4]', '[5]'],
-      ['[6]', '', ''],
-    ]);
-  });
-
-  it('lands them in one update, so one undo step takes them all back', async () => {
-    const editor = sheet([TITLES, ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
-    expect(fill).not.toBeNull();
-    fill.add(() => medium('a'));
-    fill.add(null);
-    fill.add(() => medium('c'));
-    let updates = 0;
-    const stop = editor.registerUpdateListener(({ dirtyElements }) => { if (dirtyElements.size > 0) updates += 1; });
-    commit(editor, fill);
-    stop();
-    expect(updates).toBe(1);
-    expect(rowsOf(editor)).toEqual([TITLES, ['[a]', '', '[c]']]);
+    fill.place(() => medium('1'));
+    expect(rowsOf(editor), 'the first lands as its upload ends').toEqual([TITLES, ['[1]', 'Serif', ''], ['', '', '']]);
+    for (const make of [null, () => medium('3'), () => medium('4'), () => medium('5'), () => medium('6')]) fill.place(make);
+    fill.release();
+    expect(rowsOf(editor)).toEqual([TITLES, ['[1]', 'Serif', ''], ['[3]', '[4]', '[5]'], ['[6]', '', '']]);
   });
 
   it('a cell someone writes in during the upload is passed over, never written over', () => {
     const editor = sheet([TITLES, ['', '', ''], ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
-    for (const name of ['a', 'b']) fill.add(() => medium(name));
     editor.update(() => {
       const [first, second] = $bodyCells($sheetTable()!);
       first!.getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().append($createTextNode('Ben'));
       second!.getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().append($createTextNode('Cy'));
     }, { discrete: true });
-    commit(editor, fill);
+    for (const name of ['a', 'b']) fill.place(() => medium(name));
+    fill.release();
     expect(rowsOf(editor)).toEqual([TITLES, ['Ben', 'Cy', '[a]'], ['[b]', '', '']]);
   });
 
@@ -84,34 +66,68 @@ describe('several pictures go one per cell @p:note-8', () => {
     const editor = sheet([TITLES, ['', 'Serif', ''], ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 1))!;
-    fill.add(() => medium('a'));
     editor.update(() => { $bodyCells($sheetTable()!)[1]!.remove(); }, { discrete: true });
-    commit(editor, fill);
+    fill.place(() => medium('a'));
+    fill.release();
     expect(rowsOf(editor)).toEqual([TITLES, ['', '[a]'], ['', '', '']]);
   });
 
-  it('two people dropping on the same cell at once each get cells of their own', () => {
+  it('the last column deleted during the upload: the pictures go on from where they were, none lost', () => {
+    const editor = sheet([TITLES, ['x', 'x', 'x'], ['x', 'x', 'x'], ['x', 'x', 'x'], ['x', 'x', '']]);
+    markSheetEditor(editor, true);
+    const fill = holdSheetFill(editor, cellKey(editor, 11))!;
+    editor.update(() => {
+      for (const row of $sheetTable()!.getChildren()) if ($isElementNode(row)) row.getLastChild()?.remove();
+    }, { discrete: true });
+    for (const name of ['a', 'b', 'c']) fill.place(() => medium(name));
+    fill.release();
+    expect(rowsOf(editor).slice(5)).toEqual([['[a]', '[b]'], ['[c]', '']]);
+  });
+
+  it('the table deleted during the upload: the pictures go on new lines at the end of the note, the selection untouched', () => {
+    const editor = sheet([TITLES, ['', '', '']]);
+    markSheetEditor(editor, true);
+    const fill = holdSheetFill(editor, cellKey(editor, 0))!;
+    editor.update(() => {
+      $sheetTable()!.remove();
+      $getRoot().getFirstChildOrThrow<ReturnType<typeof $createParagraphNode>>().select(0, 5);
+    }, { discrete: true });
+    for (const name of ['a', 'b']) fill.place(() => medium(name));
+    fill.release();
+    expect(editor.getEditorState().read(() => $getRoot().getChildren().map((block) => block.getTextContent()))).toEqual(['Intro', '[a]', '[b]']);
+  });
+
+  it('two people dropping on the same cell, one after the other\'s has arrived, each get cells of their own', () => {
     const editor = sheet([TITLES, ['', '', '']]);
     markSheetEditor(editor, true);
     const ada = holdSheetFill(editor, cellKey(editor, 0))!;
     const ben = holdSheetFill(editor, cellKey(editor, 0))!;
-    for (const name of ['a1', 'a2']) ada.add(() => medium(name));
-    for (const name of ['b1', 'b2']) ben.add(() => medium(name));
-    commit(editor, ada);
-    commit(editor, ben);
+    for (const name of ['a1', 'a2']) ada.place(() => medium(name));
+    for (const name of ['b1', 'b2']) ben.place(() => medium(name));
+    ada.release();
+    ben.release();
     expect(rowsOf(editor)).toEqual([TITLES, ['[a1]', '[a2]', '[b1]'], ['[b2]', '', '']]);
   });
 
-  it('until the pictures land, leaving the page asks first; a cancelled pick lets go', () => {
+  it('until the last picture lands, leaving the page asks first and switching notes waits; a cancelled pick lets go', async () => {
     const editor = sheet([TITLES, ['', '', '']]);
     markSheetEditor(editor, true);
     const fill = holdSheetFill(editor, cellKey(editor, 0))!;
     expect(unsavedHere()).toBe('unacked');
-    fill.add(() => medium('a'));
-    commit(editor, fill);
+    let switched = false;
+    const waiting = sheetFillsLanded().then(() => { switched = true; });
+    fill.place(() => medium('a'));
+    await Promise.resolve();
+    expect(switched, 'the switch waits for the last').toBe(false);
+    fill.release();
+    await waiting;
+    expect(switched).toBe(true);
     expect(unsavedHere()).toBeNull();
     holdSheetFill(editor, cellKey(editor, 1))!.release();
     expect(unsavedHere()).toBeNull();
+    const stuck = holdSheetFill(editor, cellKey(editor, 1))!;
+    await expect(sheetFillsLanded(5), 'past the wait the note stays open, saying why').rejects.toThrow(SHEET_FILL_UNLANDED);
+    stuck.release();
   });
 
   it('leaves an ordinary note and a place outside the Sheet\'s table to moss', () => {
@@ -127,9 +143,3 @@ describe('several pictures go one per cell @p:note-8', () => {
 /** The key of the body cell at `index`, in reading order. */
 const cellKey = (editor: ReturnType<typeof createConverterEditor>, index: number): string =>
   editor.getEditorState().read(() => $bodyCells($sheetTable()!)[index]!.getKey());
-
-/** Lands a fill as moss's drop does in the cell held: after its last block. */
-function commit(editor: ReturnType<typeof createConverterEditor>, fill: SheetFill): void {
-  fill.commit((node, cell) => cell.append(node));
-  editor.update(() => {}, { discrete: true });
-}

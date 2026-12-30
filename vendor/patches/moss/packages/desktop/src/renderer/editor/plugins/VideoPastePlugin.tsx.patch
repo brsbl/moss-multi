@@ -69,9 +69,9 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
        const files = collectClipboardFiles(clipboardData);
        if (files.length > 0 && noteId) {
 +        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several media pasted on a Sheet's table go one per
-+        // cell, in order, at a held point, each uploading as a single pasted file does
++        // cell, in order, from the cell held, each uploading as a single pasted file does and landing as it finishes
 +        const media = files.filter((file) => VIDEO_MIME_TYPES.includes(file.type) || file.type.startsWith('image/'));
-+        if (pasteIntoSheet(editor, event as ClipboardEvent, media, captureSelection, async (file) => {
++        if (pasteIntoSheet(editor, event as ClipboardEvent, media, async (file) => {
 +          const data = await readFileAsBase64(file);
 +          if (!data) return null;
 +          const isVideo = VIDEO_MIME_TYPES.includes(file.type);

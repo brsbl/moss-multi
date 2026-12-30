@@ -1,15 +1,18 @@
 // j23-sheet (docs/design/sheet-page.md): a Sheet is an ordinary note with `page: sheet` and a table that fills the
-// page. "+ Note" offers it; several pictures dropped or pasted at once go one per cell in the order given, a failed
-// upload keeping its cell, in one undo step, each decoded and drawn at its cell's width; where they go is held from the
-// drop, so words typed meanwhile are never covered and two people dropping at once get cells of their own; gifs,
-// videos and tall pictures go the same way, and a cell copies into a note and back; its column widths are shared and
-// written to the file, while an ordinary note's stay each person's own; a Sheet of sixty pictures types as quickly as
-// a small one; at a side panel's, a bb panel's or a phone's width the rows stack, each cell under its column title,
-// the titles still editable and no column edges to drag; and an agent's pull and push get the file back as written.
+// page. "+ Note" offers it; several pictures dropped or pasted at once go one per cell in the order given, each as its
+// upload ends, a failed upload keeping its cell, each loaded as the page loads it and drawn at its cell's width; where
+// they go is held from the drop, by the cell, so words typed meanwhile are never covered, two people dropping at once
+// lose nothing, and a picture that uploaded lands where she can see it when the table or its last column is deleted
+// meanwhile or she switches notes; gifs, videos and tall pictures go the same way, and a cell copies into a note and
+// back; its column widths, dragged with the mouse, are shared and written to the file, two people dragging different
+// edges at once in windows of different sizes both keep theirs, and an ordinary note's stay each person's own; a Sheet
+// of sixty distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
+// rows stack, each cell under its column title, the titles still editable and no column edges to drag; and an agent's
+// pull and push get the file back as written.
 //
 // Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
 // and typing are the browser's own.
-// journey-legs: 6
+// journey-legs: 8
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Route } from '@playwright/test';
@@ -25,6 +28,7 @@ const DESKTOP = { width: 1440, height: 1000 };
 const PANEL = { width: 440, height: 900 };
 const BB_PANEL = { width: 640, height: 900 };
 const PHONE = { width: 390, height: 844, mobile: true };
+const NARROWER = { width: 1100, height: 900 };
 
 interface Fixture { name: string; type: string }
 const FIXTURES = new URL('../fixtures/media/', import.meta.url);
@@ -43,6 +47,9 @@ const TITLES = ['Picture', 'Type', 'Notes'];
 const PICTURES = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif |  |', '|  |  |  |', ''].join('\n');
 const BOARD = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
 const PLAIN = ['| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', ''].join('\n');
+const FOUR = ['---', 'page: sheet', '---', '| A | B | C | D |', '| --- | --- | --- | --- |', '| a | b | c | d |', ''].join('\n');
+const WITH_WORDS = ['---', 'page: sheet', '---', 'Words above the table.', '', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif |  |', ''].join('\n');
+const FULL = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '| x | x | x |', '| x | x | x |', '| x | x | x |', '| x | x |  |', ''].join('\n');
 
 async function openShell(actors: Actors, who: string, options: { viewport?: typeof PHONE | typeof DESKTOP; severable?: boolean } = {}): Promise<Actor> {
   const actor = await actors.open(await actors.principal(who), { viewport: options.viewport ?? DESKTOP, severable: options.severable });
@@ -74,6 +81,24 @@ const cells = (actor: Actor, docId: string) => table(actor, docId).evaluate((ele
     const src = media?.getAttribute('src') ?? media?.querySelector('source')?.getAttribute('src') ?? '';
     return media ? /[^/?#]+(?=[?#]|$)/.exec(src)?.[0] ?? '' : (cell.textContent ?? '').trim();
   })));
+
+/** Every picture and video in the Sheet's table, by file name, sorted. */
+const media = (actor: Actor, docId: string) => table(actor, docId).evaluate((element) => [...element.querySelectorAll('img, video')].map((item) => {
+  const src = item.getAttribute('src') ?? item.querySelector('source')?.getAttribute('src') ?? '';
+  return /[^/?#]+(?=[?#]|$)/.exec(src)?.[0] ?? '';
+}).sort());
+
+/** Inside `actor`'s editor, as moss's table menu does: removes the first table, or the last column of every row. */
+const removeFromTable = (actor: Actor, docId: string, what: 'table' | 'last column') => ui.body(actor, docId).evaluate((element, what) => {
+  const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+  editor.update(() => {
+    type Node = { getType(): string; getChildren(): Node[]; getLastChild(): Node | null; remove(): void };
+    const root = editor.getEditorState()._nodeMap.get('root') as unknown as Node;
+    const tableNode = root.getChildren().find((node) => node.getType() === 'table')!;
+    if (what === 'table') tableNode.remove();
+    else for (const row of tableNode.getChildren()) row.getLastChild()?.remove();
+  }, { discrete: true });
+}, what);
 
 /** Inside the body's editor: puts the caret at the end of the text in row `row`, column `column` of the first table. */
 async function caretInCell(actor: Actor, docId: string, row: number, column: number): Promise<void> {
@@ -133,13 +158,14 @@ async function drop(actor: Actor, docId: string, files: Media[], target: { row: 
 
 /**
  * Every picture in the Sheet's table that is not decoded and drawn: no pixels, no box, a shape other than its own, or
- * narrower than its cell (or its own width, if smaller) without being held to Moss's height cap.
+ * narrower than its cell (or its own width, if smaller) without being held to Moss's height cap. Each is scrolled to,
+ * as she would, and loads as the page loads it.
  */
 const undrawn = (actor: Actor, docId: string) => table(actor, docId).evaluate(async (element) => {
   const problems: string[] = [];
   for (const image of [...element.querySelectorAll('img')]) {
     const name = /[^/?#]+(?=[?#]|$)/.exec(image.getAttribute('src') ?? '')?.[0] ?? '?';
-    image.loading = 'eager';
+    image.scrollIntoView({ block: 'center' });
     try { await image.decode(); } catch { problems.push(`${name}: does not decode`); continue; }
     const cell = image.closest('td, th');
     if (!cell) continue;
@@ -233,21 +259,35 @@ const shares = (actor: Actor, docId: string) => table(actor, docId).evaluate((el
   return widths.map((width) => Math.round((width / total) * 100));
 });
 
-/** Inside the body's editor: sets the first table's column widths, as a drag of moss's column resizer does. */
-const resize = (actor: Actor, docId: string, widths: number[]) => ui.body(actor, docId).evaluate((element, widths) => {
-  const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
-  editor.update(() => {
-    const root = editor.getEditorState()._nodeMap.get('root') as unknown as { getChildren(): { getType(): string; setColWidths(w: number[]): void }[] };
-    root.getChildren().find((node) => node.getType() === 'table')!.setColWidths(widths);
-  }, { discrete: true });
-}, widths);
+/** A drag with the mouse of moss's edge between columns `column` and `column + 1` of the first table, by `by` px. */
+async function dragEdge(actor: Actor, docId: string, column: number, by: number): Promise<void> {
+  await ui.body(actor, docId).locator('table').first().locator('th').nth(column).click();
+  const handle = actor.page.getByRole('separator', { name: `Resize table columns ${column + 1} and ${column + 2}`, exact: true });
+  await expect(handle, `${actor.label}: the column edge shows`).toBeVisible({ timeout: PEER_TIMEOUT });
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await actor.page.mouse.move(x, y);
+  await actor.page.mouse.down();
+  await actor.page.mouse.move(x + by / 2, y, { steps: 4 });
+  await actor.page.mouse.move(x + by, y, { steps: 4 });
+  await actor.page.mouse.up();
+}
+
+/** The widths the file writes, as shares of the whole. */
+const sharesIn = (file: string): number[] | null => {
+  const widths = /<!-- moss-table-column-widths: ([\d, ]+) -->/.exec(file)?.[1]?.split(', ').map(Number);
+  if (!widths) return null;
+  const total = widths.reduce((a, b) => a + b, 0);
+  return widths.map((width) => Math.round((width / total) * 100));
+};
 
 const sha256 = async (text: string) => {
   const { createHash } = await import('node:crypto');
   return createHash('sha256').update(text).digest('hex');
 };
 
-test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a failed one keeping its cell, in one undo step; widths are shared and saved @p:col-1 @p:note-8 @p:R11 @p:agt-1 @p:tech-5 @evidence', async ({ actors }) => {
+test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a failed one keeping its cell, each its own edit; dragged widths are shared and saved @p:col-1 @p:note-8 @p:R11 @p:agt-1 @p:tech-5 @evidence', async ({ actors }) => {
   const ada = await openShell(actors, 'ada');
 
   // "+ Note" → Sheet: an ordinary note with page: sheet and a table.
@@ -293,21 +333,23 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await table(ada, docId).getByText('Serif', { exact: true }).click();
   await expect.poll(() => ada.page.locator('[data-moss-table-resize-visible-handle]').count(), { message: 'the columns have edges to drag', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
 
-  // One undo takes the whole drop back.
+  // Each picture landed as its own edit: undo takes them back, one each, and redo puts them back.
   await ui.waitAcked(ada, docId);
   await caretInCell(ada, docId, 1, 1);
-  await ui.body(ada, docId).press('ControlOrMeta+z');
+  const press = async (keys: string, times: number) => {
+    for (let time = 0; time < times; time += 1) await ui.body(ada, docId).press(keys);
+  };
+  await press('ControlOrMeta+z', 3);
   const undone = [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.']];
-  await expect.poll(() => cells(ada, docId), { message: 'one undo takes back every dropped picture', timeout: PEER_TIMEOUT }).toEqual(undone);
-  // One redo puts them all back, and an undo takes them away again.
-  await ui.body(ada, docId).press('ControlOrMeta+Shift+z');
-  await expect.poll(() => cells(ada, docId), { message: 'one redo puts every picture back', timeout: PEER_TIMEOUT }).toEqual([
+  await expect.poll(() => cells(ada, docId), { message: 'undo takes back every dropped picture', timeout: PEER_TIMEOUT }).toEqual(undone);
+  await press('ControlOrMeta+Shift+z', 3);
+  await expect.poll(() => cells(ada, docId), { message: 'redo puts every picture back', timeout: PEER_TIMEOUT }).toEqual([
     TITLES,
     [PNG.name, 'Serif', 'Like one huge serif line.'],
     ['', 'Sans', 'Wide and quiet.'],
     [JPG.name, WEBP.name, ''],
   ]);
-  await ui.body(ada, docId).press('ControlOrMeta+z');
+  await press('ControlOrMeta+z', 3);
   await expect.poll(() => cells(ada, docId), { timeout: PEER_TIMEOUT }).toEqual(undone);
 
   // Two pictures pasted into an empty cell fill it and the next empty one.
@@ -325,11 +367,14 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await grantDoc(ada, docId, benPrincipal, 'editor');
   const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${docId}` });
   await ui.waitBodyLive(ben, docId);
-  await resize(ada, docId, [500, 200, 300]);
-  await expect.poll(() => shares(ben, docId), { message: 'Ben sees the widths Ada set', timeout: PEER_TIMEOUT }).toEqual([50, 20, 30]);
+  await dragEdge(ada, docId, 0, 150);
+  await expect.poll(async () => { const [first, second] = await shares(ada, docId); return first! - second!; }, { message: 'Ada drags the first column wider', timeout: PEER_TIMEOUT }).toBeGreaterThan(5);
+  const dragged = await shares(ada, docId);
+  await expect.poll(() => shares(ben, docId), { message: 'Ben sees the widths Ada dragged', timeout: PEER_TIMEOUT }).toEqual(dragged);
   await ui.waitAcked(ada, docId);
   const saved = await content(ada, docId);
-  expect(saved, 'the file keeps the widths').toContain('<!-- moss-table-column-widths: 500, 200, 300 -->\n| Picture | Type | Notes |');
+  expect(saved, 'the file keeps the widths, before the table').toMatch(/<!-- moss-table-column-widths: [\d, ]+ -->\n\| Picture \| Type \| Notes \|/);
+  expect(sharesIn(saved), 'as she dragged them').toEqual(dragged);
 
   // An ordinary note's widths stay each person's own, and its file has none.
   const plain = await noteFrom(ada, 'Plain table', PLAIN);
@@ -339,7 +384,7 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await ben.goto(`/d/${plain}`);
   await ui.waitBodyLive(ben, plain);
   const benBefore = await ui.body(ben, plain).locator('table col').evaluateAll((cols) => cols.map((col) => (col as HTMLElement).style.width));
-  await resize(ada, plain, [500, 200, 300]);
+  await dragEdge(ada, plain, 0, 150);
   await ui.waitAcked(ada, plain);
   await ben.page.waitForTimeout(1_000);
   expect(await ui.body(ben, plain).locator('table col').evaluateAll((cols) => cols.map((col) => (col as HTMLElement).style.width)), 'Ben keeps his own widths').toEqual(benBefore);
@@ -349,7 +394,7 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await ben.goto(`/d/${docId}`);
   await ui.waitBodyLive(ben, docId);
   const pulled = await content(ada, docId);
-  const pushed = pulled.replace('500, 200, 300', () => '400, 300, 300').replace('Wide and quiet.', () => 'Wide, quiet and warm.');
+  const pushed = pulled.replace(/moss-table-column-widths: [\d, ]+ -->/, () => 'moss-table-column-widths: 400, 300, 300 -->').replace('Wide and quiet.', () => 'Wide, quiet and warm.');
   const push = await ada.context.request.post(`/api/docs/${docId}/push`, {
     headers: { origin: origin(ada), 'content-type': 'application/json' },
     data: { newText: pushed, baseHash: await sha256(pulled), baseText: pulled },
@@ -359,7 +404,7 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   await expect.poll(() => shares(ben, docId), { message: 'Ben sees the pushed widths', timeout: PEER_TIMEOUT }).toEqual([40, 30, 30]);
 });
 
-test('j23-sheet: where pictures go is held from the drop: never over words typed meanwhile, two people dropping at once each get their own cells; gifs, videos and tall pictures; a cell copies into a note and back @p:note-8 @p:col-1 @evidence', async ({ actors }) => {
+test('j23-sheet: where pictures go is held from the drop: never over words typed meanwhile, two people dropping at once lose nothing; gifs, videos and tall pictures; a cell copies into a note and back @p:note-8 @p:col-1 @evidence', async ({ actors }) => {
   const ada = await openShell(actors, 'ada');
   const docId = await noteFrom(ada, 'Pictures', PICTURES);
   await ui.openNote(ada, docId);
@@ -381,18 +426,19 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
     TITLES, [PNG.name, 'Serif', 'Ben was here'], [JPG.name, '', ''],
   ]);
 
-  // Both drop two pictures on the same empty cell at once: each gets cells of their own, and every word stays.
+  // Both drop two pictures on the same empty cell at once: none is lost, every word stays, and both see the same
+  // table (two that land in one cell before either has seen the other's stay there together, as in any table).
   const [adaTook, benTook] = await Promise.all([
     drop(ada, docId, [GIF, WEBP], { row: 2, column: 1 }),
     drop(ben, docId, [PNG, JPG], { row: 2, column: 1 }),
   ]);
   expect([adaTook, benTook], 'both editors take their drops').toEqual([true, true]);
-  const both = async () => (await cells(ada, docId)).slice(2).flat().filter(Boolean).sort();
-  await expect.poll(both, { message: 'all four pictures land, one per cell', timeout: UPLOAD_TIMEOUT }).toEqual([GIF.name, JPG.name, JPG.name, PNG.name, WEBP.name].sort());
+  const all = [GIF.name, JPG.name, JPG.name, PNG.name, PNG.name, WEBP.name].sort();
+  await expect.poll(() => media(ada, docId), { message: 'all four pictures land', timeout: UPLOAD_TIMEOUT }).toEqual(all);
+  await expect.poll(() => media(ben, docId), { message: 'Ben has them all too', timeout: PEER_TIMEOUT }).toEqual(all);
   const rows = await cells(ada, docId);
   expect(rows.slice(0, 2), 'the words and the first pictures are as they were').toEqual([TITLES, [PNG.name, 'Serif', 'Ben was here']]);
   await expect.poll(() => cells(ben, docId), { message: 'both see the same table', timeout: PEER_TIMEOUT }).toEqual(rows);
-  expect(await table(ada, docId).evaluate((element) => Math.max(...[...element.querySelectorAll('td')].map((cell) => cell.querySelectorAll('img, video').length))), 'no cell holds two pictures').toBe(1);
 
   // A gif, a video and a tall picture go one per cell too, each drawn as it is.
   const spot = firstEmpty(rows);
@@ -442,21 +488,36 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
   expect(await content(ben, docId), 'and its words with it').toContain('Above the paste.');
 });
 
-test('j23-sheet: a Sheet of sixty pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
+test('j23-sheet: a Sheet of sixty distinct pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
   actors.solo('typing speed is one person\'s; sharing is the first leg\'s');
   const ada = await openShell(actors, 'ada');
-  // One picture, uploaded to the note as declared setup and referenced sixty times, as an agent writes the file.
-  const picture = `![Pattern](assets/${JPG.name})`;
-  const noteWithPicture = async (title: string, markdown: string) => {
-    const docId = await noteFrom(ada, title, markdown);
-    const uploaded = await ada.context.request.post(`/api/docs/${docId}/assets?filename=${JPG.name}`, {
-      headers: { origin: origin(ada), 'content-type': JPG.type }, data: readFileSync(new URL(JPG.name, FIXTURES)),
-    });
-    expect(uploaded.status(), 'the picture uploads').toBe(201);
+  // Distinct pictures, one per cell, drawn in the page and uploaded to the note as declared setup, as an agent writes
+  // the file.
+  const sheetOf = (rows: number) => ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |',
+    ...Array.from({ length: rows }, (_, row) => `| ${[0, 1, 2].map((column) => `![Picture ${row * 3 + column}](assets/p${row * 3 + column}.png)\\n\\nNote ${row * 3 + column}`).join(' | ')} |`), ''].join('\n');
+  const noteWithPictures = async (title: string, rows: number) => {
+    const docId = await noteFrom(ada, title, sheetOf(rows));
+    const statuses = await ada.page.evaluate(async ({ docId, count }) => {
+      const answers: number[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 200 + (index % 5) * 40;
+        const context = canvas.getContext('2d')!;
+        context.fillStyle = `hsl(${(index * 37) % 360} 55% 60%)`;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#222';
+        context.font = '64px sans-serif';
+        context.fillText(String(index), 24, 96);
+        const blob = await new Promise<Blob>((done) => canvas.toBlob((made) => done(made!), 'image/png'));
+        const answer = await fetch(`/api/docs/${docId}/assets?filename=p${index}.png`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: blob });
+        answers.push(answer.status);
+      }
+      return answers;
+    }, { docId, count: rows * 3 });
+    expect(statuses, 'every picture uploads').toEqual(statuses.map(() => 201));
     return docId;
   };
-  const sheetOf = (rows: number) => ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |',
-    ...Array.from({ length: rows }, (_, row) => `| ${[0, 1, 2].map((column) => `${picture}\\n\\nNote ${row * 3 + column}`).join(' | ')} |`), ''].join('\n');
   const timeTyping = async (docId: string, rows: number) => {
     await ui.openNote(ada, docId);
     await ui.waitBodyLive(ada, docId);
@@ -469,9 +530,86 @@ test('j23-sheet: a Sheet of sixty pictures types as quickly as a small one @p:no
     await expect(table(ada, docId).locator('tr').nth(rows)).toContainText(words.trim());
     return Date.now() - started;
   };
-  const small = await timeTyping(await noteWithPicture('Small', sheetOf(1)), 1);
-  const large = await timeTyping(await noteWithPicture('Large', sheetOf(20)), 20);
+  const small = await timeTyping(await noteWithPictures('Small', 1), 1);
+  const large = await timeTyping(await noteWithPictures('Large', 20), 20);
   expect(large, `sixty pictures type in ${large} ms against ${small} ms for three`).toBeLessThan(small * 2 + 1_000);
+});
+
+test('j23-sheet: two people dragging different column edges at once, in windows of different sizes, both keep theirs @p:col-1 @p:R11', async ({ actors }) => {
+  const ada = await openShell(actors, 'ada');
+  const docId = await noteFrom(ada, 'Four columns', FOUR);
+  await ui.openNote(ada, docId);
+  await ui.waitBodyLive(ada, docId);
+  const benPrincipal = await actors.principal('ben');
+  await grantDoc(ada, docId, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { viewport: NARROWER, path: `/d/${docId}` });
+  await ui.waitBodyLive(ben, docId);
+  await Promise.all([dragEdge(ada, docId, 0, 120), dragEdge(ben, docId, 2, -80)]);
+  await ui.waitAcked(ada, docId);
+  await ui.waitAcked(ben, docId);
+  await expect.poll(async () => {
+    const [seen, his] = await Promise.all([shares(ada, docId), shares(ben, docId)]);
+    return JSON.stringify(seen) === JSON.stringify(his);
+  }, { message: 'both see the same widths', timeout: PEER_TIMEOUT }).toBe(true);
+  const [a, b, c, d] = await shares(ada, docId);
+  expect(a! > 25 && b! < 25, `Ada's drag kept: ${[a, b, c, d]}`).toBe(true);
+  expect(c! < 25 && d! > 25, `Ben's drag kept: ${[a, b, c, d]}`).toBe(true);
+  expect(Math.abs(a! + b! - 50) <= 1 && Math.abs(c! + d! - 50) <= 1, 'each drag moved only its own two columns').toBe(true);
+  expect(sharesIn(await content(ada, docId)), 'the file keeps both').toEqual([a, b, c, d]);
+});
+
+test('j23-sheet: a picture that uploaded lands where she can see it, when the table or its last column is deleted meanwhile or she switches notes @p:note-8 @p:col-1', async ({ actors }) => {
+  const ada = await openShell(actors, 'ada');
+  const benPrincipal = await actors.principal('ben');
+  const words = await noteFrom(ada, 'Table gone', WITH_WORDS);
+  const full = await noteFrom(ada, 'Last column gone', FULL);
+  for (const docId of [words, full]) await grantDoc(ada, docId, benPrincipal, 'editor');
+  const ben = await actors.open(benPrincipal, { viewport: DESKTOP, path: `/d/${words}` });
+
+  // Ben deletes the whole table while Ada's pictures upload, and Ada selects words above it: they land after the
+  // words, on new lines, and the words stay.
+  await ui.openNote(ada, words);
+  await ui.waitBodyLive(ada, words);
+  await ui.waitBodyLive(ben, words);
+  let release = await holdUploads(ada);
+  expect(await drop(ada, words, [PNG, JPG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
+  await removeFromTable(ben, words, 'table');
+  await expect(table(ada, words), 'the table is gone for Ada').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await ui.body(ada, words).getByText('Words above the table.', { exact: true }).dblclick();
+  await release();
+  await expect.poll(() => ui.body(ada, words).locator('img').evaluateAll((images) => images.map((image) => /[^/?#]+(?=[?#]|$)/.exec(image.getAttribute('src') ?? '')?.[0])), { message: 'both pictures land at the end of the note', timeout: UPLOAD_TIMEOUT }).toEqual([PNG.name, JPG.name]);
+  const file = await content(ada, words);
+  expect(file, 'the words stay').toContain('Words above the table.');
+  expect(file.indexOf(PNG.name), 'after the words').toBeGreaterThan(file.indexOf('Words above the table.'));
+
+  // Ben deletes the last column while Ada's pictures for its last cell upload: they go on from where it was.
+  await ui.openNote(ada, full);
+  await ui.waitBodyLive(ada, full);
+  await ben.goto(`/d/${full}`);
+  await ui.waitBodyLive(ben, full);
+  release = await holdUploads(ada);
+  expect(await drop(ada, full, [PNG, JPG, WEBP], { row: 4, column: 2 }), 'the editor takes the drop').toBe(true);
+  await removeFromTable(ben, full, 'last column');
+  await expect.poll(async () => (await cells(ada, full))[0], { message: 'the column is gone for Ada', timeout: PEER_TIMEOUT }).toEqual(['Picture', 'Type']);
+  await release();
+  const landed = [JPG.name, PNG.name, WEBP.name].sort();
+  await expect.poll(() => media(ada, full), { message: 'every picture lands', timeout: UPLOAD_TIMEOUT }).toEqual(landed);
+  await expect.poll(() => media(ben, full), { message: 'for Ben too', timeout: PEER_TIMEOUT }).toEqual(landed);
+  expect((await cells(ada, full)).slice(1, 5).flat(), 'nothing lands over words').toEqual(Array(8).fill('x'));
+
+  // Ada switches to another note while her pictures upload: the switch waits for them, and they are in the Sheet.
+  const away = await noteFrom(ada, 'Elsewhere', 'Another note.\n');
+  const sheet = await noteFrom(ada, 'Switched from', PICTURES);
+  await ui.openNote(ada, sheet);
+  await ui.waitBodyLive(ada, sheet);
+  release = await holdUploads(ada);
+  expect(await drop(ada, sheet, [PNG, JPG], { row: 1, column: 0 }), 'the editor takes the drop').toBe(true);
+  const switching = ui.openNote(ada, away);
+  await ada.page.waitForTimeout(1_000);
+  expect(await ui.paneIds(ada), 'the switch waits for the pictures').toContain(sheet);
+  await release();
+  await switching;
+  await expect.poll(() => content(ada, sheet), { message: 'the pictures are in the Sheet', timeout: UPLOAD_TIMEOUT }).toMatch(new RegExp(`${PNG.name}[\\s\\S]*${JPG.name}`));
 });
 
 for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
 /** The live site's server before Sheets. */
-const OLD = '01044ca86f2dbef1514ec2b3e85677c2130f743d';
+const OLD = '96329b87e2bbcbf0aa671d3f33869a785fd6e190';
 const repo = process.cwd();
 const dir = join(process.env.RUNNER_TEMP ?? join(repo, '.cache'), 'sheet-way-back');
 const old = join(dir, 'old');

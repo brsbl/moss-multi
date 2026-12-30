@@ -562,7 +562,7 @@ export function registerMediaDrop(
           : null;
 
         // moss-multi seam: sheet-fill (docs/design/sheet-page.md): files dropped on a Sheet's table go one per cell, in
-        // order, from the cell they were dropped on, landing together once every upload is done; a failed one keeps its cell
+        // order, from the cell they were dropped on, each landing as its upload finishes; a failed one keeps its cell
         const sheet = holdSheetFill(
           editor,
           dropTarget ? (dropTarget.kind === 'after-node' ? dropTarget.nodeKey : dropTarget.cellKey) : null
@@ -608,7 +608,7 @@ export function registerMediaDrop(
                 if (!mountedRef.current) return;
 
                 if (sheet) { // moss-multi seam: sheet-fill
-                  sheet.add(() => $createVideoNode(result.relativePath, file.name));
+                  sheet.place(() => $createVideoNode(result.relativePath, file.name));
                   continue;
                 }
                 editor.update(() => {
@@ -629,7 +629,7 @@ export function registerMediaDrop(
               if (!mountedRef.current) return;
 
               if (sheet) { // moss-multi seam: sheet-fill
-                sheet.add(() => $createImageNode(result.relativePath, file.name));
+                sheet.place(() => $createImageNode(result.relativePath, file.name));
                 continue;
               }
               editor.update(() => {
@@ -637,12 +637,12 @@ export function registerMediaDrop(
                 $insertMediaAtPosition(imageNode, dropTarget);
               });
             } catch (error) {
-              sheet?.add(null); // moss-multi seam: sheet-fill
+              sheet?.place(null); // moss-multi seam: sheet-fill
               // moss-multi seam: web-assets (A§16): a refused upload is already announced in the notice band
               if (!(error instanceof AnnouncedRefusal)) console.error('[MediaDropPlugin] Failed to process dropped media:', error);
             }
           }
-          sheet?.commit((node) => $insertMediaAtPosition(node, dropTarget)); // moss-multi seam: sheet-fill
+          sheet?.release(); // moss-multi seam: sheet-fill
         })();
 
         return true;
