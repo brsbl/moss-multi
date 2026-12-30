@@ -65,11 +65,11 @@ export function cancelPick(editor: LexicalEditor): void {
  * The pick ends: with an area, the comment box opens on it and the area shows while the box is open; with none, the
  * box opens on the whole picture, as today.
  */
-export function finishPick(editor: LexicalEditor, area: PictureArea | null, store?: Store): void {
+export function finishPick(editor: LexicalEditor, area: PictureArea | null, words?: { store: Store; noteId: string }): void {
   const pick = picks.get(editor);
   if (!pick) return;
   picks.delete(editor);
-  if (store) keepWordsWithTheirPart(store, pick.nodeKey, area);
+  if (words) keepWordsWithTheirPart(words.store, words.noteId, pick.nodeKey, area);
   if (area) holdDraft(editor, pick.nodeKey, area);
   else drafts.delete(editor);
   notifyAreas();
@@ -79,15 +79,16 @@ export function finishPick(editor: LexicalEditor, area: PictureArea | null, stor
 // ---- Unsent words, each with its own part ----
 
 /**
- * moss keeps a closed box's unsent words per block (CommentPlugin's getDraftKey, `node:<key>`), so on a picture they
+ * moss keeps a closed box's unsent words per block (`<note>:node:<key>`, CommentPlugin's getDraftKey under the
+ * note's id in CommentInputPopover), so on a picture they
  * would come back on whatever part is picked next. Each part keeps its own: before the box opens on `area`, the words
  * moss holds for another part are set aside with that part, and any set aside for this one come back.
  */
 const wordsPart = new Map<string, PictureArea | null>();
 const setAside = new Map<string, { area: PictureArea | null; draft: CommentDraft }[]>();
 
-function keepWordsWithTheirPart(store: Store, nodeKey: string, area: PictureArea | null): void {
-  const key = `node:${nodeKey}`;
+function keepWordsWithTheirPart(store: Store, noteId: string, nodeKey: string, area: PictureArea | null): void {
+  const key = `${noteId}:node:${nodeKey}`;
   const held = store.get(commentDraftAtom);
   const current = held.get(key);
   const owner = wordsPart.get(nodeKey) ?? null;

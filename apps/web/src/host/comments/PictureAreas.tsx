@@ -253,6 +253,10 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
   const [editor] = useLexicalComposerContext();
   const pad = useRef<HTMLDivElement>(null);
   const store = useStore();
+  const words = () => {
+    const noteId = painterOf(editor)?.docId;
+    return noteId ? { store, noteId } : undefined;
+  };
   const [drawn, setDrawn] = useState<PictureArea | null>(null);
   // Unsent words set aside on a part: the keyboard pick starts there, so Enter reopens them on their own part.
   const [keyboard, setKeyboard] = useState<PictureArea | null>(() => setAsidePart(nodeKey));
@@ -301,7 +305,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
       // already on it (CommentUIWrapper's click handler on the editor root) over the comment box opening now.
       swallowNextClick();
       // A drag too small to hold an area is a click: the whole picture.
-      finishPick(editor, area, store);
+      finishPick(editor, area, words());
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', end);
@@ -318,7 +322,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      finishPick(editor, keyboard ? coerceArea(keyboard) : null, store);
+      finishPick(editor, keyboard ? coerceArea(keyboard) : null, words());
       return;
     }
     if (!event.key.startsWith('Arrow')) return;
