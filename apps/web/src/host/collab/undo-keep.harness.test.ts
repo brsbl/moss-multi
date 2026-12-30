@@ -121,6 +121,8 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
     ada.press('redo');
     await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words');
   });
 
   it('j01-undo col-3, once the server released the line to her: her Cmd+Z still keeps his words', async () => {
@@ -145,6 +147,10 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     ada.undo.stopCapturing();
     ada.press('undo');
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words, after the release');
+    ada.press('redo');
+    await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete, after the release');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words, after the release');
     console.log('KEEPDBG refusals ' + JSON.stringify([ada.at.socket.events.filter((event) => event.t === 'write-refused'), ada.at.socket.closed]));
   });
 });
