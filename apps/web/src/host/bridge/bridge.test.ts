@@ -382,7 +382,7 @@ describe('the T3.7 bridge: tab, print and download (R4; A§9 Export)', () => {
       jobs,
       prepare: vi.fn((payload: Record<string, unknown>) => { const id = `job-${jobs.size + 1}`; jobs.set(id, payload); return id; }),
       job: (id: string) => jobs.get(id) ?? null,
-      print: vi.fn((_id: string, _share: string | null) => started),
+      print: vi.fn<(id: string, share: string | null) => typeof started>(() => started),
     };
   };
 
@@ -426,7 +426,7 @@ describe('the T3.7 bridge: tab, print and download (R4; A§9 Export)', () => {
   });
 
   it("downloads the server's export of the doc, named by its title, ignoring moss's client markdown", async () => {
-    const download = vi.fn(async (_name: string, _body: Blob) => 'saved' as const);
+    const download = vi.fn<(name: string, body: Blob) => Promise<'saved'>>(async () => 'saved');
     const exported = 'Totals {{2+2|4}} and [[Launch Plan]].\n';
     const fetch = vi.fn<typeof globalThis.fetch>(async (input) => String(input) === '/api/docs/d1/content'
       ? new Response(exported, { headers: { 'content-type': 'text/markdown; charset=utf-8' } })
