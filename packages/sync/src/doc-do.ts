@@ -1250,6 +1250,9 @@ export class DocDO extends YServer<SyncEnv> {
     // nor parked.
     const threw = applied.some((struct) => !(struct instanceof Y.Skip) && struct.id.clock + struct.length > Y.getState(yStore, struct.id.client));
     if (threw || yStore.pendingStructs !== null || yStore.pendingDs !== null) {
+      // KEEPDBG
+      const describe = (struct: Y.Item | Y.GC | Y.Skip) => struct instanceof Y.Item ? { id: struct.id, content: struct.content.constructor.name, str: struct.content instanceof Y.ContentString ? struct.content.str : null, o: struct.origin, ro: struct.rightOrigin, sub: struct.parentSub, parent: struct.parent instanceof Y.AbstractType ? (struct.parent._item?.id ?? 'root') : struct.parent, state: Y.getState(yStore, struct.id.client), deleted: struct.deleted } : { id: struct.id, kind: struct.constructor.name, len: struct.length };
+      console.log('KEEPDBG afterFrame', JSON.stringify({ threw: applied.filter((struct) => !(struct instanceof Y.Skip) && struct.id.clock + struct.length > Y.getState(yStore, struct.id.client)).map(describe), all: applied.map(describe), pendingMissing: yStore.pendingStructs ? [...yStore.pendingStructs.missing] : null, pendingDs: yStore.pendingDs ? Y.decodeUpdate(yStore.pendingDs).ds : null }));
       yStore.pendingStructs = null;
       yStore.pendingDs = null;
       this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
