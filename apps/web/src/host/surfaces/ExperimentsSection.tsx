@@ -1,7 +1,6 @@
 // Settings' Experiments section: one switch per entry of the experiments registry, each off until the person turns it
 // on, with what its content looks like when it is off. Moss's Settings vocabulary (a micro label over a bordered card)
 // and Note Intelligence's switch. Shown only when this build has an experiment.
-import { cn } from '@moss/shared/lib/utils';
 import { EXPERIMENTS, type Experiment } from '@moss-multi/protocol/experiments';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { experiments as store, type Experiments } from '../experiments.ts';
@@ -29,7 +28,7 @@ export function ExperimentsSection({ registry = EXPERIMENTS, experiments = store
               <li key={entry.id} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p id={label} className="text-xs font-medium text-ink-default">{entry.name}</p>
-                  <p id={`${label}-off`} className="text-xs text-ink-muted">Off: {entry.off}</p>
+                  <p id={`${label}-off`} className="text-xs text-ink-faint">Off: {entry.off}</p>
                 </div>
                 <button
                   type="button"
@@ -41,16 +40,10 @@ export function ExperimentsSection({ registry = EXPERIMENTS, experiments = store
                   className="inline-flex h-6 w-7 shrink-0 cursor-pointer items-center rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-default/15"
                 >
                   <span
-                    className={cn(
-                      'pointer-events-none inline-flex h-4 w-7 items-center rounded-full border p-px shadow-inner transition-colors',
-                      on ? 'border-accent-brand/50 bg-accent-brand' : 'border-surface-glass-border bg-surface-panel/70',
-                    )}
+                    className={`pointer-events-none inline-flex h-4 w-7 items-center rounded-full border p-px shadow-inner transition-colors ${on ? 'border-accent-brand/50 bg-accent-brand' : 'border-surface-glass-border bg-surface-panel/70'}`}
                   >
                     <span
-                      className={cn(
-                        'block h-3 w-3 rounded-full bg-ink-inverse shadow-floating ring-1 ring-border-strong/30 transition-transform',
-                        on ? 'translate-x-3' : 'translate-x-0',
-                      )}
+                      className={`block h-3 w-3 rounded-full bg-ink-inverse shadow-floating ring-1 ring-border-strong/30 transition-transform ${on ? 'translate-x-3' : 'translate-x-0'}`}
                     />
                   </span>
                 </button>
