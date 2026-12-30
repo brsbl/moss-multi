@@ -13,7 +13,9 @@ import { coldAndWarm, collect, loadNotes, meta, report, warmMarks, type LoadNote
 
 const ENTRY_GZIP_BUDGET = 350 * 1024;
 /** The whole static critical path: the entry plus every chunk it imports statically (editor.json `preload`). */
-const CRITICAL_GZIP_BUDGET = 650 * 1024;
+// 650 KB until the keep rule (docs/ARCHITECTURE.md §10.12): its code in the patched Yjs and @lexical/yjs, which load
+// with every note, adds about 6 KB gzip. Time to editable is held by EDITABLE_BUDGET_MS below, unchanged.
+const CRITICAL_GZIP_BUDGET = 655 * 1024;
 /** What both engines log for moss's static HTML preview, a sandboxed srcdoc frame that runs no script until Run. */
 const INERT_FRAME = /Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed/;
 const EDITABLE_BUDGET_MS = 1_000;

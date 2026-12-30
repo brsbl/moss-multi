@@ -8,7 +8,7 @@ import * as Y from 'yjs';
 import { exportDocMarkdown } from '../../src/server-doc.ts';
 import { type Opened } from './do-harness.ts';
 import { type LiveClient } from './live-client.ts';
-import { agentPush, editorText, refusals, room, settle, suggestAndAccept, typeAfter, without } from './keep-harness.ts';
+import { $textWith, agentPush, edit, editorText, refusals, room, settle, suggestAndAccept, typeAfter, without } from './keep-harness.ts';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -124,5 +124,58 @@ describe('with suggestions on: the agent\'s change goes as a suggestion that Ada
     const md = await same(opened, ada, ben);
     expect(md).toContain('BEN');
     expect(md).toContain('Second line.');
+  });
+});
+
+// Where a person's words sit against the agent's change: before it or after it, only spaces apart, across a bold or a
+// link boundary, and at a line's start or end, the words stay and the change goes. A change elsewhere in the line goes
+// through.
+describe('a push and a person\'s words in the same line', () => {
+  /** Types text at an offset of the first text node holding the needle (its start by default). */
+  const typeAt = (client: LiveClient, needle: string, text: string, at: 'start' | 'end') =>
+    edit(client.editor, () => {
+      const node = $textWith(needle);
+      node.spliceText(at === 'start' ? 0 : node.getTextContentSize(), 0, text);
+    });
+
+  async function race(note: string, type: (ben: LiveClient) => void, rewrite: [string, string]) {
+    const { opened, ada, ben } = await room(note);
+    type(ben);
+    await ben.settle();
+    expect(await agentPush(opened, (pulled) => pulled.replace(rewrite[0], rewrite[1]))).toMatchObject({ ok: true });
+    await ben.up();
+    await settle(ada, ben);
+    await settle(ben, ada);
+    const md = await same(opened, ada, ben);
+    const hunks = failedHunks(await agentPush(opened, (pulled) => pulled)).filter((hunk) => /not placed/.test(hunk));
+    return { md, hunks };
+  }
+
+  const clashes = (label: string, note: string, type: (ben: LiveClient) => void, rewrite: [string, string]) =>
+    it(label, async () => {
+      const { md, hunks } = await race(note, type, rewrite);
+      expect(md, 'Ben\'s words stay').toContain('BEN');
+      expect(md, 'the push\'s change in that line is taken back').toContain(rewrite[0]);
+      expect(md).not.toContain(rewrite[1]);
+      expect(hunks.some((hunk) => hunk.includes(rewrite[1])), 'the agent is told: ' + JSON.stringify(hunks)).toBe(true);
+    });
+
+  clashes('a word typed before the rewritten one, a space apart', 'Alpha beta gamma.\n\nSecond line.\n',
+    (ben) => typeAfter(ben.editor, 'Alpha', ' BEN'), ['beta', 'kilo']);
+  clashes('a word typed after a bold word the push rewrote, across the bold boundary', 'Alpha **beta** gamma.\n\nSecond line.\n',
+    (ben) => typeAt(ben, ' gamma.', ' BEN', 'start'), ['beta', 'kilo']);
+  clashes('a word typed before a bold word the push rewrote, across the bold boundary', 'Alpha **beta** gamma.\n\nSecond line.\n',
+    (ben) => typeAt(ben, 'Alpha ', 'BEN ', 'end'), ['beta', 'kilo']);
+  clashes('a word typed after a link whose words the push rewrote, across the link boundary',
+    'Alpha [beta](https://example.com/a) gamma.\n\nSecond line.\n', (ben) => typeAt(ben, ' gamma.', ' BEN', 'start'), ['beta', 'kilo']);
+  clashes('a word typed at the start of a line whose first word the push rewrote', 'Beta gamma.\n\nSecond line.\n',
+    (ben) => typeAt(ben, 'Beta gamma.', 'BEN ', 'start'), ['Beta', 'Kilo']);
+  clashes('a word typed at the end of a line whose last word the push rewrote', 'Alpha gamma.\n\nSecond line.\n',
+    (ben) => typeAt(ben, 'Alpha gamma.', ' BEN', 'end'), ['gamma.', 'delta.']);
+
+  it('an agent change elsewhere in the same line goes through', async () => {
+    const { md, hunks } = await race('Alpha beta gamma delta epsilon.\n\nSecond line.\n', (ben) => typeAfter(ben.editor, 'Alpha', ' BEN'), ['epsilon', 'kilo']);
+    expect(md).toContain('Alpha BEN beta gamma delta kilo.');
+    expect(hunks).toEqual([]);
   });
 });

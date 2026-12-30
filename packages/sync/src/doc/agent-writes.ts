@@ -39,15 +39,50 @@ function deleteSetOf(ranges: Ranges): ReturnType<typeof Y.createDeleteSet> {
 
 const blank = (item: Y.Item): boolean => item.content instanceof Y.ContentString && item.content.str.trim() === '';
 
+type Step = 'left' | 'right';
+
+/** An inline element inside a line (a link), read through as part of the line's text. */
+const inline = (type: unknown): type is Y.XmlText => type instanceof Y.XmlText && /link/i.test(String(type.getAttribute('__type')));
+
+/** The next item in the line's text, out of a link to its line; null at the line's edge. */
+function nextOf(from: Y.Item, step: Step): Y.Item | null {
+  let at = from[step];
+  let parent = from.parent as Y.AbstractType<unknown>;
+  while (!at) {
+    if (!inline(parent) || !parent._item) return null;
+    at = parent._item[step];
+    parent = parent._item.parent as Y.AbstractType<unknown>;
+  }
+  return at;
+}
+
+/** The first item met entering a link going this way, or null when it is empty. */
+function edgeOf(type: Y.AbstractType<unknown>, step: Step): Y.Item | null {
+  let at = type._start;
+  if (step === 'left') while (at?.right) at = at.right;
+  return at;
+}
+
 /**
  * Whether the item, a person's piece, sits against a change: next to a changed character, or apart from one only by
- * spaces (a word typed after "beta " is beside "beta"). Deleted pieces nobody here changed are stepped over.
+ * spaces (a word typed after "beta " is beside "beta"), before or after it, across a format or link boundary. Deleted
+ * pieces nobody here changed, format marks and a text node's properties are stepped over; a link is read through.
  */
 function besideChange(item: Y.Item, changed: (item: Y.Item) => boolean): boolean {
   for (const step of ['left', 'right'] as const) {
-    for (let at = item[step]; at; at = at[step]) {
+    let at = nextOf(item, step);
+    while (at) {
       if (changed(at)) return true;
-      if (at.deleted || blank(at)) continue;
+      const content = at.content;
+      if (!at.deleted && content instanceof Y.ContentType && inline(content.type)) {
+        at = edgeOf(content.type, step) ?? nextOf(at, step);
+        continue;
+      }
+      const mark = content instanceof Y.ContentFormat || (content instanceof Y.ContentType && content.type instanceof Y.Map);
+      if (at.deleted || mark || blank(at)) {
+        at = nextOf(at, step);
+        continue;
+      }
       break;
     }
   }
