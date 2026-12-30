@@ -20,10 +20,13 @@ const BAR_GAP = 8;
 const LONG_PRESS_MS = 500;
 const TOUCH_SLOP = 10;
 
-/** The note's pictures, as shown, in reading order, and where `image` stands among them. */
-function notePictures(image: HTMLImageElement): { sources: string[]; index: number } {
+/**
+ * The note's pictures, as shown, in reading order, and where `image` stands among them: the picture blocks' own
+ * pictures (ImageNode.view's `data-note-picture`), not a video's thumbnail or a link's icon.
+ */
+export function notePictures(image: HTMLImageElement): { sources: string[]; index: number } {
   const root = image.closest('[data-lexical-editor]') ?? image.ownerDocument;
-  const images = [...root.querySelectorAll<HTMLImageElement>('[data-block-decorator-key] img')].filter((img) => img.closest('[data-media-node-header]') === null);
+  const images = [...root.querySelectorAll<HTMLImageElement>('img[data-note-picture]')];
   const index = Math.max(0, images.indexOf(image));
   return { sources: images.map((img) => img.currentSrc || img.src), index };
 }
@@ -64,21 +67,45 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
 
   useEffect(() => () => clearTimer(), []);
 
-  // A press anywhere outside the block, or a scroll, puts the bar away.
+  // A press anywhere outside the block, a scroll, or the screen turning or resizing puts the bar away.
   useEffect(() => {
     if (!bar) return;
     const away = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target || (!block.current?.contains(target) && !layer.current?.contains(target))) setBar(false);
     };
-    const scrolled = () => setBar(false);
+    const moved = () => setBar(false);
     document.addEventListener('pointerdown', away, true);
-    window.addEventListener('scroll', scrolled, true);
+    window.addEventListener('scroll', moved, true);
+    window.addEventListener('resize', moved);
     return () => {
       document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('scroll', scrolled, true);
+      window.removeEventListener('scroll', moved, true);
+      window.removeEventListener('resize', moved);
     };
   }, [bar, block]);
+
+  // After a finger, a key brings the bar's buttons back (a mouse does, in onPointerMove). A finger's long press on the
+  // picture opens neither the phone's own menu nor the image menu a right-click opens (ImageContextMenu, which listens
+  // on the document: this listens on the window, before it).
+  useEffect(() => {
+    if (!touch) return;
+    const keyed = () => {
+      touched.current = false;
+      setTouch(false);
+    };
+    const menu = (event: MouseEvent) => {
+      if (!touched.current || !(event.target instanceof Node) || !image.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener('keydown', keyed, true);
+    window.addEventListener('contextmenu', menu, true);
+    return () => {
+      document.removeEventListener('keydown', keyed, true);
+      window.removeEventListener('contextmenu', menu, true);
+    };
+  }, [touch, image]);
 
   // The bar stands clear of the picture, whole on the screen: below the picture, or above it when the screen has no
   // room below, from the picture's left edge.
@@ -136,6 +163,11 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
   }, []);
 
   const onPointerMove = useCallback((event: ReactPointerEvent) => {
+    // A mouse or a pen after a finger: the bar shows on hover again.
+    if (touched.current && event.pointerType !== 'touch') {
+      touched.current = false;
+      setTouch(false);
+    }
     const state = press.current;
     if (state?.timer && Math.hypot(event.clientX - state.x, event.clientY - state.y) > TOUCH_SLOP) clearTimer();
   }, []);
@@ -167,6 +199,36 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
   };
 }
 
+/** The table rows whose pictures wait for them to near the screen, and the one observer that watches them all. */
+const rowWatchers = new Map<Element, Set<() => void>>();
+let rowObserver: IntersectionObserver | null = null;
+
+/** Calls `near` once `row` nears the screen; the returned function stops waiting. */
+export function watchRow(row: Element, near: () => void): () => void {
+  rowObserver ??= new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const watchers = rowWatchers.get(entry.target);
+      rowWatchers.delete(entry.target);
+      rowObserver?.unobserve(entry.target);
+      watchers?.forEach((watcher) => watcher());
+    }
+  }, { rootMargin: '600px 0px' });
+  let watchers = rowWatchers.get(row);
+  if (!watchers) {
+    watchers = new Set();
+    rowWatchers.set(row, watchers);
+    rowObserver.observe(row);
+  }
+  watchers.add(near);
+  return () => {
+    const left = rowWatchers.get(row);
+    if (!left?.delete(near) || left.size > 0) return;
+    rowWatchers.delete(row);
+    rowObserver?.unobserve(row);
+  };
+}
+
 /**
  * The picture's `loading`: lazy, until its table row nears the screen. A picture past a table's right edge is clipped
  * by the table's sideways scroller, so the browser's lazy loading never sees it near the screen and never requests
@@ -177,14 +239,7 @@ export function usePictureLoading(image: RefObject<HTMLImageElement | null>): 'l
   useEffect(() => {
     const row = image.current?.closest('tr');
     if (eager || !row || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setEager(true);
-        observer.disconnect();
-      }
-    }, { rootMargin: '600px 0px' });
-    observer.observe(row);
-    return () => observer.disconnect();
+    return watchRow(row, () => setEager(true));
   }, [image, eager]);
   return eager ? 'eager' : 'lazy';
 }

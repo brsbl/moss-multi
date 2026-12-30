@@ -248,6 +248,7 @@ function ImageComponent({
 
             <img
               ref={imageRef}
+              data-note-picture="" // moss-multi seam: picture-touch
               src={versionedDisplaySrc}
               alt={altText}
               onError={arrival.failed /* moss-multi seam: picture-arrival */}

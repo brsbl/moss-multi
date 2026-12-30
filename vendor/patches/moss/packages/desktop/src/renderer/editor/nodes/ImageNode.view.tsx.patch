@@ -159,7 +159,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      >
        <div className="mx-auto w-full max-w-canvas-prose">
          <BlockNodeShell
-@@ -239,33 +238,36 @@ function ImageComponent({
+@@ -239,33 +238,37 @@ function ImageComponent({
            className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
          >
            <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
@@ -173,6 +173,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              <img
                ref={imageRef}
++              data-note-picture="" // moss-multi seam: picture-touch
                src={versionedDisplaySrc}
                alt={altText}
 -              onError={() => setHasError(true)}
@@ -199,7 +200,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              {isAltTextEditing ? (
                <div
-@@ -319,148 +321,8 @@ function ImageComponent({
+@@ -319,148 +322,8 @@ function ImageComponent({
    );
  }
  
@@ -350,7 +351,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      return (
        <ImageComponent
          src={this.__src}
-@@ -470,29 +332,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
+@@ -470,29 +333,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
          commentIds={this.__commentIds}
        />
      );
