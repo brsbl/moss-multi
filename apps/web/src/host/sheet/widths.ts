@@ -4,7 +4,7 @@
 import { TableNode } from '@lexical/table';
 import { $getState, $hasUpdateTag, $setState, COLLABORATION_TAG, HISTORIC_TAG, type LexicalEditor } from 'lexical';
 import { sheetWidthsState } from '@moss-multi/sync/converter';
-import { $isSheetTable, $sheetTable } from './table.ts';
+import { $isSheetTable, $sheetTable, readIn } from './table.ts';
 
 /** layout-local's restore of this viewer's widths. */
 const LOCAL_LAYOUT_TAG = 'moss-local-layout';
@@ -26,9 +26,9 @@ export function registerSheetWidths(editor: LexicalEditor, isSheet: () => boolea
     if (own && own.length > 0 && !same(own, shared)) $setState(table, sheetWidthsState, [...own]);
   });
   // A peer's update and an undo skip transforms: once one lands, the table takes the widths it brought.
-  const stopListener = editor.registerUpdateListener(({ editorState, tags }) => {
+  const stopListener = editor.registerUpdateListener(({ tags }) => {
     if (!isSheet() || !(tags.has(COLLABORATION_TAG) || tags.has(HISTORIC_TAG))) return;
-    const stale = editorState.read(() => {
+    const stale = readIn(editor, () => {
       const table = $sheetTable();
       const shared = table ? $getState(table, sheetWidthsState) : null;
       return !!table && !!shared && !same(shared, table.getColWidths() ?? null);

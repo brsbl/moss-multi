@@ -8,6 +8,9 @@ import { $createParagraphNode, $getRoot, $isParagraphNode, $isTextNode, type Lex
 
 const sheets = new WeakMap<LexicalEditor, boolean>();
 
+/** Reads the committed tree with `editor` active, as node state needs, without flushing pending updates. */
+export const readIn = <T>(editor: LexicalEditor, read: () => T): T => editor.getEditorState().read(read, { editor });
+
 /** Whether the note in `editor` is a Sheet now (its frontmatter says `page: sheet`). */
 export const isSheetEditor = (editor: LexicalEditor): boolean => sheets.get(editor) === true;
 export const markSheetEditor = (editor: LexicalEditor, sheet: boolean): void => void sheets.set(editor, sheet);

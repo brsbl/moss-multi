@@ -9,6 +9,7 @@ import {
 import { $getEditor, $getSelection, $getState, $isRangeSelection, $setState, createState, type LexicalEditor } from 'lexical';
 import * as Y from 'yjs';
 import { bindingOf } from '../collab/binding-registry.ts';
+import { readIn } from './table.ts';
 
 /** One column move: its columns, and the state vector of the client that made it, when it made it. */
 export interface ColumnMove {
@@ -55,7 +56,7 @@ function $columnMove(direction: -1 | 1): { table: TableNode; from: number; to: n
 
 /** Whether the selection's column can move one place in `direction`. */
 export const canMoveColumn = (editor: LexicalEditor, direction: -1 | 1): boolean =>
-  editor.getEditorState().read(() => $columnMove(direction) !== null);
+  readIn(editor, () => $columnMove(direction) !== null);
 
 /** Inside an update: moves the selection's column one place, and records the move on the table. */
 export function $moveColumnAtSelection(direction: -1 | 1): boolean {

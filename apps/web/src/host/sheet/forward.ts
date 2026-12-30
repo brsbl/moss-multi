@@ -12,6 +12,7 @@ import {
 import * as Y from 'yjs';
 import { shiftOffset } from '../media/held-insertion.ts';
 import { columnMovesState, movedColumn, type ColumnMove } from './move.ts';
+import { readIn } from './table.ts';
 
 /** A run of characters in one Yjs item, from its first clock. */
 interface Run { text: string; client: number; clock: number }
@@ -167,7 +168,7 @@ export function bindColumnForwarding(editor: LexicalEditor, binding: Binding): (
     });
     if (cells.length === 0) return;
     const me = doc.clientID;
-    const lost = editor.getEditorState().read(() => {
+    const lost = readIn(editor, () => {
       const selection = $getSelection();
       const caretAt = $isRangeSelection(selection) ? selection.anchor.getNode() : null;
       return cells.flatMap(({ type, key }): Lost[] => {

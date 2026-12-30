@@ -7,7 +7,7 @@ import { $findMatchingParent } from '@lexical/utils';
 import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
 import type { HeldInsertionPoint } from '../media/held-insertion.ts';
 import { AnnouncedRefusal } from '../refusal.ts';
-import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor } from './table.ts';
+import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTable, isSheetEditor, readIn } from './table.ts';
 
 /** Puts a medium in an empty cell as moss's drop does there: after the cell's last block. */
 function $putInCell(cell: TableCellNode, node: LexicalNode): void {
@@ -64,7 +64,7 @@ const $cellOf = (key: string | null): TableCellNode | null => {
  */
 export function sheetMediaFill(editor: LexicalEditor, anchorKey: string | null, count: number): SheetFill | null {
   if (count < 2 || !isSheetEditor(editor)) return null;
-  const cellKey = editor.getEditorState().read(() => {
+  const cellKey = readIn(editor, () => {
     const cell = $cellOf(anchorKey);
     return cell && $isSheetTable($findTableNode(cell)) ? cell.getKey() : null;
   });
@@ -87,7 +87,7 @@ export function sheetMediaFill(editor: LexicalEditor, anchorKey: string | null, 
 }
 
 /** The selection's anchor: where moss puts a pasted or chosen medium. */
-export const selectionAnchorKey = (editor: LexicalEditor): string | null => editor.getEditorState().read(() => {
+export const selectionAnchorKey = (editor: LexicalEditor): string | null => readIn(editor, () => {
   const selection = $getSelection();
   return $isRangeSelection(selection) ? selection.anchor.key : null;
 });

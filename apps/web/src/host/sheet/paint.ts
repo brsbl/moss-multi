@@ -3,7 +3,7 @@
 // layout of a narrow pane shows above the cell.
 import type { LexicalEditor } from 'lexical';
 import { SHEET_TABLE_ATTR, SHEET_TITLE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { $sheetTable } from './table.ts';
+import { $sheetTable, readIn } from './table.ts';
 
 const isHeaderCell = (cell: HTMLTableCellElement): boolean => cell.tagName === 'TH' || cell.classList.contains('moss-table-cell-header');
 
@@ -30,7 +30,7 @@ function paintTable(table: HTMLTableElement): void {
 export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean): { paint: () => void; stop: () => void } {
   let painted: HTMLTableElement | null = null;
   const paint = () => {
-    const key = isSheet() ? editor.getEditorState().read(() => $sheetTable()?.getKey() ?? null) : null;
+    const key = isSheet() ? readIn(editor, () => $sheetTable()?.getKey() ?? null) : null;
     const element = key ? editor.getElementByKey(key) : null;
     const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
     if (painted && painted !== table) unpaint(painted);

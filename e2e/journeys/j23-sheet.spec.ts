@@ -118,9 +118,9 @@ async function columnMenu(actor: Actor, docId: string, text: string, entry: 'Mov
   await menu.getByRole('menuitem', { name: entry, exact: true }).click();
 }
 
-/** The widths the Sheet's table shows, as shares of the whole. */
+/** The widths the Sheet's table shows, as shares of the whole: its columns' set widths (WebKit gives a col no box). */
 const shares = (actor: Actor, docId: string) => table(actor, docId).evaluate((element) => {
-  const widths = [...element.querySelectorAll('col')].map((col) => col.getBoundingClientRect().width);
+  const widths = [...element.querySelectorAll('col')].map((col) => parseFloat((col as HTMLElement).style.width) || 0);
   const total = widths.reduce((a, b) => a + b, 0);
   return widths.map((width) => Math.round((width / total) * 100));
 });
@@ -307,6 +307,7 @@ test('j23-sheet: Move left and Move right keep the words of someone typing in th
 
 for (const [name, viewport] of [['side panel', PANEL], ['phone', PHONE]] as const) {
   test(`j23-sheet: at a ${name}'s width the rows stack, each cell under its column title @p:tech-9 @p:note-8 @evidence`, async ({ actors }) => {
+    actors.solo('a stacked layout is one viewer\'s paint; sharing is the first leg\'s');
     const ada = await openShell(actors, 'ada', { viewport });
     const docId = await noteFrom(ada, 'Mood board', BOARD);
     await ada.goto(`/d/${docId}`);
