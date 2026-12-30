@@ -362,11 +362,6 @@ describe('the T3.1 images bridge (A§9 images; A§16)', () => {
 });
 
 describe('the T3.7 bridge: tab, print and download (R4; A§9 Export)', () => {
-  const memory = (seed: Map<string, string> = new Map()) => {
-    const values = new Map(seed);
-    return { values, getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
-  };
   const hooks = (overrides: Partial<BrowserHooks> = {}): BrowserHooks => ({ ...inertBrowser, origin: 'https://moss.example', ...overrides });
   const quiet = () => vi.fn<typeof globalThis.fetch>(async () => Response.json(LISTING));
 
@@ -380,63 +375,58 @@ describe('the T3.7 bridge: tab, print and download (R4; A§9 Export)', () => {
     expect(open).toHaveBeenLastCalledWith('https://moss.example/d/d1?share=tok%20en');
   });
 
-  it('hands a PDF session to the /pdf-export tab it opens, and only that session', async () => {
-    const session = memory();
-    const openWindow = vi.fn(() => true);
-    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), browser: hooks({ openWindow, session }) });
+  /** A host's print, keeping its jobs in memory as a desktop app would. */
+  const hostPrint = (started = true) => {
+    const jobs = new Map<string, unknown>();
+    return {
+      jobs,
+      prepare: vi.fn((payload: Record<string, unknown>) => { const id = `job-${jobs.size + 1}`; jobs.set(id, payload); return id; }),
+      job: (id: string) => jobs.get(id) ?? null,
+      print: vi.fn<(id: string, share: string | null) => typeof started>(() => started),
+    };
+  };
+
+  it('hands the host what to print, without the rendered HTML moss never reads, and the print page reads it back', async () => {
+    const print = hostPrint();
+    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), browser: hooks({ print }) });
     const input = { title: 'Plans', markdown: 'Body', renderedHtml: '<p>Body</p>', serializedEditorState: { root: {} }, tabGroupActiveIndices: [1] };
     const id = await api.notes.createPdfExportSession('d1', input);
-    expect(id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(await api.notes.openPdfExportPreview(id)).not.toBeNull();
-    expect(openWindow).toHaveBeenCalledWith(`/pdf-export?pdfExportSessionId=${id}`);
-
-    // The print tab reads the session from its own copy of the opener's session storage, or from the opener's.
-    // PdfExportApp never reads renderedHtml, so it is not stored.
     const expected = { noteId: 'd1', title: 'Plans', markdown: 'Body', serializedEditorState: { root: {} }, tabGroupActiveIndices: [1] };
-    const child = createBridge({ pathname: () => '/pdf-export', fetch: quiet(), browser: hooks({ session: memory(session.values) }) });
-    expect(await child.notes.getPdfExportSession(id)).toEqual(expected);
-    const viaOpener = createBridge({ pathname: () => '/pdf-export', fetch: quiet(), browser: hooks({ session: memory(), openerSession: () => session }) });
-    expect(await viaOpener.notes.getPdfExportSession(id)).toEqual(expected);
-    expect(await child.notes.getPdfExportSession('another'), 'an unknown session is none').toBeNull();
+    expect(print.prepare).toHaveBeenCalledWith(expected);
+    expect(await api.notes.openPdfExportPreview(id)).not.toBeNull();
+    expect(print.print).toHaveBeenCalledWith(id, null);
+    const printPage = createBridge({ pathname: () => '/pdf-export', fetch: quiet(), browser: hooks({ print }) });
+    expect(await printPage.notes.getPdfExportSession(id)).toEqual(expected);
+    expect(await printPage.notes.getPdfExportSession('another'), 'an unknown job is none').toBeNull();
   });
 
-  it("opens the /pdf-export tab with the page's share link, so a link reader's images load there (B171)", async () => {
-    const openWindow = vi.fn(() => true);
-    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), share: () => 'tok en/1?&', browser: hooks({ openWindow, session: memory() }) });
+  it("prints with the page's share link, so a link reader's images load in the print page (B171)", async () => {
+    const print = hostPrint();
+    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), share: () => 'tok en/1?&', browser: hooks({ print }) });
     const id = await api.notes.createPdfExportSession('d1', { title: 'Plans', markdown: '' });
     expect(await api.notes.openPdfExportPreview(id)).not.toBeNull();
     expect(await api.notes.openPdfExportRenderSurface(id)).not.toBeNull();
-    for (const [opened] of openWindow.mock.calls as unknown as [string][]) {
-      const url = new URL(opened, 'https://moss.example');
-      expect(url.pathname).toBe('/pdf-export');
-      expect(url.searchParams.get('pdfExportSessionId')).toBe(id);
-      expect(url.searchParams.get('share'), 'the share link rides along, whole').toBe('tok en/1?&');
-      expect([...url.searchParams.keys()].sort()).toEqual(['pdfExportSessionId', 'share']);
-    }
+    expect(print.print.mock.calls).toEqual([[id, 'tok en/1?&'], [id, 'tok en/1?&']]);
   });
 
-  it('prints in place inside a frame on another site, where a new tab would hold none of the frame\'s session (A§18)', async () => {
-    const openWindow = vi.fn(() => true);
-    const printInPlace = vi.fn(() => true);
-    const session = memory();
-    const api = createBridge({ pathname: () => '/d/d1', fetch: quiet(), browser: hooks({ framed: true, openWindow, printInPlace, session }) });
-    const id = await api.notes.createPdfExportSession('d1', { title: 'Plans', markdown: '' });
-    expect(await api.notes.openPdfExportPreview(id)).not.toBeNull();
-    expect(printInPlace).toHaveBeenCalledWith(`/pdf-export?pdfExportSessionId=${id}`);
-    expect(openWindow).not.toHaveBeenCalled();
-    // The print page is a frame of this page, so it reads the session from the same session storage.
-    const printPage = createBridge({ pathname: () => '/pdf-export', fetch: quiet(), browser: hooks({ framed: true, session }) });
-    expect(await printPage.notes.getPdfExportSession(id)).toMatchObject({ noteId: 'd1', title: 'Plans' });
-  });
-
-  it('reports a blocked print tab as a failed open', async () => {
-    const api = createBridge({ pathname: () => '/', fetch: quiet(), browser: hooks({ openWindow: () => false, session: memory() }) });
+  it('reports a print the host could not start as a failed open', async () => {
+    const api = createBridge({ pathname: () => '/', fetch: quiet(), browser: hooks({ print: hostPrint(false) }) });
     const id = await api.notes.createPdfExportSession('d1', { title: 'Plans', markdown: '' });
     expect(await api.notes.openPdfExportPreview(id)).toBeNull();
   });
 
+  it('says a save was canceled when it was, and fails loudly when it failed, so moss says "Saved" only for a save', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) => String(input) === '/api/docs/d1/content'
+      ? new Response('Body', { headers: { 'content-type': 'text/markdown' } })
+      : Response.json(LISTING));
+    const canceled = createBridge({ pathname: () => '/d/d1', fetch, browser: hooks({ download: async () => 'canceled' }) });
+    expect(await canceled.notes.exportMarkdown('d1', { title: 'Plans', markdown: '' })).toEqual({ canceled: true });
+    const failed = createBridge({ pathname: () => '/d/d1', fetch, browser: hooks({ download: async () => 'failed' }) });
+    await expect(failed.notes.exportMarkdown('d1', { title: 'Plans', markdown: '' })).rejects.toThrow(/couldn’t be saved/i);
+  });
+
   it("downloads the server's export of the doc, named by its title, ignoring moss's client markdown", async () => {
-    const download = vi.fn();
+    const download = vi.fn<(name: string, body: Blob) => Promise<'saved'>>(async () => 'saved');
     const exported = 'Totals {{2+2|4}} and [[Launch Plan]].\n';
     const fetch = vi.fn<typeof globalThis.fetch>(async (input) => String(input) === '/api/docs/d1/content'
       ? new Response(exported, { headers: { 'content-type': 'text/markdown; charset=utf-8' } })
