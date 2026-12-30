@@ -54,7 +54,9 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
     if (!isSheet()) return;
     shownAtDrag = readIn(editor, () => {
       const table = $sheetTable();
-      const element = table ? editor.getElementByKey(table.getKey()) : null;
+      // moss wraps its tables: the node's element holds the table.
+      const host = table ? editor.getElementByKey(table.getKey()) : null;
+      const element = host instanceof HTMLTableElement ? host : host?.querySelector('table');
       const row = element instanceof HTMLTableElement ? Array.from(element.rows).find((tr) => tr.cells.length > 0) : null;
       if (!table || !row) return null;
       const ids = $columnIds(binding, table);

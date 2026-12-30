@@ -6,7 +6,7 @@
 // meanwhile or she switches notes; gifs, videos and tall pictures go the same way, and a cell copies into a note and
 // back; its column widths, dragged with the mouse, are shared and written to the file, two people dragging different
 // edges at once in windows of different sizes both keep theirs, and an ordinary note's stay each person's own; a Sheet
-// of sixty distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
+// of fifty-seven distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
 // rows stack, each cell under its column title, the titles still editable and no column edges to drag; and an agent's
 // pull and push get the file back as written.
 //
@@ -259,15 +259,20 @@ const shares = (actor: Actor, docId: string) => table(actor, docId).evaluate((el
   return widths.map((width) => Math.round((width / total) * 100));
 });
 
-/** A drag with the mouse of moss's edge between columns `column` and `column + 1` of the first table, by `by` px. */
-async function dragEdge(actor: Actor, docId: string, column: number, by: number): Promise<void> {
+/** Shows moss's edge between columns `column` and `column + 1` of the first table and puts the mouse on it. */
+async function edgeAt(actor: Actor, docId: string, column: number): Promise<{ x: number; y: number }> {
   await ui.body(actor, docId).locator('table').first().locator('th').nth(column).click();
   const handle = actor.page.getByRole('separator', { name: `Resize table columns ${column + 1} and ${column + 2}`, exact: true });
   await expect(handle, `${actor.label}: the column edge shows`).toBeVisible({ timeout: PEER_TIMEOUT });
   const box = (await handle.boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await actor.page.mouse.move(x, y);
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await actor.page.mouse.move(at.x, at.y);
+  return at;
+}
+
+/** A drag with the mouse of moss's edge between columns `column` and `column + 1` of the first table, by `by` px. */
+async function dragEdge(actor: Actor, docId: string, column: number, by: number): Promise<void> {
+  const { x, y } = await edgeAt(actor, docId, column);
   await actor.page.mouse.down();
   await actor.page.mouse.move(x + by / 2, y, { steps: 4 });
   await actor.page.mouse.move(x + by, y, { steps: 4 });
@@ -440,8 +445,15 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
   expect(rows.slice(0, 2), 'the words and the first pictures are as they were').toEqual([TITLES, [PNG.name, 'Serif', 'Ben was here']]);
   await expect.poll(() => cells(ben, docId), { message: 'both see the same table', timeout: PEER_TIMEOUT }).toEqual(rows);
 
+  // Ada adds two rows with Moss's table actions, for these and for Ben's paste below.
+  for (let added = 0; added < 2; added += 1) {
+    await table(ada, docId).getByRole('cell', { name: 'Serif', exact: true }).click();
+    await ada.page.getByRole('button', { name: 'Table actions', exact: true }).click();
+    await ada.page.getByRole('menuitem', { name: 'Insert below', exact: true }).click();
+  }
+  await expect.poll(async () => (await cells(ben, docId)).length, { message: 'Ben sees the new rows', timeout: PEER_TIMEOUT }).toBe(rows.length + 2);
   // A gif, a video and a tall picture go one per cell too, each drawn as it is.
-  const spot = firstEmpty(rows);
+  const spot = firstEmpty(await cells(ada, docId));
   expect(await drop(ada, docId, [GIF, MP4, TALL], spot), 'the editor takes the drop').toBe(true);
   await expect.poll(async () => (await cells(ada, docId)).flat().filter((name) => [MP4.name, TALL.name].includes(name)).sort(), { message: 'the video and the tall picture land', timeout: UPLOAD_TIMEOUT }).toEqual([MP4.name, TALL.name]);
   await expect(table(ada, docId).locator('video'), 'the video plays in its cell').toHaveCount(1);
@@ -488,11 +500,11 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
   expect(await content(ben, docId), 'and its words with it').toContain('Above the paste.');
 });
 
-test('j23-sheet: a Sheet of sixty distinct pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
+test('j23-sheet: a Sheet of fifty-seven distinct pictures types as quickly as a small one @p:note-8', async ({ actors }) => {
   actors.solo('typing speed is one person\'s; sharing is the first leg\'s');
   const ada = await openShell(actors, 'ada');
   // Distinct pictures, one per cell, drawn in the page and uploaded to the note as declared setup, as an agent writes
-  // the file.
+  // the file: nineteen rows, so the small Sheet's three and these stay within a person's sixty uploads a minute.
   const sheetOf = (rows: number) => ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |',
     ...Array.from({ length: rows }, (_, row) => `| ${[0, 1, 2].map((column) => `![Picture ${row * 3 + column}](assets/p${row * 3 + column}.png)\\n\\nNote ${row * 3 + column}`).join(' | ')} |`), ''].join('\n');
   const noteWithPictures = async (title: string, rows: number) => {
@@ -531,8 +543,8 @@ test('j23-sheet: a Sheet of sixty distinct pictures types as quickly as a small 
     return Date.now() - started;
   };
   const small = await timeTyping(await noteWithPictures('Small', 1), 1);
-  const large = await timeTyping(await noteWithPictures('Large', 20), 20);
-  expect(large, `sixty pictures type in ${large} ms against ${small} ms for three`).toBeLessThan(small * 2 + 1_000);
+  const large = await timeTyping(await noteWithPictures('Large', 19), 19);
+  expect(large, `fifty-seven pictures type in ${large} ms against ${small} ms for three`).toBeLessThan(small * 2 + 1_000);
 });
 
 test('j23-sheet: two people dragging different column edges at once, in windows of different sizes, both keep theirs @p:col-1 @p:R11', async ({ actors }) => {
@@ -544,7 +556,14 @@ test('j23-sheet: two people dragging different column edges at once, in windows 
   await grantDoc(ada, docId, benPrincipal, 'editor');
   const ben = await actors.open(benPrincipal, { viewport: NARROWER, path: `/d/${docId}` });
   await ui.waitBodyLive(ben, docId);
-  await Promise.all([dragEdge(ada, docId, 0, 120), dragEdge(ben, docId, 2, -80)]);
+  // Both hold their edge down before either moves, so each drag spans the other's landing.
+  const [adaEdge, benEdge] = await Promise.all([edgeAt(ada, docId, 0), edgeAt(ben, docId, 2)]);
+  await Promise.all([ada.page.mouse.down(), ben.page.mouse.down()]);
+  await Promise.all([ada.page.mouse.move(adaEdge.x + 60, adaEdge.y, { steps: 4 }), ben.page.mouse.move(benEdge.x - 40, benEdge.y, { steps: 4 })]);
+  await Promise.all([ada.page.mouse.move(adaEdge.x + 120, adaEdge.y, { steps: 4 }), ben.page.mouse.move(benEdge.x - 80, benEdge.y, { steps: 4 })]);
+  await ada.page.mouse.up();
+  await expect.poll(async () => (await shares(ben, docId))[0]! > 25, { message: 'Ada\'s drag reaches Ben mid-drag', timeout: PEER_TIMEOUT }).toBe(true);
+  await ben.page.mouse.up();
   await ui.waitAcked(ada, docId);
   await ui.waitAcked(ben, docId);
   await expect.poll(async () => {
