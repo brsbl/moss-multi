@@ -10,7 +10,17 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  
  // ---------------------------------------------------------------------------
  // Hydration utility
-@@ -91,20 +93,16 @@ export function hydrateComments(
+@@ -82,6 +84,9 @@ export function hydrateComments(
+           : {}),
+       ...(typeof meta.resolvedAt === 'number' ? { resolvedAt: meta.resolvedAt } : {}),
+       ...(meta.resolvedBy ? { resolvedBy: meta.resolvedBy } : {}),
++      // moss-multi seam: picture-areas (comments.md §15): a comment's part and picture name ride along, untouched
++      ...(meta.area ? { area: meta.area } : {}),
++      ...(typeof meta.pictureLabel === 'string' ? { pictureLabel: meta.pictureLabel } : {}),
+     };
+   }
+   return result;
+@@ -91,20 +96,16 @@ export function hydrateComments(
  // Marker regex
  // ---------------------------------------------------------------------------
  
@@ -37,7 +47,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  
  /**
   * Rewrites comment-wrapped ATX headings into `### ...` form so
-@@ -112,21 +110,13 @@ const COMMENT_WRAPPED_ATX_HEADING_LINE =
+@@ -112,21 +113,13 @@ const COMMENT_WRAPPED_ATX_HEADING_LINE =
   * original comment coverage over the heading content.
   */
  export function normalizeCommentWrappedAtxHeadings(markdown: string): string {
@@ -64,7 +74,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  /**
   * A run of same-line characters that does NOT contain any comment marker. The
   * tempered token `(?!marker)[^\\n]` refuses to start a marker, so the lazy
-@@ -134,7 +124,7 @@ const COMMENT_ANY_MARKER_SRC = `(?:${COMMENT_OPEN_MARKER_SRC}|${COMMENT_CLOSE_MA
+@@ -134,7 +127,7 @@ const COMMENT_ANY_MARKER_SRC = `(?:${COMMENT_OPEN_MARKER_SRC}|${COMMENT_CLOSE_MA
   * marker that should end the pair, an adjacent open marker for a different
   * comment, or the markers of a second commented image on the same line).
   */
@@ -73,7 +83,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  /**
   * Markdown image — either standard `![alt](src)` or an Obsidian embed
   * `![[ref]]`. The standard `src` balances exactly one level of inner parens so
-@@ -147,8 +137,8 @@ const NON_MARKER_RUN = `(?:(?!${COMMENT_ANY_MARKER_SRC})[^\\n])*?`;
+@@ -147,8 +140,8 @@ const NON_MARKER_RUN = `(?:(?!${COMMENT_ANY_MARKER_SRC})[^\\n])*?`;
   * the non-paren runs exclude BOTH parens, so the optional inner `(...)` is the
   * only nesting allowed and the quantifiers don't nest unboundedly (no ReDoS).
   */
@@ -84,7 +94,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  /**
   * Matches an inline comment marker that wraps a markdown image. The image may
   * be the entire content (`%%m:c1:start%%![alt](src)%%m:c1:end%%`) or embedded
-@@ -168,11 +158,9 @@ const IMAGE_SRC =
+@@ -168,11 +161,9 @@ const IMAGE_SRC =
   * Captured groups: open marker, pre prose, image, post prose, close marker (may
   * be empty).
   */
@@ -99,7 +109,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  
  /**
   * Extracts the comment id(s) from an open or close marker so prose split out of
-@@ -180,11 +168,9 @@ const COMMENT_WRAPPED_IMAGE = new RegExp(
+@@ -180,11 +171,9 @@ const COMMENT_WRAPPED_IMAGE = new RegExp(
   * raw marker if no id is found (legacy `{%/c%}` close markers carry no id).
   */
  function markerIdList(open: string): string | null {
@@ -114,7 +124,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
  }
  
  /**
-@@ -209,8 +195,8 @@ function markerIdList(open: string): string | null {
+@@ -209,8 +198,8 @@ function markerIdList(open: string): string | null {
   * comment.
   */
  function rewriteCommentWrappedImages(segment: string): string {
@@ -125,7 +135,7 @@ diff --git a/packages/desktop/src/renderer/editor/utils/comment-import.ts b/pack
      (
        match,
        open: string,
-@@ -336,49 +322,9 @@ interface MarkerMatch {
+@@ -336,49 +325,9 @@ interface MarkerMatch {
   * Returns them sorted by index (ascending).
   */
  function findMarkers(text: string): MarkerMatch[] {

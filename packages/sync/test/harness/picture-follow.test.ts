@@ -86,7 +86,7 @@ describe('a cut or moved picture keeps its comments @p:mean-1', () => {
     expect(row(s, 'cuff')).toMatchObject({ status: 'anchored', picture: { src: 'assets/cuff.jpg' } });
   }, BOARD));
 
-  it('moved in one edit, as a column move does, the comments follow the same way', () => scene(async (s) => {
+  it('moved in one edit, as a column move does, the comments follow it in that edit, with no token to spend', () => scene(async (s) => {
     await comments(s);
     const a = s.peer();
     let json: SerializedLexicalNode | null = null;
@@ -97,11 +97,13 @@ describe('a cut or moved picture keeps its comments @p:mean-1', () => {
       $getRoot().getChildren().find((one) => one.getTextContent() === 'The end.')!.insertAfter($parseSerializedNode(json));
     });
     await sent(a);
-    expect(s.status('part')).toBe('orphaned');
+    // Its file was found once before the edit and once after it: the same picture, so the edit itself moves them.
     const [moved] = picturesWithSource(s.server, 'assets/collar.jpg');
     const at = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: moved!.id.client, clock: moved!.id.clock }, assoc: 0 })));
-    await s.message(encodeFollowFrame([['part', at, token(s, 'part')]]));
     expect(row(s, 'part')).toMatchObject({ status: 'anchored', area: AREA, picture: { src: 'assets/collar.jpg' } });
+    expect(row(s, 'whole')).toMatchObject({ status: 'anchored', picture: { src: 'assets/collar.jpg' } });
+    expect(s.anchor('part')?.start).toBe(at);
+    expect(s.anchor('part')?.follow, 'no token: nothing was detached').toBeUndefined();
   }, BOARD));
 
   it('refuses a wrong token, another picture, a picture this socket did not put in, and a comment deleted since', () => scene(async (s) => {

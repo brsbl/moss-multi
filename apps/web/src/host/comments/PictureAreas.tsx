@@ -11,7 +11,7 @@ import {
   type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
 import { reshapeArea } from './api.ts';
-import { cancelPick, draftOn, finishPick, pickingOn, setAsidePart, subscribeAreas } from './areas.ts';
+import { cancelPick, draftOn, finishPick, pickBegins, pickingOn, setAsidePart, shownPicture, subscribeAreas } from './areas.ts';
 import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
 import { myPrincipalId } from './people.ts';
 
@@ -22,6 +22,8 @@ const DRAG_SLOP = { mouse: 4, pen: 6, touch: 10 } as Record<string, number>;
 /** Arrow keys move or size an area by a twentieth of the picture, Alt for a hundredth. */
 /** How soon after a press's pointerup its own click comes, at most. */
 const CLICK_AFTER_UP = 100;
+/** How far a finger may move and still tap an edge to choose it. */
+const TAP_SLOP = 10;
 const STEP = 0.05;
 const FINE_STEP = 0.01;
 /** The area the keyboard starts from: the picture's middle third. */
@@ -110,7 +112,7 @@ export function PictureAreas({ nodeKey, image }: { nodeKey: string; image: RefOb
       style={height ? { height: height + 'px' } : { bottom: 0 }}
     >
       {state.areas.map((view) => (
-        <AreaBox key={view.id} view={view} layer={layer} editable={view.active && !!me && view.author === me} />
+        <AreaBox key={view.id} view={view} nodeKey={nodeKey} layer={layer} editable={view.active && !!me && view.author === me} />
       ))}
       {state.draft && !state.picking ? <DraftBox area={state.draft} /> : null}
       {state.picking ? <PickLayer nodeKey={nodeKey} layer={layer} /> : null}
@@ -140,32 +142,72 @@ function DraftBox({ area }: { area: PictureArea }): JSX.Element {
 }
 
 /** One comment's area: the highlight at rest, the lines on hover and open, and its edges for its author while open. */
-function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<HTMLDivElement | null>; editable: boolean }): JSX.Element {
+function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: string; layer: RefObject<HTMLDivElement | null>; editable: boolean }): JSX.Element {
   const [editor] = useLexicalComposerContext();
   const [shape, setShape] = useState<PictureArea | null>(null);
   const area = shape ?? view.area;
   const latest = useRef(area);
   latest.current = area;
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The note and picture a change in progress was started on: what it saves to, even once the box has gone. */
+  const started = useRef<{ docId: string; picture: string | null } | null>(null);
+  /** Under a finger, the edge a tap chose: only it takes a drag, so a scroll that starts on an edge scrolls. */
+  const [armed, setArmed] = useState<Edge | null>(null);
+  useEffect(() => {
+    if (!editable) setArmed(null);
+  }, [editable]);
+
+  const begin = useCallback(() => {
+    const docId = painterOf(editor)?.docId;
+    started.current ??= docId ? { docId, picture: shownPicture(editor, nodeKey) } : null;
+  }, [editor, nodeKey]);
 
   const commit = useCallback((next: PictureArea) => {
-    const docId = painterOf(editor)?.docId;
+    const at = started.current;
+    started.current = null;
+    if (commitTimer.current) clearTimeout(commitTimer.current);
+    commitTimer.current = null;
     const area = coerceArea(next);
     setShape(null);
     // Only a finished change is saved: a press with no move, or a drag back to where it was, leaves the comment as it
-    // is, "Picture changed" included.
-    if (!docId || !area || sameArea(area, view.area)) return;
-    void reshapeArea(docId, view.id, area).then(() => repaintAll());
+    // is, "Picture changed" included. It is drawn on the picture shown when it started (comments.md §15).
+    if (!at || !area || sameArea(area, view.area)) return;
+    void reshapeArea(at.docId, view.id, area, at.picture ?? undefined).then(() => repaintAll());
     repaintAll();
-  }, [editor, view.id, view.area]);
+  }, [view.id, view.area]);
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
 
-  useEffect(() => () => {
-    if (commitTimer.current) clearTimeout(commitTimer.current);
+  // A nudge still waiting to save when the box goes (the note left, the switch turned off) or the page does (a
+  // reload, a closed tab, a frame removed) is saved now.
+  useEffect(() => {
+    const flush = () => {
+      if (commitTimer.current) commitRef.current(latest.current);
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
   }, []);
 
   const drag = (edge: Edge) => (event: ReactPointerEvent<HTMLElement>) => {
     const box = layer.current?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0) return;
+    if (event.pointerType !== 'mouse' && armed !== edge) {
+      // A finger first taps the edge it means to move; until then the touch is the page's, and a swipe scrolls.
+      const from = { x: event.clientX, y: event.clientY };
+      const target = event.currentTarget;
+      const up = (ended: PointerEvent) => {
+        target.removeEventListener('pointerup', up);
+        target.removeEventListener('pointercancel', up);
+        if (ended.type === 'pointerup' && Math.hypot(ended.clientX - from.x, ended.clientY - from.y) < TAP_SLOP) setArmed(edge);
+      };
+      target.addEventListener('pointerup', up);
+      target.addEventListener('pointercancel', up);
+      return;
+    }
+    begin();
     event.preventDefault();
     event.stopPropagation();
     const target = event.currentTarget;
@@ -197,6 +239,7 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
     const current = latest.current;
     const at = edge === 'left' ? current.x : edge === 'right' ? current.x + current.w : edge === 'top' ? current.y : current.y + current.h;
     const next = withEdge(current, edge, at + step);
+    begin();
     setShape(next);
     latest.current = next;
     if (commitTimer.current) clearTimeout(commitTimer.current);
@@ -224,6 +267,7 @@ function AreaBox({ view, layer, editable }: { view: AreaView; layer: RefObject<H
             aria-valuenow={Math.round((edge === 'left' ? area.x : edge === 'right' ? area.x + area.w : edge === 'top' ? area.y : area.y + area.h) * 100)}
             className="moss-picture-area-edge"
             data-area-edge={edge}
+            data-area-edge-armed={armed === edge ? '' : undefined}
             data-comment-entry=""
             onPointerDown={drag(edge)}
             onKeyDown={nudge(edge)}
@@ -286,6 +330,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     event.stopPropagation();
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
+    pickBegins(editor);
     const start = at(event, box);
     const origin = [event.clientX, event.clientY];
     const slop = DRAG_SLOP[event.pointerType] ?? 6;
@@ -333,6 +378,7 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     if (!event.key.startsWith('Arrow')) return;
     event.preventDefault();
     event.stopPropagation();
+    pickBegins(editor);
     setKeyboard((current) => (current ? stepped(current, event.key, event.shiftKey, event.altKey ? FINE_STEP : STEP) : KEYBOARD_START));
   };
 
