@@ -356,12 +356,26 @@ export class RemovalLog {
     const had = event.restored.find((entry) => entry.passage === restore.passage);
     // One recorded and not undone (what it put in is still there, or still on its way) is the restore.
     if (had && stands(had, doc, restore.at)) return 'already';
-    // The words are back another way: the deleter undid it. Not when the note held them more often just before (two
-    // people each deleted one of two identical lines, and only one is back).
-    if (markdown !== undefined && isBack(passage, markdown) && !(event.before !== null && occurrences(passage.markdown, event.before) > occurrences(passage.markdown, markdown))) return 'already';
+    // The words are back another way: the deleter undid it. Not when each copy of them in the note is another
+    // passage's standing restore (two people each deleted one of two identical lines, and one was restored).
+    if (markdown !== undefined && isBack(passage, markdown) && occurrences(passage.markdown, markdown) > this.#restoredCopies(id, restore.passage, passage.markdown, doc, restore.at)) return 'already';
     const kept = event.restored.filter((entry) => entry.passage !== restore.passage);
     this.sql.exec('UPDATE removals SET restored = ? WHERE id = ?', JSON.stringify([...kept, restore]), id);
     return 'ok';
+  }
+
+  /** Standing restores of other passages with the same words as words, spacing aside. */
+  #restoredCopies(id: string, passage: number, words: string, doc: Y.Doc, now: number): number {
+    const same = spaced(words).trim();
+    let count = 0;
+    for (const event of this.list()) {
+      for (const entry of this.standing(event, doc, now)) {
+        if (event.id === id && entry.passage === passage) continue;
+        const other = event.passages[entry.passage];
+        if (other && spaced(other.markdown).trim() === same) count += 1;
+      }
+    }
+    return count;
   }
 
   /** What the restore of passage by principal put in, told once it is in: the restore stands while that does. */
@@ -451,11 +465,13 @@ function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
  * Whether markdown (the note now) already holds passage's words where they were: someone undid the deletion, or
  * restored it another way. A short passage needs some of its context beside it, so the same word elsewhere is not it.
  */
+/** Spacing aside: a table row comes back padded as the export pads it. */
+const spaced = (text: string) => text.replace(/\s+/g, ' ');
+
 /** How often words stand in note, spacing aside. */
 function occurrences(words: string, note: string): number {
-  const norm = (text: string) => text.replace(/s+/g, ' ');
-  const needle = norm(words).trim();
-  const hay = norm(note);
+  const needle = spaced(words).trim();
+  const hay = spaced(note);
   if (!needle) return 0;
   let count = 0;
   for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) count += 1;
@@ -463,8 +479,7 @@ function occurrences(words: string, note: string): number {
 }
 
 export function isBack(passage: Pick<RemovedPassage, 'markdown' | 'context' | 'cut'>, markdown: string): boolean {
-  // Spacing aside: a table row comes back padded as the export pads it.
-  const norm = (text: string) => text.replace(/\s+/g, ' ');
+  const norm = spaced;
   const note = norm(markdown);
   const words = norm(passage.markdown).trim();
   if (!words || passage.cut) return false;
@@ -845,9 +860,8 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
   return units;
 }
 
-/** The share of text's letters, its link addresses included, found in bag (taken out of it). */
-function overlapOf(text: string, bag: Map<string, number>): number {
-  const chars = charsOf(text);
+/** The share of chars (a text's letters, its link addresses included) found in bag (taken out of it). */
+function overlapOf(chars: string[], bag: Map<string, number>): number {
   let found = 0;
   for (const char of chars) {
     const left = bag.get(char) ?? 0;
@@ -959,6 +973,8 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     // An embed is the unit that says most of what it says of itself, and only one it is like (half its words at
     // least): an embed inside the remover's own paragraph never takes a picture or code block someone else deleted.
     // Embeds that say nothing of themselves take the candidates left in order.
+    // Each block's letters, counted once.
+    const valueChars = values.map((unit) => charsOf(before.markdown.slice(unit.start, unit.end)));
     let silent = 0;
     for (const sig of texts.slice(0, scan.embeds)) {
       const bag0 = countOf(sig);
@@ -969,9 +985,9 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
       }
       let best: Unit | undefined;
       let score = 0.5;
-      for (const unit of values) {
+      for (const [index, unit] of values.entries()) {
         if (taken.has(unit)) continue;
-        const overlap = overlapOf(before.markdown.slice(unit.start, unit.end), new Map(bag0));
+        const overlap = overlapOf(valueChars[index]!, new Map(bag0));
         if (overlap >= score) {
           score = overlap + Number.EPSILON;
           best = unit;
@@ -983,6 +999,8 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     // A block of its own that says too little of itself to tell (a code block whose code is elsewhere) takes the
     // value blocks left in order; an embed inside a paragraph never does.
     silent += Math.max(0, scan.embeds - texts.length);
+    // A divider ("---") is an embed that says nothing of itself: one in the span uses up one such embed first.
+    silent -= units.filter((unit) => !unit.value && !charsOf(before.markdown.slice(unit.start, unit.end)).length).length;
     for (const unit of values) {
       if (silent <= 0) break;
       if (taken.has(unit) || isValueLine(before.markdown.slice(unit.start, unit.end))) continue;
