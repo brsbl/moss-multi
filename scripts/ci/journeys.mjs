@@ -85,6 +85,8 @@ export const GROUPS = {
   media: ['j11', 'j14'],
   // Sheets: one picture per cell, shared widths, column moves under a typist, stacked rows (media's shards are full).
   sheet: ['j23'],
+  // A Sheet's rows stacked in narrow panes (sheet's WebKit shard is full).
+  sheetStacked: ['j23-sheet-stacked'],
   // Comments and agents.
   meaning: ['j15', 'j18'],
   // The built CLI against the stack, and its pushes into notes being typed in.

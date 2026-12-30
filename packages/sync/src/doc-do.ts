@@ -160,6 +160,8 @@ export interface CreateDocInput {
   title?: string;
   /** A body to import through the one converter instead of the seed's empty paragraph. */
   markdown?: string;
+  /** A Sheet's `markdown` that opens with a table gets an empty line above it, for an intro ("+ Note"'s Sheet). */
+  intro?: boolean;
   /** Moss's comments.json for `markdown`'s `%%m:` markers (moss interchange); records are authored by `author`. */
   comments?: Record<string, unknown>;
   author?: string;
@@ -1441,7 +1443,7 @@ export class DocDO extends YServer<SyncEnv> {
           this.document, hasFrontmatter ? parts.body : input.markdown, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes), frontmatter,
           sidecar, this.#limits.structCap - this.#size().structs,
         );
-        seedSheetIntro(this.document, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes));
+        if (input.intro) seedSheetIntro(this.document, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes));
       } catch (error) {
         // Markdown of more lines or cells than the converter's work budget or the structure guard holds is refused whole
         // too, as structure; frontmatter past its expansion budget, as bytes.

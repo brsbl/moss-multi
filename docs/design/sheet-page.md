@@ -9,10 +9,10 @@ Markdown.
 ## Making one
 
 "+ Note" has a menu (the chevron at its right end) with Note and Sheet. Sheet creates a note whose Markdown is the
-frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`). When a new Sheet's body opens with a
-table, the server puts an empty line above it (`seedSheetIntro` in `packages/sync/src/server-doc.ts`), so Enter from
-the title lands there for an intro and not in the first column's title. Markdown has no empty line, so the file stays
-as written.
+frontmatter and a three-column table (`apps/web/src/host/sheet/create.ts`). The server puts an empty line above its
+table (`intro` on `POST /api/docs`, `seedSheetIntro` in `packages/sync/src/server-doc.ts`), so Enter from the title
+lands there for an intro and not in the first column's title; the file then opens with an empty line. A Sheet made
+from a file (an import, the CLI) is kept as written.
 
 ## Pictures
 

@@ -78,11 +78,11 @@ describe('Sheet page round trip @p:col-1 @p:agt-1', () => {
     const file = `${SHEET}${WIDTHS}\n${TABLE}\n\n${shoes}`;
     const live = docOf(file);
     expect(exported(live)).toBe(file);
-    expect([...sheetWidthsMap(live).values()].sort((a, b) => a - b), 'one per column of each table').toEqual([100, 200, 300, 300, 400]);
+    expect(([...sheetWidthsMap(live).values()] as number[]).sort((a, b) => a - b), 'one per column of each table').toEqual([100, 200, 300, 300, 400]);
     const next = exported(live).replace('100, 300', () => '200, 200');
     expect(landPush(live, NOTE, { base: exported(live), newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live)).toBe(next);
-    expect([...sheetWidthsMap(live).values()].sort((a, b) => a - b), 'the first table keeps its widths').toEqual([200, 200, 200, 300, 400]);
+    expect(([...sheetWidthsMap(live).values()] as number[]).sort((a, b) => a - b), 'the first table keeps its widths').toEqual([200, 200, 200, 300, 400]);
   });
 
   it('a widths comment pushed to an ordinary note is not kept', () => {
@@ -177,11 +177,11 @@ describe('an agent changing one Sheet width @p:agt-1 @p:tech-5', () => {
 describe('a new Sheet @p:note-8', () => {
   const firstBlock = (doc: Y.Doc) => (doc.get('root', Y.XmlText).toDelta() as { insert: Y.XmlText }[])[0]?.insert.getAttribute('__type');
 
-  it('opens with an empty line above its table, for an intro; its file stays as written', () => {
+  it('opens with an empty line above its table, for an intro', () => {
     const live = docOf(`${SHEET}${TABLE}`);
     expect(seedSheetIntro(live)).toBe(true);
     expect(firstBlock(live)).toBe('paragraph');
-    expect(exported(live)).toBe(`${SHEET}${TABLE}`);
+    expect(exported(live), 'the file says the empty line as an empty line').toBe(`${SHEET}\n${TABLE}`);
   });
 
   it('adds nothing to a Sheet that opens with words, or to an ordinary note', () => {

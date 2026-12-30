@@ -128,7 +128,7 @@ export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
       const after = plan.after && plan.after.length === plan.ids.length ? plan.after : null;
       // A column whose width was only inferred keeps the width it showed when the write changes another's.
       if (after?.some((width, index) => plan.ids[index] !== null && before?.get(plan.ids[index]!) !== width)) {
-        plan.ids.forEach((id, index) => {
+        plan.ids.forEach((id) => {
           const shown = id === null ? undefined : before?.get(id);
           if (id !== null && !map.has(id) && isWidth(shown)) map.set(id, Math.round(shown));
         });

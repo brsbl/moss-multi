@@ -6,8 +6,7 @@
 // meanwhile or she switches notes; gifs, videos and tall pictures go the same way, and a cell copies into a note and
 // back; its column widths, dragged with the mouse, are shared and written to the file, two people dragging different
 // edges at once in windows of different sizes both keep theirs, and an ordinary note's stay each person's own; a Sheet
-// of fifty-seven distinct pictures types as quickly as a small one; at a side panel's, a bb panel's or a phone's width the
-// rows stack, each cell under its column title, the titles still editable and no column edges to drag; an agent's
+// of fifty-seven distinct pictures types as quickly as a small one (stacked rows in narrow panes: j23-sheet-stacked); an agent's
 // pull and push get the file back as written; and with the person's Sheet experiment off a Sheet is an ordinary note
 // with a table that edits as one, a Sheet again in every window of theirs once they turn it on in Settings. Every
 // table on a Sheet is a grid: pictures dropped on one go one per cell of that one, each shares its own widths, and
@@ -15,7 +14,7 @@
 //
 // Notes are declared setup through the docs API, and Ben's grant through the members API; the drops, pastes, copies
 // and typing are the browser's own.
-// journey-legs: 13
+// journey-legs: 10
 import { readFileSync } from 'node:fs';
 import type { LexicalEditor } from 'lexical';
 import type { Route } from '@playwright/test';
@@ -29,8 +28,6 @@ const BIND_TIMEOUT = 15_000;
 const UPLOAD_TIMEOUT = 20_000;
 const PEER_TIMEOUT = 10_000;
 const DESKTOP = { width: 1440, height: 1000 };
-const PANEL = { width: 440, height: 900 };
-const BB_PANEL = { width: 640, height: 900 };
 const PHONE = { width: 390, height: 844, mobile: true };
 const NARROWER = { width: 1100, height: 900 };
 
@@ -882,40 +879,3 @@ test('j23-sheet: every table on a Sheet is a grid, with headings and words betwe
   expect(stacked, 'every cell of each table is a row of its own').toEqual([['block', 'block'], ['block', 'block', 'block']]);
   await actors.checkpoint('sheet-sections');
 });
-
-for (const [name, viewport] of [['side panel', PANEL], ['bb panel', BB_PANEL], ['phone', PHONE]] as const) {
-  test(`j23-sheet: at a ${name}'s width the rows stack, each cell under its column title, the titles editable and no edges to drag @p:tech-9 @p:note-8 @evidence`, async ({ actors }) => {
-    actors.solo('a stacked layout is one viewer\'s paint; sharing is the first leg\'s');
-    const ada = await openShell(actors, 'ada', { viewport });
-    const docId = await noteFrom(ada, 'Mood board', BOARD);
-    await ada.goto(`/d/${docId}`);
-    await ui.waitBodyLive(ada, docId);
-    await expect(table(ada, docId)).toHaveCount(1);
-    const stacked = await table(ada, docId).evaluate((element) => [...element.querySelectorAll('td')].map((cell) => ({
-      display: getComputedStyle(cell).display,
-      title: getComputedStyle(cell, '::before').content,
-      width: Math.round(cell.getBoundingClientRect().width),
-    })));
-    const width = Math.round((await table(ada, docId).boundingBox())!.width);
-    expect(stacked.map((cell) => cell.display), 'each cell is a row of its own').toEqual(stacked.map(() => 'block'));
-    expect(stacked.map((cell) => cell.title), 'the first row sits under the titles themselves; later cells show theirs, an empty one none').toEqual(['none', 'none', 'none', 'none', '"Type"', '"Notes"']);
-    for (const cell of stacked) expect(Math.abs(cell.width - width), 'a stacked cell takes the whole width').toBeLessThanOrEqual(2);
-    // Each title is its own cell, over the first row's cell in its column.
-    const order = await table(ada, docId).evaluate((element) => [...element.querySelectorAll('th, td')]
-      .map((cell) => ({ text: (cell.textContent ?? '').trim(), y: Math.round(cell.getBoundingClientRect().top) }))
-      .sort((a, b) => a.y - b.y).map((cell) => cell.text).slice(0, 6));
-    expect(order, 'each title over its column\'s first cell').toEqual(['Picture', '', 'Type', 'Serif', 'Notes', 'Like one huge serif line.']);
-    await actors.checkpoint(`sheet-${viewport.width}`);
-
-    // A title is edited where it is.
-    await table(ada, docId).locator('th').nth(1).click();
-    await ada.page.keyboard.press('End');
-    await ada.page.keyboard.type(' face');
-    await expect.poll(() => content(ada, docId), { message: 'the edited title is in the file', timeout: PEER_TIMEOUT }).toContain('| Picture | Type face | Notes |');
-
-    // In one column there are no column edges to drag.
-    await table(ada, docId).getByText('Serif', { exact: true }).click();
-    await ada.page.waitForTimeout(500);
-    await expect(ada.page.locator('[data-moss-table-resize-visible-handle]'), 'no column edges to drag').toHaveCount(0);
-  });
-}
