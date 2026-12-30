@@ -563,7 +563,7 @@ test('j16-review: a code-block edit reads as its changed line before and after, 
   await expect.poll(() => content(ada, docId), { timeout: BIND_TIMEOUT }).toContain('console.debug(y)');
 });
 
-test("j16-review proposals (T9.34): marks keep the note's ink, a mark opens its one suggestion beside it, and the list is flat with quiet actions @p:mean-2 @p:R17", async ({ actors }) => {
+test("j16-review proposals (T9.34): additions show on light green and removals on light red, a mark opens its one suggestion beside it, and the list is flat with quiet actions @p:mean-2 @p:R17", async ({ actors }) => {
   const { ada, ben, docId } = await sharedNote(actors);
   await openIn(ben, docId, 'suggest');
   await openIn(ada, docId, 'edit');
@@ -572,9 +572,9 @@ test("j16-review proposals (T9.34): marks keep the note's ink, a mark opens its 
   await suggestText(ben, docId, 'original word', 8, ' plus');
   await expect(button(ada)).toHaveAttribute('aria-label', /1 open/, { timeout: BIND_TIMEOUT });
 
-  // Paint: inserted text keeps the note's ink with an underline, struck text no accent colour.
+  // Paint: inserted text on light green, underlined; struck text on light red. The line keeps the cue without colour.
   const rules = await ada.page.evaluate(() => {
-    const out: Record<string, { background: string; color: string; decoration: string }> = {};
+    const out: Record<string, { background: string; color: string; decoration: string; line: string }> = {};
     for (const sheet of [...document.styleSheets]) {
       let list: CSSRuleList;
       try {
@@ -587,7 +587,7 @@ test("j16-review proposals (T9.34): marks keep the note's ink, a mark opens its 
         for (const name of ['suggest-insert', 'suggest-delete']) {
           // The rule names the editor root (T9.48b).
           if (rule.selectorText.trim() === `[data-lexical-editor]::highlight(${name})`) {
-            out[name] = { background: rule.style.backgroundColor, color: rule.style.color, decoration: rule.style.textDecorationColor };
+            out[name] = { background: rule.style.backgroundColor, color: rule.style.color, decoration: rule.style.textDecorationColor, line: rule.style.textDecorationLine };
           }
         }
       }
@@ -595,9 +595,8 @@ test("j16-review proposals (T9.34): marks keep the note's ink, a mark opens its 
     return out;
   });
   expect(rules['suggest-insert'], 'the insert rule is found').toBeTruthy();
-  expect(rules['suggest-insert']!.background, 'no fill behind inserted text').toBe('');
-  expect(rules['suggest-insert']!.decoration, 'no brand colour under inserted text').not.toContain('accent');
-  expect(rules['suggest-delete']!.color, 'struck text is not recoloured').not.toContain('accent');
+  expect(rules['suggest-insert'], 'inserted text: light green, underlined in the brand colour').toMatchObject({ background: 'var(--highlight-green)', decoration: 'var(--accent-brand)', line: 'underline' });
+  expect(rules['suggest-delete'], 'struck text: light red, muted ink, struck in terracotta').toMatchObject({ background: 'var(--highlight-red)', color: 'var(--ink-muted)', decoration: 'var(--accent-terracotta)', line: 'line-through' });
 
   // Edit mode: the insert stays a mark; its preview is Moss's tooltip material above the line, not over the next.
   const mark = ada.page.locator(`[${SUGGEST_MARK_ATTR}="insert"][${SUGGESTION_ID_ATTR}]`).first();

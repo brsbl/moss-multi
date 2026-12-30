@@ -10,11 +10,15 @@ const described = (space: string) => {
   return names.every((name) => name === names[0]) && names.length > 1 ? `${names.length} × ${names[0]}` : names.join(', ');
 };
 
-/** Struck or `inserted` (underlined) text keeps its ink; only a faint line says which (T9.34). */
+/** Struck text sits on light red, `inserted` (underlined) text on light green; the line keeps the cue without colour. */
 export function RowText({ text, struck, inserted = false }: { text: string; struck: boolean; inserted?: boolean }): ReactNode {
   const segments = rowSegments(text);
   const only = segments.length === 1 && segments[0].space !== undefined ? segments[0].space : null;
-  const line = struck ? 'line-through decoration-ink-faint' : inserted ? 'underline decoration-ink-faint underline-offset-2' : '';
+  const line = struck
+    ? 'rounded-sm bg-highlight-red line-through decoration-accent-terracotta box-decoration-clone'
+    : inserted
+      ? 'rounded-sm bg-highlight-green underline decoration-accent-brand underline-offset-2 box-decoration-clone'
+      : '';
   return (
     <>
       <span className={line}>
