@@ -20,7 +20,17 @@ export interface UploadDeps {
   chooseFiles: (accept: string) => Promise<File[]>;
   /** The page's share link, which a link editor's uploads carry as the doc socket does. */
   share?: () => string | null;
+  /** Waits before an upload the server's rate refused is sent again. */
+  wait?: (ms: number) => Promise<void>;
 }
+
+/** Uploads past the per-minute rate wait for the server's Retry-After and go again, so a large drop lands whole. */
+export const RATE_RETRIES = 3;
+export const retryAfterMs = (response: Response): number => {
+  const seconds = Number(response.headers.get('retry-after'));
+  return Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000;
+};
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 export const MEDIA_ACCEPT = Object.keys(MEDIA_TYPES).map((extension) => `.${extension}`).join(',');
 
@@ -57,7 +67,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function createImagesApi({ request, chooseFiles, share = shareToken }: UploadDeps) {
+export function createImagesApi({ request, chooseFiles, share = shareToken, wait = pause }: UploadDeps) {
   const assetPath = (noteId: string) => `/api/docs/${encodeURIComponent(noteId)}/assets`;
   const withShare = (query: URLSearchParams) => {
     const token = share();
@@ -90,7 +100,11 @@ export function createImagesApi({ request, chooseFiles, share = shareToken }: Up
     const name = uploadName(filename, mimeType);
     const contentType = mediaTypeOf(name)?.contentType ?? mimeType;
     const query = withShare(new URLSearchParams({ filename: name }));
-    return saved(noteId, await send(`${assetPath(noteId)}${query}`, { method: 'POST', headers: { 'content-type': contentType }, body }));
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await send(`${assetPath(noteId)}${query}`, { method: 'POST', headers: { 'content-type': contentType }, body });
+      if (response.status !== 429 || attempt >= RATE_RETRIES) return saved(noteId, response);
+      await wait(retryAfterMs(response));
+    }
   };
 
   return {
