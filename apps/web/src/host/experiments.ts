@@ -71,6 +71,12 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
 
   async function refresh(): Promise<void> {
     if (!adopt()) return;
+    // After every change on its way: a read before its answer would bring the old switches back.
+    for (let waited = queue; ; waited = queue) {
+      await waited.catch(() => undefined);
+      if (waited === queue) break;
+    }
+    if (!adopt()) return;
     const mine = ++generation;
     try {
       const body = await heldRead(
@@ -102,6 +108,8 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
     set(id: string, on: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
       if (!adopt()) return Promise.resolve({ ok: false, message: SET_FAILED });
       const who = owner;
+      // A read already on its way may predate this change: it is ignored, and this change's answer replaces it.
+      generation += 1;
       const change = { id, on };
       pending.push(change);
       show();

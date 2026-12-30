@@ -7,9 +7,10 @@ import { EXPERIMENTS, isExperimentId, parseExperiments } from './experiments.ts'
 
 const REPO = fileURLToPath(new URL('../../..', import.meta.url));
 
-/** Whether CI's unit run picks up `path`: its include patterns, less its harness tests. */
+/** Whether CI's unit run picks up `path`: its include patterns, less what it and Vitest leave out (harness tests,
+ * fixtures and node_modules). */
 const runsInCi = (path: string): boolean =>
-  !/\.harness\.test\.ts$/.test(path) && /^(?:scripts\/(?:.+\/)?[^/]+\.test\.mjs|(?:apps|packages)\/[^/]+\/src\/(?:.+\/)?[^/]+\.test\.ts)$/.test(path);
+  !/\.harness\.test\.ts$/.test(path) && !/(?:^|\/)(?:fixtures|node_modules)\//.test(path) && /^(?:scripts\/(?:.+\/)?[^/]+\.test\.mjs|(?:apps|packages)\/[^/]+\/src\/(?:.+\/)?[^/]+\.test\.ts)$/.test(path);
 
 describe('EXPERIMENTS', () => {
   it('names each entry once, with a storable id, a label, a milestone, an off view and a way-back test on disk', () => {
@@ -28,7 +29,7 @@ describe('EXPERIMENTS', () => {
 describe('runsInCi', () => {
   it('takes only test files the unit run includes', () => {
     for (const path of ['packages/sync/src/sheet-way-back.test.ts', 'apps/web/src/host/sheet/fill.test.ts', 'scripts/ci/deps.test.mjs']) expect(runsInCi(path), path).toBe(true);
-    for (const path of ['packages/sync/src/sheet-widths.ts', 'README.md', 'apps/web/src/api/sharing.harness.test.ts', 'e2e/journeys/j23-sheet.spec.ts', 'packages/sync/test/x.test.ts']) expect(runsInCi(path), path).toBe(false);
+    for (const path of ['packages/sync/src/sheet-widths.ts', 'README.md', 'apps/web/src/api/sharing.harness.test.ts', 'e2e/journeys/j23-sheet.spec.ts', 'packages/sync/test/x.test.ts', 'packages/sync/src/fixtures/x.test.ts', 'scripts/ci/fixtures/x.test.mjs', 'packages/cli/src/node_modules/a/x.test.ts']) expect(runsInCi(path), path).toBe(false);
   });
 });
 

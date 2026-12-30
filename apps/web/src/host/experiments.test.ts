@@ -82,6 +82,46 @@ describe('createExperiments', () => {
     expect(offline.on('sheet-page')).toBe(false);
   });
 
+  it('ignores a read under way when a change starts, and a refresh reads only after the changes on their way', async () => {
+    const server: Record<string, boolean> = {};
+    const calls: string[] = [];
+    const gate = { get: () => undefined as void, put: () => undefined as void };
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push(method);
+      if (method === 'GET') {
+        const snapshot = { ...server };
+        await new Promise<void>((done) => { gate.get = done; });
+        return answer(200, { experiments: snapshot });
+      }
+      await new Promise<void>((done) => { gate.put = done; });
+      server[decodeURIComponent(String(input).split('/').pop()!)] = true;
+      return answer(200, { experiments: { ...server } });
+    });
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => 'ada', storage: null, registry: REGISTRY });
+    const slow = store.refresh();
+    await vi.waitFor(() => expect(calls).toEqual(['GET']));
+    const change = store.set('sheet-page', true);
+    await vi.waitFor(() => expect(calls).toEqual(['GET', 'PUT']));
+    gate.put();
+    expect(await change).toEqual({ ok: true });
+    gate.get();
+    await slow;
+    expect(store.on('sheet-page'), 'the read from before the change does not turn it back off').toBe(true);
+
+    const next = store.set('picture-areas', true);
+    await vi.waitFor(() => expect(calls).toEqual(['GET', 'PUT', 'PUT']));
+    const reread = store.refresh();
+    await new Promise((done) => setTimeout(done, 10));
+    expect(calls, 'no read while a change is on its way').toEqual(['GET', 'PUT', 'PUT']);
+    gate.put();
+    expect(await next).toEqual({ ok: true });
+    await vi.waitFor(() => expect(calls).toEqual(['GET', 'PUT', 'PUT', 'GET']));
+    gate.get();
+    await reread;
+    expect([store.on('sheet-page'), store.on('picture-areas')]).toEqual([true, true]);
+  });
+
   it('sends changes one at a time; two that fail offline both come back off, and the device keeps only what the server said', async () => {
     const storage = new Map<string, string>();
     let open = 0;
