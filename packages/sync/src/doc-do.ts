@@ -1161,7 +1161,10 @@ export class DocDO extends YServer<SyncEnv> {
       let decoded: ReturnType<typeof Y.decodeUpdate>;
       try {
         decoded = Y.decodeUpdate(frame.update);
-      } catch {
+      } catch (error) {
+        // KEEPDBG
+        console.log('KEEPDBG decode', String(error), (error as Error).stack?.split('
+').slice(0, 8).join(' | '), Array.from(frame.update.slice(0, 200)).join(','));
         this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
         return;
       }
@@ -3446,6 +3449,7 @@ export class DocDO extends YServer<SyncEnv> {
       if (this.#refused(connection, attachment, overCap, missing, undefined, leased)) return;
       payloads.addReaders(id, [attachment.principalId]);
       if (!payloads.applyFrame(id, data, connection)) {
+        console.log('KEEPDBG payload unresolved', id); // KEEPDBG
         this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
         return;
       }
