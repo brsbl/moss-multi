@@ -104,6 +104,10 @@ async function useTheApp(root: Root, page: Page, person: Principal, docId: strin
   await root.getByRole('menu').getByRole('menuitem', { name: 'Settings', exact: true }).click();
   await root.getByRole('dialog').getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(signInForm(root), `${where}: sign-out lands on the card`).toBeVisible({ timeout: BOOT_TIMEOUT });
+  // The card shows while the page sign-out opened is still loading its parts. A reload begun then is one WebKit drops
+  // and starts again, and Playwright reports the dropped one as "Frame load interrupted": let that load finish first.
+  await expect(root.locator(`html[${APP_STATE_ATTR}="ready"]`)).toBeAttached({ timeout: BOOT_TIMEOUT });
+  for (const frame of page.frames()) await frame.waitForLoadState('load');
   await page.reload();
   await expect(root.locator(`html[${APP_STATE_ATTR}="ready"]`)).toBeAttached({ timeout: BOOT_TIMEOUT });
   await expect(signInForm(root), `${where}: still signed out after a reload`).toBeVisible({ timeout: BOOT_TIMEOUT });
