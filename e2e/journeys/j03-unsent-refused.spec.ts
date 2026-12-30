@@ -194,4 +194,6 @@ test('j03-unsent-refused: suggesting offline, Moss says the words are kept in th
   await expectKeptOn(ada, docId, 'window');
   await expectStored(ada, { pending: 0, handedBack: 0 }, 'nothing of the suggestion is on the device');
   ada.sever!.deliverHeld();
+  // The fork delivers what it owes; the test ends once nothing is in flight.
+  await ui.waitAcked(ada, docId, SEND_TIMEOUT);
 });
