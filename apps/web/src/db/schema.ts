@@ -316,6 +316,8 @@ export const userPrefs = sqliteTable('user_prefs', {
   defaultVaultId: text('default_vault_id').references(() => folders.id, { onDelete: 'set null' }),
   /** NULL means moss's default. */
   noteIntelligence: integer('note_intelligence', { mode: 'boolean' }),
+  /** JSON object of experiment id to on or off (packages/protocol/src/experiments.ts); NULL means every one is off. */
+  experiments: text('experiments'),
 });
 
 /** Per-user doc preferences: a pin never pins for anyone else. */

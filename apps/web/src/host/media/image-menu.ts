@@ -1,5 +1,6 @@
-// moss's native-menu command channel on the web (A§9 system; deviation 5): moss listens through
-// `onNativeMenuCommand`, and the image context menu (ImageContextMenu.tsx) fires "edit-image-alt-text" into it.
+// moss's native-menu command channel (A§9 system; deviation 5), the one way commands reach the app: moss listens
+// through `onNativeMenuCommand`; the image context menu (ImageContextMenu.tsx) fires "edit-image-alt-text" into it, and
+// a host with a native menu fires its commands through HostApp.command (platform/types.ts), which is this.
 
 const commands = new Set<(command: string) => void>();
 

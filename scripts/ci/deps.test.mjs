@@ -77,6 +77,7 @@ describe('bundle boundary (A§4.4) @p:tech-4', () => {
     ['@lexical/code (use @lexical/code-core)', {}, "import { CodeNode } from '@lexical/code';\nexport const c = CodeNode;\n"],
     ['the @moss/shared barrel', { 'vendor/moss/packages/shared/src/index.ts': 'export const s = 1;\n' }, "import { s } from '@moss/shared';\nexport const shared = s;\n"],
     ['the Electron API (api/electron)', { 'vendor/moss/packages/desktop/src/renderer/api/electron.ts': 'export const e = 1;\n' }, "import { e } from '@moss-desktop/renderer/api/electron';\nexport const el = e;\n"],
+    ['an experiment switch (host/experiments.ts)', { 'apps/web/src/host/experiments.ts': 'export const on = () => false;\n' }, "import { on } from '@moss-multi/host/experiments';\nexport const x = on;\n"],
   ])('fails on %s reached through the closure', (rule, extra, line) => {
     const repo = tree({ ...base, ...extra, 'packages/sync/src/converter/pure.ts': `${base['packages/sync/src/converter/pure.ts']}${line}` });
     const result = checkBoundary({ repo, entries });

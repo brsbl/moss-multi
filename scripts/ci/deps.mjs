@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Bundle-boundary rule (ARCHITECTURE §4.4): nothing statically reachable from the Worker or the converter imports
-// a node view, CSS, the @moss/shared barrel, react-dom, jotai, @lexical/code (code-core is the converter's) or the
-// Electron API. Type-only imports, imports used only as types (bundlers drop them) and dynamic import() don't count.
-//   node scripts/ci/deps.mjs [entry ...]      default entries: the Worker, the sync package, the converter; a missing entry fails
+// a node view, CSS, the @moss/shared barrel, react-dom, jotai, @lexical/code (code-core is the converter's), the
+// Electron API or an experiment switch (the server, sync, the converter and the CLI never read one). Type-only imports, imports used only as types (bundlers drop them) and dynamic import() don't count.
+//   node scripts/ci/deps.mjs [entry ...]      default entries: the Worker, the sync package, the converter, the CLI; a missing entry fails
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
-export const DEFAULT_ENTRIES = ['apps/web/src/server.ts', 'packages/sync/src/index.ts', 'packages/sync/src/converter/index.ts'];
+export const DEFAULT_ENTRIES = ['apps/web/src/server.ts', 'packages/sync/src/index.ts', 'packages/sync/src/converter/index.ts', 'packages/cli/src/bin.ts'];
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
 const SHARED = 'vendor/moss/packages/shared/src';
 const DESKTOP = 'vendor/moss/packages/desktop/src';
@@ -23,6 +23,7 @@ export const RULES = [
   { name: 'react-dom', bare: (spec) => spec === 'react-dom' || spec.startsWith('react-dom/') },
   { name: 'jotai', bare: (spec) => spec === 'jotai' || spec.startsWith('jotai/') || spec === 'jotai-family' },
   { name: '@lexical/code (use @lexical/code-core)', bare: (spec) => spec === '@lexical/code' || spec.startsWith('@lexical/code/') },
+  { name: 'an experiment switch (host/experiments.ts)', file: (path) => path === 'apps/web/src/host/experiments.ts' },
 ];
 
 function isFile(path) {
@@ -54,7 +55,7 @@ export function withoutQuery(spec) {
   return query === -1 ? spec : spec.slice(0, query);
 }
 
-// Moss's aliases (ARCHITECTURE §2): @moss/shared, @/ and @moss-desktop/.
+// Moss's aliases (ARCHITECTURE §2): @moss/shared, @/ and @moss-desktop/; and @moss-multi/host/, the web host's.
 export function resolveSpecifier(repo, fromFile, spec) {
   const clean = withoutQuery(spec);
   if (clean.startsWith('./') || clean.startsWith('../')) return { file: withExtension(resolve(dirname(fromFile), clean)) };
@@ -62,6 +63,7 @@ export function resolveSpecifier(repo, fromFile, spec) {
   if (clean.startsWith('@moss/shared/')) return { file: withExtension(join(repo, SHARED, clean.slice('@moss/shared/'.length))) };
   if (clean.startsWith('@/')) return { file: withExtension(join(repo, SHARED, clean.slice(2))) };
   if (clean.startsWith('@moss-desktop/')) return { file: withExtension(join(repo, DESKTOP, clean.slice('@moss-desktop/'.length))) };
+  if (clean.startsWith('@moss-multi/host/')) return { file: withExtension(join(repo, 'apps/web/src/host', clean.slice('@moss-multi/host/'.length))) };
   const workspace = workspacePackage(repo, clean);
   if (workspace) return { file: workspace };
   return { bare: clean };
