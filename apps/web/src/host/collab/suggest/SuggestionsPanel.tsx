@@ -276,8 +276,8 @@ function SuggestionCard({ docId, record, me, role, active, single, root, opened,
           ) : null}
           {shownRows.map((row, i) => (
             <div key={i} title={row.detail} {...{ [SUGGESTION_ROW_ATTR]: row.kind }} className="flex gap-1.5">
-              {/* The operation is a small faint mark; the text keeps the note's ink, underlined or struck. */}
-              <span aria-hidden className="w-2 shrink-0 text-center text-ink-faint">{row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : '~'}</span>
+              {/* The operation's mark takes its colour; a formatting-only row (~) stays neutral. */}
+              <span aria-hidden className={`w-2 shrink-0 text-center ${row.kind === 'insert' ? 'text-accent-brand' : row.kind === 'delete' ? 'text-accent-terracotta' : 'text-ink-faint'}`}>{row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : '~'}</span>
               <span className={`min-w-0 whitespace-pre-wrap break-words ${row.kind === 'insert' ? 'text-ink-default' : 'text-ink-muted'}`}>
                 <RowText text={row.text} struck={row.kind === 'delete'} inserted={row.kind === 'insert'} />
                 {row.note ? <span className="text-micro text-ink-faint">{' — '}{row.note}</span> : null}
