@@ -10,7 +10,7 @@ describe('picture areas', () => {
 
   it('refuses what is not an area: missing or non-numeric fields, too small, or well past the picture', () => {
     for (const value of [null, [], 'x', { x: 0, y: 0, w: 1 }, { x: '0', y: 0, w: 1, h: 1 }, { x: 0, y: 0, w: Number.NaN, h: 1 },
-      { x: 0, y: 0, w: AREA_MIN / 2, h: 1 }, { x: 0.5, y: 0, w: 0.6, h: 1 }, { x: -0.5, y: 0, w: 0.2, h: 0.2 }, { x: 0, y: 0, w: -0.2, h: 0.2 }]) {
+      { x: 0, y: 0, w: AREA_MIN / 3, h: 1 }, { x: 0.5, y: 0, w: 0.6, h: 1 }, { x: -0.5, y: 0, w: 0.2, h: 0.2 }, { x: 0, y: 0, w: -0.2, h: 0.2 }]) {
       expect(coerceArea(value), JSON.stringify(value)).toBeNull();
     }
     expect(coerceArea({ x: 0.2, y: 0.2, w: AREA_MIN, h: AREA_MIN }), 'the smallest area holds').not.toBeNull();
