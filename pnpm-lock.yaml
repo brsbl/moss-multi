@@ -37,7 +37,7 @@ overrides:
 
 patchedDependencies:
   '@lexical/markdown@0.48.0':
-    hash: f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96
+    hash: cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39
     path: patches/@lexical__markdown@0.48.0.patch
   '@lexical/yjs@0.48.0':
     hash: bcafc46191e24ac12a571a75a92ceb6b13d7d85763ecb43bad7bc9d420cdf7dd
@@ -94,7 +94,7 @@ importers:
         version: 0.48.0(typescript@5.9.3)
       '@lexical/markdown':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
+        version: 0.48.0(patch_hash=cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39)(typescript@5.9.3)
       '@lexical/react':
         specifier: 0.48.0
         version: 0.48.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3)(yjs@13.6.31(patch_hash=51215c51792f340b2bcb4eb386037ec7c86a241329939ab6b965150f51ba69fc))
@@ -446,7 +446,7 @@ importers:
         version: 5.3.0
       '@lexical/markdown':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
+        version: 0.48.0(patch_hash=cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39)(typescript@5.9.3)
       '@types/node':
         specifier: 24.13.3
         version: 24.13.3
@@ -505,7 +505,7 @@ importers:
         version: 0.48.0(typescript@5.9.3)
       '@lexical/markdown':
         specifier: 0.48.0
-        version: 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
+        version: 0.48.0(patch_hash=cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39)(typescript@5.9.3)
       '@lexical/yjs':
         specifier: 0.48.0
         version: 0.48.0(patch_hash=bcafc46191e24ac12a571a75a92ceb6b13d7d85763ecb43bad7bc9d420cdf7dd)(typescript@5.9.3)(yjs@13.6.31(patch_hash=51215c51792f340b2bcb4eb386037ec7c86a241329939ab6b965150f51ba69fc))
@@ -5557,7 +5557,7 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  '@lexical/markdown@0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)':
+  '@lexical/markdown@0.48.0(patch_hash=cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39)(typescript@5.9.3)':
     dependencies:
       '@lexical/code-core': 0.48.0(typescript@5.9.3)
       '@lexical/internal': 0.48.0(typescript@5.9.3)
@@ -5601,7 +5601,7 @@ snapshots:
       '@lexical/link': 0.48.0(typescript@5.9.3)
       '@lexical/list': 0.48.0(typescript@5.9.3)
       '@lexical/mark': 0.48.0(typescript@5.9.3)
-      '@lexical/markdown': 0.48.0(patch_hash=f6ba2196c90dd0ceb1fc45879571b2c0e5a6cefbec0a4cda9988797bc4c97b96)(typescript@5.9.3)
+      '@lexical/markdown': 0.48.0(patch_hash=cd3bff2f51fedca087725ebfd7e48d4c9e5867ac61d278c7d32cb15883a7df39)(typescript@5.9.3)
       '@lexical/overflow': 0.48.0(typescript@5.9.3)
       '@lexical/plain-text': 0.48.0(typescript@5.9.3)
       '@lexical/rich-text': 0.48.0(typescript@5.9.3)
