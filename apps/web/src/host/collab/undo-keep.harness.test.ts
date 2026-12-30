@@ -55,7 +55,7 @@ function dump(label: string, at: Pane, undo?: Y.UndoManager): void {
         kids.push([kid.id.client % 1000, kid.id.clock, kid.content.constructor.name.replace('Content', ''), kid.content instanceof Y.ContentString ? kid.content.str : '', kid.deleted ? 'D' : 'L', kid.redone ? [kid.redone.client % 1000, kid.redone.clock] : null]);
       }
     }
-    items.push({ id: [item.id.client % 1000, item.id.clock], c: item.content.constructor.name.replace('Content', ''), d: item.deleted, info: item.info, diedHere: (item as Y.Item & { _diedHere?: boolean })._diedHere, redone: item.redone ? [item.redone.client % 1000, item.redone.clock] : null, kids });
+    items.push({ id: [item.id.client % 1000, item.id.clock], c: item.content.constructor.name.replace('Content', ''), d: item.deleted, info: item.info, diedHere: (item.info & 32) !== 0, redone: item.redone ? [item.redone.client % 1000, item.redone.clock] : null, kids });
   }
   type Ranges = { clients: Map<number, { clock: number; len: number }[]> } | undefined;
   const ds = (set: Ranges) => (set?.clients ? [...set.clients].map(([client, ranges]) => [client % 1000, ranges.map((range) => [range.clock, range.len])]) : null);

@@ -5,6 +5,8 @@ import * as Y from 'yjs';
 
 /** Item.info bit 5 in the patched Yjs: named in a delete set, alive because it holds text its deleter never saw. */
 export const NAMED_BIT = 16;
+/** Item.info bit the patched yjs sets on a block this copy's own change ended (redone in place while held). */
+export const DIED_HERE_BIT = 32;
 
 /** A block of the note: a text type embedded in a sequence. */
 export const isHome = (struct: unknown): struct is Y.Item =>
@@ -148,7 +150,7 @@ export function releaseHomes(doc: Y.Doc, homes: readonly (readonly [number, numb
   for (const [client, clock] of homes) {
     if (Y.getState(doc.store, client) <= clock) continue;
     const item = Y.getItem(doc.store, Y.createID(client, clock));
-    if (item instanceof Y.Item && item.id.clock === clock) (item as Y.Item & { _diedHere?: boolean })._diedHere = false;
+    if (item instanceof Y.Item && item.id.clock === clock) item.info &= ~DIED_HERE_BIT;
   }
 }
 
@@ -167,7 +169,7 @@ export function redoInPlace(doc: Y.Doc, live: boolean): void {
 export function forgetOwnDeaths(doc: Y.Doc): void {
   for (const structs of doc.store.clients.values()) {
     for (const struct of structs) {
-      if (struct instanceof Y.Item && (struct as Y.Item & { _diedHere?: boolean })._diedHere) (struct as Y.Item & { _diedHere?: boolean })._diedHere = false;
+      if (struct instanceof Y.Item) struct.info &= ~DIED_HERE_BIT;
     }
   }
 }

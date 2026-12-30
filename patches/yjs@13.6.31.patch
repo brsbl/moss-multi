@@ -16,7 +16,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
              len += next.length;
            }
          }
-@@ -329,6 +329,262 @@ const readDeleteSet = decoder => {
+@@ -329,6 +329,263 @@ const readDeleteSet = decoder => {
   * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
   */
  
@@ -40,6 +40,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
 +// - NAMED homes are written into every delete set this copy encodes, so the name reaches every copy.
 +const NAMED_BIT = 16; // Item.info bit 5: named in a delete set, alive because it holds content the deleter never saw
 +const DELETED_BIT = 4; // Item.info bit 3
++const DIED_HERE_BIT = 32; // Item.info bit 6: this copy's own change ended the home (a bit, not a property: no Item grows a field)
 +
 +/** @param {any} struct */
 +const isHome = struct => struct.constructor === Item && struct.parentSub === null && struct.content.constructor === ContentType && struct.content.type instanceof YText;
@@ -239,7 +240,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
 +        item.info &= ~NAMED_BIT;
 +        item.delete(transaction); // its attributes go with it; a NAMED home above it is looked at in the next round
 +        if (transaction._localDeaths === true) {
-+          item._diedHere = true;
++          item.info |= DIED_HERE_BIT;
 +        }
 +      }
 +    });
@@ -279,7 +280,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
  /**
   * @param {DSDecoderV1 | DSDecoderV2} decoder
   * @param {Transaction} transaction
-@@ -374,7 +630,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+@@ -374,7 +631,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
                if (clockEnd < struct.id.clock + struct.length) {
                  structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
                }
@@ -288,7 +289,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
              }
            } else {
              break
-@@ -1860,6 +2116,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
+@@ -1860,6 +2117,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
   */
  const encodeStateAsUpdate = (doc, encodedTargetStateVector) => encodeStateAsUpdateV2(doc, encodedTargetStateVector, new UpdateEncoderV1());
  
@@ -310,7 +311,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
  /**
   * Read state vector from Decoder and return as Map
   *
-@@ -3152,6 +3423,24 @@ class Transaction {
+@@ -3152,6 +3424,24 @@ class Transaction {
       * @type {boolean}
       */
      this._needFormattingCleanup = false;
@@ -335,7 +336,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    }
  }
  
-@@ -3160,13 +3449,30 @@ class Transaction {
+@@ -3160,13 +3450,30 @@ class Transaction {
   * @param {Transaction} transaction
   * @return {boolean} Whether data was written.
   */
@@ -368,7 +369,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    return true
  };
  
-@@ -3180,7 +3486,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+@@ -3180,7 +3487,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
   */
  const addChangedTypeToTransaction = (transaction, type, parentSub) => {
    const item = type._item;
@@ -378,7 +379,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      map__namespace.setIfUndefined(transaction.changed, type, set__namespace.create).add(parentSub);
    }
  };
-@@ -3233,7 +3540,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3233,7 +3541,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
          if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
            break
          }
@@ -387,7 +388,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
            struct.gc(store, false);
          }
        }
-@@ -3246,22 +3553,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3246,22 +3554,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -436,7 +437,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    });
  };
  
-@@ -3287,6 +3608,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3287,6 +3609,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
      const ds = transaction.deleteSet;
      const mergeStructs = transaction._mergeStructs;
      try {
@@ -456,7 +457,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
        sortAndMergeDeleteSet(ds);
        transaction.afterState = getStateVector(transaction.doc.store);
        doc.emit('beforeObserverCalls', [transaction, doc]);
-@@ -3386,6 +3720,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3386,6 +3721,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
          const encoder = new UpdateEncoderV1();
          const hasContent = writeUpdateMessageFromTransaction(encoder, transaction);
          if (hasContent) {
@@ -467,7 +468,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
            doc.emit('update', [encoder.toUint8Array(), transaction.origin, doc, transaction]);
          }
        }
-@@ -3559,6 +3897,11 @@ const popStackItem = (undoManager, stack, eventType) => {
+@@ -3559,6 +3898,11 @@ const popStackItem = (undoManager, stack, eventType) => {
            performedChange = true;
          }
        }
@@ -479,7 +480,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
        undoManager.currStackItem = performedChange ? stackItem : null;
      }
      transaction.changed.forEach((subProps, type) => {
-@@ -4685,7 +5028,8 @@ class YEvent {
+@@ -4685,7 +5029,8 @@ class YEvent {
     * @return {boolean}
     */
    adds (struct) {
@@ -489,7 +490,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    }
  
    /**
-@@ -9651,6 +9995,103 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9651,6 +9996,103 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -501,7 +502,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
 + */
 +const diedHere = item => {
 +  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
-+    if (!isHome(at) || at._diedHere !== true) {
++    if (!isHome(at) || (at.info & DIED_HERE_BIT) === 0) {
 +      return false
 +    }
 +  }
@@ -593,7 +594,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
  /**
   * Redoes the effect of this operation.
   *
-@@ -9673,6 +10114,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9673,6 +10115,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -612,7 +613,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9686,10 +10139,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9686,10 +10140,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -641,7 +642,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9731,6 +10199,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9731,6 +10200,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -653,7 +654,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9766,6 +10239,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9766,6 +10240,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -664,7 +665,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    return redoneItem
  };
  
-@@ -10047,9 +10524,17 @@ class Item extends AbstractStruct {
+@@ -10047,9 +10525,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -684,12 +685,12 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10149,6 +10634,12 @@ class Item extends AbstractStruct {
+@@ -10149,6 +10635,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
 +      // moss-multi patch (T9.57): whether this copy's own change ended the home, which only then redoes it in place.
-+      this._diedHere = transaction.local;
++      if (transaction.local) this.info |= DIED_HERE_BIT; else this.info &= ~DIED_HERE_BIT;
 +      // moss-multi patch (T9.57)
 +      if (this.parentSub === null && parent._item != null && (parent._item.info & NAMED_BIT) !== 0 && !parent._item.deleted) {
 +        (transaction._named || (transaction._named = new Set())).add(parent._item);
@@ -697,7 +698,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      }
    }
  
-@@ -10398,6 +10889,8 @@ exports.emptySnapshot = emptySnapshot;
+@@ -10398,6 +10890,8 @@ exports.emptySnapshot = emptySnapshot;
  exports.encodeRelativePosition = encodeRelativePosition;
  exports.encodeSnapshot = encodeSnapshot;
  exports.encodeSnapshotV2 = encodeSnapshotV2;
@@ -724,7 +725,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
              len += next.length;
            }
          }
-@@ -292,6 +292,262 @@ const readDeleteSet = decoder => {
+@@ -292,6 +292,263 @@ const readDeleteSet = decoder => {
   * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
   */
  
@@ -748,6 +749,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
 +// - NAMED homes are written into every delete set this copy encodes, so the name reaches every copy.
 +const NAMED_BIT = 16; // Item.info bit 5: named in a delete set, alive because it holds content the deleter never saw
 +const DELETED_BIT = 4; // Item.info bit 3
++const DIED_HERE_BIT = 32; // Item.info bit 6: this copy's own change ended the home (a bit, not a property: no Item grows a field)
 +
 +/** @param {any} struct */
 +const isHome = struct => struct.constructor === Item && struct.parentSub === null && struct.content.constructor === ContentType && struct.content.type instanceof YText;
@@ -947,7 +949,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
 +        item.info &= ~NAMED_BIT;
 +        item.delete(transaction); // its attributes go with it; a NAMED home above it is looked at in the next round
 +        if (transaction._localDeaths === true) {
-+          item._diedHere = true;
++          item.info |= DIED_HERE_BIT;
 +        }
 +      }
 +    });
@@ -987,7 +989,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
  /**
   * @param {DSDecoderV1 | DSDecoderV2} decoder
   * @param {Transaction} transaction
-@@ -337,7 +593,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+@@ -337,7 +594,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
                if (clockEnd < struct.id.clock + struct.length) {
                  structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
                }
@@ -996,7 +998,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
              }
            } else {
              break
-@@ -1823,6 +2079,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
+@@ -1823,6 +2080,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
   */
  const encodeStateAsUpdate = (doc, encodedTargetStateVector) => encodeStateAsUpdateV2(doc, encodedTargetStateVector, new UpdateEncoderV1());
  
@@ -1018,7 +1020,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
  /**
   * Read state vector from Decoder and return as Map
   *
-@@ -3115,6 +3386,24 @@ class Transaction {
+@@ -3115,6 +3387,24 @@ class Transaction {
       * @type {boolean}
       */
      this._needFormattingCleanup = false;
@@ -1043,7 +1045,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    }
  }
  
-@@ -3123,13 +3412,30 @@ class Transaction {
+@@ -3123,13 +3413,30 @@ class Transaction {
   * @param {Transaction} transaction
   * @return {boolean} Whether data was written.
   */
@@ -1076,7 +1078,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    return true
  };
  
-@@ -3143,7 +3449,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+@@ -3143,7 +3450,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
   */
  const addChangedTypeToTransaction = (transaction, type, parentSub) => {
    const item = type._item;
@@ -1086,7 +1088,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      map.setIfUndefined(transaction.changed, type, set.create).add(parentSub);
    }
  };
-@@ -3196,7 +3503,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3196,7 +3504,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
          if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
            break
          }
@@ -1095,7 +1097,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
            struct.gc(store, false);
          }
        }
-@@ -3209,22 +3516,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3209,22 +3517,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -1144,7 +1146,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    });
  };
  
-@@ -3250,6 +3571,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3250,6 +3572,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
      const ds = transaction.deleteSet;
      const mergeStructs = transaction._mergeStructs;
      try {
@@ -1164,7 +1166,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
        sortAndMergeDeleteSet(ds);
        transaction.afterState = getStateVector(transaction.doc.store);
        doc.emit('beforeObserverCalls', [transaction, doc]);
-@@ -3349,6 +3683,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3349,6 +3684,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
          const encoder = new UpdateEncoderV1();
          const hasContent = writeUpdateMessageFromTransaction(encoder, transaction);
          if (hasContent) {
@@ -1175,7 +1177,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
            doc.emit('update', [encoder.toUint8Array(), transaction.origin, doc, transaction]);
          }
        }
-@@ -3522,6 +3860,11 @@ const popStackItem = (undoManager, stack, eventType) => {
+@@ -3522,6 +3861,11 @@ const popStackItem = (undoManager, stack, eventType) => {
            performedChange = true;
          }
        }
@@ -1187,7 +1189,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
        undoManager.currStackItem = performedChange ? stackItem : null;
      }
      transaction.changed.forEach((subProps, type) => {
-@@ -4648,7 +4991,8 @@ class YEvent {
+@@ -4648,7 +4992,8 @@ class YEvent {
     * @return {boolean}
     */
    adds (struct) {
@@ -1197,7 +1199,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    }
  
    /**
-@@ -9614,6 +9958,103 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9614,6 +9959,103 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -1209,7 +1211,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
 + */
 +const diedHere = item => {
 +  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
-+    if (!isHome(at) || at._diedHere !== true) {
++    if (!isHome(at) || (at.info & DIED_HERE_BIT) === 0) {
 +      return false
 +    }
 +  }
@@ -1301,7 +1303,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
  /**
   * Redoes the effect of this operation.
   *
-@@ -9636,6 +10077,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9636,6 +10078,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -1320,7 +1322,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9649,10 +10102,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9649,10 +10103,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -1349,7 +1351,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9694,6 +10162,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9694,6 +10163,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -1361,7 +1363,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9729,6 +10202,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9729,6 +10203,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -1372,7 +1374,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    return redoneItem
  };
  
-@@ -10010,9 +10487,17 @@ class Item extends AbstractStruct {
+@@ -10010,9 +10488,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -1392,12 +1394,12 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10112,6 +10597,12 @@ class Item extends AbstractStruct {
+@@ -10112,6 +10598,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
 +      // moss-multi patch (T9.57): whether this copy's own change ended the home, which only then redoes it in place.
-+      this._diedHere = transaction.local;
++      if (transaction.local) this.info |= DIED_HERE_BIT; else this.info &= ~DIED_HERE_BIT;
 +      // moss-multi patch (T9.57)
 +      if (this.parentSub === null && parent._item != null && (parent._item.info & NAMED_BIT) !== 0 && !parent._item.deleted) {
 +        (transaction._named || (transaction._named = new Set())).add(parent._item);
@@ -1405,7 +1407,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      }
    }
  
-@@ -10295,5 +10786,5 @@ if (glo[importIdentifier] === true) {
+@@ -10295,5 +10787,5 @@ if (glo[importIdentifier] === true) {
  }
  glo[importIdentifier] = true;
  
