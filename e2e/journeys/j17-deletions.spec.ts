@@ -85,7 +85,7 @@ test('j17-deletions: someone typing in a line another person deletes is told who
   await benDeletesLine(ben, id, LINE + ' Ada is typing.');
   const pill = feedback(ada, id);
   await expect(pill, 'Ada is told who deleted it').toContainText(benPrincipal.name + ' deleted what you were typing', { timeout: PEER_TIMEOUT });
-  await expect(feedback(ben, id), 'never for your own deletion').not.toContainText('deleted');
+  await expect(feedback(ben, id).filter({ hasText: 'deleted' }), 'never for your own deletion').toHaveCount(0);
   await actors.checkpoint('deletions-pill');
   await pill.getByRole('button', { name: 'Restore', exact: true }).click();
   for (const actor of [ada, ben]) await expect.poll(() => bodyText(actor, id), { timeout: PEER_TIMEOUT }).toContain(LINE + ' Ada is typing.');
@@ -100,6 +100,8 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     const { id, ada, ben, adaPrincipal, benPrincipal } = await sharedNote(actors, stack.baseUrl, viewport);
     await expect(moreActions(ada, id).locator('[' + HISTORY_DOT_ATTR + ']'), 'no dot for a note you are on').toHaveCount(0);
     await ada.page.close();
+    // Her socket's close reaches the server a moment later; until then she is still on the note and sees what changes.
+    await ben.page.waitForTimeout(2_000);
 
     await benDeletesLine(ben, id, LINE);
     await ben.page.waitForTimeout(SETTLE_MS);

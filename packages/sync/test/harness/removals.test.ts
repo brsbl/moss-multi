@@ -106,8 +106,9 @@ describe('deletion events @p:mean-3', () => {
     await vi.advanceTimersByTimeAsync(REMOVAL_SETTLE_MS + 1_000);
     for (let i = 0; i < 5; i += 1) {
       update(ben, () => {
+        // As a Backspace at the end of the line does it.
         const text = $text($last());
-        text.setTextContent(text.getTextContent().slice(0, -1));
+        text.spliceText(text.getTextContent().length - 1, 1, '');
       });
       await syncAll(ben, ada);
       const listed = await opened.dobj.listVersions({ reviewer: ADA });

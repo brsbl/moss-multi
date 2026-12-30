@@ -536,6 +536,8 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     }
     at += span.text.length;
   });
+  // Words that went from one place and came back in another (a line split with Enter, a block moved) are not gone.
+  const inserted = spans.filter((span) => span.kind === 'insert').map((span) => span.text).join('\n');
   const beforeAnchors = anchorsOf(before.anchors);
   const afterAnchors = anchorsOf(after.anchors);
   const comments = parse<Record<string, unknown>>(before.comments, {});
@@ -548,7 +550,7 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
     while (start < end && before.markdown[start] === '\n') start += 1;
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
     const markdown = before.markdown.slice(start, end);
-    if (!markdown.trim() || !evidenced(markdown, bag, scan.embeds)) continue;
+    if (!markdown.trim() || !evidenced(markdown, bag, scan.embeds) || inserted.includes(markdown.trim())) continue;
     const whole = (start === 0 || before.markdown[start - 1] === '\n') && (end === before.markdown.length || before.markdown[end] === '\n');
     const chars = new Set(charsOf(markdown));
     let best: Group | undefined;
