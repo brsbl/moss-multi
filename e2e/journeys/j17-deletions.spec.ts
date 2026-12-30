@@ -21,8 +21,8 @@ const SETTLE_MS = 5_000;
 const UNDO_KEY = 'ControlOrMeta+z';
 const PHONE: Viewport = { width: 390, height: 844, mobile: true };
 
-async function createNote(actor: Actor, baseUrl: string): Promise<string> {
-  const created = await actor.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown: SEED, title: 'Deletions note' } });
+async function createNote(actor: Actor, baseUrl: string, markdown = SEED): Promise<string> {
+  const created = await actor.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown, title: 'Deletions note' } });
   expect(created.status()).toBe(201);
   return ((await created.json()) as { doc: { id: string } }).doc.id;
 }
@@ -33,11 +33,11 @@ async function open(actor: Actor, id: string): Promise<void> {
 }
 
 /** Ada's note, with Ben on it at editor. */
-async function sharedNote(actors: Actors, baseUrl: string, adaViewport?: Viewport) {
+async function sharedNote(actors: Actors, baseUrl: string, adaViewport?: Viewport, markdown = SEED) {
   const adaPrincipal = await actors.principal('ada');
   const benPrincipal = await actors.principal('ben');
   const setup = await actors.session(adaPrincipal);
-  const id = await createNote(setup, baseUrl);
+  const id = await createNote(setup, baseUrl, markdown);
   await grantDoc(setup, id, benPrincipal, 'editor');
   const ada = await actors.open(adaPrincipal, { path: '/d/' + id, ...(adaViewport ? { viewport: adaViewport } : {}) });
   await open(ada, id);
@@ -70,6 +70,8 @@ async function benDeletesLine(ben: Actor, id: string, words: string): Promise<vo
 }
 
 const bodyText = (actor: Actor, id: string) => ui.fieldText(actor, id, 'body');
+/** The note's markdown as the server holds it: what a restore must give back exactly, once. */
+const contentOf = async (actor: Actor, id: string): Promise<string> => (await actor.context.request.get('/api/docs/' + id + '/content')).text();
 const feedback = (actor: Actor, id: string): Locator => ui.pane(actor, id).locator('[' + ACTION_FEEDBACK_ATTR + ']');
 const historyView = (actor: Actor, id: string): Locator => ui.pane(actor, id).locator('[' + HISTORY_VIEW_ATTR + ']');
 const moreActions = (actor: Actor, id: string): Locator => ui.pane(actor, id).getByRole('button', { name: 'More actions', exact: true });
@@ -81,23 +83,31 @@ test('j17-deletions: someone typing in a line another person deletes is told who
   await ada.page.keyboard.type(' Ada is typing.');
   await ui.waitAcked(ada, id);
   await expect.poll(() => bodyText(ben, id), { timeout: PEER_TIMEOUT }).toContain('Ada is typing.');
+  await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).toContain('Ada is typing.');
+  const typed = await contentOf(ben, id);
 
   await benDeletesLine(ben, id, LINE + ' Ada is typing.');
+  await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).not.toContain(LINE);
+  const gone = await contentOf(ben, id);
   const pill = feedback(ada, id);
   await expect(pill, 'Ada is told who deleted it').toContainText(benPrincipal.name + ' deleted this line', { timeout: PEER_TIMEOUT });
   await expect(feedback(ben, id).filter({ hasText: 'deleted' }), 'never for your own deletion').toHaveCount(0);
   await actors.checkpoint('deletions-pill');
-  await pill.getByRole('button', { name: 'Restore', exact: true }).click();
+  // A double click restores it once: the server records the restore before the words go back.
+  await pill.getByRole('button', { name: 'Restore', exact: true }).dblclick();
   for (const actor of [ada, ben]) await expect.poll(() => bodyText(actor, id), { timeout: PEER_TIMEOUT }).toContain(LINE + ' Ada is typing.');
+  await expect.poll(() => contentOf(ben, id), { message: 'the line back once, where it was', timeout: PEER_TIMEOUT }).toBe(typed);
   await actors.checkpoint('deletions-pill-restored');
 
   await ada.page.keyboard.press(UNDO_KEY);
   await expect.poll(() => bodyText(ada, id), { message: 'Cmd+Z undoes the restore', timeout: PEER_TIMEOUT }).not.toContain('Ada is typing.');
+  await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).toBe(gone);
 });
 
 for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as const) {
   test('j17-deletions: a deletion while you were away raises the dot, is listed with who made it, and Restore puts the line back (' + size + ') @p:mean-3 @evidence', async ({ actors, stack }) => {
     const { id, ada, ben, adaPrincipal, benPrincipal } = await sharedNote(actors, stack.baseUrl, viewport);
+    const start = await contentOf(ben, id);
     await expect(moreActions(ada, id).locator('[' + HISTORY_DOT_ATTR + ']'), 'no dot for a note you are on').toHaveCount(0);
     await ada.page.close();
     // Her socket's close reaches the server a moment later; until then she is still on the note and sees what changes.
@@ -132,6 +142,7 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     await view.getByRole('button', { name: 'Restore', exact: true }).click();
     await expect(view).toHaveCount(0);
     for (const actor of [back, ben]) await expect.poll(() => bodyText(actor, id), { timeout: PEER_TIMEOUT }).toContain(LINE);
+    await expect.poll(() => contentOf(ben, id), { message: 'the note exactly as it was', timeout: PEER_TIMEOUT }).toBe(start);
     await expect(moreActions(back, id).locator('[' + HISTORY_DOT_ATTR + ']'), 'History was seen').toHaveCount(0);
     await actors.checkpoint('deletions-restored-' + size);
 
@@ -139,3 +150,41 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     await expect(historyView(back, id).locator('[' + REMOVAL_ROW_ATTR + '="restore"]'), 'the restore is in the history too').toContainText('You restored', { timeout: BIND_TIMEOUT });
   });
 }
+
+const NESTED = ['A note with blocks inside blocks.', '', '- item one', '- item two', '- item three', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', ':::tabs', '=== One', 'Line A in a tab.', '', 'Line B in a tab.', '', '=== Two', 'Line C.', ':::', '', 'The last line.'].join('\n');
+
+test('j17-deletions: a list item, a table row and a line in a tab go back into their own block, once @p:mean-3 @evidence', async ({ actors, stack }) => {
+  const { id, ada, ben } = await sharedNote(actors, stack.baseUrl, undefined, NESTED);
+  const start = await contentOf(ben, id);
+  for (const [words, holder] of [['item three', 'listitem'], ['Pears', 'tablerow'], ['Line B in a tab.', 'paragraph']] as const) {
+    await ui.body(ben, id).evaluate((element, [words, holder]) => {
+      const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
+      editor.update(() => {
+        let node = [...editor.getEditorState()._nodeMap.values()].find((n) => n.getType() === 'text' && n.getTextContent() === words) ?? null;
+        while (node && node.getType() !== holder) node = node.getParent();
+        if (!node) throw new Error('no ' + holder + ' holds ' + words);
+        node.getLatest().remove();
+      }, { discrete: true });
+    }, [words, holder] as const);
+    await ui.waitAcked(ben, id);
+    await ben.page.waitForTimeout(SETTLE_MS);
+  }
+  await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).not.toContain('Pears');
+  for (const words of ['item three', 'Pears', 'Line B in a tab.']) {
+    await (await ui.openNoteMenu(ada, id)).locator('[' + HISTORY_BUTTON_ATTR + ']').click();
+    const view = historyView(ada, id);
+    await expect(view).not.toHaveAttribute(HISTORY_VIEW_ATTR, 'loading', { timeout: BIND_TIMEOUT });
+    await view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]').filter({ hasText: words }).click();
+    await expect(view.locator('[' + REMOVED_PASSAGE_ATTR + ']').first(), 'struck through in the note as it was').toBeVisible({ timeout: BIND_TIMEOUT });
+    await actors.checkpoint('deletions-nested-' + words);
+    await view.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(view).toHaveCount(0);
+    await expect.poll(() => contentOf(ben, id), { timeout: PEER_TIMEOUT }).toContain(words);
+  }
+  await expect.poll(() => contentOf(ben, id), { message: 'each back in its own block, at its own spot, once', timeout: PEER_TIMEOUT }).toBe(start);
+  // Restored once: the event offers no second Restore.
+  await (await ui.openNoteMenu(ada, id)).locator('[' + HISTORY_BUTTON_ATTR + ']').click();
+  const view = historyView(ada, id);
+  await view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]').filter({ hasText: 'item three' }).click();
+  await expect(view.getByRole('button', { name: 'Restore', exact: true })).toBeDisabled();
+});
