@@ -152,6 +152,41 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words');
   });
 
+  it('j01-undo col-3, the server releasing the line after her redo: her second Cmd+Z still keeps his words', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    edit(ada.at.editor, () => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(0, 0, 'BEN '));
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN Alpha', 'his words reach her');
+    edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
+    edit(ada.at.editor, () => block(1).remove());
+    await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    dump('late release, after delete', ada.at, ada.undo);
+    expect.soft(ada.undo.undoStack.length, 'one step').toBe(1);
+    ada.undo.stopCapturing();
+    ada.press('undo');
+    dump('late release, after undo, local', ada.at, ada.undo);
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
+    dump('late release, after undo, synced', ada.at, ada.undo);
+    ada.press('redo');
+    dump('late release, after redo, local', ada.at, ada.undo);
+    await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
+    for (let round = 0; round < 4; round += 1) {
+      vi.advanceTimersByTime(2_000);
+      await ada.at.sync(); await ben.at.sync();
+      if (ben.at.marks().length) await ben.at.seen();
+      if (ada.at.marks().length) await ada.at.seen();
+      await ada.at.release();
+    }
+    console.log('KEEPDBG released after redo ' + JSON.stringify(ada.at.socket.events.filter((event) => event.t === 'release')));
+    dump('late release, after redo, synced', ada.at, ada.undo);
+    ada.press('undo');
+    dump('late release, after second undo, local', ada.at, ada.undo);
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words, released after the redo');
+  });
+
   it('j01-undo col-3, once the server released the line to her: her Cmd+Z still keeps his words', async () => {
     const opened = await note('Intro line.\n');
     const ada = await pane(opened, ADA, 'ada-window-01');
