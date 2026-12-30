@@ -43,12 +43,21 @@ export class WayBackDocDO extends DocDO {
       for (const [client, ranges] of deletedAfter.clients) {
         for (const r of ranges) if (!was(client, r.clock)) newly.push(client + ':' + r.clock + '+' + r.len);
       }
+      const chain = (type) => {
+        const out = [];
+        for (let at = type; at && at._item; at = at._item.parent) {
+          const item = at._item;
+          let live = '';
+          if (typeof at.toDelta === 'function') live = JSON.stringify(at.toDelta().map((op) => (typeof op.insert === 'string' ? op.insert : '<' + op.insert.constructor.name + '>')).join('')).slice(0, 80);
+          out.push(item.id.client + ':' + item.id.clock + ' ' + String(at.getAttribute?.('__type') ?? at.constructor.name) + (item.deleted ? ' deleted' : ' live') + ' ' + live);
+        }
+        return out.join(' < ');
+      };
       const describe = (id) => {
         const item = id ? Y.getItem(copy.store, id) : null;
         if (!item) return JSON.stringify(id);
-        const parent = item.parent?._item ? item.parent._item.id.client + ':' + item.parent._item.id.clock : 'root';
         const kind = item.content.constructor.name + (item.content.str !== undefined ? ' ' + JSON.stringify(item.content.str) : '') + (item.parentSub ? ' key ' + item.parentSub : '');
-        return item.id.client + ':' + item.id.clock + ' ' + kind + ' in ' + parent + (item.deleted ? ' (deleted)' : '');
+        return item.id.client + ':' + item.id.clock + ' ' + kind + (item.deleted ? ' (deleted)' : ' (live)') + ' in ' + chain(item.parent);
       };
       const structs = wrote.structs.map((struct) => (struct.content ? struct.content.constructor.name : struct.constructor.name) + (struct.parentSub ? ' key ' + struct.parentSub : '') + ' after ' + describe(struct.origin) + ' before ' + describe(struct.rightOrigin));
       const deletes = newly.slice(0, 20).map((range) => {

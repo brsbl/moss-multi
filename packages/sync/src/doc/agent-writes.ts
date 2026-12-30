@@ -37,8 +37,6 @@ function deleteSetOf(ranges: Ranges): ReturnType<typeof Y.createDeleteSet> {
   return ds;
 }
 
-const blank = (item: Y.Item): boolean => item.content instanceof Y.ContentString && item.content.str.trim() === '';
-
 type Step = 'left' | 'right';
 
 /** An inline element inside a line (a link), read through as part of the line's text. */
@@ -57,21 +55,23 @@ function nextOf(from: Y.Item, step: Step): Y.Item | null {
 }
 
 /** The first item met entering a link going this way, or null when it is empty. */
-function edgeOf(type: Y.AbstractType<unknown>, step: Step): Y.Item | null {
+function edgeOf(type: Y.XmlText, step: Step): Y.Item | null {
   let at = type._start;
   if (step === 'left') while (at?.right) at = at.right;
   return at;
 }
 
 /**
- * Whether the item, a person's piece, sits against a change: next to a changed character, or apart from one only by
- * spaces (a word typed after "beta " is beside "beta"), before or after it, across a format or link boundary. Deleted
- * pieces nobody here changed, format marks and a text node's properties are stepped over; a link is read through.
+ * Whether the item, a person's piece, sits against a change: the word it touches, or the next word only spaces away,
+ * holds a character the write changed, before or after the piece, across a format or link boundary. Deleted pieces
+ * nobody here changed, format marks and a text node's properties are stepped over; a link is read through.
  */
 function besideChange(item: Y.Item, changed: (item: Y.Item) => boolean): boolean {
   for (const step of ['left', 'right'] as const) {
+    // 'gap': the spaces between the piece and the next word; 'word': inside that word.
+    let state: 'gap' | 'word' = 'gap';
     let at = nextOf(item, step);
-    while (at) {
+    walk: while (at) {
       if (changed(at)) return true;
       const content = at.content;
       if (!at.deleted && content instanceof Y.ContentType && inline(content.type)) {
@@ -79,11 +79,18 @@ function besideChange(item: Y.Item, changed: (item: Y.Item) => boolean): boolean
         continue;
       }
       const mark = content instanceof Y.ContentFormat || (content instanceof Y.ContentType && content.type instanceof Y.Map);
-      if (at.deleted || mark || blank(at)) {
+      if (at.deleted || mark) {
         at = nextOf(at, step);
         continue;
       }
-      break;
+      if (!(content instanceof Y.ContentString)) break;
+      const text = step === 'left' ? [...content.str].reverse() : [...content.str];
+      for (const char of text) {
+        const space = char.trim() === '';
+        if (state === 'gap' && !space) state = 'word';
+        else if (state === 'word' && space) break walk;
+      }
+      at = nextOf(at, step);
     }
   }
   return false;

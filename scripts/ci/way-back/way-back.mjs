@@ -632,7 +632,13 @@ async function checkOnM9(server, recorded) {
     for (const line of missingComments(read.comments, recorded.comments)) fail(where + ', ' + when, 'comment ' + line);
     if (!missing.length) note('[m9] ' + recorded.doc + ' ' + when + ': every recorded word is in the export');
   };
-  const before = await rpc(server, recorded.doc, 'wbRead');
+  let before;
+  try {
+    before = await rpc(server, recorded.doc, 'wbRead');
+  } catch (error) {
+    fail(where, 'the read failed: ' + String(error?.message ?? error));
+    return;
+  }
   note('[m9] ' + recorded.doc + ' export:\n' + before.markdown);
   note('[m9] ' + recorded.doc + ' comments: ' + JSON.stringify(plainComments(before.comments)));
   check('before the restore', before);

@@ -387,10 +387,15 @@ describe('undo near the structure limit, alone', () => {
   });
 
   it('still held (Cmd+Z before the release arrives), her Cmd+Z puts the passage back, refused nothing', async () => {
-    const { opened, ada, before, undo } = await nearTheCap(await m9Needs());
+    const cap = await m9Needs();
+    const { opened, ada, before, undo } = await nearTheCap(cap);
     expect(skeletonRows(opened.backing).length, 'held for her undo').toBeGreaterThan(0);
+    const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
+    const counted = () => structsOf(opened.dobj.document) + ' structs, ' + room.heldStructs() + ' held';
+    const was = counted();
     undo.undo();
     await ada.sync();
+    console.log('KEEP-CAP still held, cap ' + cap + ': before her Cmd+Z ' + was + '; after ' + counted() + '; refusals ' + JSON.stringify(refusals(ada.socket)));
     expect(refusals(ada.socket)).toEqual([]);
     expect(ada.socket.closed).toBeNull();
     expect(await opened.dobj.exportMarkdown()).toBe(before);
