@@ -1,6 +1,6 @@
 // Two editors wired as the vendored collaboration plugin wires them (A§10.2), on a Sheet (docs/design/sheet-page.md):
 // a Sheet's column widths are shared, column by column, and an ordinary note's are not; an undo takes a resize back.
-// Two people's pictures landing in the same cell at once each end in a cell of their own.
+// Two people's pictures landing in the same cell at the same instant both stay there, as in any table: none is lost.
 // Typing in a column someone deletes behaves as on any table (known; kept words cover it), so it is not asserted here.
 // @p:col-1 @p:R11 @p:note-8
 import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
@@ -17,7 +17,7 @@ import { publishBinding } from '../collab/binding-registry.ts';
 import { isOwnOrigin, syncUnderOrigin } from '../collab/origins.ts';
 import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { createBindingUndoManager } from '../collab/undo.ts';
-import { holdSheetFill, registerSheetFillSettle } from './fill.ts';
+import { holdSheetFill } from './fill.ts';
 import { $bodyCells, $sheetTable, markSheetEditor } from './table.ts';
 import { registerSheetWidths } from './widths.ts';
 
@@ -32,10 +32,7 @@ function peer(seed: Y.Doc | undefined, sheet: boolean) {
   const doc = new Y.Doc(); const editor = createConverterEditor();
   const binding = createBinding(editor, provider, 'root', doc, new Map([['root', doc]]), excludedPropertiesFor(editor));
   markSheetEditor(editor, sheet);
-  const stops = [
-    bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop,
-    registerSheetFillSettle(editor, binding, () => sheet),
-  ];
+  const stops = [bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop];
   stops.push(editor.registerUpdateListener(({ prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags }) => {
     syncUnderOrigin(binding, tags, () => syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags));
   }));
@@ -108,29 +105,58 @@ async function expectBoth(ada: Peer, ben: Peer, rows: string[][]) {
 
 const TITLES = ['Picture', 'Type', 'Notes'];
 
+/** Widths as shares of a 900 px table: the proportions every window lays them out in. */
+const shape = (widths: readonly number[] | undefined) => {
+  if (!widths) return widths;
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  return widths.map((width) => Math.round((width / total) * 900));
+};
+const widthsOf = (person: Peer) => person.read(() => $table().getColWidths());
+/** A drag of the edge after `column` by `by` px, as moss's resize writes it: every column's width, from how they showed. */
+const drag = (person: Peer, column: number, by: number, shown?: readonly number[]) => person.edit(() => {
+  const widths = [...(shown ?? $table().getColWidths() ?? [300, 300, 300])];
+  widths[column] = widths[column]! + by;
+  widths[column + 1] = widths[column + 1]! - by;
+  $table().setColWidths(widths);
+});
+
 describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each person\'s own @p:col-1 @p:R11', () => {
   it('a resize on a Sheet reaches the other person', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
     try {
-      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      drag(ada, 0, 100);
       await exchange(ada, ben);
-      expect(ben.read(() => $table().getColWidths())).toEqual([400, 200, 300]);
-      ben.edit(() => $table().setColWidths([300, 300, 300]));
+      expect(shape(widthsOf(ben))).toEqual([400, 200, 300]);
+      drag(ben, 0, -107);
       await exchange(ada, ben);
-      expect(ada.read(() => $table().getColWidths())).toEqual([300, 300, 300]);
+      expect(shape(widthsOf(ada))).toEqual([300, 300, 300]);
     } finally { dispose(); }
   });
 
-  it('two people resizing different columns at once both keep theirs', async () => {
-    const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
+  it('two people dragging different edges at once both keep theirs', async () => {
+    const { ada, ben, dispose } = await pair([['A', 'B', 'C', 'D'], ['a', 'b', 'c', 'd']]);
     try {
-      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      drag(ada, 0, 100, [300, 300, 300, 300]);
       await exchange(ada, ben);
-      ada.edit(() => $table().setColWidths([500, 200, 300]));
-      ben.edit(() => $table().setColWidths([400, 200, 100]));
+      drag(ada, 0, 48);
+      drag(ben, 2, 48);
       await exchange(ada, ben);
-      expect(ada.read(() => $table().getColWidths())).toEqual([500, 200, 100]);
-      expect(ben.read(() => $table().getColWidths())).toEqual([500, 200, 100]);
+      expect(shape(widthsOf(ada))).toEqual([345, 105, 270, 180]);
+      expect(shape(widthsOf(ben))).toEqual([345, 105, 270, 180]);
+    } finally { dispose(); }
+  });
+
+  it('two people dragging different edges of a new four-column Sheet at once, in windows of different sizes, both keep theirs', async () => {
+    const titles = ['A', 'B', 'C', 'D'];
+    const { ada, ben, dispose } = await pair([titles, ['a', 'b', 'c', 'd']]);
+    try {
+      drag(ada, 0, 60, [300, 300, 300, 300]);
+      drag(ben, 2, -50, [200, 200, 200, 200]);
+      await exchange(ada, ben);
+      const both = [360 / 300, 240 / 300, 150 / 200, 250 / 200];
+      const expected = shape(both.map((share) => share * 1000));
+      expect(shape(widthsOf(ada))).toEqual(expected);
+      expect(shape(widthsOf(ben))).toEqual(expected);
     } finally { dispose(); }
   });
 
@@ -138,36 +164,37 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
     const undo = createBindingUndoManager(ada.binding);
     try {
-      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      drag(ada, 0, 100);
       undo.stopCapturing();
-      ada.edit(() => $table().setColWidths([400, 500, 300]));
+      await exchange(ada, ben);
+      drag(ada, 1, 100);
       await exchange(ada, ben);
       undo.undo();
       await exchange(ada, ben);
-      expect(ben.read(() => $table().getColWidths())).toEqual([400, 200, 300]);
+      expect(shape(widthsOf(ben))).toEqual([400, 200, 300]);
       undo.undo();
       await exchange(ada, ben);
-      expect(ada.read(() => $table().getColWidths()), 'no widths: the columns are equal').toBeUndefined();
-      expect(ben.read(() => $table().getColWidths())).toBeUndefined();
+      expect(widthsOf(ada), 'no widths: the columns are equal').toBeUndefined();
+      expect(widthsOf(ben)).toBeUndefined();
       undo.redo();
       await exchange(ada, ben);
-      expect(ben.read(() => $table().getColWidths())).toEqual([400, 200, 300]);
+      expect(shape(widthsOf(ben))).toEqual([400, 200, 300]);
     } finally { undo.destroy(); dispose(); }
   });
 
   it('a width that is missing or not a number falls back to the others, and with none the columns are equal', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
     try {
-      ada.edit(() => $table().setColWidths([400, 200, 300]));
+      drag(ada, 0, 100);
       await exchange(ada, ben);
       const ids = ada.read(() => $columnIds(ada.binding, $table()));
       const map = sheetWidthsMap(ada.doc);
       ada.doc.transact(() => { map.set(ids[1]!, 'wide'); map.delete(ids[2]!); });
       await exchange(ada, ben);
-      expect(ben.read(() => $table().getColWidths())).toEqual([400, 400, 400]);
+      expect(shape(widthsOf(ben))).toEqual([300, 300, 300]);
       ada.doc.transact(() => { map.set(ids[0]!, -3); });
       await exchange(ada, ben);
-      expect(ben.read(() => $table().getColWidths())).toBeUndefined();
+      expect(widthsOf(ben)).toBeUndefined();
     } finally { dispose(); }
   });
 
@@ -182,22 +209,20 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
 });
 
 describe('two people dropping pictures on a Sheet at once @p:note-8 @p:col-1', () => {
-  it('each picture ends in a cell of its own, the same for both, when both land in the same cells before either sees the other\'s', async () => {
+  it('pictures that land in the same cell before either person sees the other\'s both stay there, the same for both', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['', '', ''], ['', '', '']]);
     try {
       for (const [person, names] of [[ada, ['a1', 'a2']], [ben, ['b1', 'b2']]] as const) {
         const first = person.read(() => $bodyCells($sheetTable()!)[0]!.getKey());
         const fill = holdSheetFill(person.editor, first)!;
-        for (const name of names) fill.add(() => $createParagraphNode().append($createTextNode(`[${name}]`)));
-        fill.commit((node, cell) => cell.append(node));
+        for (const name of names) fill.place(() => $createParagraphNode().append($createTextNode(`[${name}]`)));
+        fill.release();
       }
       await exchange(ada, ben);
-      await exchange(ada, ben);
-      const media = (rows: string[][]) => rows.slice(1).flat().map((cell) => cell.split('/').filter(Boolean));
       const rows = ada.read($rows);
       expect(ben.read($rows), 'both see the same table').toEqual(rows);
-      expect(media(rows).every((cell) => cell.length <= 1), 'no cell holds two').toBe(true);
-      expect(media(rows).flat().sort(), 'every picture is there').toEqual(['[a1]', '[a2]', '[b1]', '[b2]']);
+      expect(rows.slice(1).flat().flatMap((cell) => cell.split('/').filter(Boolean)).sort(), 'every picture is there').toEqual(['[a1]', '[a2]', '[b1]', '[b2]']);
+      expect(rows.slice(1).flat().filter((cell) => cell.split('/').filter(Boolean).length === 2), 'nothing moves: each shared cell holds both').toHaveLength(2);
     } finally { dispose(); }
   });
 });

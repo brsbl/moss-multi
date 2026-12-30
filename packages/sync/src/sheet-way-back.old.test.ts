@@ -1,4 +1,4 @@
-// The old build's half of sheet-way-back.test.ts: copied into a checkout of 01044ca8 (the server the live site ran
+// The old build's half of sheet-way-back.test.ts: copied into a checkout of 96329b87 (the server the live site ran
 // before Sheets) by scripts/ci/sheet-way-back.mjs and run there. It reads the Sheet this build stored, takes a person's
 // edit and an agent's push of a caption, each pushed as the old server takes them, and finds every word, picture and
 // comment where it was, the table itself untouched. In this build it is skipped.
@@ -50,7 +50,7 @@ function storeFor(r: string): DocStore {
   return { meta: (key: string) => meta.get(key) ?? null, setMeta: (key: string, value: string) => void meta.set(key, value) } as unknown as DocStore;
 }
 
-describe.runIf(DIR && PHASE === 'old')('a Sheet made on the next build, edited on 01044ca8', () => {
+describe.runIf(DIR && PHASE === 'old')('a Sheet made on the next build, edited on 96329b87', () => {
   it('keeps every word, picture and comment through a pull-and-push and a push of a file from the next build', () => {
     const made = JSON.parse(readFileSync(join(DIR!, 'made.json'), 'utf8')) as {
       r: string; file: string; types: string[]; table: string; comments: { id: string; quote: string | null; status: string | null }[];

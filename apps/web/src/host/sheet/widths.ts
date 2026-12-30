@@ -8,6 +8,9 @@ import { COLLABORATION_TAG, type EditorState, type LexicalEditor } from 'lexical
 import { $columnIds, $sharedWidthsOf, $sheetTable, sheetWidthsMap, writeWidths } from '@moss-multi/sync/sheet-widths';
 import { readIn, rendered } from './table.ts';
 
+/** moss's column resize, which measures the columns when a drag begins and writes every column's width at its end. */
+const RESIZE_TAG = 'table-column-resize';
+const RESIZE_HANDLE = '[data-moss-table-resize-visible-handle]';
 /** layout-local's restore of this viewer's widths. */
 const LOCAL_LAYOUT_TAG = 'moss-local-layout';
 /** A note that became a Sheet, or stopped being one, or took shared widths: its table takes the shared widths. */
@@ -42,6 +45,27 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
     }, { tag: SHEET_REFRESH_TAG });
   };
 
+  // The widths the table showed when a drag of one of moss's column edges began (or a key on one was pressed), measured
+  // as moss's resize measures them: its first row's cells.
+  let shownAtDrag: Map<string, number> | null = null;
+  const measure = (event: Event) => {
+    if (!(event.target instanceof Element) || !event.target.closest(RESIZE_HANDLE)) return;
+    shownAtDrag = null;
+    if (!isSheet()) return;
+    shownAtDrag = readIn(editor, () => {
+      const table = $sheetTable();
+      const element = table ? editor.getElementByKey(table.getKey()) : null;
+      const row = element instanceof HTMLTableElement ? Array.from(element.rows).find((tr) => tr.cells.length > 0) : null;
+      if (!table || !row) return null;
+      const ids = $columnIds(binding, table);
+      const widths = Array.from(row.cells).map((cell) => Math.round(cell.getBoundingClientRect().width));
+      return new Map(ids.flatMap((id, index) => (id === null || widths[index] === undefined ? [] : [[id, widths[index]!] as const])));
+    });
+  };
+  const root = typeof document === 'undefined' ? null : document;
+  root?.addEventListener('pointerdown', measure, true);
+  root?.addEventListener('keydown', measure, true);
+
   const stopListener = editor.registerUpdateListener(({ prevEditorState, editorState, tags }) => {
     if (!isSheet() || !rendered(editor) || tags.has(SHEET_REFRESH_TAG)) return;
     if (!tags.has(COLLABORATION_TAG) && !tags.has(LOCAL_LAYOUT_TAG)) {
@@ -52,10 +76,15 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
         const widths = table.getColWidths();
         return { ids: $columnIds(binding, table), widths: widths && [...widths] };
       }, { editor });
-      const before = widthsIn(prevEditorState);
+      const had = widthsIn(prevEditorState);
+      // What the table showed: a drag's measured start; else its widths before, or with none, equal shares.
+      const start = (tags.has(RESIZE_TAG) && shownAtDrag) || had;
+      if (tags.has(RESIZE_TAG)) shownAtDrag = null;
       const own = plan?.widths ?? null;
-      const changed = plan && !same(own, before && plan.ids.map((id) => (id === null ? -1 : before.get(id) ?? -1)));
-      if (plan && changed && (own || before)) {
+      const changed = plan && !same(own, had && plan.ids.map((id) => (id === null ? -1 : had.get(id) ?? -1)));
+      if (plan && changed && (own || had)) {
+        const share = own ? own.reduce((sum, width) => sum + width, 0) / own.length : undefined;
+        const before = plan.ids.map((id) => (start ? (id === null ? undefined : start.get(id)) : share));
         binding.doc.transact(() => writeWidths(map, plan.ids, before, own && own.length === plan.ids.length ? own : null), binding);
       }
     }
@@ -68,6 +97,8 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
     refresh,
     stop: () => {
       map.unobserve(onShared);
+      root?.removeEventListener('pointerdown', measure, true);
+      root?.removeEventListener('keydown', measure, true);
       stopListener();
     },
   };

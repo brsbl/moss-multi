@@ -178,6 +178,7 @@ import { armOpeningGuard } from '@moss-multi/host/opening-guard';
 import { canCreateNote, noteTargetFolder } from '@moss-multi/host/folders';
 // moss-multi seam: sheet-page (docs/design/sheet-page.md)
 import { createSheetRecord, type NoteKind } from '@moss-multi/host/sheet/create';
+import { sheetFillsLanded } from '@moss-multi/host/sheet/landing';
 // moss-multi seam: notice-stack (T3.B17): a failure notice never covers the open note's Trash notice
 import { standAboveTrashNotice } from '@moss-multi/host/notice-stack';
 // moss-multi seam: phone-shell (T2.7, deviation 11): below 640 px the notes panel overlays the canvas
@@ -1850,6 +1851,7 @@ export function App() {
   const flushBeforeNoteSwitch = useCallback(async (): Promise<boolean> => {
     try {
       await canvasRef.current?.flushAndWait();
+      await sheetFillsLanded(); // moss-multi seam: sheet-page (docs/design/sheet-page.md): pictures uploading to a Sheet land first
       return true;
     } catch (error) {
       const message = error instanceof Error

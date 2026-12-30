@@ -5,7 +5,6 @@ import type { Binding } from '@lexical/yjs';
 import type { LexicalEditor } from 'lexical';
 import { isSheetPage, observeFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { EDITOR_PANE_ATTR, PAGE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { registerSheetFillSettle } from './fill.ts';
 import { registerSheetPaint } from './paint.ts';
 import { markSheetEditor } from './table.ts';
 import { registerSheetWidths } from './widths.ts';
@@ -26,7 +25,6 @@ export function bindSheet(editor: LexicalEditor, binding: Binding): () => void {
   };
   const widths = registerSheetWidths(editor, binding, isSheet);
   const painter = registerSheetPaint(editor, isSheet);
-  const stopSettle = registerSheetFillSettle(editor, binding, isSheet);
   const stopRoot = editor.registerRootListener(() => {
     mark();
     painter.paint();
@@ -42,7 +40,6 @@ export function bindSheet(editor: LexicalEditor, binding: Binding): () => void {
   return () => {
     stopFrontmatter();
     stopRoot();
-    stopSettle();
     painter.stop();
     widths.stop();
     markSheetEditor(editor, false);

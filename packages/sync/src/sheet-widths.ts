@@ -56,60 +56,44 @@ export const $sharedWidthsOf = (binding: Binding, table: ElementNode): number[] 
 /** Widths a resize left a column at: within a pixel, as moss rounds them. */
 const near = (a: number, b: number): boolean => Math.abs(a - b) <= 1;
 
+/** What the first widths written add up to: the blocks lane's width, so a reader that lays a file's widths out as
+ * pixels shows them at a note's width. */
+const FIRST_TOTAL = 960;
+
 /**
- * What a change of a table's widths from `before` to `after` (both by column identity) writes to the map: only the
- * columns whose width changed, in the map's own scale (a resize measures this window, the map may hold another's).
- * Widths removed clear every column. With nothing before, the columns a resize left at their equal share are unchanged.
+ * What a resize writes to the map, from the widths the table showed when it began (`before`, by column; undefined for
+ * one it did not show) to `after`: only the columns it changed (a drag between two columns changes those two), in
+ * proportion with what the map holds, which the table showed. So people dragging other columns at once, in windows of
+ * any size, each keep theirs. Widths removed clear every column.
  */
 export function writeWidths(
-  map: Y.Map<unknown>, ids: readonly (string | null)[], before: ReadonlyMap<string, number> | null, after: readonly number[] | null,
+  map: Y.Map<unknown>, ids: readonly (string | null)[], before: readonly (number | undefined)[], after: readonly number[] | null,
 ): void {
   if (!after) {
     for (const id of ids) if (id !== null && map.has(id)) map.delete(id);
     return;
   }
-  const share = before ? null : mostCommon(after);
-  const changed: number[] = [];
-  const kept: number[] = [];
-  ids.forEach((id, index) => {
+  const changed = ids.flatMap((id, index) => {
+    const was = before[index];
     const width = after[index];
-    if (id === null || !isWidth(width)) return;
-    const was = before ? before.get(id) : share;
-    if (was !== undefined && was !== null && near(was, width)) kept.push(index);
-    else changed.push(index);
+    return id !== null && isWidth(width) && !(isWidth(was) && near(was, width)) ? [index] : [];
   });
   if (!changed.length) return;
-  // The scale: what the map holds for the columns this resize left alone, against what this window shows for them.
+  // The map's scale against this window's: what it holds for the columns shown, against how wide they showed.
+  const stored = sharedWidths(map, ids);
   let shown = 0;
-  let stored = 0;
-  for (const index of kept) {
-    const value = map.get(ids[index]!);
-    if (!isWidth(value)) continue;
-    shown += after[index]!;
-    stored += value;
-  }
-  const scale = shown > 0 ? stored / shown : 1;
-  // With no entry yet, the columns left alone get one too: they are what the resize measured the others against.
-  const establish = !ids.some((id) => id !== null && isWidth(map.get(id)));
-  for (const index of establish ? [...kept, ...changed] : changed) {
+  let held = 0;
+  before.forEach((width, index) => {
+    if (!isWidth(width)) return;
+    shown += width;
+    held += stored ? stored[index]! : 0;
+  });
+  const scale = shown > 0 ? (stored ? held : FIRST_TOTAL) / shown : 1;
+  for (const index of changed) {
     const width = Math.max(1, Math.round(after[index]! * scale));
     const id = ids[index]!;
     if (map.get(id) !== width) map.set(id, width);
   }
-}
-
-/** The width most columns share (a resize leaves the others where they were), or null when none repeats. */
-function mostCommon(widths: readonly number[]): number | null {
-  let best: number | null = null;
-  let count = 1;
-  for (const width of widths) {
-    const n = widths.filter((other) => near(other, width)).length;
-    if (n > count) {
-      best = width;
-      count = n;
-    }
-  }
-  return best;
 }
 
 /** The shared widths a server editor took when it read the doc, by column; null when it took none. */
@@ -143,7 +127,8 @@ export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
   const before = taken.get(editor) ?? null;
   const map = sheetWidthsMap(binding.doc);
   binding.doc.transact(() => {
-    writeWidths(map, plan.ids, before, plan.after && plan.after.length === plan.ids.length ? plan.after : null);
+    // The file's widths are the map's own: as written, against what was taken (none taken: every one written).
+    writeWidths(map, plan.ids, plan.ids.map((id) => (id === null ? undefined : before?.get(id))), plan.after && plan.after.length === plan.ids.length ? plan.after : null);
     // A column the write removed takes its width with it.
     for (const id of before?.keys() ?? []) if (!plan.ids.includes(id) && map.has(id)) map.delete(id);
   });
