@@ -149,6 +149,17 @@ describe('server writes', () => {
     expect(await opened.dobj.exportMarkdown()).toBe('---\ntag: keep these quotes\n---\n# Body heading\n\nText');
   });
 
+  it('reads a property whose value holds ": " as its text, and keeps the line as written until a property changes', async () => {
+    const opened = await start(openDoc());
+    const frontmatter = '---\ntype: plan\ndescription: How the board is made: specs first, a small engine next\n---\n';
+    await opened.dobj.create({ folderId: 'folder', ownerId: 'owner', title: 'Plan', markdown: `${frontmatter}Text` });
+    expect(readFrontmatter(opened.dobj.document)).toEqual({ type: 'plan', description: 'How the board is made: specs first, a small engine next' });
+    expect(blockTypes(opened.dobj.document)).toEqual(['paragraph']);
+    expect(await opened.dobj.exportMarkdown()).toBe(`${frontmatter}Text`);
+    writeFrontmatterKey(opened.dobj.document, 'type', 'spec', 'test');
+    expect(await opened.dobj.exportMarkdown()).toBe('---\ntype: spec\ndescription: "How the board is made: specs first, a small engine next"\n---\nText');
+  });
+
   it('duplicates a snapshot without a markdown round trip, keeps anchors, persists and remains independent', async () => {
     const source = await start(openDoc());
     await source.dobj.create({ folderId: 'source', ownerId: 'owner', title: 'Original', markdown: MARKDOWN });

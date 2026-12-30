@@ -8,7 +8,7 @@
 // references it.
 import { type Dirent, lstatSync, readdirSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
-import { ASSET_DIR, MEDIA_CAP_BYTES, mediaTypeOf } from '@moss-multi/protocol/media';
+import { ASSET_DIR, MEDIA_CAP_BYTES, mediaFilename, mediaTypeOf } from '@moss-multi/protocol/media';
 import type { Api } from './api.ts';
 import { CliError } from './errors.ts';
 import type { SyncResult } from './sync.ts';
@@ -181,7 +181,9 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         }
         if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
         const stored = await client.uploadAsset(docId, name, bytes, type.contentType);
-        if (stored === name) {
+        // The server stores a name as its folded form (spaces as dashes) and finds it by any name that folds to it, so
+        // the note keeps the name it was written with.
+        if (stored === name || stored === mediaFilename(name)) {
           record[name] = state(hash);
           results.push({ docId, file: rel, action: 'uploaded' });
           continue;

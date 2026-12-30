@@ -8,7 +8,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
  
  // ---------------------------------------------------------------------------
  // Frontmatter
-@@ -26,6 +27,50 @@ function normalizeFrontmatterDates(value: unknown): unknown {
+@@ -26,6 +27,79 @@ function normalizeFrontmatterDates(value: unknown): unknown {
    return normalized;
  }
  
@@ -56,19 +56,48 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
 +  return parsed;
 +}
 +
++// moss-multi seam: colon-values (deviation 49): a `key: value` line whose plain value holds ": " is not valid YAML, though
++// agents write it often ("description: How it's made: specs first"). A block that does not load is read again with
++// each such value as one quoted string, so its properties show; packages/core/src/frontmatter.ts reads it the same way.
++const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
++const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
++function quoteColonValues(yaml: string): string | null {
++  let changed = false;
++  const lines = yaml.split('\n').map((line) => {
++    const cr = line.endsWith('\r') ? '\r' : '';
++    const body = cr ? line.slice(0, -1) : line;
++    const colon = body.indexOf(': ');
++    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
++    const value = body.slice(colon + 2).trim();
++    if (!value.includes(': ') || !PLAIN_START.test(value)) return line;
++    changed = true;
++    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
++  });
++  return changed ? lines.join('\n') : null;
++}
++function loadLenient(yaml: string): unknown {
++  try {
++    return loadWithinBudget(yaml);
++  } catch (error) {
++    const quoted = error instanceof jsYaml.YAMLException ? quoteColonValues(yaml) : null;
++    if (quoted === null) throw error;
++    return loadWithinBudget(quoted);
++  }
++}
++
  export interface FrontmatterSplitResult {
    data: Record<string, unknown> | null;
    body: string;
-@@ -44,7 +89,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
+@@ -44,7 +118,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
    const body = raw.slice(match[0].length);
  
    try {
 -    const parsed = jsYaml.load(rawYaml);
-+    const parsed = loadWithinBudget(rawYaml);
++    const parsed = loadLenient(rawYaml); // moss-multi seam: colon-values
      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
        return {
          data: normalizeFrontmatterDates(parsed) as Record<string, unknown>,
-@@ -291,15 +336,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
+@@ -291,15 +365,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
    return parseCommentFooter(markdown).strippedContent !== markdown;
  }
  
@@ -94,7 +123,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
        result.add(id);
      }
    }
-@@ -307,8 +356,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
+@@ -307,8 +385,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
  
  export function extractCommentAnchorIds(markdown: string): Set<string> {
    const result = new Set<string>();
@@ -105,7 +134,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
    return result;
  }
  
-@@ -379,11 +428,13 @@ export function collectReachableCommentThreadIds(
+@@ -379,11 +457,13 @@ export function collectReachableCommentThreadIds(
  }
  
  export function stripCommentAnchors(markdown: string): string {

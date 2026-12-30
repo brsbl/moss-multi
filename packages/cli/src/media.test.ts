@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mediaFilename } from '@moss-multi/protocol/media';
 import { type ProgramDeps, runCli } from './program.ts';
 
 const SERVER = 'http://127.0.0.1:9999';
@@ -15,8 +16,12 @@ const KEY = `mm_sk_${'a'.repeat(64)}`;
 
 interface Row { id: string; title: string; filename: string; folderId: string; vaultId: string; role: string; updatedAt: number }
 
-/** A fake server: create, list, content, rename, push and per-doc media, as the CLI calls them. */
-function fakeServer() {
+/**
+ * A fake server: create, list, content, rename, push and per-doc media, as the CLI calls them. With `folds`, media is
+ * stored and found under its folded name, as the real server does (mediaFilename).
+ */
+function fakeServer(folds = false) {
+  const stored = (name: string) => (folds ? mediaFilename(name) ?? name : name);
   const docs: Row[] = [];
   const content = new Map<string, string>();
   const assets = new Map<string, Uint8Array>();
@@ -57,14 +62,14 @@ function fakeServer() {
       return reply(200, { ok: true, mode: 'edit', applied: 1, failedHunks: [] });
     }
     if (sub === 'assets' && method === 'POST') {
-      const name = url.searchParams.get('filename')!;
+      const name = stored(url.searchParams.get('filename')!);
       assets.set(`${id}/${name}`, new Uint8Array(init.body as Uint8Array));
       return reply(201, { filename: name });
     }
     if (sub?.startsWith('assets/')) {
-      const stored = assets.get(`${id}/${decodeURIComponent(sub.slice('assets/'.length))}`);
-      if (!stored) return reply(404, { error: 'not-found' });
-      return new Response(method === 'HEAD' ? null : stored, { status: 200, headers: { etag: `"${createHash('sha256').update(stored).digest('hex')}"` } });
+      const bytes = assets.get(`${id}/${stored(decodeURIComponent(sub.slice('assets/'.length)))}`);
+      if (!bytes) return reply(404, { error: 'not-found' });
+      return new Response(method === 'HEAD' ? null : bytes, { status: 200, headers: { etag: `"${createHash('sha256').update(bytes).digest('hex')}"` } });
     }
     return reply(404, { error: 'not-found' });
   }) as typeof fetch;
@@ -154,6 +159,22 @@ describe('note media provenance and ownership', () => {
     expect(readFileSync(join(dir, 'plan.md'), 'utf8')).toContain('assets/stray.png');
     expect(held(plan), 'the server-introduced reference is not filled from disk').toEqual(['new.png']);
     expect(failedFor(pulled.results, plan, join('assets', 'stray.png')), JSON.stringify(pulled.results)).toBe(true);
+  });
+
+  it('a picture whose name has spaces, as moss names a pasted screenshot, uploads and the note keeps that name', async () => {
+    server = fakeServer(true);
+    const name = 'Screenshot 2026-11-20 at 8.15.24 PM.png';
+    write('devlog.md', `The devlog.\n\n![shot](assets/${name})\n`);
+    write(join('assets', name), png('shot'));
+    expect((await cli(['init'])).code).toBe(0);
+    const first = await syncJson();
+    expect(first.code, first.err).toBe(0);
+    const devlog = createdId(first.results, 'devlog.md')!;
+    expect([...server.assets.keys()], JSON.stringify(first.results)).toEqual([`${devlog}/Screenshot-2026-11-20-at-8.15.24-PM.png`]);
+    expect(readFileSync(join(dir, 'devlog.md'), 'utf8')).toContain(`](assets/${name})`);
+    expect(readdirSync(join(dir, 'assets'))).toEqual([name]);
+    const again = await syncJson();
+    expect(again.results.filter((result) => result.action === 'failed' || result.action === 'uploaded'), JSON.stringify(again.results)).toEqual([]);
   });
 
   it('notes sharing one assets/ folder keep separate ownership across add, pull, push and sync, and after a rename', async () => {

@@ -19,6 +19,8 @@ import { $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './I
 import { registerNodeView } from './node-views';
 // moss-multi seam: capabilities (T3.B17): the missing-image fallback's buttons follow the block's edit capability.
 import { useBlockCanEdit } from '@moss-multi/host/capabilities';
+// moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
+import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
 export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
 export type { SerializedImageNode } from './ImageNode';
 
@@ -52,6 +54,9 @@ function ImageComponent({
   const imageRef = useRef<HTMLImageElement>(null);
   const altTextInputRef = useRef<HTMLInputElement>(null);
   const altTextEditorContainerRef = useRef<HTMLDivElement>(null);
+  const blockRef = useRef<HTMLDivElement>(null); // moss-multi seam: picture-touch
+  const pictureTouch = usePictureTouch(imageRef, blockRef); // moss-multi seam: picture-touch
+  const loading = usePictureLoading(imageRef); // moss-multi seam: picture-touch
 
   // Convert src to displayable URL
   const displaySrc = toDisplaySrc(src, noteId);
@@ -206,9 +211,13 @@ function ImageComponent({
 
   return (
     <div
+      ref={blockRef}
       className="group/decorator relative my-6"
       data-block-decorator-key={nodeKey}
       onClick={handleContainerClick}
+      // moss-multi seam: picture-touch
+      {...pictureTouch.handlers}
+      data-picture-touch={pictureTouch.touch ? '' : undefined}
     >
       <div className="mx-auto w-full max-w-canvas-prose">
         <BlockNodeShell
@@ -219,11 +228,12 @@ function ImageComponent({
           className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
         >
           <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
+            {pictureTouch.barHost(/* moss-multi seam: picture-touch */
             <MediaNodeHeader
               nodeKey={nodeKey}
               onDelete={handleDelete}
               onFullscreen={enterFullscreen}
-            />
+            />)}
 
             <img
               ref={imageRef}
@@ -236,12 +246,13 @@ function ImageComponent({
                   cancelAltTextEditing();
                   return;
                 }
+                if (pictureTouch.tapped(e)) return; // moss-multi seam: picture-touch
                 clearSelection();
                 setSelected(true);
                 enterFullscreen();
               }}
               draggable={false}
-              loading="lazy"
+              loading={loading /* moss-multi seam: picture-touch */}
               decoding="async"
               title={imageAltTooltip}
               className="block h-auto max-h-canvas-image max-w-full cursor-pointer object-contain"
