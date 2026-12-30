@@ -72,6 +72,35 @@ function loadWithinBudget(yaml: string): unknown {
   return parsed;
 }
 
+// moss-multi seam: colon-values (deviation 49): a `key: value` line whose plain value holds ": " is not valid YAML, though
+// agents write it often ("description: How it's made: specs first"). A block that does not load is read again with
+// each such value as one quoted string, so its properties show; packages/core/src/frontmatter.ts reads it the same way.
+const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
+const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
+function quoteColonValues(yaml: string): string | null {
+  let changed = false;
+  const lines = yaml.split('\n').map((line) => {
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const body = cr ? line.slice(0, -1) : line;
+    const colon = body.indexOf(': ');
+    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
+    const value = body.slice(colon + 2).trim();
+    if (!value.includes(': ') || !PLAIN_START.test(value)) return line;
+    changed = true;
+    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
+  });
+  return changed ? lines.join('\n') : null;
+}
+function loadLenient(yaml: string): unknown {
+  try {
+    return loadWithinBudget(yaml);
+  } catch (error) {
+    const quoted = error instanceof jsYaml.YAMLException ? quoteColonValues(yaml) : null;
+    if (quoted === null) throw error;
+    return loadWithinBudget(quoted);
+  }
+}
+
 export interface FrontmatterSplitResult {
   data: Record<string, unknown> | null;
   body: string;
@@ -90,7 +119,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
   const body = raw.slice(match[0].length);
 
   try {
-    const parsed = loadWithinBudget(rawYaml);
+    const parsed = loadLenient(rawYaml); // moss-multi seam: colon-values
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return {
         data: normalizeFrontmatterDates(parsed) as Record<string, unknown>,
