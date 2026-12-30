@@ -3,11 +3,15 @@
 // in the cell she chose, while that cell is as it was; each next one in the next empty cell, in the order given, with
 // rows added as needed, all in one update (one undo step). A cell that is gone, or that someone has written in or put
 // a picture in meanwhile, is not used: its picture takes the next empty cell, so nothing lands over words and two
-// people dropping at once each get cells of their own. A failed upload keeps its cell. Until they land, leaving the
-// page asks first, as for any edit not yet saved.
+// people dropping at once each get cells of their own: when two land in the same cell before either sees the other's,
+// the one Yjs ordered first keeps it and the other moves on to the next empty cell (registerSheetFillSettle). A failed
+// upload keeps its cell. Until they land, leaving the page asks first, as for any edit not yet saved.
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
 import { $findMatchingParent } from '@lexical/utils';
-import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
+import type { Binding } from '@lexical/yjs';
+import {
+  $getNodeByKey, $getRoot, $getSelection, $isParagraphNode, $isRangeSelection, COLLABORATION_TAG, type LexicalEditor, type LexicalNode,
+} from 'lexical';
 import { markUnacked } from '../collab/unacked.ts';
 import { $holdInsertionPoint, type HeldInsertionPoint } from '../media/held-insertion.ts';
 import { AnnouncedRefusal } from '../refusal.ts';
@@ -104,8 +108,10 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     release,
     commit: ($placeFirst) => {
       if (done) return;
+      let placed: string[] = [];
       editor.update(() => {
         const nodes = made.map((make) => (make ? make() : null));
+        placed = nodes.flatMap((node) => (node ? [node.getKey()] : []));
         const table = $sheetTable();
         if (!table) {
           for (const node of nodes) if (node) $insertAtSelection(node);
@@ -120,9 +126,60 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
         // Passed over: from the cell after it, or after the place it had when it is gone.
         const after = there ? $bodyCells(table).findIndex((body) => body.is(there)) : held.index - 1;
         $fillCellsWithMedia(table, null, nodes, $placeFirst, after);
-      }, { onUpdate: release });
+      }, { onUpdate: () => { landed(editor, placed); release(); } });
     },
   };
+}
+
+/** How long media this person placed are watched for someone else's landing in the same cell at the same time. */
+const SETTLE_MS = 60_000;
+/** Media each editor's fills placed, by key, with when to stop watching them. */
+const placedBy = new WeakMap<LexicalEditor, Map<string, number>>();
+
+function landed(editor: LexicalEditor, keys: readonly string[]): void {
+  if (!keys.length) return;
+  const placed = placedBy.get(editor) ?? new Map<string, number>();
+  placedBy.set(editor, placed);
+  for (const key of keys) placed.set(key, Date.now() + SETTLE_MS);
+}
+
+/** Whether a block holds something: a picture or other medium, or words. */
+const $holds = (block: LexicalNode): boolean => !$isParagraphNode(block) || block.getTextContentSize() > 0;
+
+/**
+ * Two people's media landing in the same cell before either saw the other's: after each change from a peer, a medium
+ * this person placed in a cell that also holds something Yjs ordered first (made by a client of a lower id) moves on to
+ * the next empty cell. Everyone applies the same rule to their own, so each cell ends with one, and nothing is lost.
+ */
+export function registerSheetFillSettle(editor: LexicalEditor, binding: Binding, isSheet: () => boolean): () => void {
+  const clientOf = (node: LexicalNode): number | null =>
+    binding.collabNodeMap.get(node.getKey())?.getSharedType()._item?.id.client ?? null;
+  return editor.registerUpdateListener(({ tags }) => {
+    const placed = placedBy.get(editor);
+    if (!placed?.size || !isSheet() || !tags.has(COLLABORATION_TAG)) return;
+    editor.update(() => {
+      const table = $sheetTable();
+      const now = Date.now();
+      for (const [key, until] of placed) {
+        const node = $getNodeByKey(key);
+        const cell = node?.isAttached() ? $findMatchingParent(node, $isTableCellNode) as TableCellNode | null : null;
+        if (!node || until < now || !cell) {
+          placed.delete(key);
+          continue;
+        }
+        if (!table || !table.isParentOf(cell)) continue;
+        const mine = binding.doc.clientID;
+        const first = cell.getChildren().some((block) => {
+          if (block.is(node) || !$holds(block)) return false;
+          const client = clientOf(block);
+          return client !== null && client < mine;
+        });
+        if (!first) continue;
+        const at = $bodyCells(table).findIndex((body) => body.is(cell));
+        if (at >= 0) $fillCellsWithMedia(table, null, [node], () => {}, at);
+      }
+    });
+  });
 }
 
 /** The selection's anchor: where moss puts a pasted or chosen medium. */

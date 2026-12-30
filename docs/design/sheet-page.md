@@ -17,7 +17,10 @@ one per cell. Where they go is held when she drops, pastes or opens the picker, 
 first goes where moss puts it, in the cell she chose, while that cell holds what it held then; each next one goes into
 the next empty body cell, in reading order and in the order given, with rows added at the end as needed. A cell that is
 gone, or that someone has written in or put a picture in meanwhile, is passed over: its picture takes the next empty
-cell. So nothing lands over words, and two people dropping on the same cell at once each get cells of their own. They
+cell. So nothing lands over words, and two people dropping on the same cell at once each get cells of their own. When
+two people's pictures land in the same cell before either has seen the other's, the one Yjs ordered first (the lower
+client id) keeps the cell and the other's moves on to the next empty one, by the same rule on both sides
+(`registerSheetFillSettle`). They
 land in one editor update, so one undo takes them all back. A failed upload keeps its cell empty, so the others neither
 shift nor drop. Until they land, leaving the page asks first, as for edits not yet saved (`host/collab/unacked.ts`).
 Seams: `MediaDropPlugin` (drop), `VideoPastePlugin` (paste) and the slash menu's "From computer" (`registry.ts`, which
