@@ -232,6 +232,7 @@ const stubProvider = {
 /** A headless V1 binding with moss's nodes, as a client editor holds one. Bind before syncing. */
 export interface BoundLexical {
   editor: LexicalEditor;
+  binding: Binding;
   flush: () => void;
   /** Appends text to the last block. */
   type: (text: string) => void;
@@ -251,6 +252,7 @@ export function bindLexical(doc: Y.Doc): BoundLexical {
   const flush = () => editor.update(noop, { discrete: true });
   return {
     editor,
+    binding,
     flush,
     type: (text) => {
       flush();
