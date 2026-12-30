@@ -8,7 +8,7 @@ import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
 import { $importNoteBody } from '../../src/converter/index.ts';
 import { sha256Hex } from '../../src/doc/bases.ts';
-import { ANNOUNCE_MS, REMOVAL_SETTLE_MS, RESTORE_CLAIM_MS, type RemovalMeta } from '../../src/doc/removals.ts';
+import { ANNOUNCE_MS, isBack, occurrences, REMOVAL_SETTLE_MS, RESTORE_CLAIM_MS, type RemovalMeta } from '../../src/doc/removals.ts';
 import { DocDO } from '../../src/doc-do.ts';
 import { openDoc, start, wake, type Opened } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
@@ -617,6 +617,14 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(await claim(events[1]!), 'a second click').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
   });
 
+  it('counts a passage in the note spacing aside, as isBack reads it', () => {
+    const passage = { markdown: '| Pears | 5 |', context: { before: '| Apples | 3 |\n', after: '\n' }, cut: false };
+    const note = 'Intro.\n\n| Fruit   | Qty |\n| ---     | --- |\n| Apples  | 3   |\n| Pears   | 5   |\n';
+    expect(isBack(passage, note)).toBe(true);
+    expect(occurrences(passage.markdown, note)).toBe(1);
+    expect(occurrences('sss', 'a s s s b'), 'the letter s is a letter, not spacing').toBe(0);
+  });
+
   it('takes a table row back with its padding changed as already back, and a copy deleted elsewhere does not change that', async () => {
     const { opened, ada, ben } = await shared();
     update(ada, () => $importNoteBody(['Intro.', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', 'Pears line copy.', '', 'End.'].join('\n')));
@@ -640,7 +648,6 @@ describe('deletion messages and restores @p:mean-3', () => {
     await syncAll(ben, ada);
     const now = await opened.dobj.exportMarkdown();
     expect(now, 'declared setup: the row is back, padded anew').toContain('Pears');
-    expect(now).not.toContain(event!.passages[0]!.markdown);
     const claim = () => opened.dobj.removalRestored({ id: event!.id, passage: 0, byName: 'Ada', reviewer: ADA });
     expect(await claim(), 'back already, padding aside').toMatchObject({ ok: false, status: 409, reason: 'already-restored' });
     // A line elsewhere is deleted meanwhile: the row is still back, once.

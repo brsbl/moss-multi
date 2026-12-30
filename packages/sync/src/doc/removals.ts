@@ -469,7 +469,7 @@ function stands(entry: RemovalRestore, doc: Y.Doc, now: number): boolean {
 const spaced = (text: string) => text.replace(/\s+/g, ' ');
 
 /** How often words stand in note, spacing aside. */
-function occurrences(words: string, note: string): number {
+export function occurrences(words: string, note: string): number {
   const needle = spaced(words).trim();
   const hay = spaced(note);
   if (!needle) return 0;
