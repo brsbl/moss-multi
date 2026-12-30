@@ -118,7 +118,8 @@ for (const [size, viewport] of [['desktop', undefined], ['phone', PHONE]] as con
     const row = view.locator('[' + REMOVAL_ROW_ATTR + '="removal"]');
     // Narrower than md a chosen version replaces the list, as in moss; the list is then one step back.
     const backToList = view.getByRole('button', { name: 'Back to versions', exact: true });
-    await expect(row.or(backToList).first()).toBeVisible({ timeout: BIND_TIMEOUT });
+    // The row may be in the DOM but hidden behind a chosen version, so wait for whichever one is visible.
+    await expect.poll(async () => (await row.first().isVisible()) || (await backToList.isVisible()), { timeout: BIND_TIMEOUT }).toBe(true);
     if (await backToList.isVisible()) await backToList.click();
     await expect(row).toHaveCount(1);
     await expect(row).toContainText(benPrincipal.name + ' deleted a line');
