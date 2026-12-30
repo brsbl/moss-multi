@@ -1,0 +1,21 @@
+{
+  // The plugin's server, run by bb in Node, and its page's address helpers. The page itself (src/app/app.tsx) builds
+  // against bb's plugin SDK inside bb.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true
+  },
+  "include": ["src/server", "src/app/address.ts", "src/app/address.test.ts"]
+}
