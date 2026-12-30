@@ -84,7 +84,7 @@ test('j17-deletions: someone typing in a line another person deletes is told who
 
   await benDeletesLine(ben, id, LINE + ' Ada is typing.');
   const pill = feedback(ada, id);
-  await expect(pill, 'Ada is told who deleted it').toContainText(benPrincipal.name + ' deleted what you were typing', { timeout: PEER_TIMEOUT });
+  await expect(pill, 'Ada is told who deleted it').toContainText(benPrincipal.name + ' deleted this line', { timeout: PEER_TIMEOUT });
   await expect(feedback(ben, id).filter({ hasText: 'deleted' }), 'never for your own deletion').toHaveCount(0);
   await actors.checkpoint('deletions-pill');
   await pill.getByRole('button', { name: 'Restore', exact: true }).click();

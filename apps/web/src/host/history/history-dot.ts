@@ -38,5 +38,8 @@ export function useHistoryDot(docId: string | null): boolean {
   return docId !== null && (unseen.get(docId) ?? false);
 }
 
-/** The shape of moss's dot on a control that has something new (CanvasAreaContent's actions-panel badge), in moss's chalk green (highlight-chalk-green): the badge's own bg-chalk-green is no color in moss's theme, so it paints nothing. */
-export const DOT_CLASS = 'absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-highlight-chalk-green';
+/**
+ * Moss's badge dot on a control that has something new: the actions-panel toggle's classes and place, in moss's
+ * accent-success green. The badge's own bg-chalk-green is no color in moss's theme, so it paints nothing there.
+ */
+export const DOT_CLASS = 'absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent-success';

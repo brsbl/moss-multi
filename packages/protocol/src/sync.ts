@@ -137,7 +137,7 @@ export type ServerEvent =
  * when the words came back within the run, as an undo does). Older clients ignore both.
  */
 export type RemovalBroadcast =
-  | { t: 'removal'; id: string; by: string; name: string; kind: 'user' | 'agent'; typing: string[]; whole: boolean }
+  | { t: 'removal'; id: string; by: string; name: string; kind: 'user' | 'agent'; typing: string[]; whole: boolean; lines?: number }
   | { t: 'removal-settled'; id: string; kept: boolean };
 
 /** The same coverage for one payload doc (A§10.10), keyed by its block id in the ack's `p`. */

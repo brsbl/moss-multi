@@ -300,8 +300,13 @@ export interface Group {
   whole: boolean;
   /** The removed characters in it. */
   text: string;
+  /** The block's characters before the write, when it is a text block: all of them gone is a line emptied. */
+  size?: number;
   place: RemovedPlace;
 }
+
+/** Lines a scan removes whole or empties, for the message's noun ("this line", "these lines"). */
+export const linesOf = (groups: Group[]): number => groups.filter((group) => group.whole || (group.size !== undefined && group.size > 0 && group.text.length >= group.size)).length;
 
 /** What one write removes from the note. */
 export interface Scan {
@@ -425,7 +430,8 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         let group = groups.get(key);
         if (!group) {
           const topIndex = indexIn(root, top, 0);
-          group = { topIndex, whole, text: '', firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) } };
+          const block = top.content instanceof Y.ContentType ? (top.content.type as unknown as { length?: number }).length : undefined;
+          group = { topIndex, whole, text: '', firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) }, ...(typeof block === 'number' ? { size: block } : {}) };
           groups.set(key, group);
         }
         if (inside) {
@@ -443,7 +449,7 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
   if (!any) return null;
   for (const group of groups.values()) {
     scan.text += group.text;
-    scan.groups.push({ topIndex: group.topIndex, whole: group.whole, text: group.text, place: group.place });
+    scan.groups.push({ topIndex: group.topIndex, whole: group.whole, text: group.text, place: group.place, ...(group.size !== undefined ? { size: group.size } : {}) });
   }
   scan.groups.sort((a, b) => a.topIndex - b.topIndex);
   if (charsOf(scan.text).length === 0 && scan.embeds === 0) scan.ownFresh = true;
@@ -669,7 +675,7 @@ export class Removals {
       open.announced = true;
       this.hooks.broadcast({
         t: 'removal', id: open.id, by: who.id, name: who.name, kind: who.kind, typing: fresh,
-        whole: scan.groups.some((group) => group.whole),
+        whole: linesOf(scan.groups) > 0, lines: linesOf(scan.groups),
       });
     }
     if (open.timer) clearTimeout(open.timer);
@@ -692,6 +698,11 @@ export class Removals {
     return event;
   }
 
+  /** Settles the open run whose event id is id, if one is: Restore was pressed while it was still going. */
+  settleById(id: string): void {
+    for (const [principal, burst] of this.#bursts) if (burst.id === id) this.settle(principal);
+  }
+
   /** Settles every open run (the last socket leaving, a restore, a push). */
   settleAll(): void {
     for (const principal of [...this.#bursts.keys()]) this.settle(principal);
@@ -701,14 +712,15 @@ export class Removals {
   serverWrite<T>(who: Remover, doc: Y.Doc, origin: unknown, run: () => T): T {
     this.settleAll();
     const before = this.hooks.capture();
-    const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string>; whole: boolean } = {
-      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(), whole: false,
+    const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string>; whole: boolean; lines: number } = {
+      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(), whole: false, lines: 0,
     };
     const listen = (transaction: Y.Transaction) => {
       if (transaction.origin !== origin) return;
       const scan = scanTransaction(transaction, who.id, this.log, this.now());
       if (!scan) return;
       found.whole ||= scan.groups.length > 0;
+      found.lines += scan.groups.length;
       mergeScan(found, { ...scan, groups: [] });
       found.others ||= scan.others;
       for (const id of scan.typingNow) found.typingNow.add(id);
@@ -728,7 +740,7 @@ export class Removals {
       const event = this.#store(id, who, at, before, this.hooks.capture(), found);
       // Whoever was typing in what the write removed is told, as for a person's removal; the act is already whole.
       if (event && found.typingNow.size) {
-        this.hooks.broadcast({ t: 'removal', id, by: who.id, name: who.name, kind: who.kind, typing: [...found.typingNow], whole: found.whole });
+        this.hooks.broadcast({ t: 'removal', id, by: who.id, name: who.name, kind: who.kind, typing: [...found.typingNow], whole: found.whole, lines: found.lines });
         this.hooks.broadcast({ t: 'removal-settled', id, kept: true });
       }
     }

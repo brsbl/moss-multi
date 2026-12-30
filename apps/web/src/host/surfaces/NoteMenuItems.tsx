@@ -64,7 +64,7 @@ export function NoteMenuItems({ docId }: { docId: string }): ReactNode {
           Version history
           {historyDot ? (
             <span className="ml-auto pl-3">
-              <span {...{ [HISTORY_DOT_ATTR]: '' }} className="block h-1.5 w-1.5 rounded-full bg-highlight-chalk-green" />
+              <span {...{ [HISTORY_DOT_ATTR]: '' }} className="block h-1.5 w-1.5 rounded-full bg-accent-success" />
               <span className="sr-only">Changed since you last looked</span>
             </span>
           ) : null}

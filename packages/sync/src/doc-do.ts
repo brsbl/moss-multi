@@ -2284,7 +2284,11 @@ export class DocDO extends YServer<SyncEnv> {
 
   /** One deletion event with the note as it was just before it, when kept, for any reader. */
   async getRemoval(input: { id: string; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; removal: RemovalEvent } | ReviewRefusal> {
-    const result = await this.#review(input, 'viewer', () => this.#removals?.log.get(input.id) ?? null);
+    // Restore pressed in the message while its run is still going: the run ends now, so the words come back at once.
+    const result = await this.#review(input, 'viewer', () => {
+      this.#removals?.settleById(input.id);
+      return this.#removals?.log.get(input.id) ?? null;
+    });
     if (result === null) return { ok: false, status: 404, reason: 'not-found' };
     if ('ok' in result) return result;
     return { ok: true, removal: result };

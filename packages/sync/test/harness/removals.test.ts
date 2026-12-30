@@ -178,7 +178,7 @@ describe('deletion events @p:mean-3', () => {
     await settled(ada, ben);
     const heard = (client: LiveClient) => client.socket.events.filter((event) => event.t === 'removal' || event.t === 'removal-settled');
     expect(heard(ada)).toEqual([
-      expect.objectContaining({ t: 'removal', by: 'ben', name: 'Ben', kind: 'user', typing: ['ada'], whole: true }),
+      expect.objectContaining({ t: 'removal', by: 'ben', name: 'Ben', kind: 'user', typing: ['ada'], whole: true, lines: 1 }),
       expect.objectContaining({ t: 'removal-settled', kept: true }),
     ]);
     // Every socket hears it; only the people named in typing are told.

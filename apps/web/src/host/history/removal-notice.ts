@@ -15,8 +15,6 @@ interface Shown {
   message: string;
   settled: boolean;
   kept: boolean;
-  /** Restore was pressed before the run settled: it runs once the event exists. */
-  wanted: boolean;
 }
 
 const shown = new Map<string, Map<string, Shown>>();
@@ -27,9 +25,9 @@ const shownOf = (docId: string) => {
   return map;
 };
 
-/** The pill's sentence. */
-export function removalMessage(name: string, whole: boolean): string {
-  return whole ? name + ' deleted this line' : name + ' deleted what you were typing';
+/** The pill's sentence: "Ben deleted this line", with only the noun changing as History's list does. */
+export function removalMessage(name: string, whole: boolean, lines = whole ? 1 : 0): string {
+  return name + ' deleted ' + (lines > 1 ? 'these lines' : whole ? 'this line' : 'this text');
 }
 
 const docUrl = (docId: string) => '/api/docs/' + encodeURIComponent(docId);
@@ -89,7 +87,7 @@ export function heardRemoval(docId: string, event: RemovalBroadcast): void {
   const runs = shownOf(docId);
   if (event.t === 'removal') {
     if (!me || event.by === me || !event.typing.includes(me) || runs.has(event.id)) return;
-    const entry: Shown = { message: removalMessage(event.name, event.whole), settled: false, kept: false, wanted: false };
+    const entry: Shown = { message: removalMessage(event.name, event.whole, event.lines), settled: false, kept: false };
     runs.set(event.id, entry);
     showActionFeedback(docId, {
       type: 'success',
@@ -97,11 +95,9 @@ export function heardRemoval(docId: string, event: RemovalBroadcast): void {
       durationMs: REMOVAL_NOTICE_MS,
       action: {
         label: RESTORE_LABEL,
-        onClick: () => {
-          withdrawActionFeedback(docId, entry.message);
-          if (entry.settled) void restoreRemoval(docId, event.id);
-          else entry.wanted = true;
-        },
+        // At once, even while the run goes on (asking for the event ends it): the pill stays until "Restored" or
+        // the error replaces it, so the words never seem to vanish.
+        onClick: () => void restoreRemoval(docId, event.id),
       },
     });
     return;
@@ -116,5 +112,4 @@ export function heardRemoval(docId: string, event: RemovalBroadcast): void {
     runs.delete(event.id);
     return;
   }
-  if (entry.wanted) void restoreRemoval(docId, event.id);
 }
