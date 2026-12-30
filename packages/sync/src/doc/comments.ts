@@ -47,10 +47,10 @@ export type CommentSource = 'user' | 'agent' | 'external';
 /** The `c:<id>` record (A§13). Times are seconds, as moss expects. */
 /**
  * Root-record fields that say where a thread is rather than what one message says: a promoted reply takes them with
- * the root's anchor. `area` is the part of a picture a comment covers (comments.md §15), kept as written even by a
- * server that reads nothing else of it.
+ * the root's anchor. `area` is the part of a picture a comment covers and `pictureLabel` the picture it is on
+ * (comments.md §15), kept as written even by a server that reads nothing else of them.
  */
-const THREAD_PLACE = ['area'] as const;
+const THREAD_PLACE = ['area', 'pictureLabel'] as const;
 
 export interface CommentRecord {
   author: string;
