@@ -7,6 +7,8 @@ import type { SuggestReply } from './suggest.ts';
 /** Close codes, defined once. 1001, 1006, 1011-1013, 4408 and 4420 are transient; the 44xx below are designed. */
 export const CLOSE = {
   normal: 1000,
+  /** The page leaves with edits the server has not acked (the device keeps them): its window may come back with words (T9.57). */
+  leftUnsent: 4000,
   noPrincipal: 4401,
   sessionEnded: 4402,
   revoked: 4403,

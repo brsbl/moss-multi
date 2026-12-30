@@ -24,6 +24,7 @@ vi.stubGlobal('WebSocket', FakeSocket);
 const { DocSession } = await import('./doc-session.ts');
 const { clearTerminal } = await import('./terminal.ts');
 const { unsavedOf } = await import('./suggest/mode.ts');
+const { handedBack } = await import('./unsent/handback.ts');
 // keep-api:start
 const { keptWordsOf } = await import('./kept-words.ts');
 // keep-api:end
@@ -145,7 +146,8 @@ describe('text handed back or refused', () => {
     typeLine(1, 'second');
     serverEvent(socket, { t: 'write-refused', reason: 'unresolved' });
     socket.ended(4409);
-    expect(unsavedOf(docId).map((payload) => payload.blocks)).toEqual([['lost words', 'second']]);
+    // The device keeper hands the unacked text back (unsent/keeper.ts), as for any refusal.
+    await vi.waitFor(() => expect(handedBack(docId).map((entry) => [entry.reason, entry.blocks.join(' | ')])).toEqual([['unresolved', expect.stringMatching(/lost words[\s\S]*second/)]]));
     expect(session.provider.shouldConnect).toBe(false);
     const next = new DocSession(docId);
     others.push(next);

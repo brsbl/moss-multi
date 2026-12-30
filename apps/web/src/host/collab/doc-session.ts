@@ -1311,6 +1311,10 @@ export class DocSession {
 
   /** Heartbeats stop on pagehide so the DO can hibernate, and resume if the page comes back from the cache. */
   readonly #onPageHide = (event: PageTransitionEvent): void => {
+    // Leaving with unacked edits: the device keeps them for the next session, so this window is not over. The browser's
+    // own close as the page leaves (1001) would tell the server it is, and it could let go of a block those edits are in.
+    const ws = this.provider.ws;
+    if (!event.persisted && this.#ledger.unacked && ws && ws.readyState === WebSocket.OPEN) ws.close(CLOSE.leftUnsent, 'left with unsent edits');
     if (!this.#paused && event.persisted && !this.#ended && !this.#lingering) this.#pagePresence = this.provider.awareness.getLocalState();
     this.#paused = true;
     this.provider.awareness.setLocalState(null);
