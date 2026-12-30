@@ -408,6 +408,8 @@ test('j23-sheet: where pictures go is held from the drop: never over words typed
 
   // A cell copies into an ordinary note, and a note's picture and words copy into an empty cell.
   const plain = await noteFrom(ada, 'Plain note', 'Above the paste.\n');
+  // Ben pastes its picture back, so he can read the note it comes from, as copying a picture between notes needs.
+  await grantDoc(ada, plain, benPrincipal, 'editor');
   const copied = await copyCell(ada, docId, 1, 0);
   expect(Object.keys(copied), 'the copy carries the cell').not.toHaveLength(0);
   await ui.openNote(ada, plain);
