@@ -6,7 +6,9 @@ import { getServerByName } from 'partyserver';
 import { NAMED_VERSION_RATE, NAMED_VERSIONS_PER_NOTE, NAMED_VERSIONS_PER_PERSON, REST_WRITE_RATE, STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
+import { inArray } from 'drizzle-orm';
 import { createDb } from '../db/client.ts';
+import { agents, user } from '../db/schema.ts';
 import { json } from '../worker/route.ts';
 import { actingUserId, resolveDocAccess } from './access.ts';
 import type { DocsEnv } from './docs.ts';
@@ -68,6 +70,23 @@ function restoreBase(raw: unknown): { ok: true; base: unknown } | { ok: false } 
   const chars = entries.reduce((sum, [, sv]) => sum + (sv as string).length, note.length);
   if (chars > BASE_VECTOR_MAX_CHARS + BASE64_PADDING * (entries.length + 1)) return { ok: false };
   return { ok: true, base: { note, payloads: Object.fromEntries(entries), age } };
+}
+
+/**
+ * The names of the people and agents a version names (its authors and creator), as their accounts say them now, so
+ * History can say who changed what. An id with no account left is not named.
+ */
+async function namesOf(env: DocsEnv, ids: unknown[]): Promise<Record<string, string>> {
+  const wanted = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 500);
+  if (wanted.length === 0) return {};
+  const db = createDb(env.DB);
+  const names: Record<string, string> = {};
+  for (let i = 0; i < wanted.length; i += 50) {
+    const some = wanted.slice(i, i + 50);
+    for (const row of await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, some))) names[row.id] = row.name;
+    for (const row of await db.select({ id: agents.id, name: agents.name }).from(agents).where(inArray(agents.id, some))) names[row.id] = row.name;
+  }
+  return names;
 }
 
 const rateLimited = (windowMs: number) => json({ error: 'rate-limited' }, 429, { ...NO_STORE, 'retry-after': String(windowMs / 1000) });
@@ -141,7 +160,10 @@ export async function handleVersions(request: Request, env: DocsEnv, match: RegE
     }
     return json({ error: reason, ...(REFUSAL[reason] ? { message: REFUSAL[reason] } : {}) }, verdict.status ?? 409, NO_STORE);
   }
-  if (action === 'list') return json({ versions: verdict.versions ?? [] }, 200, NO_STORE);
+  if (action === 'list') {
+    const versions = (verdict.versions ?? []) as { authorIds?: unknown; createdBy?: unknown }[];
+    return json({ versions, names: await namesOf(env, versions.flatMap((v) => [...(Array.isArray(v.authorIds) ? v.authorIds : []), v.createdBy])) }, 200, NO_STORE);
+  }
   if (action === 'restore') return json({ restorePoint: verdict.restorePoint ?? null, version: verdict.version ?? null }, 200, NO_STORE);
   return json({ version: verdict.version }, action === 'save' ? 201 : 200, NO_STORE);
 }

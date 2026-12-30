@@ -53,6 +53,7 @@ import {
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
 import { captureContent, restoreContent, type RestoredSpans, type VersionContent } from './doc/version-content.ts';
+import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type Remover } from './doc/removals.ts';
 import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
 import { landPush } from './push.ts';
@@ -336,6 +337,11 @@ function clientStates(store: Y.Doc['store'], structs: ReturnType<typeof Y.decode
 
 const isOpen = (connection: Connection) => connection.readyState === undefined || connection.readyState === 1;
 
+/** Who a socket's removals are named for: a person, or an agent writing directly. */
+const removerOf = (attachment: Attachment): Remover => ({
+  id: attachment.principalId, name: attachment.name, kind: attachment.kind === 'agent' ? 'agent' : 'user',
+});
+
 const sizeOf = (message: WSMessage) => (typeof message === 'string' ? message.length : message.byteLength);
 
 const isConnection = (origin: unknown): origin is Connection =>
@@ -489,6 +495,9 @@ export class DocDO extends YServer<SyncEnv> {
   /** A note's version bounds (A§14), kept by pruning; tests lower them. */
   static versionBounds: VersionBounds = VERSION_BOUNDS;
 
+  /** A note's deletion-event bounds (A§14); tests lower them. */
+  static removalBounds: RemovalBounds = REMOVAL_BOUNDS;
+
   /** Where the alarm publishes a recovery once a hold no route let go ends with the doc live (A§8). */
   static fanout: (env: SyncEnv) => FanoutEnv | null = (env) => (env?.DB && env.PrincipalDO ? { DB: env.DB, PrincipalDO: env.PrincipalDO } : null);
 
@@ -591,6 +600,8 @@ export class DocDO extends YServer<SyncEnv> {
   /** Suggest refusals per principal in the last window, and principals cooling down (until when). In storage. */
   #cooldowns: SuggestCooldowns | null = null;
   #versions: VersionStore | null = null;
+  /** Deletion events, who wrote what, and who last saw History (A§14). */
+  #removals: Removals | null = null;
   #bases: BaseCache | null = null;
   /** Updates since the last auto version, and who made them; persisted in meta so a wake keeps them (A§14). */
   #versionUpdates = 0;
@@ -631,6 +642,20 @@ export class DocDO extends YServer<SyncEnv> {
     this.#versions = new VersionStore(this.ctx.storage.sql, this.name, () => Doc.versionBlobs(this.env), Doc.versionSpillBytes,
       (run) => this.ctx.storage.transactionSync(run), () => Doc.versionBounds);
     this.#bases = new BaseCache(this.ctx.storage.sql);
+    this.#removals = new Removals(new RemovalLog(this.ctx.storage.sql, () => Doc.removalBounds), {
+      capture: () => this.#capture(),
+      saveBefore: (content, at) => this.#saveBefore(content, at),
+      // Only to the person told, on their own admitted sockets that may see who is here (A§8): a link alone never
+      // learns who deleted what.
+      tell: (principal, event) => {
+        const text = JSON.stringify(event satisfies ServerEvent);
+        for (const connection of this.getConnections()) {
+          const attachment = attachmentOf(connection);
+          if (!attachment || attachment.kind === 'anonymous' || attachment.pending || !attachment.presenceAllowed || attachment.principalId !== principal) continue;
+          this.sendCustomMessage(connection, text);
+        }
+      },
+    });
     store.load(this.document);
     // The note's text is counted once the replay is in, then kept exact per transaction and re-counted per compaction.
     const text = new TextCount(this.document);
@@ -776,6 +801,7 @@ export class DocDO extends YServer<SyncEnv> {
     // Pending until validated: no broadcast reaches it and none of its frames apply before then (A§8).
     attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null });
     this.#register(connection, attachment, store);
+    if (attachment.kind !== 'anonymous') this.#removals?.log.visited(attachment.principalId, Date.now());
     // Admission re-checks once the socket is registered, so a revocation that commits while the Worker resolved the
     // role, or after, is seen here or by the socket's first frame (A§8 pull validation).
     if (check) {
@@ -796,6 +822,12 @@ export class DocDO extends YServer<SyncEnv> {
     // The payload bytes the cap counts, withheld ones too (a client holds only the payloads its tree names); none: 0.
     const payloadBytes = this.#payloads?.totalBytes ?? 0;
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
+    // History's dot (A§14): sent only when someone else changed the note since this person last saw it; no dot
+    // is the default, so a socket with nothing new hears nothing.
+    const removals = this.#removals?.log;
+    if (removals && attachment.kind !== 'anonymous' && removals.unseen(attachment.principalId)) {
+      this.sendCustomMessage(connection, JSON.stringify({ t: 'history-dot', unseen: true } satisfies ServerEvent));
+    }
     // Presence as the admission's own validation left it: a link-only socket sees no one (A§8).
     const admitted = attachmentOf(connection);
     if (admitted && !admitted.pending && admitted.presenceAllowed && this.document.awareness.getStates().size) {
@@ -1029,6 +1061,14 @@ export class DocDO extends YServer<SyncEnv> {
     }
     if (moves && applying) this.#comments?.expectMoves(this.#ownMoves(connection, moves));
     const before = applying ? clientStates(this.document.store, applying.structs) : null;
+    // A frame that removes words is read before it applies: once applied, a deleted block forgets its text.
+    if (applying && applying.ds.clients.size > 0) {
+      try {
+        this.#removals?.frame(removerOf(attachment), this.document, applying.ds);
+      } catch (error) {
+        console.error('DocDO could not read a removal', error);
+      }
+    }
     try {
       super.onMessage(connection, message);
     } finally {
@@ -1042,9 +1082,13 @@ export class DocDO extends YServer<SyncEnv> {
   /** Records the clocks this frame added for each client it wrote, from the states before it applied. */
   #noteWritten(connection: Connection, before: Map<number, number>): void {
     let written = this.#written.get(connection);
+    const principal = attachmentOf(connection)?.principalId;
+    const now = Date.now();
     for (const [client, from] of before) {
       const to = Y.getState(this.document.store, client);
       if (to <= from) continue;
+      // Who wrote each client, so a later removal can say whose words went (A§14).
+      if (principal) this.#removals?.log.wrote(principal, client, to, now);
       if (!written) this.#written.set(connection, (written = new Map()));
       const ranges = written.get(client) ?? [];
       const last = ranges[ranges.length - 1];
@@ -1192,6 +1236,17 @@ export class DocDO extends YServer<SyncEnv> {
   override async onClose(connection: Connection): Promise<void> {
     const nonce = attachmentOf(connection)?.nonce;
     if (nonce) this.#ingest?.expireConnection(nonce);
+    // A person's last socket leaving settles their removals and marks the note seen by them as it is (A§14).
+    const leaving = attachmentOf(connection);
+    if (leaving && leaving.kind !== 'anonymous'
+      && ![...this.#all()].some((other) => other !== connection && isOpen(other) && attachmentOf(other)?.principalId === leaving.principalId)) {
+      try {
+        this.#removals?.settle(leaving.principalId);
+        this.#removals?.log.seen(leaving.principalId, Date.now());
+      } catch (error) {
+        console.error('DocDO could not settle removals on close', error);
+      }
+    }
     leavePresence(this.document.awareness, connection, this.getConnections());
     this.#dropWaiting(connection);
     this.#rate.forget(connection);
@@ -2023,8 +2078,11 @@ export class DocDO extends YServer<SyncEnv> {
           }
           return suggested;
         }
-        const outcome = landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
+        const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
           (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+        // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
+        const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
+        const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
         if (!outcome.ok) {
           return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
         }
@@ -2033,6 +2091,7 @@ export class DocDO extends YServer<SyncEnv> {
         if (outcome.changed) {
           this.#comments?.flush();
           this.#projections?.touch();
+          this.#removals?.log.changed(reviewer.id, Date.now());
           if (!this.#versionAuthors.has(reviewer.id)) {
             this.#versionAuthors.add(reviewer.id);
             store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
@@ -2219,6 +2278,98 @@ export class DocDO extends YServer<SyncEnv> {
     return { ok: true, version: { ...meta, title: content.title, markdown: content.markdown } };
   }
 
+  /** Events with only the restores that still stand: an undone one no longer counts (the note is read once). */
+  #standing<T extends RemovalMeta>(log: RemovalLog, events: T[]): T[] {
+    if (!events.some((event) => event.restored.length)) return events;
+    const markdown = this.#capture().markdown;
+    const now = Date.now();
+    return events.map((event) => (event.restored.length ? { ...event, restored: log.standing(event, markdown, now) } : event));
+  }
+
+  /** The note's deletion events, newest first, for any reader (A§14). */
+  async listRemovals(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; removals: RemovalMeta[] } | ReviewRefusal> {
+    // Opening History lists the deletions, so it is what marks the note seen by this reader (A§14).
+    const result = await this.#review(input, 'viewer', (reviewer) => {
+      const log = this.#removals?.log;
+      log?.seen(reviewer.id, Date.now());
+      const listed = log?.list() ?? [];
+      return log ? this.#standing(log, listed) : listed;
+    });
+    return Array.isArray(result) ? { ok: true, removals: result } : result;
+  }
+
+  /** One deletion event with the note as it was just before it, when kept, for any reader. */
+  async getRemoval(input: { id: string; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; removal: RemovalEvent } | ReviewRefusal> {
+    // Restore pressed in the message while its run is still going: the run ends now, so the words come back at once.
+    const result = await this.#review(input, 'viewer', () => {
+      this.#removals?.settleById(input.id);
+      const log = this.#removals?.log;
+      const event = log?.get(input.id) ?? null;
+      return log && event ? this.#standing(log, [event])[0]! : event;
+    });
+    if (result === null) return { ok: false, status: 404, reason: 'not-found' };
+    if ('ok' in result) return result;
+    return { ok: true, removal: result };
+  }
+
+  /**
+   * An editor is restoring passage of the deletion event id with an ordinary edit of their own, which goes in only once
+   * this answers ok: the server decides once, so two people (or a double click) never paste it twice, and words already
+   * back in the note are not pasted again (409 already-restored). With undo, their restore was undone or never
+   * landed, and it can be restored again. History says who restored it.
+   */
+  async removalRestored(input: { id: string; passage: number; byName: string; undo?: boolean; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true } | ReviewRefusal> {
+    const result = await this.#review(input, 'editor', (reviewer) => {
+      const log = this.#removals?.log;
+      if (!log) return 'missing' as const;
+      if (input.undo) return log.release(input.id, input.passage, reviewer.id) ? 'ok' as const : 'missing' as const;
+      this.#removals?.settleById(input.id);
+      return log.restored(input.id, { passage: input.passage, by: reviewer.id, byName: input.byName, at: Date.now() }, this.#capture().markdown);
+    });
+    if (result === 'missing') return { ok: false, status: 404, reason: 'not-found' };
+    if (result === 'already') return { ok: false, status: 409, reason: 'already-restored' };
+    if (result !== 'ok') return result;
+    return { ok: true };
+  }
+
+  /**
+   * Whether someone else changed the note since this reader last saw it (History's dot), and with seen, that they have
+   * now: History is open. Their own edits never raise it.
+   */
+  async historySeen(input: { seen: boolean; reviewer: Reviewer; actor?: CommentActor }): Promise<{ ok: true; unseen: boolean } | ReviewRefusal> {
+    const result = await this.#review(input, 'viewer', (reviewer) => {
+      const log = this.#removals?.log;
+      if (!log) return { unseen: false };
+      if (input.seen) log.seen(reviewer.id, Date.now());
+      return { unseen: log.unseen(reviewer.id) };
+    });
+    if ('ok' in result) return result;
+    return { ok: true, unseen: result.unseen };
+  }
+
+  /**
+   * A version of the note as it was just before a removal of words someone else wrote (A§14), within the note's
+   * version bounds, stored in this turn with no R2 wait as a restore point is. None when nothing changed since the
+   * last version: that version already holds the words.
+   */
+  #saveBefore(content: VersionContent, at: number): void {
+    const versions = this.#versions;
+    const store = this.#store;
+    if (!versions || !store || this.#versionUpdates === 0) return;
+    // At the auto versions' own pace: a run of deletions every few seconds must not push the older versions out.
+    if (at - Number(store.meta('version-auto-at') ?? 0) < ACTIVITY_MS) return;
+    const authorIds = [...this.#versionAuthors];
+    try {
+      const prepared = versions.stage(versions.prepare(content));
+      versions.insert('auto', prepared, { authorIds, at, dedupe: true });
+      if (prepared.staged) store.setMeta(VERSIONS_DIRTY, '1');
+      this.#versionTaken(store, at);
+      void this.#versionsChanged();
+    } catch (error) {
+      console.error('DocDO could not save a version before a removal', error);
+    }
+  }
+
   /**
    * A named version (A§14), for an editor or above. It is captured (and spilled) first; the per-person and per-note
    * caps are checked and the row inserted in one turn of the serialized write after the actor is re-authorized (T2.5),
@@ -2284,6 +2435,8 @@ export class DocDO extends YServer<SyncEnv> {
       outcome = await this.#review(input, 'editor', (reviewer): { point: VersionMeta | null } | ReviewRefusal => {
         if (!target) return { ok: false, status: 404, reason: 'not-found' };
         if (!base) return stale;
+        // Open removals become events of their own before the restore replaces what they compare against.
+        this.#removals?.settleAll();
         const prepared = versions.stage(versions.prepare(this.#capture()));
         const authorIds = [...this.#versionAuthors];
         const stored: { point: VersionMeta | null } = { point: null };
@@ -2306,6 +2459,7 @@ export class DocDO extends YServer<SyncEnv> {
         this.#comments?.flush();
         this.#comments?.reanchor(restored);
         this.#projections?.touch();
+        this.#removals?.log.changed(reviewer.id, Date.now());
         return stored;
       });
     } catch (error) {
@@ -2720,6 +2874,7 @@ export class DocDO extends YServer<SyncEnv> {
     // The count only decides the activity trigger, so a wake may lose a few; the first change is always kept.
     if (this.#versionUpdates === 1 || this.#versionUpdates % 50 === 0) store.setMeta('version-updates', String(this.#versionUpdates));
     const author = isConnection(origin) ? attachmentOf(origin)?.principalId : undefined;
+    if (author) this.#removals?.log.changed(author, Date.now());
     if (author && !this.#versionAuthors.has(author)) {
       this.#versionAuthors.add(author);
       store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));

@@ -1,7 +1,7 @@
 // T6.S8: Diff vs current shares one Myers work budget across the line diff and every word refinement, and renders
 // coarse spans once it is spent, so hundreds of rewritten paragraphs cannot freeze the render that computes them.
 import { describe, expect, it } from 'vitest';
-import { DIFF_WORK_BUDGET, diffText, type DiffBudget, type DiffSpan } from './diff.ts';
+import { DIFF_WORK_BUDGET, diffText, type DiffBudget, type DiffSpan } from './history-diff.ts';
 
 const side = (spans: DiffSpan[], drop: DiffSpan['kind']) => spans.filter((s) => s.kind !== drop).map((s) => s.text).join('');
 
