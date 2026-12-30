@@ -1,7 +1,7 @@
 # Sheet page
 
 A Sheet is an ordinary note whose frontmatter says `page: sheet` and whose first top-level table is the page: it
-fills the note's width with no cell borders, column titles sit over a thin line, and each picture and its notes read as
+fills the window's width with no cell borders, column titles sit over a thin line, and each picture and its notes read as
 one reference. A client without this knows nothing of `page: sheet` and shows a note with a table; so does plain
 Markdown.
 
@@ -69,7 +69,8 @@ At a canvas width of 600 px or less (a side panel, bb's panel, a phone) the rows
 titles stay the header row's own cells, so they are edited where they are: each sits over its column's cell in the
 first row, and every later cell shows its column's title above it (`host/sheet/paint.ts` writes the title onto each
 cell; `sheet.css` shows it and orders the cells). Stacked, the table has one column and no column edges to drag
-(`TableColumnResizePlugin`).
+(`TableColumnResizePlugin`). The page takes a phone's side margins there at any window width, so a Sheet in a
+narrow panel keeps its width for pictures.
 
 ## Spacing
 
@@ -77,6 +78,9 @@ Every Sheet spacing, column-title and divider value is a custom property at the 
 
 | Property | Value | What it is |
 | --- | --- | --- |
+| `--sheet-page-max-width` | none | the page's width; an ordinary note stops at Moss's blocks lane |
+| `--sheet-margin-left`, `--sheet-margin-right` | 3rem, 5rem | the page's side margins; the right one holds the comment gutter's icons |
+| `--sheet-narrow-margin-left`, `--sheet-narrow-margin-right` | 1.5rem, 2.25rem | the side margins at 600 px or less, a phone's |
 | `--sheet-column-gap` | 32px | after each column but the last |
 | `--sheet-row-gap` | 48px | below each row |
 | `--sheet-media-gap` | 8px | below a picture in a cell |
