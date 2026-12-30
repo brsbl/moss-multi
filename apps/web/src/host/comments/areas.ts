@@ -45,6 +45,8 @@ interface Pick {
   nodeKey: string;
   /** Opens moss's comment box on the picture, as Add comment does today. */
   open: () => void;
+  /** The picture shown when the drag or the keyboard pick began (shownPicture): what the part is drawn on. */
+  picture?: string | null;
 }
 
 const picks = new Map<LexicalEditor, Pick>();
@@ -55,6 +57,12 @@ export function startPick(editor: LexicalEditor, nodeKey: string, open: () => vo
   picks.set(editor, { nodeKey, open });
   drafts.delete(editor);
   notifyAreas();
+}
+
+/** A drag or a keyboard pick begins on the waiting picture: the part is drawn on the picture shown now. */
+export function pickBegins(editor: LexicalEditor): void {
+  const pick = picks.get(editor);
+  if (pick && pick.picture === undefined) pick.picture = shownPicture(editor, pick.nodeKey);
 }
 
 export function cancelPick(editor: LexicalEditor): void {
@@ -70,7 +78,7 @@ export function finishPick(editor: LexicalEditor, area: PictureArea | null, word
   if (!pick) return;
   picks.delete(editor);
   if (words) keepWordsWithTheirPart(words.store, words.noteId, pick.nodeKey, area);
-  if (area) holdDraft(editor, pick.nodeKey, area, shownPicture(editor, pick.nodeKey));
+  if (area) holdDraft(editor, pick.nodeKey, area, pick.picture !== undefined ? pick.picture : shownPicture(editor, pick.nodeKey));
   else drafts.delete(editor);
   notifyAreas();
   pick.open();

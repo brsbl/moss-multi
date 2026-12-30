@@ -204,6 +204,14 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the nudge left at once is stored', timeout: PEER_TIMEOUT }).toBeLessThan(shorter - 0.03);
   await ada.goto(`/d/${id}`);
   await ui.waitLive(ada, id);
+  // And one she reloads away from at once, which no unmount saves: the page's going does.
+  await openFromIcon(ada, id, made!.id);
+  const left = (await rows(ada, id))[0]!.area!.h;
+  await picture(ada, id).locator('[data-area-edge="bottom"]').focus();
+  await ada.page.keyboard.press('Shift+ArrowUp');
+  await ada.page.reload();
+  await ui.waitLive(ada, id);
+  await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the nudge reloaded away from is stored', timeout: PEER_TIMEOUT }).toBeLessThan(left - 0.03);
 
   // Someone else is not offered the edges, and the server refuses their reshape.
   await openFromIcon(ben, id, made!.id);

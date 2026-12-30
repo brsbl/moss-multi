@@ -35,6 +35,8 @@ export interface ReconcileOptions {
    * payload and its other props are updated in place, so it keeps its node and payload id.
    */
   payloads?: Readonly<Record<string, PayloadReconciler>>;
+  /** Set by $reconcileRoot: the picture files found once in the note before the edit and once after it. */
+  singleFiles?: ReadonlySet<string>;
 }
 
 /** One replaced run of a text node, in the node's original offsets. */
@@ -524,13 +526,14 @@ const PICTURE_FIELDS = ['src', 'altText'] as const;
 
 /**
  * The one picture in a gap that an edit renamed: the gap's only unpaired picture on each side, alike in every other
- * prop and in its source or its alt text, placed between the same pairs. It is the same picture, so it is updated in
- * place and its comments stay on it. Anything less clear is left unpaired, replaced as before: a comment never moves
- * to another picture.
+ * prop and in its source or its alt text, in the same place: its neighbours on each side (or the parent's edge, as in
+ * a table cell) are the same on both sides. It is the same picture, so it is updated in place and its comments stay on
+ * it. Anything less clear is left unpaired, replaced as before: a comment never moves to another picture.
  */
 function renamedPicture(
   gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
-  paired: ReadonlySet<number>, match: ReadonlyMap<number, unknown>, pairs: ReadonlyArray<[number, number]>,
+  paired: ReadonlySet<number>, match: ReadonlyMap<number, { li: number }>, pairs: ReadonlyArray<[number, number]>,
+  end: readonly [number, number],
 ): [number, number] | null {
   const lone = gapL.filter((k) => !paired.has(k) && liveOwn[k]!.type === 'image');
   const wanted = gapT.filter((k) => !match.has(k) && targets[k]!.type === 'image');
@@ -546,6 +549,11 @@ function renamedPicture(
   };
   if (rest(from) !== rest(to) || !PICTURE_FIELDS.some((key) => from[key] === to[key])) return null;
   if (pairs.some(([l, t]) => (l < li) !== (t < ti))) return null;
+  // Its neighbours: both the parent's start or end, the pair that closes the gap, or a pair made before it.
+  const together = (l: number, t: number) =>
+    (l === -1 && t === -1) || (l === liveOwn.length && t === targets.length) || (l === end[0] && t === end[1]) ||
+    match.get(t)?.li === l || pairs.some(([a, b]) => a === l && b === t);
+  if (!together(li - 1, ti - 1) || !together(li + 1, ti + 1)) return null;
   return [li, ti];
 }
 
@@ -582,6 +590,38 @@ function unsureCopies(liveFull: readonly string[], targetFull: readonly string[]
   };
 }
 
+/**
+ * The pictures in one gap that are the same picture by their file (comments.md §15): a file found once in the note
+ * before the edit and once after it names one picture, whatever changed around it or in its alt text. Paired first,
+ * in order, before any rule about place or alt text. Its other props must match, as a rename's do.
+ */
+function sameFiles(
+  gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
+  single: ReadonlySet<string> | undefined, isUnsure: (side: 'live' | 'target', k: number) => boolean,
+): [number, number][] {
+  if (!single?.size) return [];
+  const rest = (own: SerializedNode) => {
+    const copy = { ...own };
+    for (const key of PICTURE_FIELDS) delete copy[key];
+    return stableStringify(copy);
+  };
+  const byFile = new Map<string, number>();
+  for (const k of gapL) {
+    const own = liveOwn[k]!;
+    if (own.type === 'image' && typeof own.src === 'string' && single.has(own.src) && !isUnsure('live', k)) byFile.set(own.src, k);
+  }
+  const out: [number, number][] = [];
+  let last = -1;
+  for (const k of gapT) {
+    const to = ownOf(targets[k]!);
+    const li = to.type === 'image' && typeof to.src === 'string' && !isUnsure('target', k) ? byFile.get(to.src) : undefined;
+    if (li === undefined || li <= last || rest(liveOwn[li]!) !== rest(to)) continue;
+    out.push([li, k]);
+    last = li;
+  }
+  return out;
+}
+
 function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], options: ReconcileOptions, pending: PendingText): void {
   const live = parent.getChildren();
 
@@ -603,11 +643,29 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   const textOfTarget = (json: SerializedNode): string =>
     payloadTextOf(json, options) ?? (typeof json.text === 'string' ? json.text : childrenOf(json).map(textOfTarget).join(''));
 
+  // A picture found by its file is held like an exact match, though its alt text may change: the gaps fall around it.
+  const held: [number, number, boolean][] = [];
+  {
+    let fromL = -1;
+    let fromT = -1;
+    for (const [li, ti] of [...exact, [live.length, targets.length] as [number, number]]) {
+      const gapL: number[] = [];
+      for (let k = fromL + 1; k < li; k++) gapL.push(k);
+      const gapT: number[] = [];
+      for (let k = fromT + 1; k < ti; k++) gapT.push(k);
+      const unsureAt = (side: 'live' | 'target', k: number) => isUnsure((side === 'live' ? liveFull : targetFull)[k]!);
+      for (const [l, t] of sameFiles(gapL, gapT, liveOwn, targets, options.singleFiles, unsureAt)) held.push([l, t, false]);
+      if (li < live.length) held.push([li, ti, true]);
+      fromL = li;
+      fromT = ti;
+    }
+  }
+
   const match = new Map<number, { li: number; exact: boolean }>();
   const paired = new Set<number>();
   let prevL = -1;
   let prevT = -1;
-  for (const [li, ti] of [...exact, [live.length, targets.length] as [number, number]]) {
+  for (const [li, ti, isExact] of [...held, [live.length, targets.length, true] as [number, number, boolean]]) {
     const gapL: number[] = [];
     for (let k = prevL + 1; k < li; k++) gapL.push(k);
     const gapT: number[] = [];
@@ -621,14 +679,16 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
         paired.add(gapL[gl]!);
         pairs.push([gapL[gl]!, gapT[gt]!]);
       }
-      const picture = renamedPicture(gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs);
+      const picture = renamedPicture(
+        gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs, [li, ti],
+      );
       if (picture) {
         match.set(picture[1], { li: picture[0], exact: false });
         paired.add(picture[0]);
       }
     }
     if (li < live.length && ti < targets.length) {
-      match.set(ti, { li, exact: true });
+      match.set(ti, { li, exact: isExact });
       paired.add(li);
     }
     prevL = li;
@@ -692,12 +752,32 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
  * Reconciles the current tree onto `rootJson` (a serialized editor state's `root`), inside an editor update. Returns
  * the rest to run in later updates (see $ReconcileRest), or null when the tree is already the target's.
  */
+/** The picture files found exactly once in the live tree and exactly once in the target (sameFiles). */
+function singleFiles(root: ElementNode, rootJson: SerializedNode): Set<string> {
+  const count = (counts: Map<string, number>, own: SerializedNode) => {
+    if (own.type === 'image' && typeof own.src === 'string') counts.set(own.src, (counts.get(own.src) ?? 0) + 1);
+  };
+  const inLive = new Map<string, number>();
+  const walkLive = (node: LexicalNode): void => {
+    if (node.getType() === 'image') count(inLive, $ownOfNode(node));
+    if ($isElementNode(node)) for (const child of node.getChildren()) walkLive(child);
+  };
+  walkLive(root);
+  const inTarget = new Map<string, number>();
+  const walkTarget = (json: SerializedNode): void => {
+    count(inTarget, json);
+    for (const child of childrenOf(json)) walkTarget(child);
+  };
+  walkTarget(rootJson);
+  return new Set([...inLive].filter(([src, n]) => n === 1 && inTarget.get(src) === 1).map(([src]) => src));
+}
+
 export function $reconcileRoot(rootJson: SerializedNode, options: ReconcileOptions = {}): $ReconcileRest | null {
   const root = $getRoot();
   const own = $ownOfNode(root);
   if (stableStringify(own) !== stableStringify(ownOf(rootJson))) root.updateFromJSON(rootJson as never);
   const pending: PendingText = [];
-  $reconcileChildren(root, childrenOf(rootJson), options, pending);
+  $reconcileChildren(root, childrenOf(rootJson), { ...options, singleFiles: singleFiles(root, rootJson) }, pending);
   if (!pending.length) return null;
   return () => {
     for (let k = pending.length - 1; k >= 0; k--) {
