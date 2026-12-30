@@ -36,11 +36,9 @@ it("keeps bb's address on the note Back returns to, though moss takes that Back 
   const stop = onNotePopState(moss);
   window.history.pushState(null, '', pageOf('/d/b'));
   expect(posted.at(-1)).toBe('/d/b');
-  const back = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true, capture: true }));
   window.history.back();
-  await back;
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(moss).toHaveBeenCalledTimes(1);
+  // Moss's handler stops the event from reaching any later listener; it is the one called.
+  await vi.waitFor(() => expect(moss).toHaveBeenCalledTimes(1));
   expect(posted.at(-1)).toBe('/d/a');
   stop();
 });

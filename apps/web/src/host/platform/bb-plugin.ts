@@ -1,4 +1,3 @@
-/// <reference types="vite/client" />
 // The bb plugin's host (types.ts): Moss Next, the client served from bb's own address by apps/bb-plugin. bb matches
 // plugin routes by exact path, so the app's own address rides in the page's ?p= (/m?p=/d/<id>), its API calls go to
 // one forwarding route (/m-api?p=/api/...), and each socket first asks for a single-use ticket. The plugin holds the
