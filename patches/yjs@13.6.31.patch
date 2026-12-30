@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d0884aabbae 100644
+index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471fac2fa022 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -257,11 +257,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -490,7 +490,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    }
  
    /**
-@@ -9651,6 +9996,103 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9651,6 +9996,104 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -570,14 +570,15 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
 +/**
 + * moss-multi patch (T9.57): gives a dead home's copy the home's current attributes (some may have been set while it was
 + * kept, by a change no undo step of this copy holds).
-+ * Only keys whose current value the redo step does not itself put back.
++ * Every key, also one whose current value the redo step holds: a value under a dead home is not redone on its
++ * own (its parent is dead), so the copy would read without its type. redoItem then returns the copied value.
 + * @param {Transaction} transaction @param {Item} home @param {Item} copy @param {Set<any>} redoitems
 + */
 +const copyAttributes = (transaction, home, copy, redoitems) => {
 +  const from = /** @type {any} */ (home.content).type;
 +  const to = /** @type {any} */ (copy.content).type;
 +  from._map.forEach((/** @type {any} */ entry, /** @type {string} */ key) => {
-+    if (redoitems.has(entry) || to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
++    if (to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
 +      return
 +    }
 +    const values = entry.content.getContent();
@@ -594,7 +595,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
  /**
   * Redoes the effect of this operation.
   *
-@@ -9673,6 +10115,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9673,6 +10116,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -613,7 +614,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9686,10 +10140,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9686,10 +10141,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -642,7 +643,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9731,6 +10200,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9731,6 +10201,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -654,7 +655,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9766,6 +10240,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9766,6 +10241,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -665,7 +666,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
    return redoneItem
  };
  
-@@ -10047,9 +10525,17 @@ class Item extends AbstractStruct {
+@@ -10047,9 +10526,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -685,7 +686,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10149,6 +10635,12 @@ class Item extends AbstractStruct {
+@@ -10149,6 +10636,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -698,7 +699,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
      }
    }
  
-@@ -10398,6 +10890,8 @@ exports.emptySnapshot = emptySnapshot;
+@@ -10398,6 +10891,8 @@ exports.emptySnapshot = emptySnapshot;
  exports.encodeRelativePosition = encodeRelativePosition;
  exports.encodeSnapshot = encodeSnapshot;
  exports.encodeSnapshotV2 = encodeSnapshotV2;
@@ -708,7 +709,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..604286096ecc0aae3f915776aebb6d08
  exports.encodeStateAsUpdateV2 = encodeStateAsUpdateV2;
  exports.encodeStateVector = encodeStateVector;
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa78577ccc 100644
+index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca4304502b728280 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -220,11 +220,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -1199,7 +1200,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    }
  
    /**
-@@ -9614,6 +9959,103 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9614,6 +9959,104 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -1279,14 +1280,15 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
 +/**
 + * moss-multi patch (T9.57): gives a dead home's copy the home's current attributes (some may have been set while it was
 + * kept, by a change no undo step of this copy holds).
-+ * Only keys whose current value the redo step does not itself put back.
++ * Every key, also one whose current value the redo step holds: a value under a dead home is not redone on its
++ * own (its parent is dead), so the copy would read without its type. redoItem then returns the copied value.
 + * @param {Transaction} transaction @param {Item} home @param {Item} copy @param {Set<any>} redoitems
 + */
 +const copyAttributes = (transaction, home, copy, redoitems) => {
 +  const from = /** @type {any} */ (home.content).type;
 +  const to = /** @type {any} */ (copy.content).type;
 +  from._map.forEach((/** @type {any} */ entry, /** @type {string} */ key) => {
-+    if (redoitems.has(entry) || to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
++    if (to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
 +      return
 +    }
 +    const values = entry.content.getContent();
@@ -1303,7 +1305,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
  /**
   * Redoes the effect of this operation.
   *
-@@ -9636,6 +10078,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9636,6 +10079,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -1322,7 +1324,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9649,10 +10103,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9649,10 +10104,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -1351,7 +1353,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9694,6 +10163,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9694,6 +10164,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -1363,7 +1365,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9729,6 +10203,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9729,6 +10204,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -1374,7 +1376,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
    return redoneItem
  };
  
-@@ -10010,9 +10488,17 @@ class Item extends AbstractStruct {
+@@ -10010,9 +10489,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -1394,7 +1396,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10112,6 +10598,12 @@ class Item extends AbstractStruct {
+@@ -10112,6 +10599,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -1407,7 +1409,7 @@ index 10d633d8e71171b2702c45376553832504921877..405dbd92b48267e21b1f2fd9c29ed2aa
      }
    }
  
-@@ -10295,5 +10787,5 @@ if (glo[importIdentifier] === true) {
+@@ -10295,5 +10788,5 @@ if (glo[importIdentifier] === true) {
  }
  glo[importIdentifier] = true;
  

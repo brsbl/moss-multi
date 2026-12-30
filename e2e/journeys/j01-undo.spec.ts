@@ -359,17 +359,7 @@ for (const { what, select, deleted } of [
     await ada.page.keyboard.press('Backspace');
     expect(await converged(ada, ben, id, 'deleted')).toBe(deleted);
     await release();
-    await ada.page.waitForTimeout(NEW_STEP_MS + 5_000);
-    // KEEPDBG
-    const probe = () => ada.page.evaluate(() => (globalThis as Record<string, unknown>).__keepRedo);
-    console.log('KEEPDBG col-3 before undo', what, JSON.stringify(await probe()));
-    await ada.page.keyboard.press(UNDO);
-    for (const wait of [0, 300, 1500, 4000]) {
-      await ada.page.waitForTimeout(wait);
-      console.log('KEEPDBG col-3 after undo +' + wait, what, JSON.stringify([await docText(ada, id), await docText(ben, id)]));
-    }
-    await ada.page.keyboard.press(REDO);
-    await ada.page.waitForTimeout(1500);
+    await ada.page.waitForTimeout(NEW_STEP_MS);
     const undone = await press(ada, ben, id, UNDO, 1, ['BEN']);
     expect(undone, 'only Ada\'s line is undone').toBe('Intro line.\n\nBEN ');
     expect(await press(ada, ben, id, REDO, 1, []), 'redo replays Ada\'s delete').toBe(deleted);

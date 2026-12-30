@@ -110,12 +110,7 @@ export function lostOnArrival(doc: Y.Doc, structs: readonly (Y.Item | Y.GC | Y.S
     if (struct.parentSub !== null) continue;
     const origin = known(struct.origin);
     const right = known(struct.rightOrigin);
-    if (origin instanceof Y.GC || right instanceof Y.GC) {
-      // KEEPDBG
-      const parentItem = struct.parent instanceof Y.AbstractType ? struct.parent._item : null;
-      console.log('KEEPDBG lostOnArrival', JSON.stringify({ content: struct.content.constructor.name, str: struct.content instanceof Y.ContentString ? struct.content.str : null, keys: struct.content instanceof Y.ContentType ? [...(struct.content.type as Y.Map<unknown>)._map.keys()] : null, sub: struct.parentSub, id: struct.id, o: struct.origin, ro: struct.rightOrigin, oKind: origin?.constructor.name, oLen: origin?.length, rKind: right?.constructor.name, parentId: parentItem?.id ?? null, parentDeleted: parentItem?.deleted ?? null, parentRaw: struct.parent instanceof Y.AbstractType ? 'type' : struct.parent }));
-      return true;
-    }
+    if (origin instanceof Y.GC || right instanceof Y.GC) return true;
     const parent = struct.parent;
     if (parent && !(parent instanceof Y.AbstractType) && typeof parent !== 'string' && !struct.origin && !struct.rightOrigin) {
       const holder = known(parent as Y.ID);

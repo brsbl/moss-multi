@@ -44,11 +44,8 @@ test('j01 keep: Ada undoes her new line and redoes it before Ben\'s words in it 
   const { ada, ben, id } = await shared(actors, stack.baseUrl, 'Intro line.', { benSeverable: true });
   await adaNewLine(ada, ben, id);
   await benTypesHeld(ben, id);
-  // KEEPDBG
-  console.log('KEEPDBG before undo', JSON.stringify(await ada.page.evaluate(() => [(globalThis as Record<string, unknown>).__keepRedo, Date.now()])));
   const undone = await pressUntil(ada, id, UNDO, 'Intro line.', 4);
   expect(await docText(ada, id)).toBe('Intro line.');
-  console.log('KEEPDBG before redo', JSON.stringify(await ada.page.evaluate(() => [(globalThis as Record<string, unknown>).__keepRedo, Date.now()])));
   await pressUntil(ada, id, REDO, 'Intro line.\n\nAlpha', undone.length);
   expect(await docText(ada, id), 'her redo brings her line back on her screen').toBe('Intro line.\n\nAlpha');
   await deliverBen(ada, ben, id);

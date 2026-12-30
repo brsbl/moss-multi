@@ -939,8 +939,6 @@ export class DocSession {
   #redoFlag(): void {
     const peers = [...this.provider.awareness.getStates().keys()].some((client) => client !== this.doc.clientID);
     redoInPlace(this.doc, this.#socketOpen && peers);
-    // KEEPDBG: what the flag was made from, for the browser legs.
-    (globalThis as Record<string, unknown>).__keepRedo = { at: Date.now(), socketOpen: this.#socketOpen, peers, keys: [...this.provider.awareness.getStates().keys()], doc: this.doc.clientID, awareness: this.provider.awareness.clientID, flag: (this.doc as unknown as { _redoInPlace?: boolean })._redoInPlace };
   }
 
   #opened(): void {

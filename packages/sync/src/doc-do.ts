@@ -1161,9 +1161,7 @@ export class DocDO extends YServer<SyncEnv> {
       let decoded: ReturnType<typeof Y.decodeUpdate>;
       try {
         decoded = Y.decodeUpdate(frame.update);
-      } catch (error) {
-        // KEEPDBG
-        console.log('KEEPDBG decode', String(error), JSON.stringify((error as Error).stack ?? ''), Array.from(frame.update.slice(0, 200)).join(','));
+      } catch {
         this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
         return;
       }
@@ -1252,9 +1250,6 @@ export class DocDO extends YServer<SyncEnv> {
     // nor parked.
     const threw = applied.some((struct) => !(struct instanceof Y.Skip) && struct.id.clock + struct.length > Y.getState(yStore, struct.id.client));
     if (threw || yStore.pendingStructs !== null || yStore.pendingDs !== null) {
-      // KEEPDBG
-      const describe = (struct: Y.Item | Y.GC | Y.Skip) => struct instanceof Y.Item ? { id: struct.id, content: struct.content.constructor.name, str: struct.content instanceof Y.ContentString ? struct.content.str : null, o: struct.origin, ro: struct.rightOrigin, sub: struct.parentSub, parent: struct.parent instanceof Y.AbstractType ? (struct.parent._item?.id ?? 'root') : struct.parent, state: Y.getState(yStore, struct.id.client), deleted: struct.deleted } : { id: struct.id, kind: struct.constructor.name, len: struct.length };
-      console.log('KEEPDBG afterFrame', JSON.stringify({ threw: applied.filter((struct) => !(struct instanceof Y.Skip) && struct.id.clock + struct.length > Y.getState(yStore, struct.id.client)).map(describe), all: applied.map(describe), pendingMissing: yStore.pendingStructs ? [...yStore.pendingStructs.missing] : null, pendingDs: yStore.pendingDs ? Y.decodeUpdate(yStore.pendingDs).ds : null }));
       yStore.pendingStructs = null;
       yStore.pendingDs = null;
       this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
@@ -3448,7 +3443,6 @@ export class DocDO extends YServer<SyncEnv> {
       if (this.#refused(connection, attachment, overCap, missing, undefined, leased)) return;
       payloads.addReaders(id, [attachment.principalId]);
       if (!payloads.applyFrame(id, data, connection)) {
-        console.log('KEEPDBG payload unresolved', id); // KEEPDBG
         this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
         return;
       }
@@ -3554,7 +3548,6 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   #refuse(connection: Connection, reason: WriteRefusalReason, code: number, limit: DocLimit = 'state'): true {
-    console.log('KEEPDBG refuse', String(reason), JSON.stringify(new Error().stack ?? '')); // KEEPDBG
     // `limit` is additive: a client from before it reads the bytes notice.
     const event: ServerEvent = limit === 'state' ? { t: 'write-refused', reason } : { t: 'write-refused', reason, limit };
     this.sendCustomMessage(connection, JSON.stringify(event));
