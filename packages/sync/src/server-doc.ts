@@ -242,12 +242,15 @@ export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: 
     // A payload's removed blocks are not read in a live copy: its contents are text runs, never nested blocks.
     for (const [id, update] of mirror.written()) add(id, mirror.payload(id), mirror.payload(id), update);
     if (spots) {
-      // A payload dropped with its block (a code block removed): a line typed into it since would go with it.
+      // A payload dropped with its block (a code block removed): a line typed into it since would go with it. An empty
+      // block may have no stored payload yet: its state is empty.
       const kept = regRefs(mirror.doc);
       const source = payloadSourceOf(live);
       for (const id of regRefs(live).keys()) {
-        const state = kept.has(id) || spots[id] ? null : source.read(id);
-        if (state) spots[id] = [[`=${[...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))].map(([c, k]) => `${c}:${k}`).join(' ')}`]];
+        if (kept.has(id) || spots[id]) continue;
+        const state = source.read(id);
+        const clocks = state ? [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))].map(([c, k]) => `${c}:${k}`) : [];
+        spots[id] = [[`=${clocks.join(' ')}`]];
       }
     }
     verify?.(mirror);
