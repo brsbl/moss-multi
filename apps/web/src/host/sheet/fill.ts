@@ -3,9 +3,8 @@
 // upload finishes: the first in that cell while it holds what it held then, each next one in the next empty cell after
 // the last one's, in the order given, with rows added as needed. A cell someone has written in or put a picture in
 // meanwhile, or one that is gone with its row or column, is passed over for the next empty cell from the place it had;
-// a table replaced meanwhile is followed to the table in its place; with none, a picture goes on a new line at the end
-// of the note. So nothing lands over words, and a picture
-// that uploaded always lands where she can see it. A failed upload keeps its cell. Until the last one lands, leaving
+// with the table gone, each picture goes on a new line where the table was, never into another table. So nothing lands
+// over words, and a picture that uploaded always lands where she can see it. A failed upload keeps its cell. Until the last one lands, leaving
 // the page or the note's pane asks first (landing.ts).
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
 import { $findMatchingParent } from '@lexical/utils';
@@ -13,6 +12,7 @@ import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type Lexical
 import { DOC_ID_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
 import { AnnouncedRefusal } from '../refusal.ts';
 import { onPicked } from '../media/pick-slots.ts';
+import { UNTRACKED_TAG } from '../collab/origins.ts';
 import { trackSheetFill } from './landing.ts';
 import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTables, isSheetEditor, readIn } from './table.ts';
 
@@ -27,11 +27,13 @@ export interface SheetFill {
 }
 
 /** The next empty body cell after the one at `after` (from the first when it is before them, from the last when past
- * them), adding rows at the end as needed; null for a table with no columns. */
-function $nextEmptyCell(table: TableNode, after: number): TableCellNode | null {
+ * them), adding rows at the end as needed when `grow`; null for a table with no columns, or with no such cell and not
+ * `grow`. */
+function $nextEmptyCell(table: TableNode, after: number, grow: boolean): TableCellNode | null {
   let cells = $bodyCells(table);
   for (let at = Math.max(-1, Math.min(after, cells.length - 1)) + 1; ; at += 1) {
     if (at >= cells.length) {
+      if (!grow) return null;
       $appendRow(table);
       cells = $bodyCells(table);
       if (at >= cells.length) return null;
@@ -67,7 +69,9 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     if (!cell || !table || !$isSheetTable(table)) return null;
     return {
       key: cell.getKey(), index: $bodyCells(table).findIndex((body) => body.is(cell)), contents: $contentsOf(cell),
-      table: table.getKey(), tableIndex: $sheetTables().findIndex((sheet) => sheet.is(table)),
+      table: table.getKey(),
+      // Where the table is, for when it is gone: the blocks beside it.
+      before: table.getPreviousSibling()?.getKey() ?? null, after: table.getNextSibling()?.getKey() ?? null,
     };
   });
   if (!held) return null;
@@ -85,28 +89,50 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
   }
   /** The cell the last one took, and its place then; none yet: the cell held. */
   let last: { key: string; index: number } | null = null;
+  /** The last picture placed where the table was, once it is gone. */
+  let outside: string | null = null;
+  /** A picture with its table gone: on a new line where the table was, after the ones placed there before it. */
+  const $placeOutside = (node: LexicalNode) => {
+    const attached = (key: string | null) => {
+      const found = key ? $getNodeByKey(key) : null;
+      return found?.isAttached() && found.getParent()?.is($getRoot()) ? found : null;
+    };
+    const previous = attached(outside) ?? attached(held.before);
+    const next = previous ? null : attached(held.after);
+    if (previous) previous.insertAfter(node);
+    else if (next) next.insertBefore(node);
+    else $getRoot().append(node);
+    outside = node.getKey();
+  };
+  /** The cell the next one takes, in the table held while it is on the page (never another table in its place). */
+  const $target = (grow: boolean) => {
+    const table = $sheetTables().find((sheet) => sheet.getKey() === held.table) ?? null;
+    if (!table) return null;
+    const there = $cellIn(table, last ? last.key : held.key);
+    const place = (cell: TableCellNode) => $bodyCells(table).findIndex((body) => body.is(cell));
+    const cell = !last && there && $contentsOf(there) === held.contents
+      ? there
+      : $nextEmptyCell(table, there ? place(there) : (last ? last.index : held.index) - 1, grow);
+    return cell ? { cell, index: place(cell) } : null;
+  };
   return {
     release,
     place: (make) => {
       if (done) return;
+      // A row the picture needs is added first, in an update no undo takes back: undoing the pictures takes out only
+      // them, and the row stays with whatever anyone has written in it since, online or not.
+      editor.update(() => {
+        if (!$target(false)) $target(true);
+      }, { discrete: true, tag: UNTRACKED_TAG });
       editor.update(() => {
         const node = make ? make() : null;
-        // The table held, or the one in its place now.
-        const tables = $sheetTables();
-        const table = tables.find((sheet) => sheet.getKey() === held.table) ?? tables[held.tableIndex] ?? null;
-        const there = table ? $cellIn(table, last ? last.key : held.key) : null;
-        const place = (cell: TableCellNode) => $bodyCells(table!).findIndex((body) => body.is(cell));
-        const cell = !table
-          ? null
-          : !last && there && $contentsOf(there) === held.contents
-            ? there
-            : $nextEmptyCell(table, there ? place(there) : (last ? last.index : held.index) - 1);
-        if (!cell) {
-          if (node) $getRoot().append(node);
+        const target = $target(false);
+        if (!target) {
+          if (node) $placeOutside(node);
           return;
         }
-        last = { key: cell.getKey(), index: place(cell) };
-        if (node) cell.append(node);
+        last = { key: target.cell.getKey(), index: target.index };
+        if (node) target.cell.append(node);
       }, { discrete: true });
     },
   };
@@ -157,10 +183,10 @@ export function pasteIntoSheet(
 export function holdSheetPick<R extends object>(editor: LexicalEditor, make: (result: R) => LexicalNode): { release(): void } | null {
   const fill = holdSheetFill(editor, selectionAnchorKey(editor));
   if (!fill) return null;
-  onPicked<R>((result) => fill.place(result ? () => make(result) : null));
+  const forget = onPicked<R>((result) => fill.place(result ? () => make(result) : null));
   return {
     release: () => {
-      onPicked(null);
+      forget();
       fill.release();
     },
   };

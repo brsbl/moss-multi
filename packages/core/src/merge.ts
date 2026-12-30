@@ -291,11 +291,36 @@ function lineStarts(text: string, from: number, to: number): number[] {
   return starts;
 }
 
+/** A word, a run of spaces, or any other single character: one regex step each, so the scan is linear. */
+const WORD = /[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu;
+
+/**
+ * The runs of a line pair too changed for a character diff (a note added after every picture of a row), diffed by
+ * word: a few long insertions are a short word diff. Past the region's limit too, the line is replaced whole.
+ */
+function wordRuns(base: string, side: string, start: number, end: number, from: number, to: number, budget: MergeBudget, out: Run[]): void {
+  const ids = new Map<string, number>();
+  const sizes: number[] = [];
+  const encode = (text: string, at: number, stop: number): Int32Array => Int32Array.from(text.slice(at, stop).match(WORD) ?? [], (word) => {
+    let id = ids.get(word);
+    if (id === undefined) {
+      ids.set(word, (id = ids.size));
+      sizes.push(word.length);
+    }
+    return id;
+  });
+  const a = encode(base, start, end);
+  const b = encode(side, from, to);
+  // Searched as lines are (anchored on words found once on each side, up to the region's own limit), not held to
+  // DENSE_WORK: long insertions are what make the pair dense, not a rewrite.
+  unitRuns(tokenRuns(a, b, true, budget, false), (i) => sizes[a[i]!]!, (j) => sizes[b[j]!]!, start, from, out);
+}
+
 /**
  * The character runs of a region whose line diff ran past its limit: its lines are paired in order and each pair is
- * diffed by character, on at most DIFF_WORK steps in all (what one diff of the whole region could take), so a long run
- * of slightly changed lines is not taken for a deletion. Lines past the shorter side, and pairs past that limit, are
- * replaced whole.
+ * diffed by character (by word when that is too dense), on at most DIFF_WORK steps in all (what one diff of the whole
+ * region could take), so a long run of slightly changed lines is not taken for a deletion. Lines past the shorter side,
+ * and pairs past that limit, are replaced whole.
  */
 function coarseRuns(base: string, side: string, region: Run, budget: MergeBudget, strict: boolean, out: Run[]): void {
   const baseStarts = lineStarts(base, region.start, region.end);
@@ -306,7 +331,9 @@ function coarseRuns(base: string, side: string, region: Run, budget: MergeBudget
   for (let k = 0; k < pairs; k++) {
     const a = codePoints(base, baseStarts[k]!, baseStarts[k + 1]!);
     const b = codePoints(side, sideStarts[k]!, sideStarts[k + 1]!);
-    unitRuns(tokenRuns(a, b, false, own, false), unitSize(a), unitSize(b), baseStarts[k]!, sideStarts[k]!, out);
+    const fine = tokenRuns(a, b, false, own, false);
+    if (fine.some((run) => run.coarse)) wordRuns(base, side, baseStarts[k]!, baseStarts[k + 1]!, sideStarts[k]!, sideStarts[k + 1]!, own, out);
+    else unitRuns(fine, unitSize(a), unitSize(b), baseStarts[k]!, sideStarts[k]!, out);
   }
   if (baseStarts[pairs]! < region.end || sideStarts[pairs]! < region.to) {
     out.push({ start: baseStarts[pairs]!, end: region.end, from: sideStarts[pairs]!, to: region.to });
@@ -343,7 +370,14 @@ function sideEdits(base: string, side: string, budget: MergeBudget, strict: bool
     }
     const a = codePoints(base, region.start, region.end);
     const b = codePoints(side, region.from, region.to);
-    unitRuns(tokenRuns(a, b, false, budget, strict), unitSize(a), unitSize(b), region.start, region.from, runs);
+    const fine = tokenRuns(a, b, false, budget, strict);
+    // A character diff that gave up would replace the whole region, and a run of lines each slightly changed (a note
+    // added under every picture of a board) would read as its deletion: its lines are compared in pairs instead.
+    if (fine.some((run) => run.coarse)) {
+      coarseRuns(base, side, region, budget, strict, runs);
+      continue;
+    }
+    unitRuns(fine, unitSize(a), unitSize(b), region.start, region.from, runs);
   }
   let deleted = 0;
   let newline = -1; // the first newline at or after the last joined run's end, or base.length

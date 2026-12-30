@@ -149,6 +149,58 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     }
   }
 
+  for (const [kind, head] of [['a Sheet', `${SHEET}${WIDTHS}\n`], ['an ordinary table', '']] as const) {
+    it(`on ${kind}, captions under the pictures and a new row in one push land, and words typed meanwhile stay`, () => {
+      const live = dropped(head);
+      const base = exported(live);
+      const ben = copyOf(live);
+      const typed = bodyState(ben);
+      cellAt(typed, 2).children![0]!.children = [{ type: 'text', text: 'Typed', detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+      reconcileBody(ben, typed, 'typing');
+      const next = base
+        .replace('![a.png](assets/a.png)', () => '![a.png](assets/a.png)\\n\\nUnder a')
+        .replace('![b.png](assets/b.png)', () => '![b.png](assets/b.png)\\n\\nUnder b')
+        .replace(/\n?$/, (end) => `\n| Belt | Linen | Added. |${end}`);
+      expect(next).toContain('| Wide and quiet. |\n| Belt | Linen | Added. |');
+      expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+      expect(exported(live), 'the push lands as written').toBe(next);
+      Y.applyUpdate(live, Y.encodeStateAsUpdate(ben));
+      Y.applyUpdate(ben, Y.encodeStateAsUpdate(live));
+      expect(exported(live), 'Ben\'s words stay, before the picture').toBe(next.replace('| \\n![b.png]', () => '| Typed\\n\\n![b.png]'));
+      expect(exported(ben), 'both see the same').toBe(exported(live));
+    });
+  }
+
+  it('on a Sheet with an empty intro line and a second section, a caption under every picture lands, two pictures in one cell too', () => {
+    const coats = ['| Picture | Type | Notes |', '| --- | --- | --- |', '| ![a.png](assets/a.png)\\n\\n![c.png](assets/c.png) | Serif | Like one. |', '| ![b.png](assets/b.png) | Sans | Wide and quiet. |'];
+    const shoes = ['| Picture | Notes |', '| --- | --- |', '| ![d.png](assets/d.png) | Boots. |'];
+    const live = docOf(`${SHEET}Intro\n\n${coats.join('\n')}\n\n## Shoes\n\n${shoes.join('\n')}\n`);
+    // As the board is in the editor: the intro line not yet written, and moss's empty line before each picture.
+    const state = bodyState(live);
+    const { root } = state as unknown as { root: Json };
+    root.children![0] = { ...EMPTY };
+    for (const table of root.children!.filter((block) => block.type === 'table')) {
+      for (const row of table.children!.slice(1)) {
+        const cell = row.children![0]!;
+        cell.children = cell.children!.flatMap((block) => [{ ...EMPTY }, block]);
+      }
+    }
+    reconcileBody(live, state, 'drop');
+    const base = exported(live);
+    expect(base, 'the export keeps the empty lines').toContain('| \\n![a.png](assets/a.png)\\n\\n![c.png](assets/c.png) |');
+    const ben = copyOf(live);
+    const typed = bodyState(ben);
+    cellAt(typed, 2).children![0]!.children = [{ type: 'text', text: 'Typed', detail: 0, format: 0, mode: 'normal', style: '', version: 1 }];
+    reconcileBody(ben, typed, 'typing');
+    const next = base.replace(/!\[([abc])\.png\]\(assets\/[abc]\.png\)/g, (picture, name: string) => `${picture}\\n\\nSource: shop.example/${name}\\n\\nNote: wool`);
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
+    expect(exported(live), 'the push lands as written').toBe(next);
+    Y.applyUpdate(live, Y.encodeStateAsUpdate(ben));
+    Y.applyUpdate(ben, Y.encodeStateAsUpdate(live));
+    expect(exported(live), 'Ben\'s words stay, before the picture').toBe(next.replace('| \\n![b.png]', () => '| Typed\\n\\n![b.png]'));
+    expect(exported(ben), 'both see the same').toBe(exported(live));
+  });
+
   it('still refuses a push that writes a cell the way moss would not store it', () => {
     const live = dropped(`${SHEET}${WIDTHS}\n`);
     const base = exported(live);
@@ -170,6 +222,15 @@ describe('an agent changing one Sheet width @p:agt-1 @p:tech-5', () => {
     const next = base.replace('400, 200, 300', () => '100, 200, 300');
     expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live), 'the third keeps its width').toBe(next);
+    expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(next);
+  });
+
+  it('lands a width one pixel off what it was, as written', () => {
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
+    const base = exported(live);
+    const next = base.replace('400, 200, 300', () => '400, 200, 301').replace('| Serif |', () => '| Sans |');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live), 'saved as 301, not left at 300').toBe(next);
     expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(next);
   });
 });

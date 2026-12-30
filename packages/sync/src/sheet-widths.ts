@@ -50,8 +50,8 @@ export function sharedWidths(map: Y.Map<unknown>, ids: readonly (string | null)[
 export const $sharedWidthsOf = (binding: Binding, table: ElementNode): number[] | null =>
   sharedWidths(sheetWidthsMap(binding.doc), $columnIds(binding, table));
 
-/** Widths a resize left a column at: within a pixel, as moss rounds them. */
-const near = (a: number, b: number): boolean => Math.abs(a - b) <= 1;
+/** A column a resize left as it was: within `tolerance` px (a browser's drag measures within a pixel, as moss rounds). */
+const near = (a: number, b: number, tolerance: number): boolean => Math.abs(a - b) <= tolerance;
 
 /** What the first widths written add up to: the blocks lane's width, so a reader that lays a file's widths out as
  * pixels shows them at a note's width. */
@@ -65,6 +65,7 @@ const FIRST_TOTAL = 960;
  */
 export function writeWidths(
   map: Y.Map<unknown>, ids: readonly (string | null)[], before: readonly (number | undefined)[], after: readonly number[] | null,
+  tolerance = 0,
 ): void {
   if (!after) {
     for (const id of ids) if (id !== null && map.has(id)) map.delete(id);
@@ -73,7 +74,7 @@ export function writeWidths(
   const changed = ids.flatMap((id, index) => {
     const was = before[index];
     const width = after[index];
-    return id !== null && isWidth(width) && !(isWidth(was) && near(was, width)) ? [index] : [];
+    return id !== null && isWidth(width) && !(isWidth(was) && near(was, width, tolerance)) ? [index] : [];
   });
   if (!changed.length) return;
   // The map's scale against this window's: what it holds for the columns shown, against how wide they showed.

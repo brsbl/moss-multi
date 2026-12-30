@@ -94,7 +94,8 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
         if (!changed || !(own || had)) continue;
         const share = own ? own.reduce((sum, width) => sum + width, 0) / own.length : undefined;
         const shown = plan.ids.map((id) => (start ? (id === null ? undefined : start.get(id)) : share));
-        binding.doc.transact(() => writeWidths(map, plan.ids, shown, own && own.length === plan.ids.length ? own : null), binding);
+        // A drag measures within a pixel: a column it left within one is not written.
+        binding.doc.transact(() => writeWidths(map, plan.ids, shown, own && own.length === plan.ids.length ? own : null, 1), binding);
       }
     }
     refresh();

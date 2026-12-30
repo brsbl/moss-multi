@@ -21,15 +21,19 @@ one per cell of that table. Where they go is held when she drops, pastes or open
 selection. Each lands as its own upload finishes: the first in the cell she chose while it holds what it held then,
 each next one in the next empty body cell after the last one's, in reading order and in the order given, with rows
 added at the end as needed. A cell that someone has written in or put a picture in meanwhile, or that is gone with its
-row or column, is passed over for the next empty cell from the place it had; with no table left, a picture goes on a
-new line at the end of the note. So nothing lands over words, a picture that uploaded always lands where she can see
+row or column, is passed over for the next empty cell from the place it had; with that table gone, a picture goes on a
+new line where it was, never into another table. So nothing lands over words, a picture that uploaded always lands where she can see
 it, and someone dropping after another person's drop has arrived gets cells of their own. Two drops on the same cell at
 the same instant, before either has arrived at the other, both land in that cell, as on any table: nothing is lost
 and nothing moves afterwards. A failed upload keeps its cell empty, so the others neither shift nor drop. Each picture
-is its own edit, as moss's single-file drop is.
+is its own edit, as moss's single-file drop is. A row added for them is not: it is added in an update no undo takes
+back (`UNTRACKED_TAG`, `host/collab/origins.ts`), so undoing a drop takes out only its pictures, and the row stays
+with whatever anyone has typed in it, online or not. A row the drop added that no one has typed in stays too, empty.
 
 Several files chosen in the picker go the same way: each lands as its own answer arrives, and one that fails, or
-whose answer is cut off, keeps its cell without holding back the others. A picture is placed as moss's own drop
+whose answer is cut off, keeps its cell without holding back the others. Each pick takes its own listener when it
+starts, so a second pick made while the first still uploads lands its pictures in its own cells, and the first's in
+its. A picture is placed as moss's own drop
 places it: added to the cell, after what is there, never in place of a paragraph, even an empty one, so words someone
 types in that paragraph meanwhile stay.
 
@@ -42,7 +46,11 @@ each file through `host/media/pick-slots.ts` as it uploads), moss's `App` and `u
 a pane). Moss's upload code is unchanged.
 
 An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
-is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`).
+is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`),
+also when it adds or removes rows beside them, and keeps the empty lines moss leaves before and between pictures and
+above the table, which the file cannot say back. A note added under every picture of a large board changes every row's
+line by long insertions; the merge compares those lines one by one, by word when they are too changed for a character
+diff (`packages/core/src/merge.ts`), so the push lands instead of reading as a deletion of the board.
 
 A picture is drawn as moss draws it, at most its cell's width and moss's picture height. The table lays out at fixed
 column widths, so a cell's width never depends on its pictures.
@@ -58,7 +66,8 @@ dragging different edges at once, in windows of any size, both keep theirs. The 
 widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
 or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
 the table has no widths and its columns are equal. When a file write changes any width, a column it leaves out keeps
-the width it showed.
+the width it showed, and each width it gives is kept exactly; only a drag in the browser, which measures within a
+pixel, leaves a column it moved by one pixel or less as it was.
 
 In the file, a Sheet's widths are moss's own comment line before the table:
 

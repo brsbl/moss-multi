@@ -1,13 +1,14 @@
 // Two editors wired as the vendored collaboration plugin wires them (A§10.2), on a Sheet (docs/design/sheet-page.md):
 // a Sheet's column widths are shared, column by column, and an ordinary note's are not; an undo takes a resize back.
 // Two people's pictures landing in the same cell at the same instant both stay there, as in any table: none is lost.
+// Undoing a drop takes out only its pictures: a row it added stays, with what anyone typed in it, online or not.
 // Typing in a column someone deletes behaves as on any table (known; kept words cover it), so it is not asserted here.
 // @p:col-1 @p:R11 @p:note-8
 import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
 import {
   $createTableNodeWithDimensions, $isTableCellNode, $isTableNode, $isTableRowNode, type TableCellNode, type TableNode,
 } from '@lexical/table';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type TextNode } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type ElementNode, type TextNode } from 'lexical';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { createConverterEditor } from '@moss-multi/sync/converter';
@@ -225,6 +226,35 @@ describe('two people dropping pictures on a Sheet at once @p:note-8 @p:col-1', (
       expect(rows.slice(1).flat().filter((cell) => cell.split('/').filter(Boolean).length === 2), 'nothing moves: each shared cell holds both').toHaveLength(2);
     } finally { dispose(); }
   });
+});
+
+describe('undoing a drop that added a row @p:note-8 @p:col-1', () => {
+  /** Each cell's non-empty paragraphs: a cell a row is added with holds an empty one before its picture. */
+  const $filled = () => $rows().map((row) => row.map((cell) => cell.split('/').filter(Boolean).join('/')));
+  for (const offline of [false, true]) {
+    it(`takes out only the pictures, and words typed in the row it added stay in their column${offline ? ', typed offline' : ''}`, async () => {
+      const { ada, ben, dispose } = await pair([TITLES, ['', '', '']]);
+      const undo = createBindingUndoManager(ada.binding);
+      try {
+        const fill = holdSheetFill(ada.editor, ada.read(() => $bodyCells($sheetTables()[0]!)[0]!.getKey()))!;
+        for (const name of ['1', '2', '3', '4']) fill.place(() => $createParagraphNode().append($createTextNode(`[${name}]`)));
+        fill.release();
+        await exchange(ada, ben);
+        expect(ben.read($filled)).toEqual([TITLES, ['[1]', '[2]', '[3]'], ['[4]', '', '']]);
+        // Ben types in the row the drop added; offline, Ada undoes before his words reach her.
+        ben.edit(() => ($cell(2, 2).getFirstChildOrThrow() as ElementNode).append($createTextNode('wool')));
+        if (!offline) await exchange(ada, ben);
+        undo.undo();
+        await exchange(ada, ben);
+        expect(ada.read($filled), 'the people converge').toEqual(ben.read($filled));
+        expect(ben.read($filled), 'the pictures go, the row and his words stay where he typed them').toEqual([TITLES, ['', '', ''], ['', '', 'wool']]);
+        undo.redo();
+        await exchange(ada, ben);
+        expect(ben.read($filled), 'a redo brings the pictures back').toEqual([TITLES, ['[1]', '[2]', '[3]'], ['[4]', '', 'wool']]);
+        expect(ada.read($filled)).toEqual(ben.read($filled));
+      } finally { undo.destroy(); dispose(); }
+    });
+  }
 });
 
 describe('people typing in a Sheet\'s cells @p:col-1', () => {

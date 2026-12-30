@@ -14,6 +14,7 @@ import { keepLeanDefault } from '@moss-multi/sync/lean-defaults';
 import { BodyUndo, lexicalAction, payloadDocsFor } from '@moss-multi/sync/payload-docs';
 
 import { REGISTER_LOCAL_ORIGIN } from '@moss-multi/sync/registers';
+import { UNTRACKED_TAG } from './origins.ts';
 import { sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { bindingCarets, noteCaretBefore } from './undo-caret.ts';
 
@@ -125,7 +126,8 @@ export function keepCaptureSteps(editor: LexicalEditor): () => void {
  * typing around a peer's keystrokes stays one step, as it would alone.
  */
 export function markUndoStep(binding: Binding, update: LexicalUpdate): void {
-  if (update.tags.has(COLLABORATION_TAG)) return;
+  // An untracked update is no step, so it ends none.
+  if (update.tags.has(COLLABORATION_TAG) || update.tags.has(UNTRACKED_TAG)) return;
   const entry = stepRules.get(binding);
   if (!entry) return;
   // The caret a step starting with this update returns to on undo (T9.14).

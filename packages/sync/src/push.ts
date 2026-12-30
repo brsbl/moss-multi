@@ -62,7 +62,7 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
  * target node the merge left as the export wrote it is swapped back for the live node it came from, and only edited
  * nodes are re-imported. Each run of nodes whose re-import differs from the live tree is swapped whole, when the
  * target keeps the whole run in place; a single such node the push edited keeps its untouched children the same way, and
- * in a table's rows or a row's cells (`cells`) so does each of as many nodes held there.
+ * in a table's rows or a row's cells (`cells`) so does each node of the run, the target holding as many or not.
  * Returns null when the runs cannot be placed.
  */
 function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[], cells = false): SerializedNode[] | null {
@@ -82,22 +82,36 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       const start = kept.get(r);
       let whole = start !== undefined;
       for (let k = r + 1; whole && k < ri; k++) whole = kept.get(k) === start! + (k - r);
+      // Empty paragraphs leading the run re-import as nothing (a Sheet's intro line not yet written): they stay as
+      // they are, before it.
+      let lead = 0;
+      while (!whole && li - l - lead > ri - r && isEmptyParagraph(live[l + lead]!)) lead++;
+      const leading = live.slice(l, l + lead);
+      const from = l + lead;
       if (whole) {
         swaps.set(start!, { end: start! + (ri - r), blocks: live.slice(l, li) });
-      } else if ((cells || ri - r === 1) && ri - r === li - l && before !== undefined && after === before + 1 + (ri - r)) {
-        // As many nodes, in place between their kept neighbours, some edited by the push: an untouched one is swapped
-        // back, an edited one keeps its untouched children.
-        for (let k = 0; k < ri - r; k++) {
+      } else if (ri - r === li - from && before !== undefined && after !== undefined && (cells ? after > before : after === before + 2 && ri - r === 1)) {
+        // In place between their kept neighbours, some edited by the push: an untouched node is swapped back, an edited
+        // one keeps its untouched children. In a table's rows or a row's cells the target may hold more or fewer there
+        // (a row added or removed beside edited ones): they pair in order, and a target node past the run stays new.
+        const pairs = Math.min(ri - r, after - before - 1);
+        for (let k = 0; k < pairs; k++) {
           const at = before + 1 + k;
-          swaps.set(at, { end: at + 1, blocks: [kept.get(r + k) === at ? live[l + k]! : reuseBlock(live[l + k]!, reimported[r + k]!, target[at]!)] });
+          const node = kept.get(r + k) === at ? live[from + k]! : reuseBlock(live[from + k]!, reimported[r + k]!, target[at]!);
+          swaps.set(at, { end: at + 1, blocks: k === 0 ? [...leading, node] : [node] });
         }
+        if (pairs === 0 && leading.length) swaps.set(before + 1, { end: before + 1, blocks: leading });
       } else {
         return null;
       }
     } else if (li > l) {
-      // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent.
-      if (before === undefined || after !== before + 1) return null;
-      swaps.set(after, { end: after, blocks: live.slice(l, li) });
+      // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent. Empty paragraphs (moss's
+      // line between two pictures in a cell) stay right after the node before them, also when the push wrote new
+      // nodes there (a caption under the first picture).
+      if (before === undefined || after === undefined) return null;
+      if (after === before + 1) swaps.set(after, { end: after, blocks: live.slice(l, li) });
+      else if (after > before + 1 && live.slice(l, li).every(isEmptyParagraph)) swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
+      else return null;
     }
     r = ri + 1;
     l = li + 1;
