@@ -64,6 +64,31 @@ function dump(label: string, at: Pane, undo?: Y.UndoManager): void {
   const stacks = undo ? { undo: steps(undo.undoStack), redo: steps(undo.redoStack) } : null;
   console.log('KEEPDBG dump ' + label + ' ' + JSON.stringify({ items, stacks, flag: (at.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace }));
 }
+
+/** KEEPDBG: where a copy her undo made stands: its pieces' references, the server's answer, Ben's copy, Lexical's view. */
+async function probeCopy(label: string, opened: Opened, ada: Pane, ben: Pane, seen: number): Promise<void> {
+  const root = ada.doc.get('root', Y.XmlText);
+  const ref = (id: Y.ID | null) => {
+    if (!id) return null;
+    if (Y.getState(ada.doc.store, id.client) <= id.clock) return { id: [id.client % 1000, id.clock], missing: true };
+    const struct = Y.getItem(ada.doc.store, id) as Y.Item | Y.GC;
+    const parent = struct instanceof Y.Item && struct.parent instanceof Y.AbstractType ? struct.parent._item : null;
+    return { id: [id.client % 1000, id.clock], kind: struct.constructor.name, deleted: struct instanceof Y.Item ? struct.deleted : null, parent: parent ? [parent.id.client % 1000, parent.id.clock, parent.deleted ? 'D' : 'L'] : 'root' };
+  };
+  const copies: unknown[] = [];
+  for (let item = root._start; item; item = item.right) {
+    if (item.deleted || !(item.content instanceof Y.ContentType) || item.id.clock === 0) continue;
+    const type = item.content.type as Y.XmlText;
+    const kids: unknown[] = [];
+    for (let kid = type._start; kid; kid = kid.right) kids.push({ id: [kid.id.client % 1000, kid.id.clock], c: kid.content.constructor.name, d: kid.deleted, o: ref(kid.origin), ro: ref(kid.rightOrigin) });
+    const onBen = Y.getState(ben.doc.store, item.id.client) > item.id.clock ? !(Y.getItem(ben.doc.store, item.id) as Y.Item).deleted : 'absent';
+    copies.push({ id: [item.id.client % 1000, item.id.clock], o: ref(item.origin), ro: ref(item.rightOrigin), attrs: [...type._map.keys()], kids, onBen });
+  }
+  const binding = ada.lexical.binding as unknown as { root: { _children: unknown[] } };
+  const lexical = ada.editor.getEditorState().read(() => $getRoot().getChildren().map((node) => node.getType() + ':' + node.getTextContent()));
+  const events = ada.socket.events.slice(seen).filter((event) => event.t !== 'mark');
+  console.log('KEEPDBG probe ' + label + ' ' + JSON.stringify({ copies, rootLive: root.length, collabChildren: binding.root._children.length, lexical, events, closed: ada.socket.closed, server: await opened.dobj.exportMarkdown() }));
+}
 const block = (index: number) => $getRoot().getChildAtIndex(index) as ElementNode;
 
 describe('the deleter\'s undo with a co-editor in the note, over the server', () => {
@@ -182,8 +207,14 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     }
     console.log('KEEPDBG released after redo ' + JSON.stringify(ada.at.socket.events.filter((event) => event.t === 'release')));
     dump('late release, after redo, synced', ada.at, ada.undo);
+    const seenEvents = ada.at.socket.events.length;
     ada.press('undo');
     dump('late release, after second undo, local', ada.at, ada.undo);
+    await probeCopy('before sync', opened, ada.at, ben.at, seenEvents);
+    await ada.at.up();
+    await probeCopy('after her push', opened, ada.at, ben.at, seenEvents);
+    await ben.at.down();
+    await probeCopy('after he pulls', opened, ada.at, ben.at, seenEvents);
     await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words, released after the redo');
   });
 
