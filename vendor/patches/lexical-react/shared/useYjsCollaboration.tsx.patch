@@ -1,13 +1,15 @@
 diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
 --- a/shared/useYjsCollaboration.tsx
 +++ b/shared/useYjsCollaboration.tsx
-@@ -60,6 +60,14 @@ import {
+@@ -60,6 +60,16 @@ import {
    useState,
  } from 'react';
  import {createPortal} from 'react-dom';
 +// moss-multi seam: plugin-a, plugin-b (A§10.2 a, b)
 +import {isOwnOrigin, syncUnderOrigin} from '@moss-multi/host/collab/origins';
 +import {bindLocalLayout} from '@moss-multi/host/collab/layout-local';
++// moss-multi seam: sheet-page (docs/design/sheet-page.md)
++import {bindSheet} from '@moss-multi/host/sheet/page';
 +import {bindCommentPaint} from '@moss-multi/host/comments/paint';
 +import {bindRegisters} from '@moss-multi/host/collab/registers';
 +import {createBindingUndoManager, markUndoStep} from '@moss-multi/host/collab/undo';
@@ -16,7 +18,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  import {
    type Doc,
    type Snapshot,
-@@ -114,10 +122,12 @@ export function useYjsCollaboration(
+@@ -114,10 +124,12 @@ export function useYjsCollaboration(
  
    useEffect(() => {
      const {root} = binding;
@@ -30,7 +32,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
          const isFromUndoManger = origin instanceof UndoManager;
          syncYjsChangesToLexical(
            binding,
-@@ -131,6 +141,8 @@ export function useYjsCollaboration(
+@@ -131,6 +143,8 @@ export function useYjsCollaboration(
  
      // This updates the local editor state when we receive updates from other clients
      root.getSharedType().observeDeep(onYjsTreeChanges);
@@ -39,7 +41,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
      const removeListener = editor.registerUpdateListener(
        ({
          prevEditorState,
-@@ -140,22 +152,46 @@ export function useYjsCollaboration(
+@@ -140,22 +154,49 @@ export function useYjsCollaboration(
          normalizedNodes,
          tags,
        }) => {
@@ -84,7 +86,10 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
 +    const stopLayout = bindLocalLayout(editor, binding);
 +    // moss-multi seam: comments (comments.md §11): comment paint is derived from this binding's doc
 +    const stopComments = bindCommentPaint(editor, binding);
++    // moss-multi seam: sheet-page (docs/design/sheet-page.md): a Sheet's widths, paint and moved-column words
++    const stopSheet = bindSheet(editor, binding);
      return () => {
++      stopSheet();
 +      // moss-multi seam: limits (T9.63)
 +      limitGate.dispose();
 +      stopRegisters();
@@ -93,7 +98,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
        root.getSharedType().unobserveDeep(onYjsTreeChanges);
        removeListener();
      };
-@@ -193,7 +229,8 @@ export function useYjsCollaboration(
+@@ -193,7 +234,8 @@ export function useYjsCollaboration(
      onBootstrap,
    );
  
@@ -103,7 +108,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  
    return useYjsCursors(binding, cursorsContainerRef);
  }
-@@ -478,18 +515,19 @@ function useAwareness(
+@@ -478,18 +520,19 @@ function useAwareness(
    binding: Binding | BindingV2,
    provider: Provider,
    selectionHighlight: boolean,
@@ -125,7 +130,7 @@ diff --git a/shared/useYjsCollaboration.tsx b/shared/useYjsCollaboration.tsx
  }
  
  export function useYjsCursors(
-@@ -543,10 +581,8 @@ export function useYjsHistory(
+@@ -543,10 +586,8 @@ export function useYjsHistory(
    editor: LexicalEditor,
    binding: Binding,
  ): () => void {

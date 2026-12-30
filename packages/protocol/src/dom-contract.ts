@@ -35,6 +35,12 @@ export const EDITOR_GENERATION_ATTR = 'data-editor-generation';
 /** On the pane: `0` or `1`. */
 export const SYNC_UNACKED_ATTR = 'data-sync-unacked';
 
+/** On the pane: `sheet` while the note is a Sheet (frontmatter `page: sheet`); absent otherwise. */
+export const PAGE_ATTR = 'data-page';
+/** On a Sheet's table, and on each of its cells below the column titles, that column's title. */
+export const SHEET_TABLE_ATTR = 'data-sheet-table';
+export const SHEET_TITLE_ATTR = 'data-sheet-title';
+
 /** On the connection indicator, in the pane's top bar. */
 export const CONNECTION_ATTR = 'data-connection';
 export const CONNECTION_STATES = ['online', 'reconnecting', 'offline'] as const;

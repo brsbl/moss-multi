@@ -38,7 +38,7 @@ import { COLOR_TRANSFORMER_IMPORT_REGEXP, COLOR_TRANSFORMER_REGEXP, isInsideUncl
 import { $postImportNormalize, unescapeHtmlEntities } from './normalize';
 import { HIGHLIGHT_COLOR_VARIABLES, HIGHLIGHT_YELLOW_VALUE, HIGHLIGHT_YELLOW_VAR, SERIF_FONT_FAMILY_MARKDOWN_STYLE_PATTERN, getSerifFontFamilyMarkdownStyleAttribute, highlightColorNameFromStyle, isSerifFontFamilyValue, markdownStyleAttributeHasSerifFontFamily, setTextNodeFontFamily, unescapeInlineMarkdownText, wrapSerifFontFamilyMarkdownSpan } from './text-style';
 // moss-multi seam: formula-ids, line-loss, import-selection (A§12; S-conv B9, §1.2; SP2)
-import { $rejectLine, $selectEndOutsideDocumentImport, importFormulaId } from './fixes';
+import { $importSheetWidths, $rejectLine, $selectEndOutsideDocumentImport, $sheetWidthsComment, importFormulaId } from './fixes';
 // moss-multi seam: linear-match (A§12; SP2)
 import { absorbedLength, chargeTablePadding, linearRegExp, mapTableRowCells, mergeWikiLinkCells, oddBackslashesBefore, recordAbsorbed, repairBacktickWrappedCells, TABLE_ABSORB_CHARS, tableMayWiden, withLinearRegExps } from './linear-match';
 // moss-multi seam: linear-import (A§12; SP2)
@@ -1673,6 +1673,7 @@ const GFM_TABLE_MULTILINE_TRANSFORMER: MultilineElementTransformer = {
         const normalizedManualColWidths = normalizeTableColumnWidths(manualColWidths, maxCells);
         if (normalizedManualColWidths) {
           table.setColWidths(normalizedManualColWidths);
+          $importSheetWidths(table, normalizedManualColWidths); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
         }
       }
     }
@@ -1742,6 +1743,9 @@ const TABLE_TRANSFORMER: ElementTransformer = {
     }
 
     const output: string[] = [];
+    // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's shared widths go back into its file
+    const sheetWidths = $sheetWidthsComment(node, formatTableColumnWidthsComment);
+    if (sheetWidths) output.push(sheetWidths);
 
     for (const row of node.getChildren()) {
       const rowOutput: string[] = [];
@@ -1894,6 +1898,7 @@ const TABLE_TRANSFORMER: ElementTransformer = {
     const normalizedManualColWidths = normalizeTableColumnWidths(manualColWidths, maxCells);
     if (normalizedManualColWidths) {
       table.setColWidths(normalizedManualColWidths);
+      $importSheetWidths(table, normalizedManualColWidths); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
     }
 
     for (const cells of rows) {

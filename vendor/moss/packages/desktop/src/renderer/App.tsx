@@ -176,6 +176,8 @@ import { hidden } from '@moss-multi/host/affordances';
 import { armOpeningGuard } from '@moss-multi/host/opening-guard';
 // moss-multi seam: capabilities (T3.B17): "+ Note" and Cmd/Ctrl+N create only where the caller may add notes
 import { canCreateNote, noteTargetFolder } from '@moss-multi/host/folders';
+// moss-multi seam: sheet-page (docs/design/sheet-page.md)
+import { createSheetRecord, type NoteKind } from '@moss-multi/host/sheet/create';
 // moss-multi seam: notice-stack (T3.B17): a failure notice never covers the open note's Trash notice
 import { standAboveTrashNotice } from '@moss-multi/host/notice-stack';
 // moss-multi seam: phone-shell (T2.7, deviation 11): below 640 px the notes panel overlays the canvas
@@ -2889,7 +2891,8 @@ export function App() {
     [persistActionTabs, setActionTabsForNote]
   );
 
-  const createAndActivateNote = useCallback(async ({ focusTarget }: { focusTarget: 'title' | 'body' }): Promise<MockNote | null> => {
+  // moss-multi seam: sheet-page (docs/design/sheet-page.md): "+ Note" also makes a Sheet
+  const createAndActivateNote = useCallback(async ({ focusTarget, kind = 'note' }: { focusTarget: 'title' | 'body'; kind?: NoteKind }): Promise<MockNote | null> => {
     if (appModeRef.current !== 'notes') {
       return null;
     }
@@ -2933,7 +2936,9 @@ export function App() {
     try {
       notesApi.create.reset?.();
       // Pass the active folder path to create the note in the correct location
-      const record = await notesApi.create.invoke('Untitled', targetFolderPath);
+      const record = kind === 'sheet' /* moss-multi seam: sheet-page */
+        ? await createSheetRecord(targetFolderPath)
+        : await notesApi.create.invoke('Untitled', targetFolderPath);
       if (record) {
         const note = finishCreation(mapRecordToMockNote(record), record);
         applyNoteRecordToStore(record);
@@ -2966,7 +2971,7 @@ export function App() {
     store
   ]);
 
-  const handleCreateNote = useCallback(async () => {
+  const handleCreateNote = useCallback(async (kind?: unknown /* moss-multi seam: sheet-page */) => {
     // moss-multi seam: capabilities (T3.B17): Cmd/Ctrl+N where "+ Note" is not offered does nothing, focus included.
     if (!canCreateNote(noteTargetFolder(activeFolderPath, store.get(backendFoldersAtom)))) return;
     // moss-multi seam: new-note (A§9, R2): the trigger lets go of focus, and keys typed before the note binds are
@@ -2977,9 +2982,11 @@ export function App() {
       opening.disarm();
       return;
     }
-    if (await createAndActivateNote({ focusTarget: 'title' })) opening.created();
+    if (await createAndActivateNote({ focusTarget: 'title', kind: kind === 'sheet' ? 'sheet' : 'note' })) opening.created();
     else opening.disarm();
   }, [activeFolderPath, createAndActivateNote, flushBeforeNoteSwitch, store]);
+  // moss-multi seam: sheet-page (docs/design/sheet-page.md)
+  const handleCreateSheet = useCallback(() => handleCreateNote('sheet'), [handleCreateNote]);
 
   const handleDuplicateNote = useCallback(async (noteId: string) => {
     const canSwitch = await flushBeforeNoteSwitch();
@@ -4154,6 +4161,7 @@ export function App() {
         ref={notesListRef}
         onSelectNote={narrow ? handleSelectNoteNarrow : handleSelectNote} // moss-multi seam: phone-shell (T2.7)
         onCreateNote={handleCreateNote}
+        onCreateSheet={handleCreateSheet /* moss-multi seam: sheet-page */}
         onDeleteNote={handleNoteDeleted}
         onDuplicateNote={handleDuplicateNote}
         onRenameNote={handleRenameNote}

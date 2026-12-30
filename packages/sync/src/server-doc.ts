@@ -12,8 +12,8 @@ import {
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
-import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
-import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
+import { composeFrontmatter, importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
+import { $importNoteBody, createConverterEditor, exportMarkdown, withSheetWidths } from './converter/index.ts';
 import { $recomputeExportFormulas } from './formula-export.ts';
 import { bindRegisters, clientEditorReads } from './registers.ts';
 import { excludedPropertiesFor } from './excluded-properties.ts';
@@ -381,7 +381,9 @@ export function importBody(
 ): ImportedMarks {
   let marks: ImportedMarks = { ranges: new Map(), text: '' };
   serverWrite(live, SERVER_IMPORT, (doc) => {
-    refusingSpentImports(() => $importNoteBody(markdown, { comments: (comments ?? {}) as never }));
+    // A Sheet's width comments are its shared widths (docs/design/sheet-page.md).
+    const sheet = isSheetPage(frontmatter === undefined ? readFrontmatter(doc) : parseFrontmatter(frontmatter));
+    withSheetWidths(sheet, () => refusingSpentImports(() => $importNoteBody(markdown, { comments: (comments ?? {}) as never })));
     marks = $stripCommentMarks();
     if (2 * $nodesUnderRoot() > structs) throw new Error(IMPORT_STRUCTS_PAST);
     if (frontmatter !== undefined) {
@@ -524,7 +526,7 @@ function exportFrom(view: View, live: Y.Doc, noteId: string): string {
     // Defense in depth: comments are never in the tree, but a mark a client wrote must not reach a file.
     if (holds(view.editor, MARKS)) view.editor.update(() => void $stripCommentMarks(), { discrete: true });
     if (holds(view.editor, FORMULAS)) view.editor.update(() => $recomputeExportFormulas(noteId), { discrete: true });
-    const markdown = composeFrontmatter(readField(live, 'frontmatter'), exportMarkdown(view.editor));
+    const markdown = composeFrontmatter(readField(live, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(live)), () => exportMarkdown(view.editor)));
     mark('export: exported');
     return markdown;
   } finally {
@@ -539,5 +541,5 @@ export function exportMirror(mirror: Mirror, noteId: string): string {
     $stripCommentMarks();
     $recomputeExportFormulas(noteId);
   }, { discrete: true });
-  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), exportMarkdown(mirror.editor));
+  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(mirror.doc)), () => exportMarkdown(mirror.editor)));
 }

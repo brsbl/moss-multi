@@ -24,6 +24,8 @@ import { imagesApi } from '../../api/electron';
 import { EDITOR_CHROME_COLORS } from '../colors';
 // moss-multi seam: web-assets (A§16)
 import { AnnouncedRefusal } from '@moss-multi/host/refusal';
+// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
+import { sheetMediaFill } from '@moss-multi/host/sheet/fill';
 import {
   extractAltFromUrl,
   isHttpsImageUrl,
@@ -559,6 +561,14 @@ export function registerMediaDrop(
           ? parseLocalMediaReference(dataTransfer.getData('text/plain'))
           : null;
 
+        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several files dropped on a Sheet's table go one per
+        // cell, in order, landing together once every upload is done; a failed one keeps its cell
+        const sheet = sheetMediaFill(
+          editor,
+          dropTarget ? (dropTarget.kind === 'after-node' ? dropTarget.nodeKey : dropTarget.cellKey) : null,
+          mediaFiles.length
+        );
+
         // Process files async
         (async () => {
           for (const file of mediaFiles) {
@@ -598,6 +608,10 @@ export function registerMediaDrop(
 
                 if (!mountedRef.current) return;
 
+                if (sheet) { // moss-multi seam: sheet-fill
+                  sheet.add(() => $createVideoNode(result.relativePath, file.name));
+                  continue;
+                }
                 editor.update(() => {
                   const videoNode = $createVideoNode(result.relativePath, file.name);
                   $insertMediaAtPosition(videoNode, dropTarget);
@@ -615,15 +629,21 @@ export function registerMediaDrop(
 
               if (!mountedRef.current) return;
 
+              if (sheet) { // moss-multi seam: sheet-fill
+                sheet.add(() => $createImageNode(result.relativePath, file.name));
+                continue;
+              }
               editor.update(() => {
                 const imageNode = $createImageNode(result.relativePath, file.name);
                 $insertMediaAtPosition(imageNode, dropTarget);
               });
             } catch (error) {
+              sheet?.add(null); // moss-multi seam: sheet-fill
               // moss-multi seam: web-assets (A§16): a refused upload is already announced in the notice band
               if (!(error instanceof AnnouncedRefusal)) console.error('[MediaDropPlugin] Failed to process dropped media:', error);
             }
           }
+          sheet?.commit((node) => $insertMediaAtPosition(node, dropTarget)); // moss-multi seam: sheet-fill
         })();
 
         return true;

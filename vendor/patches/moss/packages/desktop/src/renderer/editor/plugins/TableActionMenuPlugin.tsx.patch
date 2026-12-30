@@ -1,0 +1,65 @@
+diff --git a/packages/desktop/src/renderer/editor/plugins/TableActionMenuPlugin.tsx b/packages/desktop/src/renderer/editor/plugins/TableActionMenuPlugin.tsx
+--- a/packages/desktop/src/renderer/editor/plugins/TableActionMenuPlugin.tsx
++++ b/packages/desktop/src/renderer/editor/plugins/TableActionMenuPlugin.tsx
+@@ -31,6 +31,8 @@ import {
+   SELECTION_CHANGE_COMMAND
+ } from 'lexical';
+ import {
++  ArrowLeft,
++  ArrowRight,
+   ChevronDown,
+   ChevronUp,
+   ChevronLeft,
+@@ -43,6 +45,8 @@ import {
+   subscribeTableResizeHandlesVisible
+ } from './tableUiState';
+ import { getTableUiOwnerId } from './tableUiOwner';
++// moss-multi seam: column-move (docs/design/sheet-page.md)
++import { $moveColumnAtSelection, canMoveColumn } from '@moss-multi/host/sheet/move';
+ 
+ const TABLE_ACTION_BUTTON_SIZE_PX = 20;
+ const TABLE_ACTION_BUTTON_MARGIN_PX = 4;
+@@ -177,6 +181,15 @@ function TableActionMenu({
+     onClose(true);
+   }, [editor, onClose]);
+ 
++  // moss-multi seam: column-move (docs/design/sheet-page.md): Move left and Move right, off at the table's edges
++  const [canMove] = useState(() => ({ left: canMoveColumn(editor, -1), right: canMoveColumn(editor, 1) }));
++  const moveColumn = useCallback((direction: -1 | 1) => {
++    editor.update(() => {
++      $moveColumnAtSelection(direction);
++    });
++    onClose(true);
++  }, [editor, onClose]);
++
+   const deleteRow = useCallback(() => {
+     editor.update(() => {
+       $deleteTableRow__EXPERIMENTAL();
+@@ -293,6 +306,27 @@ function TableActionMenu({
+         <ChevronRight size={14} className="text-ink-muted" />
+         Insert right
+       </button>
++      {/* moss-multi seam: column-move (docs/design/sheet-page.md) */}
++      <button
++        type="button"
++        role="menuitem"
++        aria-disabled={!canMove.left}
++        onClick={() => canMove.left && moveColumn(-1)}
++        className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-ink-default hover:bg-surface-panel aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent"
++      >
++        <ArrowLeft size={14} className="text-ink-muted" />
++        Move left
++      </button>
++      <button
++        type="button"
++        role="menuitem"
++        aria-disabled={!canMove.right}
++        onClick={() => canMove.right && moveColumn(1)}
++        className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-ink-default hover:bg-surface-panel aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent"
++      >
++        <ArrowRight size={14} className="text-ink-muted" />
++        Move right
++      </button>
+       <button
+         type="button"
+         role="menuitem"
