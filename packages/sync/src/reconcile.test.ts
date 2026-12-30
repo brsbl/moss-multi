@@ -833,10 +833,10 @@ describe('a picture an agent renamed keeps its comments (comments.md §15) @p:me
     expect(ids(live)).toEqual(before);
   });
 
-  it('two pictures in one paragraph, one renamed and one added, are not guessed at: neither keeps the old item', () => {
+  it('two pictures where one stood, one renamed and one added, are not guessed at: neither keeps the old item', () => {
     const live = docOf('Intro.\n\n![The site](assets/site.png)\n\nTail.');
     const before = pictureOf(live);
-    const target = docOf('Intro.\n\n![The site](assets/site-2.png) ![The site](assets/site-3.png)\n\nTail.');
+    const target = docOf('Intro.\n\n![The site](assets/site-2.png)\n\n![The site](assets/site-3.png)\n\nTail.');
     expect(reconcileBody(live, bodyState(target), RESTORE)).toBe(true);
     expect(exportDocMarkdown(live)).toBe(exportDocMarkdown(target));
     expect(pictureItems(live)).toHaveLength(2);
