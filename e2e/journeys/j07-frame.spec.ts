@@ -380,8 +380,8 @@ async function framePending(page: Page, appOrigin: string): Promise<number> {
 
 // local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
 test('j07-frame: words typed offline inside the frame outlive the closed page and arrive once when the note opens in the frame again @local-only @p:ppl-1', async ({ actors, browser, browserName, stack }) => {
-  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no session in the frame, so the app runs in its own tab (j03-unsent covers that)');
   actors.solo('one person uses the app inside another site; nobody else is in the note');
+  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no session in the frame, so the app runs in its own tab (j03-unsent covers that)');
   const person = await actors.principal('ada');
   const docId = await noteOf(stack.baseUrl, person);
   const server = await servePage(FRAMING_ORIGIN);
