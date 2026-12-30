@@ -55,7 +55,7 @@ export function withoutQuery(spec) {
   return query === -1 ? spec : spec.slice(0, query);
 }
 
-// Moss's aliases (ARCHITECTURE §2): @moss/shared, @/ and @moss-desktop/.
+// Moss's aliases (ARCHITECTURE §2): @moss/shared, @/ and @moss-desktop/; and @moss-multi/host/, the web host's.
 export function resolveSpecifier(repo, fromFile, spec) {
   const clean = withoutQuery(spec);
   if (clean.startsWith('./') || clean.startsWith('../')) return { file: withExtension(resolve(dirname(fromFile), clean)) };
@@ -63,6 +63,7 @@ export function resolveSpecifier(repo, fromFile, spec) {
   if (clean.startsWith('@moss/shared/')) return { file: withExtension(join(repo, SHARED, clean.slice('@moss/shared/'.length))) };
   if (clean.startsWith('@/')) return { file: withExtension(join(repo, SHARED, clean.slice(2))) };
   if (clean.startsWith('@moss-desktop/')) return { file: withExtension(join(repo, DESKTOP, clean.slice('@moss-desktop/'.length))) };
+  if (clean.startsWith('@moss-multi/host/')) return { file: withExtension(join(repo, 'apps/web/src/host', clean.slice('@moss-multi/host/'.length))) };
   const workspace = workspacePackage(repo, clean);
   if (workspace) return { file: workspace };
   return { bare: clean };

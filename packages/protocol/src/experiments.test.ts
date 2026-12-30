@@ -1,10 +1,15 @@
-// The experiments registry: every entry can be stored, has an off view in words and a way-back test that exists.
+// The experiments registry: every entry can be stored, has an off view in words, and a way-back test: a test file on
+// disk that CI's unit run picks up (vitest.config.mjs's unit project).
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { EXPERIMENTS, isExperimentId, parseExperiments } from './experiments.ts';
 
 const REPO = fileURLToPath(new URL('../../..', import.meta.url));
+
+/** Whether CI's unit run picks up `path`: its include patterns, less its harness tests. */
+const runsInCi = (path: string): boolean =>
+  !/\.harness\.test\.ts$/.test(path) && /^(?:scripts\/(?:.+\/)?[^/]+\.test\.mjs|(?:apps|packages)\/[^/]+\/src\/(?:.+\/)?[^/]+\.test\.ts)$/.test(path);
 
 describe('EXPERIMENTS', () => {
   it('names each entry once, with a storable id, a label, a milestone, an off view and a way-back test on disk', () => {
@@ -14,8 +19,16 @@ describe('EXPERIMENTS', () => {
       expect(entry.name.trim(), entry.id).not.toBe('');
       expect(Number.isInteger(entry.milestone) && entry.milestone > 0, entry.id).toBe(true);
       expect(entry.off, entry.id).toMatch(/^[A-Z].*\.$/);
-      expect(existsSync(REPO + entry.wayBack), `${entry.id}: ${entry.wayBack}`).toBe(true);
+      expect(runsInCi(entry.wayBack), `${entry.id}: ${entry.wayBack} is a test CI runs`).toBe(true);
+      expect(existsSync(REPO + entry.wayBack), `${entry.id}: ${entry.wayBack} exists`).toBe(true);
     }
+  });
+});
+
+describe('runsInCi', () => {
+  it('takes only test files the unit run includes', () => {
+    for (const path of ['packages/sync/src/sheet-way-back.test.ts', 'apps/web/src/host/sheet/fill.test.ts', 'scripts/ci/deps.test.mjs']) expect(runsInCi(path), path).toBe(true);
+    for (const path of ['packages/sync/src/sheet-widths.ts', 'README.md', 'apps/web/src/api/sharing.harness.test.ts', 'e2e/journeys/j23-sheet.spec.ts', 'packages/sync/test/x.test.ts']) expect(runsInCi(path), path).toBe(false);
   });
 });
 

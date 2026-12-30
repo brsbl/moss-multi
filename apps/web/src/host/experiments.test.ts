@@ -31,7 +31,9 @@ function setup({ user = 'ada' as string | null, server = {} as Record<string, bo
     calls.push({ method, url, body });
     if (method === 'GET') return answer(200, { experiments: state.server });
     if (state.refuse) return answer(409, { error: 'too-many', message: 'You have too many experiments set.' });
-    state.server[decodeURIComponent(url.split('/').pop()!)] = (body as { on: boolean }).on;
+    const id = decodeURIComponent(url.split('/').pop()!);
+    if ((body as { on: boolean }).on) state.server[id] = true;
+    else delete state.server[id];
     return answer(200, { experiments: state.server });
   });
   const store = createExperiments({
@@ -80,6 +82,27 @@ describe('createExperiments', () => {
     expect(offline.on('sheet-page')).toBe(false);
   });
 
+  it('sends changes one at a time; two that fail offline both come back off, and the device keeps only what the server said', async () => {
+    const storage = new Map<string, string>();
+    let open = 0;
+    let most = 0;
+    const offline = vi.fn(async () => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((done) => setTimeout(done, 5));
+      open -= 1;
+      throw new TypeError('Failed to fetch');
+    });
+    const store = createExperiments({ fetch: offline as unknown as typeof fetch, user: () => 'ada', storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value) }, registry: REGISTRY });
+    const first = store.set('sheet-page', true);
+    const second = store.set('picture-areas', true);
+    expect([store.on('sheet-page'), store.on('picture-areas')], 'both show at once').toEqual([true, true]);
+    expect(await Promise.all([first, second])).toEqual([{ ok: false, message: SET_FAILED }, { ok: false, message: SET_FAILED }]);
+    expect(most, 'one at a time').toBe(1);
+    expect([store.on('sheet-page'), store.on('picture-areas')]).toEqual([false, false]);
+    expect(storage.get('moss-multi:experiments:ada'), 'nothing the server did not say').toBeUndefined();
+  });
+
   it('lays a reload out from this person’s last answer, and shows nothing on for the next person on the device', async () => {
     const first = setup({ server: { 'sheet-page': true } });
     await first.store.refresh();
@@ -115,6 +138,13 @@ describe('ExperimentsSection', () => {
   it('shows nothing when the build has no experiment', async () => {
     const { store } = setup();
     await act(async () => root.render(createElement(ExperimentsSection, { registry: [], experiments: store })));
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows nothing to a guest, who has no switches to set', async () => {
+    const { store } = setup({ user: null });
+    await store.refresh();
+    await act(async () => root.render(createElement(ExperimentsSection, { registry: REGISTRY, experiments: store })));
     expect(container.textContent).toBe('');
   });
 

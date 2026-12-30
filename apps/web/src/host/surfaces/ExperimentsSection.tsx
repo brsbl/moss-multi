@@ -1,14 +1,15 @@
 // Settings' Experiments section: one switch per entry of the experiments registry, each off until the person turns it
 // on, with what its content looks like when it is off. Moss's Settings vocabulary (a micro label over a bordered card)
-// and Note Intelligence's switch. Shown only when this build has an experiment.
+// and Note Intelligence's switch. Shown only when this build has an experiment and someone is signed in: a guest has no
+// switches to set.
 import { EXPERIMENTS, type Experiment } from '@moss-multi/protocol/experiments';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { experiments as store, type Experiments } from '../experiments.ts';
 
 export function ExperimentsSection({ registry = EXPERIMENTS, experiments = store }: { registry?: readonly Experiment[]; experiments?: Experiments }): ReactNode {
-  useSyncExternalStore(experiments.subscribe, experiments.get, experiments.get);
+  const { user } = useSyncExternalStore(experiments.subscribe, experiments.get, experiments.get);
   const [error, setError] = useState<string | null>(null);
-  if (registry.length === 0) return null;
+  if (registry.length === 0 || user === null) return null;
 
   async function toggle(entry: Experiment): Promise<void> {
     setError(null);
