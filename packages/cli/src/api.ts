@@ -264,10 +264,12 @@ export function createApi(options: ApiOptions) {
     /** A file's new comments (moss's comments.json entries), roots anchored from their markers in `markdown`. */
     importComments: async (id: string, input: { comments: Record<string, unknown>; markdown?: string }) =>
       (await json<{ imported: string[] }>(`${doc(id)}/comment-import`, { method: 'POST', body: body(input) })).imported,
-    resolveComment: async (id: string, commentId: string, resolved: boolean) =>
-      json<{ comment: { id: string; resolved: boolean } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}/resolve`, { method: 'POST', body: body({ resolved }) }),
-    editComment: async (id: string, commentId: string, text: string) =>
-      json<{ comment: { id: string } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: body({ text }) }),
+    /** `from`: the state last seen; a thread changed since is refused with 409. */
+    resolveComment: async (id: string, commentId: string, resolved: boolean, from?: boolean) =>
+      json<{ comment: { id: string; resolved: boolean } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}/resolve`, { method: 'POST', body: body({ resolved, ...(from === undefined ? {} : { from }) }) }),
+    /** `from`: the text last seen; a comment edited since is refused with 409. */
+    editComment: async (id: string, commentId: string, text: string, from?: string) =>
+      json<{ comment: { id: string } }>(`${doc(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: body({ text, ...(from === undefined ? {} : { from }) }) }),
     suggestions: async (id: string) => (await json<{ suggestions: SuggestionRow[] }>(`${doc(id)}/suggestions`)).suggestions,
     share: async (id: string, input: { email: string; role: string } | { agentId: string; role: string }) =>
       json<{ shared?: { email?: unknown; role?: unknown } }>(`${doc(id)}/members`, { method: 'POST', body: body(input) }),

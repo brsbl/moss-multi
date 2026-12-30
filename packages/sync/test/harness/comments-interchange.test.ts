@@ -115,4 +115,16 @@ describe('the moss interchange for a notes sync @p:tech-3', () => {
     expect(result).toEqual({ ok: true, imported: [] });
     expect((await listed(opened, false)).comments.map((row) => row.id)).not.toContain('a1');
   });
+  it('refuses a resolve or an edit made from a state that changed since the caller saw it', async () => {
+    const opened = await note();
+    const { dobj } = opened;
+    expect(await dobj.resolveComment({ id: 'c1', resolved: true, by: 'user' })).toMatchObject({ ok: true });
+    expect(await dobj.resolveComment({ id: 'c1', resolved: false, by: 'agent', from: false })).toMatchObject({ ok: false, status: 409 });
+    expect(await dobj.resolveComment({ id: 'c1', resolved: true, by: 'agent', from: false })).toMatchObject({ ok: true });
+    expect(await dobj.resolveComment({ id: 'c1', resolved: false, by: 'agent', from: true })).toMatchObject({ ok: true });
+    const author = (await listed(opened, false)).comments.find((row) => row.id === 'c1')!.author as string;
+    expect(await dobj.editComment({ id: 'c1', author, text: 'Narrower?', from: 'Something else' })).toMatchObject({ ok: false, status: 409 });
+    expect(await dobj.editComment({ id: 'c1', author, text: 'Narrower?', from: 'Too wide?' })).toMatchObject({ ok: true });
+    expect((await listed(opened, false)).comments.find((row) => row.id === 'c1')).toMatchObject({ text: 'Narrower?', resolved: false });
+  });
 });

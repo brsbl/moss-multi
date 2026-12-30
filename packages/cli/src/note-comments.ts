@@ -57,8 +57,6 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SIDECAR = 'comments.json';
 const seconds = (ms: number) => Math.floor(ms / 1000);
 const nowSeconds = () => Math.floor(Date.now() / 1000);
-const same = (a: Agreed | undefined, b: Agreed | undefined) =>
-  !!a && !!b && a.parentId === b.parentId && a.text === b.text && a.resolved === b.resolved;
 
 /** A comments.json entry moss would read: text and both times; anything else is left alone, never synced. */
 const usable = (entry: unknown): entry is Entry =>
@@ -173,10 +171,14 @@ function setResolved(map: Record<string, Entry>, rootId: string, row: CommentRow
   }
 }
 
-/** The file's clean body with the markers of `ids` only, in moss's form: what the server anchors a file's new threads from. */
-function bodyWithMarkers(text: string, ids: ReadonlySet<string>): string {
+/**
+ * The doc's body with the file's markers of `ids` carried onto it, in moss's form: what the server anchors a file's
+ * new threads from. `body` is the doc's text when it differs from the file's clean body only in its normal form.
+ */
+function bodyWithMarkers(text: string, ids: ReadonlySet<string>, body?: string): string {
   const { clean, tokens } = markerTokens(text);
-  return renderMarkers(clean, markerRanges(tokens).filter((range) => ids.has(range.id)));
+  const ranges = markerRanges(tokens).filter((range) => ids.has(range.id));
+  return body === undefined ? renderMarkers(clean, ranges) : renderMarkers(body, remapRanges(ranges, clean, body));
 }
 
 /**
@@ -185,24 +187,34 @@ function bodyWithMarkers(text: string, ids: ReadonlySet<string>): string {
  */
 function placedRanges(marked: string, clean: string, ids: ReadonlySet<string>): MarkerRange[] {
   const exported = markerTokens(marked, false);
-  const wanted = markerRanges(exported.tokens).filter((range) => ids.has(range.id));
-  if (exported.clean === clean) return wanted;
-  const diffs = makeDiff(exported.clean, clean);
-  const kept = (from: number, to: number) => {
+  return remapRanges(markerRanges(exported.tokens).filter((range) => ids.has(range.id)), exported.clean, clean);
+}
+
+/** A body in the form both sides compare: LF line ends and no trailing blank space, so a final newline never matters. */
+const normal = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+
+/** `ranges` on `from` carried onto `to`; a range none of whose text is left is dropped. */
+function remapRanges(ranges: MarkerRange[], from: string, to: string): MarkerRange[] {
+  if (from === to) return ranges;
+  const diffs = makeDiff(from, to);
+  const kept = (start: number, end: number) => {
     let at = 0;
     for (const [op, part] of diffs) {
       if (op !== DIFF_DELETE && op !== DIFF_EQUAL) continue;
-      if (op === DIFF_EQUAL && at < to && at + part.length > from) return true;
+      if (op === DIFF_EQUAL && at < end && at + part.length > start) return true;
       at += part.length;
     }
     return false;
   };
-  return wanted.flatMap((range) => {
-    const from = xIndex(diffs, range.from);
-    const to = xIndex(diffs, range.to);
-    return to > from && kept(range.from, range.to) ? [{ ...range, from, to }] : [];
+  return ranges.flatMap((range) => {
+    const start = xIndex(diffs, range.from);
+    const end = xIndex(diffs, range.to);
+    return end > start && kept(range.from, range.to) ? [{ ...range, from: start, to: end }] : [];
   });
 }
+
+/** An id for the reply that keeps a file's words for a comment the server holds other words for. */
+const keptId = (id: string, text: string) => 'k' + sha256Hex(Buffer.from(id + '\n' + text)).slice(0, 20);
 
 /** Whether `rel` is there at all inside the notes folder (a link or a path outside it is refused by confined). */
 function present(root: string, rel: string): boolean {
@@ -259,7 +271,22 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   const ids = (map: Record<string, unknown>) => Object.keys(map).filter((id) => ID.test(id) && usable(map[id]));
 
   let view: CommentsView = await client.commentsView(docId);
-  const inSync = () => view.contentHash !== undefined && sha256Hex(note.clean) === view.contentHash;
+  // The file's body is the doc's byte for byte, or in the normal form both compare (`docBody` then holds the doc's).
+  let docBody: string | undefined;
+  let synced = false;
+  const compare = async () => {
+    docBody = undefined;
+    synced = view.contentHash !== undefined && sha256Hex(note.clean) === view.contentHash;
+    if (synced || view.contentHash === undefined) return;
+    const text = Buffer.from(await client.content(docId)).toString('utf8');
+    if (sha256Hex(Buffer.from(text)) === view.contentHash && normal(text) === normal(note.clean)) {
+      docBody = text;
+      synced = true;
+    }
+  };
+  await compare();
+  const inSync = () => synced;
+  const differs = (id: string) => say(id, 'failed', "the note's words are not the doc's yet, so its markers wait for the next sync of the note's text");
   let server = new Map(view.comments.map((row) => [row.id, row]));
 
   // Up: the file's new threads and replies, and its resolves, reopens and edits since the last agreement.
@@ -273,7 +300,11 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       say(id, 'failed', 'it has no markers in the note, so it was not sent; wrap the words it is on in %%m:' + id + ':start%% and %%m:' + id + ':end%%');
       continue;
     }
-    if (!inSync() || state.tried[id] === noteHash) continue;
+    if (state.tried[id] === noteHash) continue;
+    if (!inSync()) {
+      differs(id);
+      continue;
+    }
     sendRoots.add(id);
     send[id] = entry;
   }
@@ -287,7 +318,7 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   let sent = false;
   if (Object.keys(send).length) {
     try {
-      const imported = new Set(await client.importComments(docId, { comments: send, ...(sendRoots.size ? { markdown: bodyWithMarkers(noteText, sendRoots) } : {}) }));
+      const imported = new Set(await client.importComments(docId, { comments: send, ...(sendRoots.size ? { markdown: bodyWithMarkers(noteText, sendRoots, docBody) } : {}) }));
       sent = imported.size > 0;
       for (const id of Object.keys(send)) {
         if (imported.has(id)) {
@@ -304,39 +335,74 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       results.push({ docId, file: sidecarRel, action: 'failed', message: 'new comments were not sent: ' + failure(error) });
     }
   }
+  // Each field merges on its own against what both last agreed: a change on one side goes to the other, and when both
+  // changed a comment's words the doc's stay and the file's are kept beside them as a reply in the same thread.
   const held = new Set<string>();
+  const refusal = (error: unknown) => error instanceof CliError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 429;
+  const keepBeside = async (id: string, row: CommentRow, text: string, why: string): Promise<boolean> => {
+    const kept = keptId(id, text);
+    const now = nowSeconds();
+    const reply = { text, createdAt: now, updatedAt: now, source: 'agent', parentId: row.parentId ?? id };
+    const imported = server.has(kept) ? [kept] : await client.importComments(docId, { comments: { [kept]: reply } });
+    if (imported.includes(kept)) {
+      say(id, 'merged', why + ", so the doc's words stay and this file's are kept as reply " + kept);
+      return true;
+    }
+    say(id, 'failed', why + ", and this file's words could not be kept as a reply yet; they stay in " + sidecarRel + ' and are tried again');
+    return false;
+  };
   for (const id of ids(local)) {
     const row = server.get(id);
-    const agreed = state.agreed[id];
-    if (!row || !agreed) continue;
+    const base = state.agreed[id];
+    if (!row || !base) continue;
     const mine = localAgreed(local[id]!);
-    if (same(mine, agreed) || !same(serverAgreed(row), agreed) || mine.parentId !== agreed.parentId) continue;
+    const theirs = serverAgreed(row);
+    if (mine.parentId !== base.parentId) continue;
+    const resolve = row.parentId === null && mine.resolved !== base.resolved && theirs.resolved === base.resolved;
+    const words = mine.text !== base.text && mine.text !== theirs.text && mine.text.trim() !== '';
+    if (!resolve && !words) continue;
     try {
-      if (mine.resolved !== agreed.resolved && mine.parentId === null) {
-        await client.resolveComment(docId, id, mine.resolved);
-        // Agreed as soon as it is done, so an edit that fails after it is not taken for a change on the server.
-        state.agreed[id] = { ...agreed, resolved: mine.resolved };
+      if (resolve) {
+        try {
+          await client.resolveComment(docId, id, mine.resolved, base.resolved);
+          sent = true;
+        } catch (error) {
+          if (!refusal(error)) throw error;
+          say(id, 'failed', (mine.resolved ? 'it was not resolved' : 'it was not reopened') + ' (' + failure(error) + "), so the doc's state is kept");
+        }
+        // Agreed either way: done, or refused, when the doc's state reads as its change and comes down below.
+        state.agreed[id] = { ...state.agreed[id]!, resolved: mine.resolved };
       }
-      if (mine.text !== agreed.text && mine.text.trim()) await client.editComment(docId, id, mine.text);
-      state.agreed[id] = mine;
-      sent = true;
+      if (words) {
+        let done = true;
+        if (theirs.text === base.text) {
+          try {
+            await client.editComment(docId, id, mine.text, base.text);
+          } catch (error) {
+            if (!refusal(error)) throw error;
+            done = await keepBeside(id, row, mine.text, 'its words could not be changed (' + failure(error) + ')');
+          }
+        } else {
+          done = await keepBeside(id, row, mine.text, 'both sides changed its words');
+        }
+        if (!done) {
+          held.add(id);
+          continue;
+        }
+        // Agreed on the file's words: sent, or kept beside the doc's, which then read as its change and come down.
+        state.agreed[id] = { ...state.agreed[id]!, text: mine.text };
+        sent = true;
+      }
     } catch (error) {
       if (error instanceof CliError && error.status === 429) throw error;
-      const status = error instanceof CliError ? error.status : undefined;
-      if (status === undefined || status >= 500) {
-        // Not answered: the change waits for the next pass, and the server's version does not replace it meanwhile.
-        held.add(id);
-        continue;
-      }
-      // Refused (another person's comment): the server's stays, and comes back down below.
-      say(id, 'failed', 'the change was not sent (' + failure(error) + "), so the server's version is kept");
-      // Recorded as agreed, so the server's differing version reads as its change and wins below.
-      state.agreed[id] = mine;
+      // Not answered: the change waits for the next pass, and the server's version does not replace it meanwhile.
+      held.add(id);
     }
   }
   if (sent) {
     view = await client.commentsView(docId);
     server = new Map(view.comments.map((row) => [row.id, row]));
+    await compare();
   }
 
   // Down: the server's new comments, changes and deletes into comments.json, and its threads' markers.
@@ -361,6 +427,7 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       }
       if (row.parentId === null && row.status === 'anchored' && !marked.has(id)) {
         if (!inSync()) {
+          differs(id);
           waiting.add(id);
           continue;
         }
@@ -376,22 +443,26 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
       state.agreed[id] = theirs;
     }
     const base = state.agreed[id]!;
-    if (!same(theirs, base) || (!same(mine, theirs) && !same(mine, base))) {
-      // The server changed it, or both did: the server's version wins.
-      if (!same(mine, theirs)) {
-        if (mine.text !== theirs.text) {
-          entry.text = theirs.text;
-          entry.updatedAt = seconds(row.updatedAt ?? Date.now());
-        }
-        if (mine.parentId !== theirs.parentId) {
-          if (theirs.parentId) entry.parentId = theirs.parentId;
-          else delete entry.parentId;
-        }
-        if (mine.resolved !== theirs.resolved && row.parentId === null) setResolved(next, id, row);
-        sidecarChanged = true;
-      }
-      state.agreed[id] = theirs;
+    // Field by field: what the server changed since the agreement comes down; what only this file changed stays.
+    if (theirs.text !== base.text && mine.text !== theirs.text) {
+      entry.text = theirs.text;
+      entry.updatedAt = seconds(row.updatedAt ?? Date.now());
+      sidecarChanged = true;
     }
+    if (theirs.parentId !== base.parentId && mine.parentId !== theirs.parentId) {
+      if (theirs.parentId) entry.parentId = theirs.parentId;
+      else delete entry.parentId;
+      sidecarChanged = true;
+    }
+    if (row.parentId === null && theirs.resolved !== base.resolved && mine.resolved !== theirs.resolved) {
+      setResolved(next, id, row);
+      sidecarChanged = true;
+    }
+    state.agreed[id] = {
+      parentId: theirs.parentId !== base.parentId ? theirs.parentId : base.parentId,
+      text: theirs.text !== base.text ? theirs.text : base.text,
+      resolved: theirs.resolved !== base.resolved ? theirs.resolved : base.resolved,
+    };
     if (placeOf(entry, row)) sidecarChanged = true;
     if (row.parentId === null && row.status === 'anchored' && !marked.has(id) && inSync() && state.unplaced[id] !== view.contentHash) wantMarkers.add(id);
   }

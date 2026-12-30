@@ -193,12 +193,14 @@ export class DocComments {
    * Resolves or reopens a thread (comments.md §12): the root carries the state, as moss reads it. Only the `c:` record
    * is rewritten, so a resolve costs one record whatever the thread's length.
    */
-  resolve(id: string, resolved: boolean, by: CommentSource): CommentResult {
+  /** `from`, when given, is the state the caller last saw: a thread changed since is refused (409), so no change is lost. */
+  resolve(id: string, resolved: boolean, by: CommentSource, from?: boolean): CommentResult {
     if (!ID.test(id)) return refuse(400, 'bad-id');
     const record = this.doc.getMap<unknown>('comments').get(`c:${id}`) as CommentRecord | undefined;
     if (!record) return refuse(404, 'comment-missing');
     if (record.parentId !== undefined) return refuse(409, 'not-a-thread');
     if ((record.resolvedAt !== undefined) === resolved) return { ok: true, id, quote: null };
+    if (from !== undefined && (record.resolvedAt !== undefined) !== from) return refuse(409, 'comment-changed');
     const next: CommentRecord = { ...record };
     delete next.resolvedAt;
     delete next.resolvedBy;
@@ -207,8 +209,8 @@ export class DocComments {
     return { ok: true, id, quote: null };
   }
 
-  /** Rewrites a comment's text; only its author may (comments.md §12). */
-  edit(id: string, actor: string, text: string, room = Number.POSITIVE_INFINITY): CommentResult {
+  /** Rewrites a comment's text; only its author may (comments.md §12). `from`, when given, is the text the caller last saw. */
+  edit(id: string, actor: string, text: string, room = Number.POSITIVE_INFINITY, from?: string): CommentResult {
     if (!ID.test(id)) return refuse(400, 'bad-id');
     if (typeof text !== 'string' || !text.trim()) return refuse(400, 'bad-text');
     if (text.length > COMMENT_TEXT_MAX) return refuse(413, 'text-too-long');
@@ -216,6 +218,7 @@ export class DocComments {
     if (!record) return refuse(404, 'comment-missing');
     if (record.author !== actor) return refuse(403, 'not-author');
     if (record.text === text) return { ok: true, id, quote: null };
+    if (from !== undefined && record.text !== from) return refuse(409, 'comment-changed');
     const next: CommentRecord = { ...record, text, updatedAt: nowSeconds() };
     if (entryBytes(`c:${id}`, next) - entryBytes(`c:${id}`, record) > room) return refuse(413, 'doc-cap');
     this.#writer.write((map) => map.set(`c:${id}`, next));

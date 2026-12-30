@@ -101,34 +101,35 @@ export async function createComment(request: Request, env: DocsEnv, docId: strin
 }
 
 /**
- * POST /api/docs/:id/comments/:commentId/resolve `{resolved}` (comments.md §12): a commenter or above resolves or
- * reopens a thread; it counts against the same per-principal comment rate as a create.
+ * POST /api/docs/:id/comments/:commentId/resolve `{resolved, from?}` (comments.md §12): a commenter or above resolves or
+ * reopens a thread; it counts against the same per-principal comment rate as a create. With `from`, the state the
+ * caller last saw, a thread resolved or reopened since is refused (409).
  */
 export async function resolveComment(request: Request, env: DocsEnv, docId: string, commentId: string): Promise<Response> {
   const admitted = await admit(request, env, docId);
   if (admitted instanceof Response) return admitted;
   const { principal, actor, body } = admitted;
-  const { resolved } = body;
-  if (!ID.test(commentId) || typeof resolved !== 'boolean') return bad();
+  const { resolved, from } = body;
+  if (!ID.test(commentId) || typeof resolved !== 'boolean' || (from !== undefined && typeof from !== 'boolean')) return bad();
   const limited = await takeToken(env, principal);
   if (limited) return limited;
   const stub = await getServerByName(env.DocDO, docId);
-  const result = (await stub.resolveComment({ actor, id: commentId, resolved, by: sourceOf(principal) })) as CommentResult;
+  const result = (await stub.resolveComment({ actor, id: commentId, resolved, by: sourceOf(principal), ...(from === undefined ? {} : { from }) })) as CommentResult;
   if (!result.ok) return refused(result);
   return json({ comment: { id: commentId, resolved } }, 200, NO_STORE);
 }
 
-/** PATCH /api/docs/:id/comments/:commentId `{text}`: the author edits their comment (403 for anyone else). */
+/** PATCH /api/docs/:id/comments/:commentId `{text, from?}`: the author edits their comment (403 for anyone else); with `from`, the text they last saw, one edited since is refused (409). */
 export async function editComment(request: Request, env: DocsEnv, docId: string, commentId: string): Promise<Response> {
   const admitted = await admit(request, env, docId);
   if (admitted instanceof Response) return admitted;
   const { principal, actor, body } = admitted;
-  const { text } = body;
-  if (!ID.test(commentId) || typeof text !== 'string') return bad();
+  const { text, from } = body;
+  if (!ID.test(commentId) || typeof text !== 'string' || (from !== undefined && typeof from !== 'string')) return bad();
   const limited = await takeToken(env, principal);
   if (limited) return limited;
   const stub = await getServerByName(env.DocDO, docId);
-  const result = (await stub.editComment({ actor, id: commentId, author: principal.id, text })) as CommentResult;
+  const result = (await stub.editComment({ actor, id: commentId, author: principal.id, text, ...(from === undefined ? {} : { from }) })) as CommentResult;
   if (!result.ok) return refused(result);
   return json({ comment: { id: commentId } }, 200, NO_STORE);
 }

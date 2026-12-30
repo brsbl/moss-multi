@@ -1534,14 +1534,14 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   /** Resolves or reopens a thread for a commenter or above (comments.md §12). */
-  resolveComment(input: { id: string; resolved: boolean; by: CommentSource; actor?: CommentActor }): Promise<CommentResult> {
-    return this.#commentWrite(input.actor, (_store, comments) => this.#commentLimit(1, true) ?? comments.resolve(input.id, input.resolved, input.by));
+  resolveComment(input: { id: string; resolved: boolean; by: CommentSource; actor?: CommentActor; from?: boolean }): Promise<CommentResult> {
+    return this.#commentWrite(input.actor, (_store, comments) => this.#commentLimit(1, true) ?? comments.resolve(input.id, input.resolved, input.by, input.from));
   }
 
   /** Edits a comment's text; `author` is the Worker's principal and must be the comment's author (comments.md §12). */
-  editComment(input: { id: string; author: string; text: string; actor?: CommentActor }): Promise<CommentResult> {
+  editComment(input: { id: string; author: string; text: string; actor?: CommentActor; from?: string }): Promise<CommentResult> {
     return this.#commentWrite(input.actor, (store, comments) =>
-      this.#commentLimit(1) ?? comments.edit(input.id, input.author, input.text, this.#commentRoom(store.stateBytes)));
+      this.#commentLimit(1) ?? comments.edit(input.id, input.author, input.text, this.#commentRoom(store.stateBytes), input.from));
   }
 
   /**

@@ -12,6 +12,7 @@ import { noteComments } from './note-comments.ts';
 import { sha256Hex, writeConfined } from './workspace.ts';
 
 const FILE = 'Coat/Coat.md';
+const AGENT = { id: 'key', name: 'Agents', type: 'agent' as const };
 const NOTE = '# Coat\n\nThe %%m:c1:start%%collar%%m:c1:end%% is wide, and the heel is high. The heel stays.\n';
 const T = 1_700_000_000;
 
@@ -57,14 +58,20 @@ function fakeServer(body: string) {
       }
       return done;
     },
-    resolveComment: async (_id: string, commentId: string, resolved: boolean) => {
+    content: async () => new TextEncoder().encode(body),
+    resolveComment: async (_id: string, commentId: string, resolved: boolean, from?: boolean) => {
       calls.push('resolve ' + commentId);
-      Object.assign(rows.get(commentId)!, { resolved, resolvedAt: resolved ? Date.now() : null, resolvedBy: resolved ? 'external' : null });
+      const row = rows.get(commentId)!;
+      if (from !== undefined && row.resolved !== from && row.resolved !== resolved) throw new CliError(1, 'the server refused the request (HTTP 409)', 409);
+      Object.assign(row, { resolved, resolvedAt: resolved ? Date.now() : null, resolvedBy: resolved ? 'external' : null });
       return { comment: { id: commentId, resolved } };
     },
-    editComment: async (_id: string, commentId: string, text: string) => {
+    editComment: async (_id: string, commentId: string, text: string, from?: string) => {
       calls.push('edit ' + commentId);
-      rows.get(commentId)!.text = text;
+      const row = rows.get(commentId)!;
+      if (row.author.type !== 'agent') throw new CliError(1, 'forbidden: not-author', 403);
+      if (from !== undefined && row.text !== from && row.text !== text) throw new CliError(1, 'the server refused the request (HTTP 409)', 409);
+      row.text = text;
       return { comment: { id: commentId } };
     },
   };
@@ -175,6 +182,7 @@ describe('a note\'s comments both ways @p:agt-2', () => {
     expect(note()).toContain('%%m:h1:start%%heel%%m:h1:end%%');
   });
   it('keeps an agent\'s edit through a pass the server does not answer, and sends it on the next', async () => {
+    server.rows.get('c1')!.author = AGENT;
     await pass();
     writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ c1: { text: 'Narrower, please.', createdAt: T, updatedAt: T + 5, source: 'user' } }));
     const down = { ...server.client, editComment: async () => {
@@ -204,5 +212,145 @@ describe('a note\'s comments both ways @p:agt-2', () => {
     await pass();
     expect(server.calls).toEqual(['list']);
     expect(readFileSync(join(root, 'Coat/comments.json'), 'utf8')).toBe(json);
+  });
+  it('keeps an agent\'s words on a comment she resolved meanwhile, and her resolve', async () => {
+    server.rows.get('c1')!.author = AGENT;
+    await pass();
+    Object.assign(server.rows.get('c1')!, { resolved: true, resolvedAt: (T + 7) * 1000, resolvedBy: 'user' });
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ c1: { text: 'Narrower now.', createdAt: T, updatedAt: T + 8, source: 'user' } }));
+    await pass();
+    expect(server.rows.get('c1')).toMatchObject({ text: 'Narrower now.', resolved: true });
+    expect(sidecar().c1).toMatchObject({ text: 'Narrower now.', resolvedAt: T + 7 });
+    server.calls.length = 0;
+    await pass();
+    expect(server.calls).toEqual(['list']);
+  });
+
+  it('keeps both when both sides changed a comment\'s words, and lists it', async () => {
+    server.rows.get('c1')!.author = AGENT;
+    await pass();
+    server.rows.get('c1')!.text = 'Words from elsewhere.';
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ c1: { text: 'Words from the file.', createdAt: T, updatedAt: T + 8, source: 'user' } }));
+    const step = await pass();
+    expect(step.results.some((result) => result.action === 'merged' && /both sides changed its words/.test(result.message ?? ''))).toBe(true);
+    const kept = [...server.rows.values()].find((row) => row.text === 'Words from the file.')!;
+    expect(kept).toMatchObject({ parentId: 'c1', author: { type: 'agent' } });
+    expect(server.rows.get('c1')!.text).toBe('Words from elsewhere.');
+    await pass();
+    expect(sidecar().c1).toMatchObject({ text: 'Words from elsewhere.' });
+    expect(sidecar()[kept.id]).toMatchObject({ text: 'Words from the file.', parentId: 'c1' });
+    server.calls.length = 0;
+    await pass();
+    expect(server.calls).toEqual(['list']);
+  });
+
+  it('keeps an agent\'s words on her comment as its reply, since only she can change hers', async () => {
+    await pass();
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ c1: { text: 'Too wide, and too long.', createdAt: T, updatedAt: T + 8, source: 'user' } }));
+    await pass();
+    await pass();
+    expect(server.rows.get('c1')!.text).toBe('Too wide?');
+    expect(sidecar().c1).toMatchObject({ text: 'Too wide?' });
+    expect(Object.values(sidecar()).some((entry) => entry.text === 'Too wide, and too long.' && entry.parentId === 'c1')).toBe(true);
+  });
+
+  it('syncs new threads both ways when the file and the doc differ only in a final newline', async () => {
+    for (const [file, doc] of [[NOTE, parseMoss(NOTE).clean.replace(/\n$/, '')], [NOTE.replace(/\n$/, ''), parseMoss(NOTE).clean + '\n']] as const) {
+      writeFileSync(join(root, FILE), file.replace('the heel is high', 'the %%m:a1:start%%heel is high%%m:a1:end%%'));
+      writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({
+        c1: { text: 'Too wide?', createdAt: T, updatedAt: T, source: 'user' },
+        a1: { text: 'Lower it.', createdAt: T + 1, updatedAt: T + 1, source: 'agent' },
+      }));
+      server.rows.clear();
+      rmSync(join(dir, 'state'), { recursive: true, force: true });
+      server.setBody(doc);
+      server.add('c1', 'Too wide?', { quote: 'collar', status: 'anchored' });
+      server.add('h1', 'Keep it.', { quote: 'stays', status: 'anchored' });
+      await pass();
+      expect(server.rows.get('a1')).toMatchObject({ quote: 'heel is high' });
+      expect(sidecar().h1).toMatchObject({ text: 'Keep it.' });
+      expect(note()).toContain('%%m:h1:start%%stays%%m:h1:end%%');
+      expect(note().endsWith('\n')).toBe(file.endsWith('\n'));
+    }
+  });
+
+  it('loses nothing when either side changes something at any point inside a pass', async () => {
+    const points = ['commentsView', 'importComments', 'resolveComment', 'editComment', 'writeNote'] as const;
+    for (const point of points) {
+      for (const edit of ['file', 'note', 'server'] as const) {
+        const label = edit + ' edit after ' + point;
+        server = fakeServer(parseMoss(NOTE).clean);
+        server.add('c1', 'Too wide?', { quote: 'collar', status: 'anchored' });
+        rmSync(join(dir, 'state'), { recursive: true, force: true });
+        writeFileSync(join(root, FILE), NOTE.replace('the heel is high', 'the %%m:a1:start%%heel is high%%m:a1:end%%'));
+        writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({
+          c1: { text: 'Too wide?', createdAt: T, updatedAt: T, source: 'user' },
+          a1: { text: 'Lower it.', createdAt: T + 1, updatedAt: T + 1, source: 'agent' },
+        }));
+        await pass();
+        // Changes waiting on both sides before the pass: hers on the server, the agent's in the file.
+        Object.assign(server.rows.get('a1')!, { resolved: true, resolvedAt: (T + 2) * 1000, resolvedBy: 'user' });
+        server.add('h1', 'Keep it.', { quote: 'stays', status: 'anchored' });
+        const before = sidecar();
+        writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({
+          ...before,
+          c1: { ...before.c1, resolvedAt: T + 3, resolvedBy: 'agent' },
+          a1: { ...before.a1, text: 'Lower it a little.', updatedAt: T + 3 },
+          n1: { text: 'On it.', createdAt: T + 3, updatedAt: T + 3, source: 'agent', parentId: 'c1' },
+        }));
+        let injected = false;
+        const inject = () => {
+          if (injected) return;
+          injected = true;
+          if (edit === 'file') {
+            const now = sidecar();
+            writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({
+              ...now,
+              a1: { ...now.a1, text: 'Lower it by an inch.', updatedAt: T + 4 },
+              n2: { text: 'Late reply.', createdAt: T + 4, updatedAt: T + 4, source: 'agent', parentId: 'c1' },
+            }));
+          } else if (edit === 'note') {
+            writeFileSync(join(root, FILE), note() + '\nLate words.\n');
+          } else {
+            server.rows.get('c1')!.text = 'Too wide? Yes.';
+            server.add('h2', 'Why?', { quote: 'wide', status: 'anchored' });
+          }
+        };
+        const client = Object.fromEntries(Object.entries(server.client).map(([name, call]) => [name, async (...args: unknown[]) => {
+          const answer = await (call as (...a: unknown[]) => Promise<unknown>)(...args);
+          if (name === point) inject();
+          return answer;
+        }])) as unknown as Api;
+        const guarded = (rel: string, bytes: Uint8Array, expectHash: string) => {
+          if (point === 'writeNote') inject();
+          return writeNote(rel, bytes, expectHash);
+        };
+        await noteComments({ root, client, stateDir: join(dir, 'state'), writeNote: guarded }, 'doc-1', FILE);
+        expect(injected, label + ': the point is reached').toBe(true);
+        for (let i = 0; i < 3; i += 1) {
+          server.setBody(parseMoss(note()).clean);
+          await pass();
+        }
+        const local = sidecar();
+        const rows = server.rows;
+        const a1 = edit === 'file' ? 'Lower it by an inch.' : 'Lower it a little.';
+        expect(rows.get('a1'), label).toMatchObject({ text: a1, resolved: true });
+        expect(local.a1, label).toMatchObject({ text: a1, resolvedAt: T + 2 });
+        expect(rows.get('c1'), label).toMatchObject({ resolved: true, text: edit === 'server' ? 'Too wide? Yes.' : 'Too wide?' });
+        expect(local.c1, label).toMatchObject({ text: edit === 'server' ? 'Too wide? Yes.' : 'Too wide?' });
+        expect(typeof local.c1!.resolvedAt, label).toBe('number');
+        expect(rows.get('n1'), label).toMatchObject({ parentId: 'c1' });
+        expect(local.h1, label).toMatchObject({ text: 'Keep it.' });
+        expect(note(), label).toContain('%%m:h1:start%%stays%%m:h1:end%%');
+        if (edit === 'file') expect(rows.get('n2'), label).toMatchObject({ parentId: 'c1' });
+        if (edit === 'note') expect(note(), label).toContain('Late words.');
+        if (edit === 'server') {
+          expect(local.h2, label).toMatchObject({ text: 'Why?' });
+          expect(note(), label).toContain('%%m:h2:start%%wide%%m:h2:end%%');
+        }
+        expect(new Set(Object.keys(local)), label).toEqual(new Set(rows.keys()));
+        for (const id of markerTokens(note()).tokens.flatMap((token) => token.ids)) expect(local[id], label + ': ' + id).toBeDefined();
+      }
+    }
   });
 });
