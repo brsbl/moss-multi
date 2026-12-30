@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as Y from 'yjs';
 import { CLOSE, CUSTOM_PREFIX } from '@moss-multi/protocol/sync';
 import { DocDO, type DocLimits } from '../../src/doc-do.ts';
-import { KEEP_CUTOFF_MS, KeepRoom, TAKE_BACK_FLOOR_MS } from '../../src/doc/keep-room.ts';
+import { KEEP_CUTOFF_MS, KEPT_WINDOWS_MAX, KeepRoom, TAKE_BACK_FLOOR_MS } from '../../src/doc/keep-room.ts';
 import { skeletonsOf } from '../../src/keep-rule.ts';
 import { Backing, openDoc, start, wake, type Opened } from './do-harness.ts';
 import {
@@ -414,5 +414,37 @@ describe('undo near the structure limit, alone', () => {
     await ada.release();
     expect(refusals(ada.socket)).toEqual([]);
     expect(await opened.dobj.exportMarkdown()).toBe(before);
+  });
+});
+
+
+describe('dropped windows', () => {
+  it('are capped per note: past KEPT_WINDOWS_MAX the oldest dropped one goes first', async () => {
+    const opened = await note();
+    for (let i = 0; i < KEPT_WINDOWS_MAX + 5; i += 1) {
+      vi.setSystemTime(Date.now() + 1_000);
+      const socket = await connectWindow(opened, BEN, { window: 'ben-window-' + String(i).padStart(3, '0') });
+      await socket.hello();
+      await socket.drop(CLOSE.leftUnsent);
+    }
+    const rows = windowRows(opened.backing);
+    expect(rows, 'at most the cap waits').toHaveLength(KEPT_WINDOWS_MAX);
+    expect(rows.map((row) => row.id), 'the oldest dropped went first').not.toContain('ben-window-004');
+    expect(rows.map((row) => row.id)).toContain('ben-window-005');
+  });
+
+  it('a dropped window is given up at the cutoff by the alarm even when no block is held', async () => {
+    const opened = await note();
+    const socket = await connectWindow(opened, BEN, { window: 'ben-window-01' });
+    await socket.hello();
+    await socket.drop(CLOSE.leftUnsent);
+    const dropped = windowRows(opened.backing).find((w) => w.id === 'ben-window-01');
+    expect(dropped).toMatchObject({ open: 0 });
+    expect(skeletonRows(opened.backing), 'nothing is held').toHaveLength(0);
+    expect(opened.backing.alarm, 'an alarm is due by the cutoff').not.toBeNull();
+    expect(opened.backing.alarm!).toBeLessThanOrEqual(dropped!.dropped_at! + KEEP_CUTOFF_MS);
+    vi.setSystemTime(dropped!.dropped_at! + KEEP_CUTOFF_MS + 1);
+    await opened.dobj.alarm();
+    expect(windowRows(opened.backing).map((w) => w.id), 'given up').not.toContain('ben-window-01');
   });
 });

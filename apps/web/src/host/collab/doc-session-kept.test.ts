@@ -187,3 +187,27 @@ describe('kept words', () => {
   });
 });
 // keep-api:end
+
+
+describe('Back/Forward with unsent edits', () => {
+  it('closes as a window that may come back, and reconnects when the page returns', async () => {
+    const socket = latest();
+    typeLine(0, 'typed before Back');
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(socket.closes, 'not the clean close that ends the window').toEqual([4000]);
+    socket.ended(4000);
+    const before = sockets.length;
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets.length, 'a new socket opens').toBeGreaterThan(before);
+    expect(param(latest(), 'window'), 'the same window').toBe(param(socket, 'window'));
+  });
+
+  it('leaves an acked page alone', () => {
+    const socket = latest();
+    typeLine(0, 'acked');
+    ack(socket);
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(socket.closes).toEqual([]);
+  });
+});

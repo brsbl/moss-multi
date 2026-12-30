@@ -25,6 +25,9 @@ export const KEEP_CUTOFF_MS = 30 * 24 * 60 * 60 * 1000;
  * outage is under 9 s and the measured server restarts about 35 s (docs/ARCHITECTURE.md §5.1). */
 export const TAKE_BACK_FLOOR_MS = 5 * 60 * 1000;
 
+/** The most windows a note waits for once they dropped; past it the oldest dropped one is given up first. */
+export const KEPT_WINDOWS_MAX = 64;
+
 /** A window id as the client sends it on the doc socket's URL. */
 export const WINDOW_PARAM = 'window';
 /** The id of the window this one replaces after a refusal: its unsent text was handed back, so it is gone. */
@@ -105,6 +108,7 @@ export class KeepRoom {
     for (const row of this.#windows()) {
       if (row.open && !openWindows.has(row.id)) this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, row.id);
     }
+    this.#capDropped();
     const listed = new Set(this.#skeletons().map((row) => `${row.client}:${row.clock}`));
     const loose = skeletonsOf(this.doc).filter((home) => !listed.has(key(home.id)));
     collectHomes(this.doc, loose);
@@ -147,6 +151,15 @@ export class KeepRoom {
   closed(window: string, code: number, now: number): void {
     if (code === 1000 || code === 1001) this.#sql.exec('DELETE FROM keep_windows WHERE id = ?', window);
     else this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
+    this.#capDropped();
+  }
+
+  /** At most KEPT_WINDOWS_MAX dropped windows are waited for: the oldest dropped goes first, as at the cutoff. */
+  #capDropped(): void {
+    this.#sql.exec(
+      'DELETE FROM keep_windows WHERE id IN (SELECT id FROM keep_windows WHERE open = 0 ORDER BY dropped_at ASC, id ASC LIMIT max(0, (SELECT count(*) FROM keep_windows WHERE open = 0) - ?))',
+      KEPT_WINDOWS_MAX,
+    );
   }
 
   /** The window's answer to a mark: it has applied everything before `n` and sent everything it typed before that. */
@@ -269,7 +282,7 @@ export class KeepRoom {
 
   /** When the next window is given up, so the alarm can run collectStable then; null when none waits. */
   nextCutoff(): number | null {
-    if (this.skeletonCount === 0) return null;
+    // Due whether or not a block is held now: a dropped window's row goes at its cutoff either way.
     const row = this.#sql.exec<{ at: number | null }>('SELECT min(dropped_at) AS at FROM keep_windows WHERE open = 0 AND dropped_at IS NOT NULL').toArray()[0];
     return row?.at == null ? null : Number(row.at) + KEEP_CUTOFF_MS;
   }

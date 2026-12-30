@@ -1311,10 +1311,12 @@ export class DocSession {
 
   /** Heartbeats stop on pagehide so the DO can hibernate, and resume if the page comes back from the cache. */
   readonly #onPageHide = (event: PageTransitionEvent): void => {
-    // Leaving with unacked edits: the device keeps them for the next session, so this window is not over. The browser's
+    // Leaving with unacked edits: the device keeps them for the next session (or the page comes back), so this window
+    // is not over. The browser's
     // own close as the page leaves (1001) would tell the server it is, and it could let go of a block those edits are in.
     const ws = this.provider.ws;
-    if (!event.persisted && this.#ledger.unacked && ws && ws.readyState === WebSocket.OPEN) ws.close(CLOSE.leftUnsent, 'left with unsent edits');
+    // A page kept for Back/Forward is closed by the browser too (1001): the same close, and its pageshow reconnects.
+    if (this.#ledger.unacked && ws && ws.readyState === WebSocket.OPEN) ws.close(CLOSE.leftUnsent, 'left with unsent edits');
     if (!this.#paused && event.persisted && !this.#ended && !this.#lingering) this.#pagePresence = this.provider.awareness.getLocalState();
     this.#paused = true;
     this.provider.awareness.setLocalState(null);
@@ -1323,6 +1325,9 @@ export class DocSession {
   readonly #onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return;
     this.#paused = false;
+    // Back from the Back/Forward cache with its socket closed: reconnect now; the open replays what it had not sent.
+    const ws = this.provider.ws;
+    if (!this.#disposed && !this.#ended && this.provider.shouldConnect && (!ws || ws.readyState >= WebSocket.CLOSING)) void this.provider.connect();
     if (this.#pagePresence && !this.#disposed && !this.#ended && !this.#lingering && this.provider.awareness.getLocalState() === null) {
       this.provider.awareness.setLocalState(this.#pagePresence);
     }
