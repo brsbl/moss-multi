@@ -420,3 +420,56 @@ test('j15-picture-areas: with the switch off a part shows as a comment on the wh
   await areasSwitch(ada, stack.baseUrl, true);
   await expect(area, 'on: the part is back').toHaveCount(1, { timeout: PEER_TIMEOUT });
 });
+
+/** Cuts what is selected in `actor`'s body, as a cut does, and returns what it put on the clipboard. */
+async function cutSelection(actor: Actor, id: string): Promise<Record<string, string>> {
+  return ui.body(actor, id).evaluate((element) => {
+    const data = new DataTransfer();
+    element.dispatchEvent(new ClipboardEvent('cut', { bubbles: true, cancelable: true, clipboardData: data }));
+    return Object.fromEntries(data.types.map((type) => [type, data.getData(type)]));
+  });
+}
+
+/** Pastes `clipboard` at the caret in `actor`'s body, as a paste does. */
+async function pasteAtCaret(actor: Actor, id: string, clipboard: Record<string, string>): Promise<void> {
+  await ui.body(actor, id).evaluate((element, entries) => {
+    const data = new DataTransfer();
+    for (const [type, value] of Object.entries(entries)) data.setData(type, value);
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  }, clipboard);
+}
+
+test('j15-picture-areas: a picture cut and pasted somewhere else keeps its comments and their parts; one only removed stays detached @p:mean-1', async ({ actors, stack }) => {
+  actors.solo('one person moves her own picture; the server checks the socket that put the copy in');
+  const { id, ada } = await board(actors, stack.baseUrl, undefined, [SEED, 'The last line.'].join('\n\n'));
+  await drag(ada, await addComment(ada, id), [0.1, 0.2, 0.5, 0.6]);
+  await send(ada, 'The collar.');
+  await expect.poll(async () => (await rows(ada, id)).length, { timeout: PEER_TIMEOUT }).toBe(1);
+  const [made] = await rows(ada, id);
+  await expect(picture(ada, id).locator(`[data-comment-area="${made!.id}"]`)).toHaveCount(1, { timeout: PEER_TIMEOUT });
+
+  // A click on the picture selects it (and opens it full size); Escape closes the full view and keeps the selection.
+  await picture(ada, id).locator('img').click();
+  await ada.page.keyboard.press('Escape');
+  await expect(ada.page.locator('[data-moss-media-lightbox]')).toHaveCount(0);
+  const clipboard = await cutSelection(ada, id);
+  await expect(picture(ada, id), 'the cut takes the picture out').toHaveCount(0);
+  await expect.poll(async () => (await rows(ada, id))[0]?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
+
+  await ui.body(ada, id).getByText('The last line.', { exact: true }).click();
+  await ada.page.keyboard.press('End');
+  await ada.page.keyboard.press('Enter');
+  await pasteAtCaret(ada, id, clipboard);
+  await expect(picture(ada, id), 'the paste puts it back').toHaveCount(1);
+  await expect.poll(async () => (await rows(ada, id))[0], { timeout: PEER_TIMEOUT, message: 'the comment follows the picture, with its part' })
+    .toMatchObject({ status: 'anchored', area: made!.area, picture: { src: 'assets/pattern.png' } });
+  await expect(picture(ada, id).locator(`[data-comment-area="${made!.id}"]`), 'its part is drawn on the pasted picture').toHaveCount(1, { timeout: PEER_TIMEOUT });
+  const [lastLine, pasted] = [(await ui.body(ada, id).getByText('The last line.', { exact: true }).boundingBox())!, (await picture(ada, id).boundingBox())!];
+  expect(pasted.y, 'the picture is under the last line now').toBeGreaterThan(lastLine.y);
+
+  // Removed and not put back, it stays detached and named by its picture.
+  await picture(ada, id).locator('img').click();
+  await ada.page.keyboard.press('Escape');
+  await cutSelection(ada, id);
+  await expect.poll(async () => (await rows(ada, id))[0], { timeout: PEER_TIMEOUT }).toMatchObject({ status: 'orphaned', pictureLabel: 'The pattern', area: made!.area });
+});
