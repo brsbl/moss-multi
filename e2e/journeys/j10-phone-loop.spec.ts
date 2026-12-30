@@ -11,9 +11,8 @@
 // journey-legs: 2
 import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
-import { BOTTOM_REGION_ATTR } from '@moss-multi/protocol/dom-contract';
 import type { Actor, Viewport } from '../lib/actors.ts';
-import { APP_STATE_ATTR, CONNECTION_BANNER_ATTR, NAMES, SIDEBAR_ROW_ATTR } from '../lib/contract.ts';
+import { APP_STATE_ATTR, BOTTOM_REGION_ATTR, CONNECTION_BANNER_ATTR, NAMES, SIDEBAR_ROW_ATTR } from '../lib/contract.ts';
 import { layoutFit, unreachableControls } from '../lib/reach.js';
 import { expect, test, ui } from '../lib/test.ts';
 
