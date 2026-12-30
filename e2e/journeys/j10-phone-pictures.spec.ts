@@ -2,11 +2,12 @@
 // full view on the note's pictures at the one tapped, where the arrows and a sideways swipe go between them and a pinch
 // zooms; the picture's bar (Add comment, Fullscreen, Delete) stays away after the tap and shows on a long press, whole on
 // the screen and clear of the picture. A picture past a table's right edge loads without the table being scrolled
-// sideways.
+// sideways. A picture whose file reaches the server after the note opens shows a loading shape, then itself, unreloaded
+// (deviation 51).
 //
 // Emulated, not a phone: the swipe, the pinch and the long press are CDP touches in Chromium only; WebKit covers the
 // tap, the arrows, the close and the table.
-// journey-legs: 1
+// journey-legs: 2
 import { readFileSync } from 'node:fs';
 import type { CDPSession, Locator } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
@@ -139,4 +140,30 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
     await bar.getByRole('button', { name: 'Delete' }).tap();
     await expect(picture('front'), 'the bar\'s Delete removes the picture').toHaveCount(0);
   }
+});
+
+test('j10-phone-pictures: a picture uploaded after its note opens shows a loading shape, then itself @p:tech-9', async ({ actors, stack }) => {
+  actors.solo('an agent writes a note, then uploads its picture');
+  const ada = await actors.session(await actors.principal('ada'), { viewport: PHONE });
+  const created = await ada.context.request.post('/api/docs', {
+    headers: { origin: stack.baseUrl }, data: { markdown: 'A picture still on its way.\n\n![late](assets/late.png)' },
+  });
+  expect(created.status()).toBe(201);
+  const { doc: { id } } = await created.json() as { doc: { id: string } };
+  await ada.goto(`/d/${id}`);
+  await ui.waitLive(ada, id);
+  const body = ui.body(ada, id);
+  const waiting = body.getByRole('img', { name: 'Loading picture' });
+  await expect(waiting, 'the picture not on the server yet shows a loading shape').toBeVisible({ timeout: BIND_TIMEOUT });
+  await expect(body).not.toContainText('could not be found');
+  await ada.page.evaluate(() => { (window as { stayed?: boolean }).stayed = true; });
+
+  const uploaded = await ada.context.request.post(`/api/docs/${id}/assets?filename=late.png`, {
+    headers: { origin: stack.baseUrl, 'content-type': 'image/png' }, data: PICTURE,
+  });
+  expect(uploaded.status()).toBe(201);
+  await expect.poll(() => body.locator('img[alt="late"]').evaluate((img) => (img as HTMLImageElement).naturalWidth).catch(() => 0),
+    { message: 'the picture shows once its file arrives', timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(waiting).toHaveCount(0);
+  expect(await ada.page.evaluate(() => (window as { stayed?: boolean }).stayed), 'with no reload').toBe(true);
 });
