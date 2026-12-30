@@ -23,10 +23,20 @@ import { installBackspaceGuard, installCoveredNoteGuard } from './opening-guard.
 import { printWhenReady } from './pdf-print.ts';
 import { askTrashConfirmation, createTrashGuard } from './trash-guard.ts';
 import { installPhoneViewport, installSidewaysRows } from './viewport.ts';
+import { appPathname, appSearch } from './platform/index.ts';
+
+/** The app's query on the page's own address, where the host keeps it elsewhere (the print page reads it there). */
+function exposeAppQuery(): void {
+  const search = appSearch();
+  if (search === window.location.search) return;
+  const url = new URL(window.location.href);
+  for (const [key, value] of new URLSearchParams(search)) url.searchParams.set(key, value);
+  History.prototype.replaceState.call(window.history, window.history.state, '', url.href);
+}
 
 /** The `/f/$folderId` landing (A§4.2): once the listing names the folder, select it and expand its ancestors. */
 async function revealLandingFolder(bridge: Bridge): Promise<void> {
-  const folderId = folderIdFromPath(window.location.pathname);
+  const folderId = folderIdFromPath(appPathname());
   if (!folderId) return;
   await bridge.notes.getAll().catch(() => undefined);
   const folder = bridge[WORKSPACE].folderById(folderId);
@@ -46,9 +56,9 @@ async function revealLandingFolder(bridge: Bridge): Promise<void> {
  * gate's answer is used all the same, and a later listing that carries the note replaces the record and the role.
  */
 async function openLinkedNote(bridge: Bridge): Promise<void> {
-  const docId = docIdFromPath(window.location.pathname);
+  const docId = docIdFromPath(appPathname());
   const opened = docId ? takeGateAnswer(docId) : null;
-  if (!docId || !opened || !new URLSearchParams(window.location.search).has('share') || auth.get().status !== 'signed-in') return;
+  if (!docId || !opened || !new URLSearchParams(appSearch()).has('share') || auth.get().status !== 'signed-in') return;
   const listed = await bridge.notes.getAll().catch(() => null);
   if (listed?.some((note) => note.id === docId)) return;
   bridge[WORKSPACE].admit(opened.doc);
@@ -80,7 +90,7 @@ function startUnsent(): void {
     if (state.status === 'signed-in') startDevice(state.user.id);
     else if (state.status === 'signed-out') startDevice(null);
     else return false;
-    const opening = docIdFromPath(window.location.pathname);
+    const opening = docIdFromPath(appPathname());
     void import('./collab/unsent/flush.ts').then(({ sendLeftovers }) => sendLeftovers((docId) => docId === opening));
     return true;
   };
@@ -112,7 +122,10 @@ export async function bootMoss(): Promise<{ default: ComponentType }> {
   analytics.installRendererErrorAnalytics();
   // A note the tab opened outside the listing never enters moss's list, whichever path opens it (T9.56).
   const unlisted = keepUnlistedNotesOffTheList(bridge).catch(() => undefined);
-  if (window.location.pathname === '/pdf-export' || new URLSearchParams(window.location.search).get('mossMode') === 'pdf-export') {
+  if (appPathname() === '/pdf-export' || new URLSearchParams(appSearch()).get('mossMode') === 'pdf-export') {
+    // Moss's print page reads its note from the page's own query: a host that carries the app's address elsewhere
+    // gives it the app's query first.
+    exposeAppQuery();
     const { default: PdfExportApp } = await import('@moss-desktop/renderer/PdfExportApp');
     function PdfExportPage() {
       useEffect(() => printWhenReady(), []);

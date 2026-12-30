@@ -5,6 +5,7 @@
 
 import { isDesktopDerived } from '@moss-multi/protocol/media';
 import { forgetPastedShare, rememberPastedShare } from './pasted-shares.ts';
+import { appShareToken, platform } from '../platform/index.ts';
 
 export interface WebAsset {
   /** The URL as it appeared. */
@@ -20,6 +21,7 @@ const ROUTE = /^\/api\/docs\/([^/?#]+)\/assets\/([^/?#]+)(?:\?[^#]*)?$/;
 
 /** The page's share link (A§8: the token rides every request for the doc). */
 export const shareToken = (): string | null => {
+  if (platform.kind !== 'web') return appShareToken();
   const search = (globalThis as { location?: { search?: string } }).location?.search ?? '';
   return new URLSearchParams(search).get('share');
 };
@@ -44,7 +46,7 @@ const assetOwner = (noteId: string): string => {
 /** The asset route for a note's uploaded file. */
 export function webAssetUrl(noteId: string, filename: string): string {
   const share = shareToken();
-  return `/api/docs/${encodeURIComponent(assetOwner(noteId))}/assets/${encodeURIComponent(filename)}${share ? `?share=${encodeURIComponent(share)}` : ''}`;
+  return platform.address.resource(`/api/docs/${encodeURIComponent(assetOwner(noteId))}/assets/${encodeURIComponent(filename)}${share ? `?share=${encodeURIComponent(share)}` : ''}`);
 }
 
 /** A same-origin asset route URL, absolute or root-relative, read back to its note and file. */
@@ -60,7 +62,7 @@ export function parseWebAssetUrl(url: string): WebAsset | null {
       return null;
     }
   }
-  const match = ROUTE.exec(path);
+  const match = ROUTE.exec(platform.kind === 'web' ? path : platform.address.appPath(path) ?? path);
   if (!match) return null;
   try {
     const noteId = decodeURIComponent(match[1]);
