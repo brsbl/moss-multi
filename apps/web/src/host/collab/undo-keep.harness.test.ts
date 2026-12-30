@@ -122,4 +122,27 @@ describe('the deleter\'s undo with a co-editor in the note, over the server', ()
     ada.press('redo');
     await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
   });
+
+  it('j01-undo col-3, once the server released the line to her: her Cmd+Z still keeps his words', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    edit(ada.at.editor, () => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(0, 0, 'BEN '));
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN Alpha', 'his words reach her');
+    edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
+    edit(ada.at.editor, () => block(1).remove());
+    await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    for (let round = 0; round < 4; round += 1) {
+      vi.advanceTimersByTime(2_000);
+      await ada.at.sync(); await ben.at.sync();
+      await ada.at.release();
+    }
+    console.log('KEEPDBG released ' + JSON.stringify(ada.at.socket.events.filter((event) => event.t === 'release' || event.t === 'mark')));
+    ada.undo.stopCapturing();
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words, after the release');
+    console.log('KEEPDBG refusals ' + JSON.stringify([ada.at.socket.events.filter((event) => event.t === 'write-refused'), ada.at.socket.closed]));
+  });
 });
