@@ -4,7 +4,9 @@
 // matches is updated in place (text word by word in the same Yjs items), and only children the target
 // lacks or adds are removed or created (an unchanged child moved across another is refused). The V1 binding then emits ops for what changed alone, so untouched items,
 // the comment anchors on them and a peer's concurrent insert into them survive. The caller verifies the result.
-import { $getNodeByKey, $getRoot, $isElementNode, $isTextNode, $parseSerializedNode, type ElementNode, type LexicalNode, type NodeKey } from 'lexical';
+import {
+  $getNodeByKey, $getRoot, $getState, $isElementNode, $isTextNode, $parseSerializedNode, type AnyStateConfig, type ElementNode, type LexicalNode, type NodeKey,
+} from 'lexical';
 import { diffText, SERVER_CELL_BUDGET } from './text-diff.ts';
 
 export type SerializedNode = Record<string, unknown>;
@@ -35,6 +37,25 @@ export interface ReconcileOptions {
    * payload and its other props are updated in place, so it keeps its node and payload id.
    */
   payloads?: Readonly<Record<string, PayloadReconciler>>;
+  /**
+   * Node states a write must carry to the doc. A node built or updated from JSON holds its `$` state unparsed, and the
+   * binding writes only parsed state of a node it has not synced before; each of these is parsed as it lands.
+   */
+  states?: readonly AnyStateConfig[];
+}
+
+/** Parses `options.states` that `json` (the node's own or, for a built node, its subtree's) carries. */
+function $parseStates(node: LexicalNode, json: SerializedNode, options: ReconcileOptions, deep: boolean): void {
+  const states = options.states;
+  if (!states?.length) return;
+  const own = json.$;
+  if (own && typeof own === 'object') {
+    for (const config of states) if (Object.hasOwn(own, config.key)) $getState(node, config);
+  }
+  if (!deep || !$isElementNode(node)) return;
+  const kids = childrenOf(json);
+  const nodes = node.getChildren();
+  for (let i = 0; i < kids.length && i < nodes.length; i++) $parseStates(nodes[i]!, kids[i]!, options, true);
 }
 
 /** One replaced run of a text node, in the node's original offsets. */
@@ -581,6 +602,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       continue;
     }
     const fresh = $parseSerializedNode(json as never);
+    $parseStates(fresh, json, options, true);
     if (prev) prev.insertAfter(fresh);
     else {
       const first = parent.getFirstChild();
@@ -613,6 +635,7 @@ function $reconcileNode(node: LexicalNode, json: SerializedNode, own: Serialized
       if (splices.length) pending.push({ key: node.getKey(), splices });
     } else {
       node.updateFromJSON(json as never);
+      $parseStates(node, json, options, false);
     }
   }
   if ($isElementNode(node)) $reconcileChildren(node, childrenOf(json), options, pending);

@@ -27,7 +27,7 @@ function sheet(rows: string[][]) {
 }
 
 const rowsOf = (editor: ReturnType<typeof createConverterEditor>): string[][] => editor.getEditorState().read(() =>
-  $sheetTable()!.getChildren().map((row) => ($isElementNode(row) ? row.getChildren() : []).map((cell) => ($isElementNode(cell) ? cell.getTextContent() : ''))));
+  $sheetTable()!.getChildren().map((row) => ($isElementNode(row) ? row.getChildren() : []).map((cell) => ($isElementNode(cell) ? cell.getChildren().map((block) => block.getTextContent()).filter(Boolean).join('/') : ''))));
 
 const TITLES = ['Picture', 'Type', 'Notes'];
 

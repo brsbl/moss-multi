@@ -4,7 +4,7 @@
 import { $parseSerializedNode, type LexicalNode, type SerializedEditorState } from 'lexical';
 import * as Y from 'yjs';
 import { $reconcileRoot, CrossingMove, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
-import { exportMarkdown, stateToMarkdown } from './converter/index.ts';
+import { exportMarkdown, sheetWidthsState, stateToMarkdown } from './converter/index.ts';
 import { fieldsOf, MAP_REGISTERS } from './map-codecs.ts';
 import { REGISTER_FIELDS } from './payload-docs.ts';
 import { writeMapRegister, writeRegister } from './registers.ts';
@@ -31,6 +31,9 @@ const PAYLOADS: Readonly<Record<string, PayloadReconciler>> = Object.fromEntries
       const fresh = $parseSerializedNode(json as never) as unknown as Record<string, unknown>;
       const field = REGISTER_FIELDS[type];
       if (field) writeRegister(node, String(fresh[field] ?? ''));
+
+/** A Sheet's shared widths (docs/design/sheet-page.md) ride in its table's state. */
+const STATES = [sheetWidthsState];
       else writeMapRegister(node, fieldsOf(fresh, MAP_REGISTERS[type]!));
     },
     $writeProps(node: LexicalNode, json: SerializedNode) {
@@ -88,7 +91,7 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
   };
   const mutate = (doc: Y.Doc) => {
     beside?.mutate(doc);
-    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS }));
+    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, states: STATES }));
     return rest && (() => refusing(rest));
   };
   const verify = (mirror: Mirror) => {
