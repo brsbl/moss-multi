@@ -6,6 +6,7 @@ import type { RemovalBroadcast } from '@moss-multi/protocol/sync';
 import type { LexicalEditor } from 'lexical';
 import { getState } from 'yjs';
 import { bindingOf } from '../collab/binding-registry.ts';
+import { isLanding, subscribeLanding } from '../collab/landing.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { showActionFeedback, withdrawActionFeedback } from '../collab/feedback.ts';
 import { sessionFetch } from '../session-fetch.ts';
@@ -90,6 +91,23 @@ const clockOf = (editor: LexicalEditor): { client: number; clock: number } | nul
   return doc ? { client: doc.clientID, clock: getState(doc.store, doc.clientID) } : null;
 };
 
+/** Resolves once editor's paste has committed and, if it is large, its last batch is in (at most a minute). */
+async function landed(editor: LexicalEditor): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!isLanding(editor)) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(done, 60_000);
+    const stop = subscribeLanding(() => {
+      if (!isLanding(editor)) done();
+    });
+    function done() {
+      clearTimeout(timer);
+      stop();
+      resolve();
+    }
+  });
+}
+
 /** Restores in flight, per note and event: a second press while one runs does nothing. */
 const restoring = new Set<string>();
 
@@ -129,10 +147,13 @@ export async function restoreRemoval(docId: string, id: string, only?: number): 
         void releaseRestore(docId, id, index);
         continue;
       }
-      // The paste's edit reaches the Y.Doc after its update commits.
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      const to = clockOf(editor);
-      if (from && to && to.client === from.client && to.clock > from.clock) void attachRestore(docId, id, index, { client: from.client, from: from.clock, to: to.clock });
+      const { client: start, clock: fromClock } = from ?? { client: -1, clock: 0 };
+      // The paste's edit reaches the Y.Doc after its update commits; a large one lands in batches, and is told once
+      // its last batch is in.
+      void landed(editor).then(() => {
+        const to = clockOf(editor);
+        if (from && to && to.client === start && to.clock > fromClock) void attachRestore(docId, id, index, { client: start, from: fromClock, to: to.clock });
+      });
       any = true;
       cut ||= passage.cut === true;
     }

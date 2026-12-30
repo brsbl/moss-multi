@@ -460,6 +460,68 @@ describe('deletion messages and restores @p:mean-3', () => {
     expect(listed.ok && listed.versions.filter((v) => v.kind === 'auto')).toHaveLength(1);
   });
 
+  // Code blocks keep their code in a payload, so they go in as the editor makes them: each right after the first line.
+  const BLOCKS = [
+    'Text above the code.', '', 'Text above the picture.', '', '![First picture](assets/one.png)', '', '![Lone picture](assets/two.png)', '',
+    '![Captioned](assets/five.png) A caption beside it', '', '![Pair one](assets/three.png)', '', '![Pair two](assets/four.png)', '', 'End.',
+  ].join('\n');
+  /** The top-level blocks from the one whose text or picture is first (or the nth code block, 'code#n'), count of them. */
+  const $tops = (first: string, count: number) => {
+    const children = $getRoot().getChildren();
+    const code = first.startsWith('code#') ? Number(first.slice(5)) : -1;
+    const codes = children.filter((node) => node.getType() === 'code-block');
+    const at = code >= 0 ? children.indexOf(codes[code]!) : children.findIndex((node) => node.getTextContent().includes(first) || JSON.stringify(node.exportJSON()).includes(first));
+    if (at === -1) throw new Error('no block holds ' + first);
+    return children.slice(at, at + count);
+  };
+  async function blocks(): Promise<{ opened: Opened; ada: LiveClient; ben: LiveClient }> {
+    const { opened, ada, ben } = await shared();
+    update(ada, () => $importNoteBody(BLOCKS));
+    for (const code of ['y = 3', 'x = 2', 'const a = 1;']) ada.insert('code-block', code);
+    await syncAll(ada, ben);
+    await syncAll(ada, ben);
+    return { opened, ada, ben };
+  }
+  for (const [kind, first, count, want] of [
+    ['a paragraph with the picture below it', 'Text above the picture.', 2, ['Text above the picture.\n\n![First picture](assets/one.png)']],
+    ['a paragraph with the code block below it', 'Text above the code.', 2, ['Text above the code.\n\n~~~\nconst a = 1;\n~~~']],
+    ['a picture alone', 'assets/two.png', 1, ['![Lone picture](assets/two.png)']],
+    ['a picture with its caption', 'assets/five.png', 1, ['![Captioned](assets/five.png) A caption beside it']],
+    ['two pictures in a row', 'assets/three.png', 2, ['![Pair one](assets/three.png)\n\n![Pair two](assets/four.png)']],
+  ] as const) {
+    it('keeps ' + kind + ' whole in the event, picture and code included', async () => {
+      const { opened, ada, ben } = await blocks();
+      update(ben, () => {
+        for (const node of $tops(first, count)) node.remove();
+      });
+      await syncAll(ben, ada);
+      await settled(ada, ben);
+      const events = await removals(opened);
+      expect(events.map((event) => event.passages.map((p) => p.markdown.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').replace(/```/g, '~~~')))).toEqual([want]);
+    });
+  }
+  for (const [kind, first, second, words] of [
+    ['pictures', 'assets/three.png', 'assets/four.png', ['![Pair one](assets/three.png)', '![Pair two](assets/four.png)']],
+    ['code blocks', 'code#1', 'code#2', ['~~~\nx = 2\n~~~', '~~~\ny = 3\n~~~']],
+  ] as const) {
+    it('makes one event each when two people delete neighbouring ' + kind + ' at once', async () => {
+      const { opened, ada, ben } = await blocks();
+      const carol = await LiveClient.open(opened, CAROL);
+      onTestFinished(() => carol.dispose());
+      await syncAll(ada, ben, carol);
+      update(ben, () => $tops(first, 1)[0]!.remove());
+      update(carol, () => $tops(second, 1)[0]!.remove());
+      await syncAll(ben, carol, ada);
+      await syncAll(ben, carol, ada);
+      await settled(ada, ben, carol);
+      const events = await removals(opened);
+      expect(events.map((event) => [event.by, event.passages.map((p) => p.markdown.replace(/```/g, '~~~'))]).sort()).toEqual([
+        ['ben', [words[0]]],
+        ['carol', [words[1]]],
+      ]);
+    });
+  }
+
   const NESTED = ['Intro.', '', '- item one', '- item two', '- item three', '', '| Fruit | Qty |', '| --- | --- |', '| Apples | 3 |', '| Pears | 5 |', '', ':::tabs', '=== One', 'Line A in a tab.', '', 'Line B in a tab.', '', '=== Two', 'Line C.', ':::', '', 'End.'].join('\n');
   for (const [kind, words, holder, container, markdown] of [
     ['a list item', 'item three', 'listitem', 'list', '- item three'],

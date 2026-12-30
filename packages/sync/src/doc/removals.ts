@@ -499,6 +499,8 @@ export interface Scan {
   /** Every removed character. */
   text: string;
   embeds: number;
+  /** What each removed embed says of itself (a picture's address and description, a code block's language). */
+  embedTexts: string[];
   authors: Set<string>;
   /** Some removed content has no known writer. */
   unknown: boolean;
@@ -554,8 +556,17 @@ function inRanges(ds: DeleteRanges, item: Y.Item): boolean {
 }
 
 const emptyScan = (ownFresh: boolean): Scan => ({
-  text: '', embeds: 0, authors: new Set(), unknown: false, ownFresh, others: false, typingNow: new Set(), blocks: new Set(), groups: [],
+  text: '', embeds: 0, embedTexts: [], authors: new Set(), unknown: false, ownFresh, others: false, typingNow: new Set(), blocks: new Set(), groups: [],
 });
+
+/** The words an embed carries in its attributes, to tell one picture or code block from its neighbour. */
+function embedText(content: Y.Item['content']): string {
+  if (content instanceof Y.ContentEmbed) return JSON.stringify(content.embed);
+  if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement) {
+    return Object.values(content.type.getAttributes()).filter((value): value is string => typeof value === 'string').join(' ');
+  }
+  return '';
+}
 
 /**
  * What a delete set removes from doc that is still there: words, embeds, their writers and places. Read-only, so no
@@ -601,7 +612,10 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         const typed = log.typedAt(struct.id.client, struct.id.clock + from);
         if ((text || embed) && (writer !== remover || typed === null || now - typed > OWN_TYPING_MS)) scan.ownFresh = false;
         if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && text) scan.typingNow.add(writer);
-        if (embed) scan.embeds += 1;
+        if (embed) {
+          scan.embeds += 1;
+          scan.embedTexts.push(embedText(content));
+        }
         scan.blocks.add(idOf(top));
         let left = top.left;
         while (left && left.deleted) left = left.left;
@@ -657,8 +671,10 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
     if (!top) return;
     const content = struct.content;
     if (content instanceof Y.ContentString) scan.text += content.str;
-    else if (isEmbed(content)) scan.embeds += 1;
-    else if (!(content instanceof Y.ContentType)) return;
+    else if (isEmbed(content)) {
+      scan.embeds += 1;
+      scan.embedTexts.push(embedText(content));
+    } else if (!(content instanceof Y.ContentType)) return;
     any = true;
     const writer = log.writerOf(struct.id.client);
     if (writer) scan.authors.add(writer);
@@ -675,7 +691,7 @@ export function scanTransaction(transaction: Y.Transaction, remover: string, log
 function evidenced(markdown: string, removed: Map<string, number>, embeds: number): boolean {
   // A block that holds its content as a value, not as text (a code block, a picture, a sketch, an embed): its removal
   // is evidenced by the embed that went.
-  if (embeds > 0 && /^\s*(?:```|~~~|!\[|<|\{\{)/.test(markdown)) return true;
+  if (embeds > 0 && /^\s*(?:```|~~~|\$\$|!\[|<|\{\{)/.test(markdown)) return true;
   const chars = charsOf(markdown.replace(/\]\([^)]*\)/g, ']'));
   if (chars.length === 0) {
     if (embeds > 0 && /!\[|<|\{\{/.test(markdown)) return true;
@@ -698,6 +714,81 @@ function evidenced(markdown: string, removed: Map<string, number>, embeds: numbe
     }
   }
   return found / chars.length >= 0.6;
+}
+
+/** A passage's lines as units: a fenced block, a formula or a callout or tabs is one, each other line its own. */
+interface Unit {
+  start: number;
+  end: number;
+  /** Its content is a value, not note text: matched to an embed that went, not by letters. */
+  value: boolean;
+}
+
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
+const isValueLine = (line: string) => /^\s*(?:!\[|<|\{\{)/.test(line);
+const isOpenContainer = (line: string) => line.trimStart().startsWith(':::') && line.trim().length > 3;
+const isCloseContainer = (line: string) => line.trim() === ':::';
+
+/** The units of source between start and end (whole lines). */
+function unitsOf(source: string, start: number, end: number): Unit[] {
+  const lines: { from: number; text: string }[] = [];
+  let from = start;
+  for (const text of source.slice(start, end).split('\n')) {
+    lines.push({ from, text });
+    from += text.length + 1;
+  }
+  const units: Unit[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (!line.text.trim()) continue;
+    let last = index;
+    let value = false;
+    const fence = FENCE_OPEN.exec(line.text)?.[1];
+    if (fence) {
+      value = true;
+      while (last + 1 < lines.length && !lines[last + 1]!.text.trimStart().startsWith(fence)) last += 1;
+      if (last + 1 < lines.length) last += 1;
+    } else if (line.text.trim() === '$' || (line.text.trimStart().startsWith('$') && !line.text.trimEnd().endsWith('$'))) {
+      value = true;
+      while (last + 1 < lines.length && !lines[last + 1]!.text.trimEnd().endsWith('$')) last += 1;
+      if (last + 1 < lines.length) last += 1;
+    } else if (line.text.trimStart().startsWith('$')) value = true;
+    else if (isOpenContainer(line.text)) {
+      let depth = 1;
+      while (last + 1 < lines.length && depth > 0) {
+        last += 1;
+        const next = lines[last]!.text;
+        if (isOpenContainer(next)) depth += 1;
+        else if (isCloseContainer(next)) depth -= 1;
+      }
+      value = !charsOf(lines.slice(index, last + 1).map((l) => l.text).join('\n')).length;
+    } else value = isValueLine(line.text);
+    const close = lines[last]!;
+    units.push({ start: line.from, end: close.from + close.text.length, value });
+    index = last;
+  }
+  return units;
+}
+
+/** The share of text's letters, its link addresses included, found in bag (taken out of it). */
+function overlapOf(text: string, bag: Map<string, number>): number {
+  const chars = charsOf(text);
+  let found = 0;
+  for (const char of chars) {
+    const left = bag.get(char) ?? 0;
+    if (left > 0) {
+      found += 1;
+      bag.set(char, left - 1);
+    }
+  }
+  return chars.length ? found / chars.length : 0;
+}
+
+/** The letters of text, counted. */
+function countOf(text: string): Map<string, number> {
+  const bag = new Map<string, number>();
+  for (const char of charsOf(text)) bag.set(char, (bag.get(char) ?? 0) + 1);
+  return bag;
 }
 
 /** The share of markdown's letters found in bag, taking each one found out of bag. */
@@ -732,7 +823,7 @@ const anchorsOf = (json: string): Record<string, [number, number, string, string
  * that sat on it. Words removed and put back within the run (an undo, or a block turned into another kind of block)
  * are not gone, so they are no passage.
  */
-export function passagesOf(before: VersionContent, after: VersionContent, scan: { text: string; embeds: number; groups: Group[] }): RemovedPassage[] {
+export function passagesOf(before: VersionContent, after: VersionContent, scan: { text: string; embeds: number; embedTexts?: string[]; groups: Group[] }): RemovedPassage[] {
   const bag = new Map<string, number>();
   // Every mark that went, letters and punctuation alike; letters are matched case-blind.
   for (const char of scan.text.toLowerCase().replace(/\s+/g, '')) bag.set(char, (bag.get(char) ?? 0) + 1);
@@ -768,36 +859,76 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
   let budget = REMOVAL_PASSAGES_MAX;
   // Lines gone side by side are one span; when it is not all the remover's (someone else deleted the line, list item
   // or table row beside it at the same time), each line is judged on its own.
-  const spansOf = (rawStart: number, rawEnd: number): { start: number; end: number }[] => {
+  const spansOf = (rawStart: number, rawEnd: number): { start: number; end: number; judged?: boolean }[] => {
     let start = rawStart;
     let end = rawEnd;
     while (start < end && before.markdown[start] === '\n') start += 1;
     while (end > start && before.markdown[end - 1] === '\n') end -= 1;
     const markdown = before.markdown.slice(start, end);
-    if (!markdown.includes('\n') || evidenced(markdown, bag, scan.embeds)) return [{ start, end }];
-    const lines: { start: number; end: number; share: number }[] = [];
-    let from = start;
-    for (const line of markdown.split('\n')) {
-      if (line.trim()) lines.push({ start: from, end: from + line.length, share: shareOf(line, new Map(bag)) });
-      from += line.length + 1;
+    if (!markdown.includes('\n')) return [{ start, end }];
+    const units = unitsOf(before.markdown, start, end);
+    if (units.length <= 1 || (!units.some((unit) => unit.value) && evidenced(markdown, bag, scan.embeds))) return [{ start, end }];
+    const kept: Unit[] = [];
+    // A block that keeps its content as a value (a code block, a picture, a formula, an embed) is one unit, and is the
+    // remover's when one of the embeds that went is it: matched by what each says of itself, best match first.
+    const values = units.filter((unit) => unit.value);
+    const taken = new Set<Unit>();
+    // A code block's code is in its payload, named by the payload id among its attributes.
+    const payloads = values.length ? parse<Record<string, { text?: unknown }>>(before.payloads, {}) : {};
+    const texts = (scan.embedTexts ?? []).map((sig) => sig + ' ' + sig.split(' ').map((word) => {
+      const text = Object.hasOwn(payloads, word) ? payloads[word]?.text : undefined;
+      return typeof text === 'string' ? text.slice(0, 2000) : '';
+    }).join(' '));
+    while (texts.length < scan.embeds) texts.push('');
+    for (const sig of texts.slice(0, scan.embeds)) {
+      let best: Unit | undefined;
+      let score = -1;
+      for (const unit of values) {
+        if (taken.has(unit)) continue;
+        const overlap = overlapOf(before.markdown.slice(unit.start, unit.end), countOf(sig));
+        if (overlap > score) {
+          score = overlap;
+          best = unit;
+        }
+      }
+      if (best) taken.add(best);
     }
-    // Each line takes its letters from what went, best match first, so a neighbour's similar line is not taken as
-    // the remover's too.
+    kept.push(...taken);
+    // Every other unit (a line, a list item, a table row, a whole callout or tabs) takes its letters from what went,
+    // best match first, so a neighbour's similar line is not taken as the remover's too.
     const left = new Map(bag);
-    const kept = [...lines].sort((x, y) => y.share - x.share).filter((line) => {
-      const text = before.markdown.slice(line.start, line.end);
-      if (!charsOf(text).length) return evidenced(text, bag, scan.embeds);
+    const rest = units.filter((unit) => !unit.value).map((unit) => ({ unit, share: shareOf(before.markdown.slice(unit.start, unit.end), new Map(bag)) }));
+    for (const { unit } of rest.sort((x, y) => y.share - x.share)) {
+      const text = before.markdown.slice(unit.start, unit.end);
+      if (!charsOf(text).length) {
+        if (evidenced(text, bag, scan.embeds)) kept.push(unit);
+        continue;
+      }
       const trial = new Map(left);
-      if (shareOf(text, trial) < 0.6) return false;
+      if (shareOf(text, trial) < 0.6) continue;
       for (const [char, n] of trial) left.set(char, n);
-      return true;
-    });
-    return kept.sort((x, y) => x.start - y.start).map(({ start: s0, end: e0 }) => ({ start: s0, end: e0 }));
+      kept.push(unit);
+    }
+    // Side by side units that are all the remover's are one passage again.
+    const mine = new Set(kept);
+    const runs: { start: number; end: number; judged: boolean }[] = [];
+    let open = false;
+    for (const unit of units) {
+      if (!mine.has(unit)) {
+        open = false;
+        continue;
+      }
+      if (open) runs[runs.length - 1]!.end = unit.end;
+      else runs.push({ start: unit.start, end: unit.end, judged: true });
+      open = true;
+    }
+    return runs;
   };
-  for (const { start, end } of found.flatMap((span) => spansOf(span.start, span.end))) {
-    // Whole lines keep their line ends out of the passage; words keep their own spacing.
+  for (const { start, end, judged } of found.flatMap((span) => spansOf(span.start, span.end))) {
+    // Whole lines keep their line ends out of the passage; words keep their own spacing. Units already judged one by
+    // one (a code block's code is no letters of what went) are not judged again as a whole.
     const markdown = before.markdown.slice(start, end);
-    if (!markdown.trim() || !evidenced(markdown, bag, scan.embeds) || inserted.includes(markdown.trim())) continue;
+    if (!markdown.trim() || (!judged && !evidenced(markdown, bag, scan.embeds)) || inserted.includes(markdown.trim())) continue;
     const whole = (start === 0 || before.markdown[start - 1] === '\n') && (end === before.markdown.length || before.markdown[end] === '\n');
     const chars = new Set(charsOf(markdown));
     let best: Group | undefined;
@@ -832,7 +963,7 @@ export function passagesOf(before: VersionContent, after: VersionContent, scan: 
   return passages;
 }
 
-type BurstScan = { text: string; embeds: number; groups: Group[]; authors: Set<string>; unknown: boolean };
+type BurstScan = { text: string; embeds: number; embedTexts: string[]; groups: Group[]; authors: Set<string>; unknown: boolean };
 
 /** A run of removals by one principal, open until it settles. */
 interface Burst {
@@ -862,9 +993,10 @@ export interface RemovalHooks {
   tell(principal: string, event: RemovalBroadcast): void;
 }
 
-const mergeScan = (into: BurstScan, scan: Pick<Scan, 'text' | 'embeds' | 'groups' | 'authors' | 'unknown'>) => {
+const mergeScan = (into: BurstScan, scan: Pick<Scan, 'text' | 'embeds' | 'embedTexts' | 'groups' | 'authors' | 'unknown'>) => {
   into.text += scan.text;
   into.embeds += scan.embeds;
+  into.embedTexts.push(...scan.embedTexts);
   for (const group of scan.groups) {
     // One group per top-level block across the run: removing a list item's words, then the item, is one place.
     const had = into.groups.find((g) => g.key === group.key && g.topIndex >= 0);
@@ -930,7 +1062,7 @@ export class Removals {
       if (scan.others) this.hooks.saveBefore(before, now);
       burst = {
         id: crypto.randomUUID(), who, startedAt: now, lastAt: now, before, large: bytesOfNote(before) > REMOVAL_SNAPSHOT_MAX,
-        scan: { text: '', embeds: 0, groups: [], authors: new Set(), unknown: false },
+        scan: { text: '', embeds: 0, embedTexts: [], groups: [], authors: new Set(), unknown: false },
         blocks: new Set(), typingNow: new Set(), tell: new Set(), told: new Set(), timer: null, announceTimer: null,
       };
       this.#bursts.set(who.id, burst);
@@ -1004,7 +1136,7 @@ export class Removals {
     const before = this.hooks.capture();
     const large = bytesOfNote(before) > REMOVAL_SNAPSHOT_MAX;
     const found: BurstScan & { others: boolean; any: boolean; typingNow: Set<string> } = {
-      text: '', embeds: 0, groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(),
+      text: '', embeds: 0, embedTexts: [], groups: [], authors: new Set(), unknown: false, others: false, any: false, typingNow: new Set(),
     };
     const listen = (transaction: Y.Transaction) => {
       if (transaction.origin !== origin) return;
