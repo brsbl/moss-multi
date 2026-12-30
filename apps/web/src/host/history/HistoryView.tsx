@@ -743,7 +743,8 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   };
 
   // Narrower than md the selected version replaces the list; the list shows while there is no version to read.
-  const listFirst = narrowList || viewState !== 'ready';
+  // A note with deletions but no versions yet has nothing to read until a deletion is chosen.
+  const listFirst = narrowList || viewState !== 'ready' || (removal === null && selected === null);
   const when = selected ? whenOf(selected.createdAt) : '';
 
   return (
