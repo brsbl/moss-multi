@@ -98,7 +98,14 @@ export function NoticeBand({ docId, refusals = docId === null, trashed = null }:
   const orphans = useShownHandBacks(null).length > 0 && docId === null && !trashed;
   return <div {...{ [NOTICE_BAND_ATTR]: '' }} className="shrink-0">
     {floating || refusals || trashed || orphans ? (
-      <div {...{ [BOTTOM_REGION_ATTR]: '' }} ref={(el) => standAboveTrashNotice(el)} className={BOTTOM_REGION}>
+      <div
+        {...{ [BOTTOM_REGION_ATTR]: '' }}
+        ref={(el) => standAboveTrashNotice(el)}
+        className={BOTTOM_REGION}
+        // With no note open, words offered back stand where Moss's own bottom toast does, above a notes panel that
+        // overlays the canvas on a phone.
+        style={orphans ? { position: 'fixed', zIndex: 50 } : undefined}
+      >
         {refusals ? <RefusalAnnouncer /> : null}
         {trashed ? <NoticeStack docId={trashed} trashNotice /> : null}
         {floating ? <NoticeCard docId={null} notice={notice} /> : null}
