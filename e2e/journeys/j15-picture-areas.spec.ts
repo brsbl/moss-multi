@@ -1,0 +1,221 @@
+// j15-picture-areas (docs/design/comments.md §15): comments on part of a picture. Add comment on a picture's bar, then
+// a drag picks a part and a click the whole picture, in moss's own comment box. At rest the part shows moss's comment
+// highlight; its icon stands in the gutter at the part's height; its author reshapes it by an edge; the keyboard and a
+// phone's touch pick a part too, and a swipe over a picture at rest still scrolls.
+import { readFileSync } from 'node:fs';
+import type { Locator } from '@playwright/test';
+import type { Actor, Actors } from '../lib/actors.ts';
+import { BODY_BINDING_ATTR, DOC_STATE_ATTR, paneSelector } from '../lib/contract.ts';
+import { grantDoc, type GrantRole } from '../lib/grants.ts';
+import { expect, test, ui } from '../lib/test.ts';
+
+const BIND_TIMEOUT = 15_000;
+const PEER_TIMEOUT = 10_000;
+const SUBMIT = 'ControlOrMeta+Enter';
+const SEED = ['A mood board.', '![The pattern](assets/pattern.png)', 'Words under the picture.'].join('\n\n');
+
+interface Row { id: string; text: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string }; pictureChanged?: boolean }
+
+async function board(actors: Actors, baseUrl: string, viewport?: { width: number; height: number; mobile?: boolean }): Promise<{ id: string; ada: Actor }> {
+  const adaPrincipal = await actors.principal('ada');
+  const ada = await actors.session(adaPrincipal, viewport ? { viewport } : {});
+  const created = await ada.context.request.post('/api/docs', { headers: { origin: baseUrl }, data: { markdown: SEED } });
+  expect(created.status()).toBe(201);
+  const { doc: { id } } = await created.json() as { doc: { id: string } };
+  const uploaded = await ada.context.request.post(`/api/docs/${id}/assets?filename=pattern.png`, {
+    headers: { origin: baseUrl, 'content-type': 'image/png' }, data: readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url)),
+  });
+  expect(uploaded.status(), 'the picture is uploaded').toBe(201);
+  await ada.goto(`/d/${id}`);
+  await ui.waitLive(ada, id);
+  await ada.observeEditor(id);
+  return { id, ada };
+}
+
+async function peer(actors: Actors, owner: Actor, id: string, label: string, role: GrantRole): Promise<Actor> {
+  const principal = await actors.principal(label);
+  await grantDoc(owner, id, principal, role);
+  const actor = await actors.open(principal, { path: `/d/${id}` });
+  await expect(actor.page.locator(paneSelector(id)), `${label}: the pane goes live`).toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BIND_TIMEOUT });
+  await expect(ui.body(actor, id)).toHaveAttribute(BODY_BINDING_ATTR, role === 'editor' ? 'live' : 'readonly', { timeout: BIND_TIMEOUT });
+  await actor.observeEditor(id);
+  return actor;
+}
+
+const picture = (actor: Actor, id: string): Locator => ui.body(actor, id).locator('[data-block-decorator-key]:has(img[alt="The pattern"])').first();
+const composerOf = (actor: Actor) => actor.page.getByRole('dialog', { name: 'Add comment' });
+
+async function rows(actor: Actor, id: string): Promise<Row[]> {
+  const response = await actor.context.request.get(`/api/docs/${id}/comments`);
+  expect(response.status()).toBe(200);
+  return ((await response.json()) as { comments: Row[] }).comments;
+}
+
+/** Add comment on the picture's bar: the picture then waits for a click or a drag. */
+async function addComment(actor: Actor, id: string, touch = false): Promise<Locator> {
+  const block = picture(actor, id);
+  await block.scrollIntoViewIfNeeded();
+  const button = block.locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])');
+  // A phone has no hover to show the bar; its button is pressed as moss's bar would take it.
+  if (touch) await button.dispatchEvent('click');
+  else {
+    await block.hover();
+    // A commenter's read-only body is aria-disabled, so the click is forced, as a person's click lands regardless.
+    await button.click({ force: true });
+  }
+  const pick = block.locator('[data-picture-area-pick]');
+  await expect(pick, `${actor.label}: Add comment waits on the picture`).toBeVisible();
+  return pick;
+}
+
+async function send(actor: Actor, text: string): Promise<void> {
+  const composer = composerOf(actor);
+  await expect(composer, `${actor.label}: moss's comment box opens`).toBeVisible();
+  await expect(composer.getByRole('textbox').first()).toBeFocused();
+  await actor.page.keyboard.type(text);
+  await actor.page.keyboard.press(SUBMIT);
+  await expect(composer, `${actor.label}: the comment is sent`).toBeHidden({ timeout: PEER_TIMEOUT });
+}
+
+/** A mouse drag over the pick layer from (x0, y0) to (x1, y1), each 0 to 1 of the picture. */
+async function drag(actor: Actor, pick: Locator, [x0, y0, x1, y1]: [number, number, number, number]): Promise<void> {
+  const box = (await pick.boundingBox())!;
+  await actor.page.mouse.move(box.x + box.width * x0, box.y + box.height * y0);
+  await actor.page.mouse.down();
+  await actor.page.mouse.move(box.x + box.width * x1, box.y + box.height * y1, { steps: 8 });
+  await actor.page.mouse.up();
+}
+
+const near = (value: number | undefined, to: number) => value !== undefined && Math.abs(value - to) < 0.02;
+
+test('j15-picture-areas: a drag comments on part of a picture and a click on all of it; a commenter sees the part at rest and opens it from its icon at its height @p:mean-1 @p:ppl-2', async ({ actors, stack }) => {
+  const { id, ada } = await board(actors, stack.baseUrl);
+  const cara = await peer(actors, ada, id, 'cara', 'commenter');
+
+  await drag(ada, await addComment(ada, id), [0.1, 0.2, 0.5, 0.6]);
+  await expect(picture(ada, id).locator('[data-comment-area-draft]'), 'the part shows while the box is open').toHaveCount(1);
+  await send(ada, 'This part.');
+  await expect(picture(ada, id).locator('[data-comment-area-draft]'), 'and goes when it closes').toHaveCount(0);
+
+  const pick = await addComment(cara, id);
+  await pick.click();
+  await expect(picture(cara, id).locator('[data-comment-area-draft]'), 'a click picks no part').toHaveCount(0);
+  await send(cara, 'All of it.');
+
+  await expect.poll(async () => (await rows(ada, id)).map((row) => [row.text, row.picture?.src, !!row.area]).sort(), { timeout: PEER_TIMEOUT })
+    .toEqual([['All of it.', 'assets/pattern.png', false], ['This part.', 'assets/pattern.png', true]]);
+  const part = (await rows(ada, id)).find((row) => row.text === 'This part.')!;
+  expect([part.area?.x, part.area?.y, part.area?.w, part.area?.h].map((v, i) => near(v, [0.1, 0.2, 0.4, 0.4][i]!)), `the stored part ${JSON.stringify(part.area)}`).toEqual([true, true, true, true]);
+  expect(part.pictureChanged).toBe(false);
+
+  // At rest the part is painted on the picture for both, and its icon stands at the part's top.
+  for (const actor of [ada, cara]) {
+    const area = picture(actor, id).locator(`[data-comment-area="${part.id}"]`);
+    await expect(area, `${actor.label}: the part is painted`).toHaveCount(1, { timeout: PEER_TIMEOUT });
+    await area.scrollIntoViewIfNeeded();
+    const icon = actor.page.locator(`[data-comment-gutter-id="${part.id}"]`);
+    await expect(icon).toBeVisible();
+    const [areaBox, iconBox] = [(await area.boundingBox())!, (await icon.boundingBox())!];
+    expect(Math.abs(areaBox.y - iconBox.y), `${actor.label}: the icon stands at the part's top`).toBeLessThan(4);
+    expect(await area.evaluate((element) => getComputedStyle(element, '::before').mixBlendMode), 'the highlight only darkens the picture').toBe('multiply');
+  }
+
+  // Opened from its icon: moss's card, and the part shows the open lines.
+  await cara.page.locator(`[data-comment-gutter-id="${part.id}"]`).click();
+  const card = cara.page.locator('.moss-comment-popover');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('This part.');
+  await expect(picture(cara, id).locator(`[data-comment-area="${part.id}"]`)).toHaveClass(/comment-highlight-active/);
+  await expect(cara.page.locator('[data-area-edge]'), 'no edges for someone else\'s comment').toHaveCount(0);
+});
+
+test("j15-picture-areas: the author reshapes the part by an edge and someone else cannot; the keyboard picks a part; Escape picks none @p:mean-1", async ({ actors, stack }) => {
+  const { id, ada } = await board(actors, stack.baseUrl);
+  const ben = await peer(actors, ada, id, 'ben', 'editor');
+
+  await drag(ada, await addComment(ada, id), [0.1, 0.1, 0.4, 0.5]);
+  await send(ada, 'Reshape me.');
+  await expect.poll(async () => (await rows(ada, id)).length, { timeout: PEER_TIMEOUT }).toBe(1);
+  const [made] = await rows(ada, id);
+
+  await ada.page.locator(`[data-comment-gutter-id="${made!.id}"]`).click();
+  await expect(ada.page.locator('.moss-comment-popover')).toBeVisible();
+  const right = picture(ada, id).locator('[data-area-edge="right"]');
+  await expect(right, 'the author gets edges on the open part').toBeVisible();
+  const edge = (await right.boundingBox())!;
+  const width = (await picture(ada, id).locator('[data-picture-areas]').boundingBox())!.width;
+  await ada.page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await ada.page.mouse.down();
+  await ada.page.mouse.move(edge.x + edge.width / 2 + width * 0.3, edge.y + edge.height / 2, { steps: 8 });
+  await ada.page.mouse.up();
+  await expect(ada.page.locator('.moss-comment-popover'), 'the card stays open while the part is reshaped').toBeVisible();
+  await expect.poll(async () => (await rows(ada, id))[0]?.area?.w, { message: 'the wider part is stored', timeout: PEER_TIMEOUT }).toBeGreaterThan(0.55);
+
+  // The keyboard nudges an edge too.
+  const before = (await rows(ada, id))[0]!.area!.h;
+  await picture(ada, id).locator('[data-area-edge="bottom"]').focus();
+  for (let i = 0; i < 4; i += 1) await ada.page.keyboard.press('Shift+ArrowUp');
+  await expect.poll(async () => (await rows(ada, id))[0]?.area?.h, { message: 'the shorter part is stored', timeout: PEER_TIMEOUT }).toBeLessThan(before);
+
+  // Someone else is not offered the edges, and the server refuses their reshape.
+  await ben.page.locator(`[data-comment-gutter-id="${made!.id}"]`).click();
+  await expect(ben.page.locator('.moss-comment-popover')).toBeVisible();
+  await expect(ben.page.locator('[data-area-edge]')).toHaveCount(0);
+  ben.expectHttp(403, `/api/docs/${id}/comments/${made!.id}`);
+  const refused = await ben.context.request.patch(`/api/docs/${id}/comments/${made!.id}`, { headers: { origin: stack.baseUrl }, data: { area: { x: 0, y: 0, w: 1, h: 1 } } });
+  expect(refused.status()).toBe(403);
+  await ben.page.keyboard.press('Escape');
+
+  // Keyboard: arrows pick a part, Shift and arrows size it, Enter opens the box on it.
+  const pick = await addComment(ben, id);
+  await pick.focus();
+  await ben.page.keyboard.press('ArrowRight');
+  await ben.page.keyboard.press('Shift+ArrowLeft');
+  await expect(picture(ben, id).locator('[data-comment-area-draft]')).toHaveCount(1);
+  await ben.page.keyboard.press('Enter');
+  await send(ben, 'By keyboard.');
+  await expect.poll(async () => (await rows(ada, id)).find((row) => row.text === 'By keyboard.')?.area?.w ?? 0, { timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
+
+  // Escape while picking leaves no comment and no box.
+  const again = await addComment(ben, id);
+  await again.focus();
+  await ben.page.keyboard.press('Escape');
+  await expect(picture(ben, id).locator('[data-picture-area-pick]')).toHaveCount(0);
+  await expect(composerOf(ben)).toHaveCount(0);
+});
+
+test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on all of it, and a swipe over the picture scrolls @p:mean-1', async ({ actors, stack, browserName }) => {
+  const { id, ada } = await board(actors, stack.baseUrl, { width: 390, height: 844, mobile: true });
+
+  // A tap after Add comment: the whole picture.
+  const tapped = await addComment(ada, id, true);
+  const box = (await tapped.boundingBox())!;
+  await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await send(ada, 'Tapped.');
+  await expect.poll(async () => (await rows(ada, id)).map((row) => [row.text, !!row.area]), { timeout: PEER_TIMEOUT }).toEqual([['Tapped.', false]]);
+
+  // Playwright drives a touch drag only through Chromium's DevTools protocol; WebKit covers the tap above.
+  if (browserName !== 'chromium') return;
+  const cdp = await ada.context.newCDPSession(ada.page);
+  const touch = async (points: [number, number][]) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: points[0]![0], y: points[0]![1] }] });
+    for (const [x, y] of points.slice(1)) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const pick = await addComment(ada, id, true);
+  const at = (await pick.boundingBox())!;
+  const path: [number, number][] = Array.from({ length: 9 }, (_, i) => [at.x + at.width * (0.2 + i * 0.05), at.y + at.height * (0.2 + i * 0.05)]);
+  await touch(path);
+  await send(ada, 'Dragged by touch.');
+  await expect.poll(async () => (await rows(ada, id)).find((row) => row.text === 'Dragged by touch.')?.area?.w ?? 0, { timeout: PEER_TIMEOUT }).toBeGreaterThan(0.3);
+
+  // At rest the picture takes no touch: a swipe over it scrolls the note.
+  await ada.page.keyboard.press('Escape');
+  const block = picture(ada, id);
+  await block.scrollIntoViewIfNeeded();
+  const rest = (await block.boundingBox())!;
+  const scrolled = () => ada.page.evaluate(() => [...document.querySelectorAll('*')].reduce((sum, element) => sum + element.scrollTop, 0));
+  const start = await scrolled();
+  await touch(Array.from({ length: 10 }, (_, i) => [rest.x + rest.width / 2, rest.y + rest.height * 0.9 - i * 20] as [number, number]));
+  await expect.poll(scrolled, { message: 'the swipe scrolled', timeout: 3_000 }).toBeGreaterThan(start);
+});

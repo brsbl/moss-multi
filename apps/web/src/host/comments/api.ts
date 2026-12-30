@@ -6,9 +6,11 @@
 // whose thread is gone, or whose parent id holds another record than the one it was sent under, is not kept for any
 // reply box: its text is offered back to the person (held.ts).
 import type { Anchor } from '@moss-multi/core/anchor-frame';
+import type { PictureArea } from '@moss-multi/protocol/picture-area';
 import type { Doc } from 'yjs';
 import { shareToken } from '../media/web-asset-url.ts';
 import { refuseInput } from '../refusal.ts';
+import { holdShape, PENDING_PICTURE, settleShape } from './areas.ts';
 import { handBack, sameRecord, type Stamped } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor, type CommentRecord } from './model.ts';
@@ -35,6 +37,8 @@ const REFUSED: Record<string, string> = {
   'rate-limited': "You're commenting faster than this note allows. Try again in a minute.",
   'not-author': 'Only its author can change this comment.',
   'too-many-reactions': 'This comment has as many reactions as it can hold.',
+  'not-a-picture': 'That picture is no longer there, so the comment was not changed.',
+  'bad-area': "That part of the picture couldn't be used. Try again.",
   unauthenticated: 'Sign in to comment.',
   forbidden: "You can't comment on this note.",
 };
@@ -74,6 +78,8 @@ export type DraftSlot = 'root' | `reply:${string}` | `edit:${string}`;
  */
 export interface Draft {
   id: string; text: string; anchor?: Minted; parentId?: string; failed?: string; done: Promise<Completion>;
+  /** The part of the picture a root covers (comments.md §15), kept with the draft so a retry covers it too. */
+  area?: PictureArea;
   /** A reply's: the record under `parentId` when it was sent (comments.md §12), to tell it from another one later. */
   under?: { doc: Doc; record: Stamped | undefined };
 }
@@ -201,14 +207,16 @@ async function send(docId: string, doc: Doc, id: string, body: Record<string, un
 }
 
 const sameAnchor = (a: Minted, b: Minted) => a.kind === b.kind && a.start === b.start && a.end === b.end;
+const sameArea = (a: PictureArea | undefined, b: PictureArea | undefined) =>
+  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 
 /**
  * Creates a root comment on `minted`; it paints at once. A resubmit of the same text on the same anchor is the same
  * comment: one still in flight is not sent again, and a failed one is retried under its proposed id, so a write whose
  * answer was lost lands once. Any other text is a new comment, and replaces the anchor's failed drafts.
  */
-export function createComment(docId: string, doc: Doc, minted: Minted, text: string): string {
-  const onAnchor = (draft: Draft) => draft.anchor !== undefined && sameAnchor(draft.anchor, minted);
+export function createComment(docId: string, doc: Doc, minted: Minted, text: string, area?: PictureArea): string {
+  const onAnchor = (draft: Draft) => draft.anchor !== undefined && sameAnchor(draft.anchor, minted) && sameArea(draft.area, area);
   const same = held(docId, 'root').filter((draft) => onAnchor(draft) && draft.text === text);
   const inFlight = same.find((draft) => draft.failed === undefined);
   if (inFlight) {
@@ -217,10 +225,24 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
   }
   const id = same[0]?.id ?? crypto.randomUUID();
   const anchor: Anchor = { kind: minted.kind, start: minted.start, end: minted.end, status: 'anchored', quote: minted.quote };
-  modelFor(doc).addPending(id, pendingRecord(text), anchor);
-  submit(docId, 'root', { id, text, anchor: minted }, () =>
-    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote } }), onAnchor);
+  // A pending area has no picture key yet: it paints as drawn, never as "picture changed".
+  modelFor(doc).addPending(id, { ...pendingRecord(text), ...(area ? { area: { ...area, picture: PENDING_PICTURE } } : {}) }, anchor);
+  submit(docId, 'root', { id, text, anchor: minted, ...(area ? { area } : {}) }, () =>
+    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area } : {}) }), onAnchor);
   return id;
+}
+
+/**
+ * Changes the part of the picture the caller's own comment covers (comments.md §15). The new shape shows at once and
+ * stays until the record has it; a refused save puts the stored one back and says why.
+ */
+export async function reshapeArea(docId: string, id: string, area: PictureArea): Promise<Completion> {
+  holdShape(id, area);
+  const result = await post(commentPath(docId, id), { area }, 'PATCH');
+  if (result.ok) return { ok: true };
+  settleShape(id);
+  refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");
+  return { ok: false, error: result.error ?? 'failed' };
 }
 
 /** The failed drafts a reply box holds (it was offered their text), per thread, while its submit runs: `carrying`. */

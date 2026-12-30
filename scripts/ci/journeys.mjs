@@ -41,6 +41,8 @@ export const GROUPS = {
   large: ['j01-large'],
   // Comments on blocks and what a comment composer keeps (large was full).
   commentDrafts: ['j15-comments-drafts'],
+  // Comments on part of a picture: drag, click, keyboard and touch; at rest, open and reshaped.
+  pictureAreas: ['j15-picture-areas'],
   // Large markdown pastes, up to 2 MB, each landing whole for a peer.
   paste: ['j01-paste'],
   // Pastes of very many short blocks, into an empty note and between two paragraphs.

@@ -501,7 +501,7 @@ export const CommentUIWrapper = ({ noteId, paneId, onNavigateToNote }: CommentUI
       }
 
       const commentsMap = store.get(noteCommentsMapAtom(noteId));
-      validComments = (bound(editor) ? commentsOnDecorator(editor, node.getKey()) : node.getCommentIds()) // moss-multi seam: comments
+      validComments = (bound(editor) ? commentsOnDecorator(editor, node.getKey(), event) : node.getCommentIds()) // moss-multi seam: comments
         .map((id) => commentsMap[id])
         .filter((c): c is NoteComment => !!c)
         .filter((comment) => isCommentVisibleForStatus(commentsMap, comment.id, commentThreadFilter));

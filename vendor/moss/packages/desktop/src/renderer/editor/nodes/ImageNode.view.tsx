@@ -19,6 +19,8 @@ import { $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './I
 import { registerNodeView } from './node-views';
 // moss-multi seam: capabilities (T3.B17): the missing-image fallback's buttons follow the block's edit capability.
 import { useBlockCanEdit } from '@moss-multi/host/capabilities';
+// moss-multi seam: picture-areas (comments.md §15): comments on part of the picture, over it
+import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
 export type { SerializedImageNode } from './ImageNode';
 
@@ -246,6 +248,7 @@ function ImageComponent({
               title={imageAltTooltip}
               className="block h-auto max-h-canvas-image max-w-full cursor-pointer object-contain"
             />
+            <PictureAreas nodeKey={nodeKey} image={imageRef} />{/* moss-multi seam: picture-areas */}
 
             {isAltTextEditing ? (
               <div

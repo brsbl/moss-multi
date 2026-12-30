@@ -53,6 +53,77 @@ div:has(> [data-dialog-menu]) {
 [data-theme="dark"] [data-lexical-editor]::highlight(moss-comment-hover-0),
 [data-theme="dark"] [data-lexical-editor]::highlight(moss-comment-active-0) { text-decoration-color: color-mix(in srgb, var(--highlight-chalk-yellow) 50%, var(--ink-default)); }
 
+/* Comments on part of a picture (docs/design/comments.md §15; PictureAreas.tsx). At rest an area is moss's comment
+   highlight token in a multiply blend over the picture, so light parts turn cream, dark parts stay as they are, and
+   colors stay true. Hover and open show moss's block gap lines (MarkdownEditor.css's .comment-decorator-hover and
+   .comment-highlight-active rules) on the area's top and bottom edges. The layer sets no z-index, so the blend reaches
+   the picture under it and the picture's bar (z-20) stays on top. */
+.moss-picture-areas {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  pointer-events: none;
+}
+.moss-picture-area {
+  position: absolute;
+}
+.moss-picture-area:not(.moss-picture-area-draft)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  mix-blend-mode: multiply;
+  background-color: var(--highlight-comment-user-light);
+}
+.moss-picture-area[data-comment-color="3"]::before { background-color: var(--highlight-chalk-green-light); }
+.moss-picture-area[data-comment-color="4"]::before { background-color: var(--highlight-chalk-grey-light); }
+/* Dark mode keeps the light tokens' values (tokens.css :root): the dark highlights are navy and green-greys that would
+   tint a picture, and a multiply blend of the light ones still only darkens. */
+[data-theme="dark"] .moss-picture-area[data-comment-color="0"]::before { background-color: #fbf2e0; }
+[data-theme="dark"] .moss-picture-area[data-comment-color="3"]::before { background-color: #e1eddf; }
+[data-theme="dark"] .moss-picture-area[data-comment-color="4"]::before { background-color: #efedeb; }
+.moss-picture-area-line {
+  position: absolute;
+  left: 50%;
+  width: clamp(1.5rem, 100%, 4rem);
+  transform: translate(-50%, -50%);
+}
+.moss-picture-area-line[data-edge="top"] { top: 0; }
+.moss-picture-area-line[data-edge="bottom"] { top: 100%; }
+.moss-picture-area-pick {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+  outline: none;
+}
+/* While a part is picked the picture's bar steps aside: it covers the picture's top strip, where a drag may start. */
+[data-block-decorator-key]:has(.moss-picture-area-pick) [data-media-node-header] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.moss-picture-area-pick:focus-visible {
+  box-shadow: inset 0 0 0 var(--moss-block-selection-stroke) var(--moss-block-selection-color);
+}
+.moss-picture-area-edge {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  outline: none;
+}
+.moss-picture-area-edge[data-area-edge="top"],
+.moss-picture-area-edge[data-area-edge="bottom"] { left: 0; right: 0; height: 12px; cursor: ns-resize; }
+.moss-picture-area-edge[data-area-edge="top"] { top: -6px; }
+.moss-picture-area-edge[data-area-edge="bottom"] { bottom: -6px; }
+.moss-picture-area-edge[data-area-edge="left"],
+.moss-picture-area-edge[data-area-edge="right"] { top: 6px; bottom: 6px; width: 12px; cursor: ew-resize; }
+.moss-picture-area-edge[data-area-edge="left"] { left: -6px; }
+.moss-picture-area-edge[data-area-edge="right"] { right: -6px; }
+.moss-picture-area-edge:focus-visible {
+  box-shadow: inset 0 0 0 var(--moss-block-selection-stroke) var(--moss-block-selection-color);
+}
+
 /* Suggestion paint (docs/design/suggestions.md §7): derived highlights and an overlay, never the tree. Proposed text
    keeps the note's ink; a faint underline or strike is the only operation cue (T9.34). */
 [data-lexical-editor]::highlight(suggest-insert) {

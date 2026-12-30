@@ -13,6 +13,7 @@
     "./comment-units": "./src/comment-units.ts",
     "./group-pending": "./src/group-pending.ts",
     "./tree-anchor": "./src/tree-anchor.ts",
+    "./picture-comment": "./src/picture-comment.ts",
     "./suggest/apply": "./src/suggest/apply.ts",
     "./suggest/describe": "./src/suggest/describe.ts",
     "./reconcile": "./src/reconcile.ts"

@@ -1,0 +1,135 @@
+// Comments on part of a picture (docs/design/comments.md §15), the state the painter and the picture's overlay share:
+// which picture is waiting for a drag after its bar's Add comment, the area being written about while the composer is
+// open, and an area its author is reshaping until the server's record has it. Nothing here reaches the doc: the area
+// is sent with the comment, and the DocDO writes it into the record.
+import type { LexicalEditor } from 'lexical';
+import type { PictureArea } from '@moss-multi/protocol/picture-area';
+
+/** The picture key a pending comment's area carries until the server's record names the picture it was drawn on. */
+export const PENDING_PICTURE = 'pending';
+
+const listeners = new Set<() => void>();
+
+/** Calls `listener` after any paint, hover, open or pick change; returns the unsubscriber. */
+export function subscribeAreas(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function notifyAreas(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+/** The picture's own box: the picture element inside a block's wrapper, which its bar and border surround. */
+export function pictureElement(block: HTMLElement): HTMLImageElement | null {
+  return block.querySelector<HTMLImageElement>('img[data-picture-areas-image]') ?? block.querySelector<HTMLImageElement>('img');
+}
+
+/** An area's box in viewport coordinates, or null while its picture has no size (loading, collapsed). */
+export function areaRect(block: HTMLElement, area: PictureArea): DOMRect | null {
+  const picture = pictureElement(block);
+  const rect = picture?.getBoundingClientRect();
+  if (!rect || rect.width === 0 || rect.height === 0) return null;
+  return new DOMRect(rect.left + area.x * rect.width, rect.top + area.y * rect.height, area.w * rect.width, area.h * rect.height);
+}
+
+// ---- Picking: Add comment on a picture's bar waits for a click (the whole picture) or a drag (an area) ----
+
+interface Pick {
+  nodeKey: string;
+  /** Opens moss's comment box on the picture, as Add comment does today. */
+  open: () => void;
+}
+
+const picks = new Map<LexicalEditor, Pick>();
+
+export const pickingOn = (editor: LexicalEditor): string | null => picks.get(editor)?.nodeKey ?? null;
+
+export function startPick(editor: LexicalEditor, nodeKey: string, open: () => void): void {
+  picks.set(editor, { nodeKey, open });
+  drafts.delete(editor);
+  notifyAreas();
+}
+
+export function cancelPick(editor: LexicalEditor): void {
+  if (picks.delete(editor)) notifyAreas();
+}
+
+/**
+ * The pick ends: with an area, the comment box opens on it and the area shows while the box is open; with none, the
+ * box opens on the whole picture, as today.
+ */
+export function finishPick(editor: LexicalEditor, area: PictureArea | null): void {
+  const pick = picks.get(editor);
+  if (!pick) return;
+  picks.delete(editor);
+  if (area) holdDraft(editor, pick.nodeKey, area);
+  else drafts.delete(editor);
+  notifyAreas();
+  pick.open();
+}
+
+// ---- The area the open comment box is about ----
+
+const drafts = new Map<LexicalEditor, { nodeKey: string; area: PictureArea }>();
+
+export function draftOn(editor: LexicalEditor, nodeKey: string): PictureArea | null {
+  const draft = drafts.get(editor);
+  return draft && draft.nodeKey === nodeKey ? draft.area : null;
+}
+
+/** The area a new comment on `nodeKey` covers, when its box was opened by a drag. */
+export const draftArea = (editor: LexicalEditor, nodeKey: string): PictureArea | undefined => draftOn(editor, nodeKey) ?? undefined;
+
+const OPEN_ATTR = 'data-moss-comment-ui-open';
+
+/** Keeps the draft while moss's comment box is open; it goes when the box closes (sent or cancelled). */
+function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea): void {
+  drafts.set(editor, { nodeKey, area });
+  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+  const html = document.documentElement;
+  let opened = html.hasAttribute(OPEN_ATTR);
+  const stop = () => {
+    observer.disconnect();
+    clearTimeout(timer);
+    if (drafts.get(editor)?.area === area) {
+      drafts.delete(editor);
+      notifyAreas();
+    }
+  };
+  const observer = new MutationObserver(() => {
+    if (html.hasAttribute(OPEN_ATTR)) opened = true;
+    else if (opened) stop();
+  });
+  observer.observe(html, { attributes: true, attributeFilter: [OPEN_ATTR] });
+  // A box that never opened (the picture went, the editor closed) leaves no area behind.
+  const timer = setTimeout(() => {
+    if (!opened && !html.hasAttribute(OPEN_ATTR)) stop();
+  }, 2000);
+}
+
+// ---- Reshaping: the author drags an edge; the dragged shape shows until the record has it ----
+
+const shapes = new Map<string, { area: PictureArea; until: number }>();
+const SHAPE_HOLD_MS = 10_000;
+
+export function pendingShape(id: string): PictureArea | undefined {
+  const shape = shapes.get(id);
+  if (!shape) return undefined;
+  if (shape.until < Date.now()) {
+    shapes.delete(id);
+    return undefined;
+  }
+  return shape.area;
+}
+
+/** Shows `area` for comment `id` now, until `settle` (the record has it, or the save failed). */
+export function holdShape(id: string, area: PictureArea): void {
+  shapes.set(id, { area, until: Date.now() + SHAPE_HOLD_MS });
+}
+
+export function settleShape(id: string): void {
+  shapes.delete(id);
+}
