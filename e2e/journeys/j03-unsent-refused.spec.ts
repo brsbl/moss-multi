@@ -190,7 +190,9 @@ test('j03-unsent-refused: suggesting offline, Moss says the words are kept in th
   const adaPrincipal = await actors.principal('ada');
   await grantDoc(owner, docId, adaPrincipal, 'suggester');
   const { ada } = await ownNote(actors, stack, { principal: adaPrincipal });
-  await ada.goto(`/d/${docId}`);
+  // openIn navigates to the note itself. A second navigation right behind a first cancels the first page's access read,
+  // which WebKit logs as "Fetch API cannot load … due to access control checks" (a page error to the test), though the
+  // app catches it (access.ts readDocAccess).
   await openIn(ada, docId, 'suggest');
   ada.sever!.hold(docId);
   await typeUnrecorded(ada, docId, ' suggested offline');
