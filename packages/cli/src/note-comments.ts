@@ -51,6 +51,8 @@ interface State {
   tried: Record<string, string>;
   /** A thread the server's export holds no marker for (a picture in a table), by the export's hash then. */
   unplaced: Record<string, string>;
+  /** Deleted on the server after this file changed its words: kept in comments.json, and never sent again. */
+  gone: Record<string, true>;
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -79,9 +81,9 @@ function statePath(stateDir: string, docId: string): string {
 function readState(stateDir: string, docId: string): State {
   try {
     const parsed = JSON.parse(readFileSync(statePath(stateDir, docId), 'utf8')) as Partial<State>;
-    return { agreed: parsed.agreed ?? {}, said: parsed.said ?? {}, tried: parsed.tried ?? {}, unplaced: parsed.unplaced ?? {} };
+    return { agreed: parsed.agreed ?? {}, said: parsed.said ?? {}, tried: parsed.tried ?? {}, unplaced: parsed.unplaced ?? {}, gone: parsed.gone ?? {} };
   } catch {
-    return { agreed: {}, said: {}, tried: {}, unplaced: {} };
+    return { agreed: {}, said: {}, tried: {}, unplaced: {}, gone: {} };
   }
 }
 
@@ -290,7 +292,8 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   let server = new Map(view.comments.map((row) => [row.id, row]));
 
   // Up: the file's new threads and replies, and its resolves, reopens and edits since the last agreement.
-  const fresh = ids(local).filter((id) => !server.has(id) && !state.agreed[id]);
+  for (const id of Object.keys(state.gone)) if (!usable(local[id])) delete state.gone[id];
+  const fresh = ids(local).filter((id) => !server.has(id) && !state.agreed[id] && !state.gone[id]);
   const sendRoots = new Set<string>();
   const send: Record<string, Entry> = {};
   for (const id of fresh) {
@@ -340,9 +343,16 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   const held = new Set<string>();
   const refusal = (error: unknown) => error instanceof CliError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 429;
   const keepBeside = async (id: string, row: CommentRow, text: string, why: string): Promise<boolean> => {
-    const kept = keptId(id, text);
+    const parentId = row.parentId ?? id;
+    // The reply an earlier pass made for these words, or a new id when that one now holds other words.
+    let kept = keptId(id, text);
+    for (let n = 2; ; n += 1) {
+      const there = server.get(kept);
+      if (there ? there.text === text && there.parentId === parentId : !(kept in local) && !state.agreed[kept]) break;
+      kept = keptId(id, text + '\n' + n);
+    }
     const now = nowSeconds();
-    const reply = { text, createdAt: now, updatedAt: now, source: 'agent', parentId: row.parentId ?? id };
+    const reply = { text, createdAt: now, updatedAt: now, source: 'agent', parentId };
     const imported = server.has(kept) ? [kept] : await client.importComments(docId, { comments: { [kept]: reply } });
     if (imported.includes(kept)) {
       say(id, 'merged', why + ", so the doc's words stay and this file's are kept as reply " + kept);
@@ -482,7 +492,17 @@ export async function noteComments(ctx: CommentsContext, docId: string, file: st
   if (inSync()) for (const row of view.comments) if (row.parentId === null && row.status === 'orphaned' && marked.has(row.id)) removeMarkers.add(row.id);
   for (const id of Object.keys(state.agreed)) {
     if (server.has(id)) continue;
-    if (usable(next[id])) {
+    const entry = next[id];
+    if (usable(entry) && entry.text !== state.agreed[id]!.text) {
+      // Changed here after the last agreement: its words stay in comments.json, marked deleted, and are not sent again.
+      if (entry.deleted !== true) {
+        entry.deleted = true;
+        sidecarChanged = true;
+      }
+      state.gone[id] = true;
+      const words = (entry.text as string).length > 200 ? (entry.text as string).slice(0, 200) + '…' : (entry.text as string);
+      say(id, 'failed', 'it was deleted in Moss Next after this file changed its words to "' + words + '"; they stay in ' + sidecarRel + ', marked deleted, and are not synced');
+    } else if (usable(entry)) {
       delete next[id];
       sidecarChanged = true;
     }

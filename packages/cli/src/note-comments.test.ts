@@ -353,4 +353,33 @@ describe('a note\'s comments both ways @p:agt-2', () => {
       }
     }
   });
+  it('keeps and lists an agent\'s words on a comment she deleted meanwhile, and does not bring it back', async () => {
+    await pass();
+    writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ c1: { text: 'Too wide, and too long.', createdAt: T, updatedAt: T + 8, source: 'user' } }));
+    server.rows.delete('c1');
+    const step = await pass();
+    expect(step.results.some((result) => result.action === 'failed' && result.message?.includes('"Too wide, and too long."'))).toBe(true);
+    expect(sidecar().c1).toMatchObject({ text: 'Too wide, and too long.', deleted: true });
+    expect(note()).not.toContain('%%m:c1:');
+    await pass();
+    expect(server.rows.has('c1')).toBe(false);
+    expect(sidecar().c1).toMatchObject({ text: 'Too wide, and too long.' });
+  });
+
+  it('keeps a conflicting edit again after the reply that kept it the first time was changed', async () => {
+    await pass();
+    const edit = (text: string) => writeFileSync(join(root, 'Coat/comments.json'), JSON.stringify({ ...sidecar(), c1: { ...sidecar().c1, text, updatedAt: T + 9 } }));
+    edit('Too wide, and too long.');
+    await pass();
+    await pass();
+    const first = [...server.rows.values()].find((row) => row.text === 'Too wide, and too long.')!;
+    first.text = 'Only too long.';
+    await pass();
+    edit('Too wide, and too long.');
+    await pass();
+    await pass();
+    const kept = [...server.rows.values()].filter((row) => row.parentId === 'c1').map((row) => row.text).sort();
+    expect(kept).toEqual(['Only too long.', 'Too wide, and too long.']);
+    expect(Object.values(sidecar()).filter((entry) => entry.parentId === 'c1').map((entry) => entry.text).sort()).toEqual(kept);
+  });
 });
