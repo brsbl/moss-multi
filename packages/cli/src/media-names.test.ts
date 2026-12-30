@@ -77,4 +77,54 @@ describe('pictures both ways keep every file @p:agt-2', () => {
     expect(read(FILE).toString()).toBe('# Coat\n\n![Phone](assets/photo-2.png)\n');
     expect((await step()).results).toEqual([]);
   });
+  it('keeps up with a picture replaced again and again, quickly, and shows the last one', async () => {
+    const shown = () => /assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
+    const showsLast = (bytes: Buffer) => {
+      expect(read('Coat/assets/' + shown()).equals(bytes)).toBe(true);
+      expect(hash(server.held.get(shown())!)).toBe(hash(bytes));
+    };
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('v'));
+    await step();
+    // In place under the first name, as an agent's tool writes it, pass after pass.
+    for (let i = 1; i <= 3; i += 1) {
+      writeFileSync(join(root, 'Coat/assets/coat.png'), png('v'.repeat(i + 1)));
+      await step();
+      showsLast(png('v'.repeat(i + 1)));
+    }
+    // Replaced again while its upload is on the way: the note waits, and the next pass takes the newest.
+    const upload = server.client.uploadAsset;
+    const racing = { ...server.client, uploadAsset: async (...args: Parameters<Api['uploadAsset']>) => {
+      const stored = await upload(...args);
+      writeFileSync(join(root, 'Coat/assets/coat.png'), png('newest'));
+      return stored;
+    } } as Api;
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('almost'));
+    const before = shown();
+    await noteMedia({ root, client: racing, upload: true, download: true, stateDir: join(dir, 'state') }, 'doc-1', FILE);
+    expect(shown()).toBe(before);
+    await step();
+    showsLast(png('newest'));
+    // Under the name the note shows now.
+    writeFileSync(join(root, 'Coat/assets/' + shown()), png('last one'));
+    await step();
+    showsLast(png('last one'));
+    expect((await step()).results).toEqual([]);
+    showsLast(png('last one'));
+  });
+
+  it('brings the original back for a later reference to its name, not the picture that replaced it', async () => {
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat.png)\n');
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('old'));
+    await step();
+    writeFileSync(join(root, 'Coat/assets/coat.png'), png('new'));
+    await step();
+    writeFileSync(join(root, FILE), '# Coat\n\n![Coat](assets/coat-2.png)\n\n![Old](assets/coat.png)\n');
+    await step();
+    const old = /!\[Old\]\(assets\/([^)]+)\)/.exec(read(FILE).toString())![1]!;
+    expect(old).not.toBe('coat.png');
+    expect(read('Coat/assets/' + old).equals(png('old'))).toBe(true);
+    expect(read('Coat/assets/coat-2.png').equals(png('new'))).toBe(true);
+    expect(read('Coat/assets/coat.png').equals(png('new'))).toBe(true);
+  });
 });

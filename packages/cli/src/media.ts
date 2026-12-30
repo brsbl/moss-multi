@@ -167,6 +167,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const seen = new Set<string>();
   // Outside a workspace nothing was ever written from the server, so only ownership decides.
   let served: ((rel: string, name: string) => string | null) | undefined;
+  // Pictures replaced this pass: their old name, recorded as moved once the note references the new one.
+  const moves = new Map<string, MediaState>();
   let owners: ((name: string) => string | null) | undefined;
 
   for (const { name } of mediaRefs(text)) {
@@ -179,7 +181,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       const local = localFile(root, rel);
       // A file the scope does not send is never read; only a missing one may come down.
       if (local && ctx.sends && !ctx.sends(name)) continue;
-      const known = record[name];
+      // A name whose picture was replaced and moved on no longer stands for the doc's bytes under it.
+      const known = record[name]?.movedTo ? undefined : record[name];
       if (local && known && known.size === local.size && known.mtimeMs === local.mtimeMs) continue;
       const bytes = local ? readConfined(root, rel) : null;
       const hash = bytes ? sha256Hex(bytes) : null;
@@ -245,6 +248,11 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           results.push({ docId, file: rel, action: 'uploaded' });
           continue;
         }
+        // Changed again while it went up: the note is left alone, and the newer picture goes up on the next pass.
+        if (!sameFile(root, rel, hash)) {
+          results.push({ docId, file: rel, action: 'failed', message: `${rel} changed while it was uploaded; the newer picture goes up on the next sync` });
+          continue;
+        }
         // Another file holds the name on the server: the note follows the name these bytes got, beside the file.
         const copy = join(dir, stored);
         if (ctx.denies?.(copy)) {
@@ -260,6 +268,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         const copied = localFile(root, copy)!;
         record[stored] = { hash, size: copied.size, mtimeMs: copied.mtimeMs };
         renames.set(name, stored);
+        if (replaced) moves.set(name, { ...state(hash), movedTo: stored });
         results.push({ docId, file: rel, action: 'uploaded', message: `the server already holds another ${name} here, so it is ${stored} there and the note now references ${copy}` });
         continue;
       }
@@ -281,12 +290,68 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       failed(failure(error));
     }
   }
+  // A picture replaced again under the name the note had before: it replaces the picture the note shows now.
+  if (ctx.upload) {
+    const named = new Set(mediaRefs(text).map((ref) => ref.name));
+    for (const [name, moved] of Object.entries(record)) {
+      const current = moved.movedTo;
+      if (!current || named.has(name) || !named.has(current) || renames.has(current)) continue;
+      const rel = join(dir, name);
+      try {
+        if (ctx.denies?.(rel) || (ctx.sends && !ctx.sends(name))) continue;
+        const local = localFile(root, rel);
+        if (!local || (local.size === moved.size && local.mtimeMs === moved.mtimeMs)) continue;
+        const bytes = readConfined(root, rel);
+        const hash = sha256Hex(bytes);
+        const state: MediaState = { hash, size: local.size, mtimeMs: local.mtimeMs, movedTo: current };
+        if (hash === moved.hash || hash === record[current]?.hash) {
+          record[name] = state;
+          continue;
+        }
+        const type = mediaTypeOf(current)!;
+        if (bytes.byteLength > MEDIA_CAP_BYTES[type.kind]) {
+          results.push({ docId, file: rel, action: 'failed', message: capMessage(type.kind) });
+          continue;
+        }
+        const target = await freeName(ctx, docId, dir, current, text, hash);
+        if (target === null) {
+          results.push({ docId, file: rel, action: 'failed', message: `${rel} was replaced, but no free name was found beside it to upload it under; it was left as it is` });
+          continue;
+        }
+        if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
+        const stored = await client.uploadAsset(docId, target, bytes, type.contentType);
+        const copy = join(dir, stored);
+        if (!sameFile(root, rel, hash)) {
+          results.push({ docId, file: rel, action: 'failed', message: `${rel} changed while it was uploaded; the newer picture goes up on the next sync` });
+          continue;
+        }
+        if (stored === current || ctx.denies?.(copy) || (localFile(root, copy) && !sameFile(root, copy, hash))) {
+          results.push({ docId, file: rel, action: 'failed', message: `${rel} was uploaded as ${stored}, but it could not be put beside it here, so the note still references ${current}` });
+          continue;
+        }
+        if (!localFile(root, copy)) writeConfined(root, copy, bytes, null);
+        const copied = localFile(root, copy)!;
+        record[stored] = { hash, size: copied.size, mtimeMs: copied.mtimeMs };
+        renames.set(current, stored);
+        moves.set(name, { ...state, movedTo: stored });
+        results.push({ docId, file: rel, action: 'uploaded', message: `${rel} replaced the picture again, so it is ${stored} there and the note now references ${copy}` });
+      } catch (error) {
+        if (ctx.signal?.aborted || (error instanceof CliError && error.status === 429)) {
+          save();
+          throw error;
+        }
+        results.push({ docId, file: rel, action: 'failed', message: failure(error) });
+      }
+    }
+  }
   save();
   if (renames.size > 0) {
     try {
       // The names the server gave are the server's: recorded before the note references them.
       if (tracked) taintNames(root, note, renames.values());
       writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+      for (const [name, moved] of moves) record[name] = moved;
+      save();
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
       // Edited meanwhile: the next pass finds the uploaded bytes bound under the new name and moves the references then.
@@ -330,8 +395,10 @@ async function downloadBeside(ctx: MediaContext, docId: string, dir: string, nam
  */
 async function freeName(ctx: MediaContext, docId: string, dir: string, name: string, text: string, hash: string): Promise<string | null> {
   const named = new Set(mediaRefs(text).map((ref) => ref.name));
+  // Beside the first name, so a picture replaced many times goes photo-2, photo-3 and not photo-2-2.
+  const base = name.replace(/-\d+(?=\.[^.]+$)/, '');
   for (let n = 2; n <= FREE_NAMES + 1; n += 1) {
-    const candidate = suffixedFilename(name, n);
+    const candidate = suffixedFilename(base, n);
     const rel = join(dir, candidate);
     if (named.has(candidate) || ctx.denies?.(rel)) continue;
     if (localFile(ctx.root, rel) && sha256Hex(readConfined(ctx.root, rel)) !== hash) continue;
@@ -339,6 +406,11 @@ async function freeName(ctx: MediaContext, docId: string, dir: string, name: str
     if (held === null || held === hash) return candidate;
   }
   return null;
+}
+
+/** Whether the regular file at `rel` holds the bytes `hash` names. */
+function sameFile(root: string, rel: string, hash: string): boolean {
+  return localFile(root, rel) !== null && sha256Hex(readConfined(root, rel)) === hash;
 }
 
 /** The size and mtime of a regular file at `rel`, or null when there is none; a link or a path outside is refused. */

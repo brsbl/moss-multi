@@ -473,7 +473,13 @@ export function writeConfined(root: string, file: string, bytes: Uint8Array, exp
 }
 
 /** A media file last synced for a doc: its bytes' hash, and the size and mtime it had then, so an unchanged file is not hashed again. */
-export interface MediaState { hash: string; size: number; mtimeMs: number }
+export interface MediaState {
+  hash: string;
+  size: number;
+  mtimeMs: number;
+  /** Set on a picture replaced here: the name the note references now, so its file stands for no doc bytes under its own name. */
+  movedTo?: string;
+}
 
 /** The doc's synced media by name (`.moss-multi/<docId>/media.json`); empty when there is none or it is unreadable. */
 export function readMediaRecord(root: string, docId: string): Record<string, MediaState> {
