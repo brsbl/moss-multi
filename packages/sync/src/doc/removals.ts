@@ -742,7 +742,7 @@ function unitsOf(source: string, start: number, end: number): Unit[] {
     const line = lines[index]!;
     if (!line.text.trim()) continue;
     let last = index;
-    let value = false;
+    let value: boolean;
     const fence = FENCE_OPEN.exec(line.text)?.[1];
     if (fence) {
       value = true;
