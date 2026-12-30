@@ -109,9 +109,10 @@ async function paste(actor: Actor, docId: string, files: Fixture[]): Promise<boo
   }, payload(files));
 }
 
-/** The column menu on the cell holding `text`, then one of its entries. */
-async function columnMenu(actor: Actor, docId: string, text: string, entry: 'Move left' | 'Move right' | 'Delete column'): Promise<void> {
-  await table(actor, docId).getByText(text, { exact: true }).click();
+/** The column menu on the cell holding `text` (or at a row and column), then one of its entries. */
+async function columnMenu(actor: Actor, docId: string, at: string | { row: number; column: number }, entry: 'Move left' | 'Move right' | 'Delete column'): Promise<void> {
+  const cell = typeof at === 'string' ? table(actor, docId).getByText(at, { exact: true }) : table(actor, docId).locator('tr').nth(at.row).locator('td, th').nth(at.column);
+  await cell.click();
   await actor.page.getByRole('button', { name: 'Table actions', exact: true }).click();
   const menu = actor.page.getByRole('menu', { name: 'Table controls' });
   await expect(menu).toBeVisible();
@@ -224,6 +225,8 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   expect(await content(ada, plain), 'an ordinary note writes no widths').not.toContain('moss-table-column-widths');
 
   // An agent's pull and push: the file comes back as pushed, page: sheet and widths included.
+  await ben.goto(`/d/${docId}`);
+  await ui.waitBodyLive(ben, docId);
   const pulled = await content(ada, docId);
   const pushed = pulled.replace('500, 200, 300', () => '400, 300, 300').replace('Wide and quiet.', () => 'Wide, quiet and warm.');
   const push = await ada.context.request.post(`/api/docs/${docId}/push`, {
@@ -288,13 +291,13 @@ test('j23-sheet: Move left and Move right keep the words of someone typing in th
   await caretInCell(ben, docId, 1, 0);
   await ben.page.keyboard.type(' Bold.');
   ben.typed({ docId, field: 'body', text: ' Bold.', ordered: false });
-  await columnMenu(ada, docId, 'Serif slab', 'Delete column');
+  await columnMenu(ada, docId, { row: 1, column: 1 }, 'Delete column');
   sever.deliverHeld();
   for (const actor of [ada, ben]) {
     await expect.poll(() => cells(actor, docId), { message: `${actor.label}: the delete and Ben's words both land`, timeout: PEER_TIMEOUT }).toEqual([
-      ['Notes', 'Picture'],
-      ['Like one huge serif line. Bold.', ''],
-      ['Wide and quiet. Even.', ''],
+      ['Notes', 'Type'],
+      ['Like one huge serif line. Bold.', 'Serif slab'],
+      ['Wide and quiet. Even.', 'Sans'],
     ]);
   }
   expect(await content(ada, docId)).toContain('| Like one huge serif line. Bold. |');
