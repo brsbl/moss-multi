@@ -11,6 +11,7 @@ import {
 } from 'lexical';
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
+import type { Spot } from '@moss-multi/core/suggest/apply';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
 import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
 import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
@@ -19,6 +20,7 @@ import { bindRegisters, clientEditorReads } from './registers.ts';
 import { excludedPropertiesFor } from './excluded-properties.ts';
 import { leanDefaultsOf, type LeanDefaults } from './lean-defaults.ts';
 import { PAYLOAD_LOADED, PayloadDocs, payloadDocsFor } from './payload-docs.ts';
+import { forkBodyOps } from './suggest/fork-ops.ts';
 
 export const SERVER_SEED = 'server-seed';
 export const SERVER_IMPORT = 'server-import';
@@ -216,15 +218,21 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
  * A write made as a fork under the leased Yjs client `client` (a CLI `--suggest`, docs/design/suggestions.md §5): `mutate`
  * runs on a mirror of `live` exactly as in serverWrite, and what it wrote comes back as record ops, one for the note and
  * one per payload it touched, each carrying only its own transactions' deletes (never the doc's whole delete set, which
- * accept would read as outdated). `live` is not written.
+ * accept would read as outdated). The note's removals are split into one op per unbroken run, and the places it
+ * changes go into `spots` (fork-ops.ts). `live` is not written.
  */
-export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify): { doc: string; update: Uint8Array }[] {
+export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Spot[]): { doc: string; update: Uint8Array }[] {
   const mirror = mirrorOf(live, undefined, client);
   try {
     const updates: Uint8Array[] = [];
     mirror.doc.on('update', (update: Uint8Array) => updates.push(update));
     runMutation(mirror, mutate);
-    const ops = updates.length ? [{ doc: 'body', update: Y.mergeUpdates(updates) }] : [];
+    const ops: { doc: string; update: Uint8Array }[] = [];
+    if (updates.length) {
+      const body = forkBodyOps(mirror.doc, client, Y.mergeUpdates(updates));
+      for (const update of body.updates) ops.push({ doc: 'body', update });
+      spots?.push(...body.spots);
+    }
     for (const [id, update] of mirror.written()) ops.push({ doc: id, update });
     verify?.(mirror);
     return ops;

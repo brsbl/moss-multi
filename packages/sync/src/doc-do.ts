@@ -15,8 +15,9 @@ import {
 import { LIMIT_WORDS } from '@moss-multi/protocol/push';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
+import type { Spot } from '@moss-multi/core/suggest/apply';
 import {
-  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
+  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
   type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
@@ -430,6 +431,8 @@ const COMMENT_STRUCTS = 2;
 const WRITE_PAUSE_MS = 2_000;
 /** A suggester's new records notify the bell at most once per this long. */
 const NOTICE_COALESCE_MS = 10 * 60_000;
+/** The most places one push suggestion names for G5 (d); a larger rewrite is recorded without them. */
+const MAX_SPOTS = 200;
 /** The heavy steps the reset test hook can arm (A§19): a reset there comes after everything written so far is stored. */
 const RESET_STEPS = ['idle-preview'] as const;
 type ResetStep = (typeof RESET_STEPS)[number];
@@ -1157,6 +1160,11 @@ export class DocDO extends YServer<SyncEnv> {
     const attachment = attachmentOf(connection);
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
+    // The person left the note: their edits, already in, are announced now. It writes only a touch still due.
+    if (message === LEFT_FRAME) {
+      this.#projections?.settle();
+      return;
+    }
     // A socket its fork has left: what arrives late on it was replayed on the new one. O(1), no reply, not counted.
     if (retired(connection)) return;
     if (this.#coolingDown(attachment.principalId)) {
@@ -1253,6 +1261,8 @@ export class DocDO extends YServer<SyncEnv> {
       }
     }
     leavePresence(this.document.awareness, connection, this.getConnections());
+    // A closed note, tab or app announces what was typed now (LEFT_FRAME covers a socket that stays open).
+    this.#projections?.settle();
     this.#dropWaiting(connection);
     this.#rate.forget(connection);
     this.#acks.cancel(connection);
@@ -2135,7 +2145,7 @@ export class DocDO extends YServer<SyncEnv> {
     const held: { record: string; author: string }[] = [];
     this.#heldNotices.set(who.connection, held);
     try {
-      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[] };
+      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: [] as Spot[] };
       const outcome = landPush(this.document, this.name, { ...push, fork }, CLI_PUSH);
       if (!outcome.ok) {
         if (outcome.reason === 'degenerate') return { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio };
@@ -2153,7 +2163,9 @@ export class DocDO extends YServer<SyncEnv> {
         record = result.record;
         created = true;
       }
-      writeSuggestions(this.document, () => patchMeta(this.document, record, { source: 'cli' }));
+      // Past MAX_SPOTS (a rewrite of the whole note) the record goes without them, as a live suggester's does.
+      const spots = fork.spots.length > 0 && fork.spots.length <= MAX_SPOTS ? { spots: fork.spots } : {};
+      writeSuggestions(this.document, () => patchMeta(this.document, record, { source: 'cli', ...spots }));
       this.#heldNotices.delete(who.connection);
       for (const notice of held) this.#noticeSuggestion(notice.record, notice.author);
       return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks, suggestionId: record };

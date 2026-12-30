@@ -13,7 +13,8 @@ export interface ProjectionTarget {
 }
 
 export const TITLE_PROJECTION_MS = 750;
-export const TOUCH_INTERVAL_MS = 5_000;
+/** How often an edit stream touches updated_at, which tells every reader of the workspace the note changed. */
+export const TOUCH_INTERVAL_MS = 1_000;
 /** A failed title write retries after this, doubling up to TITLE_RETRY_MAX_MS. */
 export const TITLE_RETRY_MS = 1_000;
 export const TITLE_RETRY_MAX_MS = 60_000;
@@ -55,7 +56,7 @@ export class Projections {
     if (value && value !== this.#projected) this.title(value);
   }
 
-  /** A principal edited the doc: updated_at now, then at most every 5 s, with a trailing touch that stamps the last edit. */
+  /** A principal edited the doc: updated_at now, then at most every second, with a trailing touch that stamps the last edit. */
   touch(): void {
     const now = Date.now();
     this.#editedAt = now;
@@ -64,14 +65,21 @@ export class Projections {
       this.#run(() => this.target.touch(this.docId, now));
       return;
     }
-    if (this.#touchTimer !== null) return;
-    this.#touchTimer = setTimeout(() => {
-      this.#touchTimer = null;
-      // The trailing write carries the last edit's time, not the time its timer fired.
-      const at = this.#editedAt;
-      this.#touchedAt = Date.now();
-      this.#run(() => this.target.touch(this.docId, at));
-    }, TOUCH_INTERVAL_MS - (now - this.#touchedAt));
+    this.#touchTimer ??= setTimeout(() => this.#trail(), TOUCH_INTERVAL_MS - (now - this.#touchedAt));
+  }
+
+  /** Someone left the note (closed it, switched away, hid the app): a trailing touch still due lands now. */
+  settle(): void {
+    if (this.#touchTimer !== null) this.#trail();
+  }
+
+  #trail(): void {
+    if (this.#touchTimer !== null) clearTimeout(this.#touchTimer);
+    this.#touchTimer = null;
+    // The trailing write carries the last edit's time, not the time it runs.
+    const at = this.#editedAt;
+    this.#touchedAt = Date.now();
+    this.#run(() => this.target.touch(this.docId, at));
   }
 
   /** Runs anything pending now, and resolves once every write so far has landed; throws when the title's failed. */

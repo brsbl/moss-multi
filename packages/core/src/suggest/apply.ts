@@ -22,6 +22,9 @@ export interface DeletePart {
 
 export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
 
+/** The old characters on either side of one place a record changes, as `client:clock`; null at a parent's edge. */
+export type Spot = [left: string | null, right: string | null];
+
 export type GateReason =
   | 'not-open'
   | 'unresolvable'
@@ -53,6 +56,11 @@ export interface RecordMeta {
   mergedInto?: string;
   outdated?: GateReason[];
   broken?: GateReason;
+  /**
+   * A push's spots: G5 (d) holds that the note between the two sides of each is still only what the record removes,
+   * so text typed against its words since makes it outdated rather than landing mixed with them.
+   */
+  spots?: Spot[];
   /**
    * Set at accept when it kept a block or payload the record changed only in item identity (`landing`): the author's
    * fork, which holds the record's copies there, no longer reads as the body and rebuilds.
@@ -491,7 +499,8 @@ export function applyRecord(mirror: Y.Doc, record: SuggestionRecord, options: Ap
   }
 
   // G5 (a) and (b) read each doc as it was before the record, so they run first and report after G1–G4.
-  const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state));
+  const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state))
+    || (record.meta.spots !== undefined && !spotsUntouched(mirror.store, record.meta.spots, new SpanIndex(body.groups.flatMap((group) => group.spans))));
 
   // Applied as a remote update, as accept lands it on the live doc, so Yjs's follow-on transactions (a Y.Text's
   // formatting cleanup) run here too; every transaction's deletes are collected, the follow-ons' included.
@@ -823,6 +832,45 @@ function removesLiveRuns(store: Y.Doc['store'], groups: readonly { spans: IdSpan
       }
     }
     for (const extent of extents.values()) if (extent.liveHi - extent.liveLo !== extent.count) return false;
+  }
+  return true;
+}
+
+/** One spot side: the struct holding that character and its offset; null for a parent's edge; undefined when unknown. */
+function charAt(store: Y.Doc['store'], key: string | null): { item: Y.Item; offset: number } | null | undefined {
+  if (key === null) return null;
+  const match = /^(\d+):(\d+)$/.exec(typeof key === 'string' ? key : '');
+  if (!match) return undefined;
+  const client = Number(match[1]);
+  const clock = Number(match[2]);
+  const structs = store.clients.get(client);
+  if (!structs || clock >= Y.getState(store, client)) return undefined;
+  const struct = structs[Y.findIndexSS(structs as never, clock)];
+  return struct instanceof Y.Item && struct.parentSub === null ? { item: struct, offset: clock - struct.id.clock } : undefined;
+}
+
+/**
+ * G5 (d): between the two sides of each spot, every live character is one the record removes. Typing at a place a
+ * push changes, inside or against the words it replaces, puts a new live character there.
+ */
+function spotsUntouched(store: Y.Doc['store'], spots: readonly Spot[], removed: SpanIndex): boolean {
+  if (!Array.isArray(spots)) return false;
+  for (const spot of spots) {
+    if (!Array.isArray(spot) || spot.length !== 2) return false;
+    const left = charAt(store, spot[0]);
+    const right = charAt(store, spot[1]);
+    if (left === undefined || right === undefined) return false;
+    if (!left && !right) continue;
+    const parent = (left ?? right)!.item.parent as Y.AbstractType<unknown>;
+    if (left && right && left.item.parent !== right.item.parent) return false;
+    let item: Y.Item | null = left ? left.item : parent._start;
+    let from = left ? left.offset + 1 : 0;
+    for (; item; item = item.right, from = 0) {
+      const to = right && item === right.item ? right.offset : item.length;
+      if (!item.deleted && from < to && !removed.covers(item.id.client, item.id.clock + from, item.id.clock + to)) return false;
+      if (right && item === right.item) break;
+    }
+    if (right && !item) return false;
   }
   return true;
 }

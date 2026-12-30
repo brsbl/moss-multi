@@ -104,6 +104,12 @@ export const renameRefusalOf = (error: unknown): RenameRefusal | null => {
   return match ? (match[1] as RenameRefusal) : null;
 };
 
+/**
+ * A client's text frame: the person left the note (closed or switched it, or hid the app), so the edits it already
+ * sent are announced now rather than at the next touch (projections.ts).
+ */
+export const LEFT_FRAME = '{"t":"left"}';
+
 export type ServerEvent =
   /** A write that did not land; the close follows. */
   | { t: 'write-refused'; reason: WriteRefusalReason; limit?: DocLimit }

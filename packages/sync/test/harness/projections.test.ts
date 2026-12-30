@@ -1,9 +1,11 @@
 // The DocDO's D1 projections (A§5.1; BUILDPLAN T1.4): a client's title writes project the trimmed title at most
 // every 750 ms with a trailing flush, an empty title never projects, seed and replay never project, principal edits
-// touch updated_at at most every 5 s, and create() with a title projects through the same path.
+// touch updated_at at most every second, at once when someone leaves the note, and create() with a title projects
+// through the same path.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocDO } from '../../src/doc-do.ts';
 import type { ProjectionTarget } from '../../src/doc/projections.ts';
+import { CUSTOM_PREFIX, LEFT_FRAME } from '@moss-multi/protocol/sync';
 import { bindLexical, connect, openDoc, start, wake, type Opened, type TestClient } from './do-harness.ts';
 
 interface Write { kind: 'title' | 'touch'; docId: string; value: string | number; at: number }
@@ -124,9 +126,14 @@ describe('title projection failures', () => {
   it('a failed title write retries on its own, though a touch landed after it and nothing else was typed', async () => {
     const opened = await open();
     const client = await editor(opened);
-    // Fails at ~0.75 s, ~1.75 s and ~3.75 s, so the trailing touch (~5 s) lands while the title is still failing.
+    // Fails at ~0.75 s, ~1.75 s and ~3.75 s; a body edit at ~4 s touches while the title is still failing.
     failTitles = 3;
+    const body = bindLexical(client.doc);
+    await client.hello();
     await typeTitle(client, 'Retried', 10);
+    await vi.advanceTimersByTimeAsync(4_000);
+    body.type('later ');
+    await client.flush();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(failedAt.length).toBe(3);
     const landed = writes.find((w) => w.kind === 'title');
@@ -169,7 +176,7 @@ describe('title projection failures', () => {
 });
 
 describe('updated_at', () => {
-  it('a principal edit touches updated_at at once, then at most every 5 s with a trailing touch', async () => {
+  it('a principal edit touches updated_at at once, then at most every second with a trailing touch', async () => {
     const opened = await open();
     const client = await editor(opened);
     const body = bindLexical(client.doc);
@@ -179,18 +186,41 @@ describe('updated_at', () => {
       body.type(`word ${i} `);
       await client.flush();
       edited = Date.now();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(250);
     }
-    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(2_000);
     const stamps = touches();
     expect(stamps.at(-1)?.value, 'the trailing touch stamps the last edit, not the time its timer fired').toBe(edited);
     for (const w of stamps) expect(w.value, 'no stamp is later than its write').toBeLessThanOrEqual(w.at);
     const at = stamps.map((w) => w.at);
-    expect(at.length, '12 edits over 12 s touch 3 or 4 times').toBeGreaterThanOrEqual(3);
+    expect(at.length, '12 edits over 3 s touch 3 or 4 times').toBeGreaterThanOrEqual(3);
     expect(at.length).toBeLessThanOrEqual(4);
-    for (let i = 1; i < at.length; i += 1) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual(5_000);
-    expect(at.at(-1), 'the last edit is covered by a trailing touch').toBeGreaterThanOrEqual(at[0] + 10_000);
+    for (let i = 1; i < at.length; i += 1) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual(1_000);
+    expect(at.at(-1), 'the last edit is covered by a trailing touch, within a second of it').toBeLessThanOrEqual(edited + 1_000);
     expect(titles(), 'body edits project no title').toEqual([]);
+  });
+
+  it('leaving the note, or closing its socket, lands a touch still due at once', async () => {
+    for (const leave of ['frame', 'close'] as const) {
+      writes = [];
+      const opened = await open();
+      const client = await editor(opened);
+      const body = bindLexical(client.doc);
+      await client.hello();
+      body.type('first ');
+      await client.flush();
+      await vi.advanceTimersByTimeAsync(100);
+      body.type('second ');
+      await client.flush();
+      const edited = Date.now();
+      expect(touches().length, `${leave}: only the first edit has touched`).toBe(1);
+      if (leave === 'frame') await client.deliver(`${CUSTOM_PREFIX}${LEFT_FRAME}`);
+      else await client.drop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(touches().map((w) => w.value), `${leave}: the second edit is announced without waiting`).toEqual([expect.any(Number), edited]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(touches().length, `${leave}: and no trailing touch follows`).toBe(2);
+    }
   });
 
   it('the seed and a server import touch nothing', async () => {

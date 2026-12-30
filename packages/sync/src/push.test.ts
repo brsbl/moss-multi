@@ -462,17 +462,31 @@ describe('a push never silently changes content it did not edit @p:agt-1 @p:tech
     expect(exported(live)).toBe(before);
   });
 
+  it('a block the push wrote itself lands as moss writes it when every word is kept', () => {
+    for (const [pushed, stored] of [
+      ['Some _emphasis_ text.', 'Some *emphasis* text.'],
+      ['* one\n* two', '- one\n- two'],
+      ['| Day   | Plan  |\n|-------|-------|\n| Mon   | Lisbon |', '| Day | Plan |\n| --- | --- |\n| Mon | Lisbon |'],
+    ] as const) {
+      const live = docOf('# Day\n\nLead paragraph.\n\n# Day\n\nTail paragraph.');
+      const base = exported(live);
+      const next = base.replace('Lead paragraph.', `Lead paragraph.\n\n${pushed}\n\n`);
+      expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH), pushed).toMatchObject({ ok: true });
+      expect(exported(live), pushed).toBe(base.replace('Lead paragraph.', `Lead paragraph.\n\n${stored}`));
+    }
+  });
+
   it('a refused block the push wrote itself is named as stored differently, never as one the pull wrote', () => {
     const live = docOf('Lead paragraph.\n\nTail paragraph.');
     const base = exported(live);
     const before = exported(live);
     let message = '';
     try {
-      landPush(live, NOTE, { base, newText: `${base.trimEnd()}\n\nSome _emphasis_ text.\n`, force: false }, PUSH);
+      landPush(live, NOTE, { base, newText: `${base.trimEnd()}\n\nSome&#160;gap text.\n`, force: false }, PUSH);
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toMatch(/block 3 \("Some _emphasis_ text\."\) would be stored differently \(as "Some \*emphasis\* text\."\)/);
+    expect(message).toMatch(/block 3 \("Some&#160;gap text\."\) would be stored differently/);
     expect(message).not.toMatch(/as the pull wrote it/);
     expect(exported(live)).toBe(before);
   });
