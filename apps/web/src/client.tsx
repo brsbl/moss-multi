@@ -9,12 +9,19 @@ import { StrictMode, startTransition } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { logCaughtError } from './host/ChunkReloadBoundary.tsx';
 import { installClientProtocol } from './host/client-protocol.ts';
+import { runNativeMenuCommand } from './host/media/image-menu.ts';
 import { installNotePopState } from './host/note-popstate.ts';
+import { platform } from './host/platform/index.ts';
 import { BUILD } from './provenance.ts';
 
 // Stamped before React mounts.
 document.documentElement.setAttribute(CLIENT_BUILD_ATTR, `${BUILD.commit}:${BUILD.clientHash}`);
-// Before anything fetches: every API call names this bundle's client protocol (rule 10).
+// Before anything fetches: the host routes the page's own calls where it serves them (platform/types.ts), and every API
+// call names this bundle's client protocol (rule 10) on the app's own path.
+platform.install({
+  command: runNativeMenuCommand,
+  mayLeave: () => import('./host/reload-guard.ts').then(({ mayLeave }) => mayLeave()),
+});
 installClientProtocol();
 // Before the router: Back and Forward between notes never reach it (T9.19).
 installNotePopState();

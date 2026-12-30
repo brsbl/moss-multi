@@ -8,6 +8,7 @@ import { setAppState } from './app-state.ts';
 import { LOGIN_PATH } from './auth-state.ts';
 import { clientOutdated, onOutdated } from './client-protocol.ts';
 import { leaveTo } from './navigation.ts';
+import { appHere } from './platform/index.ts';
 
 export type Gate = 'asking' | 'degraded' | 'open' | 'denied' | 'outdated';
 export type GateAnswer = { kind: 'open' | 'denied' | 'signed-out' | 'outdated' | 'unavailable' };
@@ -29,7 +30,7 @@ export function useAccessGate(id: string, ask: (id: string) => Promise<GateAnswe
           return;
         }
         if (answer.kind === 'signed-out') {
-          leaveTo(`${LOGIN_PATH}?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
+          leaveTo(`${LOGIN_PATH}?next=${encodeURIComponent(appHere())}`);
           return;
         }
         if (answer.kind !== 'unavailable') {

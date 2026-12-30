@@ -387,6 +387,9 @@ export function drawMarks(editor: LexicalEditor, overlay: HTMLElement, marks: Ma
       preview.setAttribute(OVERLAY_SURFACE_ATTR, '');
       preview.dataset.suggestPreview = '';
       preview.className = 'moss-suggest-preview';
+      const words = document.createElement('span');
+      words.className = 'moss-suggest-preview-text';
+      preview.appendChild(words);
       made.appendChild(preview);
       made.addEventListener('pointerenter', () => openPreview(made, preview));
       made.addEventListener('pointerleave', () => {
@@ -402,8 +405,9 @@ export function drawMarks(editor: LexicalEditor, overlay: HTMLElement, marks: Ma
     // The preview stands above the marked line, clear of the line being read below it.
     wedge.style.setProperty('--mark-line', `${rect.height}px`);
     const preview = wedge.firstElementChild as HTMLElement;
+    const words = preview.firstElementChild as HTMLElement;
     const text = mark.text.trim() || '(new block)';
-    if (preview.textContent !== text) preview.textContent = text;
+    if (words.textContent !== text) words.textContent = text;
     // An open preview stays inside the viewport as its text and place change.
     if (wedge.dataset.open !== undefined) openPreview(wedge, preview);
     if (block && !gutters.has(block)) {

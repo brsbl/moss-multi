@@ -368,6 +368,14 @@ declare module '@moss/shared/primitives' {
 declare module '@moss-desktop/renderer/editor/utils/comment-entry-point' {
   /** A window event asking the note's comment UI to open a thread: `detail` names the note and the comment. */
   export const OPEN_COMMENT_THREAD_EVENT: string;
+declare module '@moss-desktop/renderer/editor/utils/comment-import' {
+  /** comments.json's entries as moss's thread view holds them, a part and its picture's name kept (comments.md §15). */
+  export function hydrateComments(map: Record<string, Record<string, unknown>>, storedColors?: Record<string, number>): Record<string, Record<string, unknown> & { text: string; createdAt: number; updatedAt: number }>;
+}
+
+declare module '@moss-desktop/renderer/editor/utils/comment-export' {
+  /** moss's comments back to comments.json's entries, a part and its picture's name kept (comments.md §15). */
+  export function buildCommentMetadata(commentsMap: Record<string, { text: string; createdAt: number; updatedAt: number }>): Record<string, Record<string, unknown>>;
 }
 
 declare module '@moss-desktop/renderer/editor/utils/comment-mentions' {

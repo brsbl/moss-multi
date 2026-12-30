@@ -28,6 +28,7 @@ import { dockReserve, panelPlacement, placeSuggestion, type Box, type Placement 
 import { createPreviewLoader, useLoadedPreview, useOnScreen } from './previews.ts';
 import { RowText } from './RowText.tsx';
 import { usePreviewRows } from './rows.ts';
+import { appShareToken } from '../../platform/index.ts';
 
 /** Reviewed cards listed under the open ones (glyphdown's cap). */
 const REVIEWED_SHOWN = 20;
@@ -122,7 +123,7 @@ function useRecords(source: SuggestionsSource): SuggestionRecord[] {
 
 async function call(url: string, body?: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; retryAfter: string | null }> {
   // A role that comes from a share link travels with every call, as the comment API's does.
-  const share = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('share');
+  const share = typeof window === 'undefined' ? null : appShareToken();
   const headers: Record<string, string> = { accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) };
   const response = await sessionFetch(url, body === undefined
     ? { method: 'GET', credentials: 'same-origin', headers, signal }
@@ -276,8 +277,8 @@ function SuggestionCard({ docId, record, me, role, active, single, root, opened,
           ) : null}
           {shownRows.map((row, i) => (
             <div key={i} title={row.detail} {...{ [SUGGESTION_ROW_ATTR]: row.kind }} className="flex gap-1.5">
-              {/* The operation is a small faint mark; the text keeps the note's ink, underlined or struck. */}
-              <span aria-hidden className="w-2 shrink-0 text-center text-ink-faint">{row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : '~'}</span>
+              {/* The operation's mark takes its colour; a formatting-only row (~) stays neutral. */}
+              <span aria-hidden className={`w-2 shrink-0 text-center ${row.kind === 'insert' ? 'text-accent-brand' : row.kind === 'delete' ? 'text-accent-terracotta' : 'text-ink-faint'}`}>{row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : '~'}</span>
               <span className={`min-w-0 whitespace-pre-wrap break-words ${row.kind === 'insert' ? 'text-ink-default' : 'text-ink-muted'}`}>
                 <RowText text={row.text} struck={row.kind === 'delete'} inserted={row.kind === 'insert'} />
                 {row.note ? <span className="text-micro text-ink-faint">{' — '}{row.note}</span> : null}

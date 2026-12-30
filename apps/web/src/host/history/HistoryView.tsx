@@ -36,6 +36,7 @@ import { plainText, struckMarkdown, struckPassages } from './struck.ts';
 import { myPrincipalId } from '../comments/people.ts';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
+import { appShareToken } from '../platform/index.ts';
 
 type VersionKind = 'auto' | 'named' | 'restore-point';
 
@@ -136,7 +137,7 @@ function useWantedVersion(docId: string): string | null {
 
 async function call(url: string, body?: unknown): Promise<{ ok: boolean; status: number; json: Record<string, unknown>; text: string }> {
   // A role that comes from a share link travels with every call, as the comment API's does.
-  const share = new URLSearchParams(window.location.search).get('share');
+  const share = appShareToken();
   const headers: Record<string, string> = { accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) };
   const response = await sessionFetch(url, body === undefined
     ? { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers }
@@ -420,6 +421,10 @@ function SaveVersion({ docId, onSaved, onCancel }: { docId: string; onSaved: (id
   );
 }
 
+/** Compare with current marks changes as suggestions do: additions on light green, underlined; removals on light red, struck. */
+const INS = 'rounded-sm bg-highlight-green underline decoration-accent-brand underline-offset-2 box-decoration-clone';
+const DEL = 'rounded-sm bg-highlight-red text-ink-muted line-through decoration-accent-terracotta box-decoration-clone';
+
 function DiffView({ title, currentTitle, oldText, newText }: { title: string; currentTitle: string; oldText: string; newText: string }): ReactNode {
   const spans = useMemo(() => diffText(oldText, newText), [oldText, newText]);
   const stats = useMemo(() => diffStats(spans), [spans]);
@@ -430,13 +435,13 @@ function DiffView({ title, currentTitle, oldText, newText }: { title: string; cu
       <p className="mb-4 text-xs text-ink-muted">
         {unchanged && !titleChanged
           ? 'This version matches the current note.'
-          : `From this version to the current note: ${stats.added} characters added since this version (shaded), ${stats.removed} removed (struck through).`}
+          : `From this version to the current note: ${stats.added} characters added since this version (underlined), ${stats.removed} removed (struck through).`}
       </p>
       <p {...{ [VERSION_TITLE_ATTR]: '' }} className="mb-1 break-words text-h1 font-semibold tracking-title text-ink-default">
         {titleChanged ? (
           <>
-            <del className="text-ink-faint">{title}</del>{' '}
-            <ins className="rounded-sm bg-accent-brand/10 no-underline">{currentTitle}</ins>
+            <del className={DEL}>{title}</del>{' '}
+            <ins className={INS}>{currentTitle}</ins>
           </>
         ) : title}
       </p>
@@ -445,9 +450,9 @@ function DiffView({ title, currentTitle, oldText, newText }: { title: string; cu
           span.kind === 'equal' ? (
             <span key={i}>{span.text}</span>
           ) : span.kind === 'insert' ? (
-            <ins key={i} className="rounded-sm bg-accent-brand/10 no-underline">{span.text}</ins>
+            <ins key={i} className={INS}>{span.text}</ins>
           ) : (
-            <del key={i} className="text-ink-faint">{span.text}</del>
+            <del key={i} className={DEL}>{span.text}</del>
           ),
         )}
       </pre>
