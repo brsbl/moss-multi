@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
 import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, toBase64, type TextQuote } from '@moss-multi/core/tree-anchor';
-import { pictureOn, picturesWithSource } from '@moss-multi/core/picture-comment';
+import { pictureCopy, pictureOn, picturesWithSource } from '@moss-multi/core/picture-comment';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
 import type { ImportedMarks } from '../server-doc.ts';
@@ -58,6 +58,16 @@ const THREAD_PLACE = ['area', 'pictureLabel'] as const;
 const PICTURE_LABEL_MAX = 200;
 
 /** A picture's alt text, or else the file name of its source, for a detached thread to name it. */
+/**
+ * Whether the picture a part was drawn on, as the drawing tab names it (its `picture` key), was replaced before the
+ * part reached the server: the part would land on a picture its author never saw (comments.md §15). A part that
+ * names no picture is taken as drawn on the picture there now.
+ */
+function replacedSince(value: unknown, src: string): boolean {
+  const drawnOn = coerceStoredArea(value)?.picture;
+  return drawnOn !== undefined && drawnOn !== pictureKey(src);
+}
+
 function pictureLabel(picture: { src: string; alt: string }): string {
   const alt = picture.alt.trim();
   const file = decodeURIComponentSafe(picture.src.split(/[?#]/)[0]!.split('/').pop() ?? '');
@@ -219,6 +229,7 @@ export class DocComments {
     const picture = pictureOn(this.doc, anchor);
     if (area) {
       if (!picture) return refuse(400, 'not-a-picture');
+      if (replacedSince(input.area, picture.src)) return refuse(409, 'picture-changed');
       record.area = { ...area, picture: pictureKey(picture.src) };
     }
     if (picture) record.pictureLabel = pictureLabel(picture);
@@ -280,6 +291,7 @@ export class DocComments {
     const anchor = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
     const picture = anchor?.status === 'anchored' ? pictureOn(this.doc, anchor) : null;
     if (!picture) return refuse(409, 'not-a-picture');
+    if (replacedSince(value, picture.src)) return refuse(409, 'picture-changed');
     // The same part again changes nothing, and leaves a replaced picture's mark: only a real reshape redraws it.
     if (sameArea(area, coerceStoredArea(record.area))) return { ok: true, id, quote: null };
     const next: CommentRecord = { ...record, area: { ...area, picture: pictureKey(picture.src) }, updatedAt: nowSeconds() };
@@ -723,8 +735,11 @@ export interface CommentListing {
   status: 'anchored' | 'orphaned' | null;
   resolved: boolean;
   createdAt: number;
-  /** The picture a root is on (comments.md §15): its source and alt text as they are now; absent on anything else. */
-  picture?: { src: string; alt: string };
+  /**
+   * The picture a root is on (comments.md §15): its source and alt text as they are now, and, when the note holds
+   * other copies of it, which one it is (copy `copy` of `copies`, in reading order); absent on anything else.
+   */
+  picture?: { src: string; alt: string; copy?: number; copies?: number };
   /** The part of the picture it covers, in 0 to 1 from its top-left; absent on a whole-picture comment. */
   area?: PictureArea;
   /** The picture was replaced after the area was drawn on it. */
@@ -745,9 +760,12 @@ export function listComments(doc: Y.Doc): CommentListing[] {
   }
   records.sort(([a, x], [b, y]) => (x.createdAt ?? 0) - (y.createdAt ?? 0) || seqOf(x) - seqOf(y) || (a < b ? -1 : a > b ? 1 : 0));
   const ids = new Set(records.map(([id]) => id));
+  const copies = new Map<string, Y.Item[]>();
   const row = ([id, record]: [string, CommentRecord], root: boolean): CommentListing => {
     const anchor = root ? (map.get(`a:${id}`) as Partial<Anchor> | undefined) : undefined;
-    const picture = anchor?.status === 'anchored' && typeof anchor.start === 'string' ? pictureOn(doc, anchor as Anchor) : null;
+    const on = anchor?.status === 'anchored' && typeof anchor.start === 'string' ? pictureOn(doc, anchor as Anchor) : null;
+    const copy = on ? pictureCopy(doc, anchor as Anchor, copies) : null;
+    const picture = on && copy ? { ...on, ...copy } : on;
     const area = root ? coerceStoredArea(record.area) : null;
     return {
       id,

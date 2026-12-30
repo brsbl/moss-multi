@@ -558,20 +558,47 @@ function $writePicture(node: LexicalNode, own: SerializedNode, target: Serialize
   return true;
 }
 
+/**
+ * The children holding a picture that has copies here whose number the edit changes (comments.md §15): which copy
+ * went, or which is new, cannot be told, so none of them is kept in place and their comments detach, named by their
+ * picture, rather than land on another copy. Each such child stands for itself only, on both sides.
+ */
+function unsureCopies(liveFull: readonly string[], targetFull: readonly string[]): { live: string[]; target: string[] } {
+  const count = (fulls: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const full of fulls) if (full.includes('"type":"image"')) counts.set(full, (counts.get(full) ?? 0) + 1);
+    return counts;
+  };
+  const inLive = count(liveFull);
+  const inTarget = count(targetFull);
+  const unsure = (full: string) => {
+    const a = inLive.get(full) ?? 0;
+    const b = inTarget.get(full) ?? 0;
+    return a !== b && Math.max(a, b) > 1;
+  };
+  return {
+    live: liveFull.map((full, k) => (unsure(full) ? `\u0000unsure-live-${k}` : full)),
+    target: targetFull.map((full, k) => (unsure(full) ? `\u0000unsure-target-${k}` : full)),
+  };
+}
+
 function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], options: ReconcileOptions, pending: PendingText): void {
   const live = parent.getChildren();
 
-  // Tier 1: children whose whole subtree already matches stay untouched.
-  const liveFull = live.map($fullOfNode);
-  const targetFull = targets.map(fullOf);
+  // Tier 1: children whose whole subtree already matches stay untouched; copies of a picture that cannot be told
+  // apart stand for themselves only (unsureCopies).
+  const unsure = unsureCopies(live.map($fullOfNode), targets.map(fullOf));
+  const liveFull = unsure.live;
+  const targetFull = unsure.target;
+  const isUnsure = (full: string) => full.startsWith('\u0000unsure-');
   const exact = align(liveFull, targetFull);
   if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
 
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
   // pairs whose text is most alike so an edited block keeps its own items.
   const liveOwn = live.map($ownOfNode);
-  const liveId = live.map((node, i) => identityOf(liveOwn[i]!, $kindOfNode(node), options));
-  const targetId = targets.map((json) => identityOf(ownOf(json), kindOf(json), options));
+  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!) ? liveFull[i]! : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
+  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!) ? targetFull[i]! : identityOf(ownOf(json), kindOf(json), options)));
   const liveText = live.map((node, i) => payloadTextOf(liveOwn[i]!, options) ?? node.getTextContent());
   const textOfTarget = (json: SerializedNode): string =>
     payloadTextOf(json, options) ?? (typeof json.text === 'string' ? json.text : childrenOf(json).map(textOfTarget).join(''));
@@ -594,7 +621,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
         paired.add(gapL[gl]!);
         pairs.push([gapL[gl]!, gapT[gt]!]);
       }
-      const picture = renamedPicture(gapL, gapT, liveOwn, targets, paired, match, pairs);
+      const picture = renamedPicture(gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs);
       if (picture) {
         match.set(picture[1], { li: picture[0], exact: false });
         paired.add(picture[0]);
