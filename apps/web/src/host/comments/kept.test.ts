@@ -105,6 +105,25 @@ describe('kept comment drafts', () => {
     expect(store.rows.size).toBe(0);
   });
 
+  it('keeps a sent comment, apart from its box, until it is let go; a tab that took it holds it alone', async () => {
+    const { store, tab } = await deviceWith();
+    const one = tab();
+    const body = { text: 'Sent offline', parentId: 'root-1' };
+    one.keep('doc-1', reply, 'Sent offline');
+    one.keep('doc-1', { kind: 'sent', id: 'c-9', body }, 'Sent offline');
+    one.forgetIf('doc-1', 'reply:root-1', 'Sent offline');
+    await one.flushed();
+    expect(store.rows.size, 'the box let its words go to the sent row').toBe(1);
+    one.gone();
+    const two = tab();
+    const [sent] = await two.take('doc-1');
+    expect(sent!.target).toEqual({ kind: 'sent', id: 'c-9', body });
+    expect(await tab().take('doc-1'), 'another tab does not take it while this one is open').toEqual([]);
+    two.forget('doc-1', 'sent:c-9');
+    await two.flushed();
+    expect(store.rows.size, 'confirmed, it goes').toBe(0);
+  });
+
   it('keeps each note’s boxes apart', async () => {
     const { tab } = await deviceWith();
     const one = tab();

@@ -2,7 +2,8 @@
 // typed. A page reloaded, a frame its host removes with no warning, and a phone's page closed with no unload event each
 // leave them, and the note opened again puts the box back where it was with the words in it: a new comment on words,
 // one on part of a picture, a reply, and an edit. A box whose thread is gone offers its words back to copy; two tabs
-// typing in one box both keep theirs; a box sent, and a sign-out, leave nothing behind.
+// typing in one box both keep theirs; a box sent, and a sign-out, leave nothing behind. A comment or reply sent offline,
+// or whose answer the connection lost, is kept until the server confirms it and sent again by itself, once.
 import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import type { LexicalEditor } from 'lexical';
@@ -320,3 +321,39 @@ test('j15-comments-kept: a box emptied, a box sent, and a sign-out leave nothing
   await ui.signOutThroughSettings(ada);
   await expectKeptRows(ada, 0, 'a sign-out clears what the device kept');
 });
+
+for (const kind of ['reply', 'words'] as const) {
+  for (const how of ['offline', 'answer lost'] as const) {
+    test('j15-comments-kept: a ' + (kind === 'reply' ? 'reply' : 'comment') + ' sent ' + (how === 'offline' ? 'offline' : 'with its answer lost') + ' is kept until the server has it, then sent by itself once @p:mean-1', async ({ actors, stack }) => {
+      actors.solo('one person, one device');
+      const { ada, id } = await note(actors, stack.baseUrl);
+      await ada.goto('/d/' + id);
+      await waitBound(ada, id);
+      await openBox(ada, id, kind, stack.baseUrl);
+      const text = 'Sent ' + how;
+      // Offline, the send never reaches the server; with the answer lost, it lands and the page never hears so.
+      await ada.page.route((url) => url.pathname === '/api/docs/' + id + '/comments', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        if (how === 'answer lost') await route.fetch();
+        return route.abort('failed');
+      });
+      await ada.page.keyboard.type(text);
+      await ada.page.keyboard.press(SUBMIT);
+      await expect.poll(async () => (await keptRows(ada, text)).rows, { message: 'the device keeps what was sent', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
+      expect((await keptRows(ada, text)).clear, 'sealed').toBe(false);
+      await ada.page.close();
+      const back = await reopen(actors, ada, '/d/' + id, 'ada-back');
+      await waitBound(back, id);
+      const stored = async () => (await rows(back, id)).filter((row) => row.text === text).length;
+      await expect.poll(stored, { message: 'sent again by itself, and stored once', timeout: RESTORE_TIMEOUT }).toBe(1);
+      await expect.poll(async () => (await keptRows(back, text)).rows, { message: 'confirmed, the device lets it go', timeout: PEER_TIMEOUT }).toBe(0);
+      if (kind === 'reply') await expect(replyBox(back), 'its box does not come back with the words').not.toHaveText(text);
+      else await expect(composer(back), 'its box does not come back').toHaveCount(0);
+      // Another open sends nothing more.
+      const again = await reopen(actors, back, '/d/' + id, 'ada-again');
+      await waitBound(again, id);
+      await again.page.waitForTimeout(2_000);
+      expect(await stored(), 'never twice').toBe(1);
+    });
+  }
+}

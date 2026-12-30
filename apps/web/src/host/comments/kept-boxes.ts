@@ -11,6 +11,7 @@ import { getDefaultStore } from 'jotai';
 import { KEY_DOWN_COMMAND, type LexicalEditor } from 'lexical';
 import { finishPick, startPick } from './areas.ts';
 import { canComment, composerTarget, isMine } from './adapter.ts';
+import { resendKept } from './api.ts';
 import { handBack, type HeldCause } from './held.ts';
 import { kept, type KeptDraft } from './kept.ts';
 import { modelFor } from './model.ts';
@@ -80,6 +81,7 @@ function placeOf(editor: LexicalEditor, noteId: string, draft: KeptDraft): { ope
   if (!painter) return { gone: 'gone' };
   if (!canComment(noteId)) return { gone: 'read-only' };
   const target = draft.target;
+  if (target.kind === 'sent') return { gone: 'gone' };
   const model = modelFor(painter.binding.doc);
   if (target.kind === 'reply' || target.kind === 'edit') {
     const id = target.kind === 'reply' ? target.rootId : target.commentId;
@@ -130,8 +132,12 @@ function placeOf(editor: LexicalEditor, noteId: string, draft: KeptDraft): { ope
 async function restore(editor: LexicalEditor, noteId: string, live: () => boolean): Promise<void> {
   const drafts = await kept.take(noteId);
   if (!live() || !drafts.length) return;
+  // What a page sent and the server never confirmed goes again, each once, under its own id.
+  const doc = painterOf(editor)?.binding.doc;
+  for (const draft of drafts) if (draft.target.kind === 'sent' && doc) void resendKept(noteId, doc, draft.target.id, draft.target.body);
   let opened = false;
   for (const draft of drafts) {
+    if (draft.target.kind === 'sent') continue;
     const place = placeOf(editor, noteId, draft);
     if ('gone' in place) {
       const kind = draft.target.kind;

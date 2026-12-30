@@ -11,11 +11,15 @@ import { deviceReady, isDiscarded, onDiscard, type Device } from '../collab/unse
 import type { Sealed } from '../collab/unsent/store.ts';
 import type { Minted } from './mint.ts';
 
-/** What a box is on: words or a block (and a part of a picture) for a new comment, a thread, or a comment. */
+/**
+ * What a box is on: words or a block (and a part of a picture) for a new comment, a thread, or a comment; or a comment
+ * or reply sent and not yet confirmed (`sent`: its proposed id and the body it was sent with, sent again once).
+ */
 export type KeptTarget =
   | { kind: 'comment'; anchor: Minted; area?: PictureArea }
   | { kind: 'reply'; rootId: string }
-  | { kind: 'edit'; commentId: string };
+  | { kind: 'edit'; commentId: string }
+  | { kind: 'sent'; id: string; body: Record<string, unknown> };
 
 export interface KeptDraft {
   key: string;
@@ -26,6 +30,7 @@ export interface KeptDraft {
 
 /** A box's key in its note: one per target. */
 export function keyOf(target: KeptTarget): string {
+  if (target.kind === 'sent') return 'sent:' + target.id;
   if (target.kind === 'reply') return 'reply:' + target.rootId;
   if (target.kind === 'edit') return 'edit:' + target.commentId;
   return 'comment:' + target.anchor.kind + ':' + target.anchor.start + ':' + target.anchor.end;
@@ -282,6 +287,7 @@ export class KeptDrafts {
         for (const { row, draft } of found) {
           const box = boxes.get(draft.key);
           if (!box) boxes.set(draft.key, { draft: { ...draft }, rows: [row] });
+          else if (draft.target.kind === 'sent') box.rows.push(row);
           else {
             box.draft.text = joined(box.draft.text, draft.text);
             box.rows.push(row);
