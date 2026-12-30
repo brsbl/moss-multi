@@ -553,8 +553,9 @@ export function HistoryView({ docId }: { docId: string }): ReactNode {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const [naming, setNaming] = useState(false);
-  // Narrower than md History opens on its list; choosing an entry shows it in the list's place.
-  const [narrowList, setNarrowList] = useState(true);
+  // Opened narrower than md, History opens on its list; choosing an entry shows it in the list's place. Opened wider,
+  // the selected version shows beside the list and still does if the window narrows.
+  const [narrowList, setNarrowList] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && !window.matchMedia('(min-width: 768px)').matches);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const [texts, setTexts] = useState<Record<string, Loaded<VersionText>>>({});
   const [textRound, setTextRound] = useState(0);
