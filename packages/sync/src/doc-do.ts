@@ -746,6 +746,9 @@ export class DocDO extends YServer<SyncEnv> {
       if (txn.origin !== SERVER_BARE) {
         const root = this.document.share.get('root');
         for (const type of txn.changed.keys()) if (type instanceof Y.XmlText && (type as unknown) !== root) this.#bareCheck.add(type);
+        // A block revived in this transaction reads as inserted, so it and what is in it are not among the changed types.
+        const revived = (txn as Y.Transaction & { _revived?: Set<Y.Item> | null })._revived;
+        if (revived) for (const item of revived) if (item.content instanceof Y.ContentType) this.#blocksUnder(item.content.type);
       }
     });
     // Bare text gets its map before anything reads the note (bare-text.ts): published @lexical/yjs would delete it.
@@ -2994,6 +2997,13 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   /** Who wrote the live text a kept block holds: each writing client's person, as the note's presence names them. */
+  /** Every text block at and under `type`, for the bare-text check. */
+  #blocksUnder(type: unknown): void {
+    if (!(type instanceof Y.XmlText)) return;
+    this.#bareCheck.add(type);
+    for (let child = type._start; child; child = child.right) if (!child.deleted && child.content instanceof Y.ContentType) this.#blocksUnder(child.content.type);
+  }
+
   /** A reviewer acting through a request, as a kept-words event names them. */
   #reviewerPerson(reviewer: Reviewer, actor?: CommentActor): KeptWordsPerson {
     const isAgent = (actor as { kind?: string } | undefined)?.kind === 'agent';

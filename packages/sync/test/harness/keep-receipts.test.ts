@@ -364,11 +364,12 @@ describe('undo near the structure limit, alone', () => {
     vi.advanceTimersByTime(1_000);
     await ada.down();
     await ada.release();
+    const mine = structsOf(ada.doc);
     undo.undo();
     await ada.sync();
     expect(refusals(ada.socket)).toEqual([]);
     const needs = structsOf(opened.dobj.document);
-    console.log('KEEP-CAP her Cmd+Z of the passage needs a structure cap of ' + needs);
+    console.log('KEEP-CAP her Cmd+Z of the passage needs a structure cap of ' + needs + '; her copy grew ' + mine + ' -> ' + structsOf(ada.doc));
     return needs;
   }
 
@@ -393,7 +394,9 @@ describe('undo near the structure limit, alone', () => {
     const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
     const counted = () => structsOf(opened.dobj.document) + ' structs, ' + room.heldStructs() + ' held';
     const was = counted();
+    const mine = structsOf(ada.doc);
     undo.undo();
+    console.log('KEEP-CAP still held: her copy grew ' + mine + ' -> ' + structsOf(ada.doc));
     await ada.sync();
     console.log('KEEP-CAP still held, cap ' + cap + ': before her Cmd+Z ' + was + '; after ' + counted() + '; refusals ' + JSON.stringify(refusals(ada.socket)));
     expect(refusals(ada.socket)).toEqual([]);
