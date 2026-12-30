@@ -9,7 +9,7 @@ import { createAuth, SIGN_UP_ADDRESS_DAILY, SIGN_UP_PRUNE_BATCH, type AuthEnv } 
 import { allowedEmails, SIGN_UP_NOT_ALLOWED, signUpAllowed } from './allowlist.ts';
 import { addressBucket } from './client-address.ts';
 import { frameAncestors, isLoopbackUrl } from './config.ts';
-import { frameCookieDeletions, framedSession } from './frame.ts';
+import { frameCookieDeletions, framedSession, holdsFrameCookie } from './frame.ts';
 import { resolvePrincipal } from './principal.ts';
 
 const SIGN_OUT = '/api/auth/sign-out';
@@ -34,17 +34,32 @@ function foreignOrigin(request: Request, env: AuthEnv): boolean {
  * later closes 4402, and the session's open windows close before the answer.
  */
 async function endSignedOutSession(request: Request, env: AuthEnv & Partial<Pick<AppEnv, 'PrincipalDO'>>): Promise<Response | null> {
-  if (request.method !== 'POST' || new URL(request.url).pathname !== SIGN_OUT || !env.PrincipalDO) return null;
+  if (request.method !== 'POST' || new URL(request.url).pathname !== SIGN_OUT) return null;
   const principal = await resolvePrincipal(request, env);
   // Another origin's request is better-auth's to refuse; it ends nothing here.
   if (principal?.type !== 'user' || crossOriginCookie(request, principal, env)) return null;
   try {
-    await endSession({ DB: env.DB, PrincipalDO: env.PrincipalDO }, principal.id, principal.sessionId);
+    if (env.PrincipalDO) await endSession({ DB: env.DB, PrincipalDO: env.PrincipalDO }, principal.id, principal.sessionId);
+    await endDroppedFrameSession(request, env);
     return null;
   } catch (error) {
     console.error('sign-out could not end the session', error);
     return json({ code: 'SESSION_NOT_ENDED', message: 'Couldn’t sign you out. Try again.' }, 503, { 'cache-control': 'no-store' });
   }
+}
+
+/**
+ * A sign-out by the app's own cookie also deletes the frame cookie this context holds (handleAuthRoute), so it ends
+ * that cookie's session too, sockets first, rather than leave a session alive that no cookie names any more. The two
+ * are separate sessions: a sign-out where only one cookie arrives leaves the other signed in.
+ */
+async function endDroppedFrameSession(request: Request, env: AuthEnv & Partial<Pick<AppEnv, 'PrincipalDO'>>): Promise<void> {
+  if (frameAncestors(env).length === 0 || framedSession(request, env) || !holdsFrameCookie(request)) return;
+  const auth = createAuth(env, true);
+  const found = await auth.api.getSession({ headers: request.headers });
+  if (!found) return;
+  if (env.PrincipalDO) await endSession({ DB: env.DB, PrincipalDO: env.PrincipalDO }, found.user.id, found.session.id);
+  await (await auth.$context).internalAdapter.deleteSession(found.session.token);
 }
 
 /** Counts one attempt against `key`'s fixed window and answers the count and when the window opened. */
@@ -125,7 +140,7 @@ export async function handleAuthRoute(request: Request, env: AuthEnv & Partial<P
   if (tooMany) return tooMany;
   const refused = await endSignedOutSession(request, env);
   if (refused) return refused;
-  const framed = framedSession(request.headers, env);
+  const framed = framedSession(request, env);
   const response = await createAuth(env, framed).handler(request);
   if (framed || !response.ok || new URL(request.url).pathname !== SIGN_OUT || frameAncestors(env).length === 0) return response;
   // A sign-out by the app's own cookie also drops any frame session cookie this context holds (frame.ts).

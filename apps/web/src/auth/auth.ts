@@ -24,6 +24,8 @@ export const SIGN_UP_PRUNE_BATCH = 100;
 /** Device-code requests per address (each writes a row). The CLI asks once per login and then polls the token path. */
 export const DEVICE_CODE_LIMIT = { window: 60, max: 10 };
 const HOOK_STACK_LIMIT = { window: 60, max: 10_000 };
+/** better-auth routes that delete sessions behind the PrincipalDO's back, leaving their sockets open; turned off. */
+export const SESSION_REVOKING_PATHS = ['/revoke-session', '/revoke-sessions', '/revoke-other-sessions', '/change-password'] as const;
 
 export type AuthEnv = Pick<
   AppEnv,
@@ -44,6 +46,9 @@ export function createAuth(env: AuthEnv, framed = false) {
     baseURL: env.BETTER_AUTH_URL,
     database: drizzleAdapter(db, { provider: 'sqlite', schema: authSchema }),
     session: { cookieCache: { enabled: false } },
+    // Sign-out is the one way a session ends (route.ts ends its sockets first, A§7). These delete sessions without
+    // ending them, and no surface calls them.
+    disabledPaths: [...SESSION_REVOKING_PATHS],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: minPasswordLength(env.BETTER_AUTH_URL),

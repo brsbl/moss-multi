@@ -31,7 +31,7 @@ const ORIGIN_CHARS = /^https?:\/\/[a-z0-9.\-[\]:]+$/;
 /**
  * Why MOSS_FRAME_ANCESTORS cannot be used, or null. Each entry must be an exact origin as a browser writes it (scheme,
  * lowercase host, port only when not the default; no path, wildcard or trailing slash), https unless loopback. Names
- * the entry by position, never by value: the origins are private.
+ * the entry by position. The list is not secret: every page's frame-ancestors header names it.
  */
 export function frameAncestorsProblem(value: string | undefined): string | null {
   const entries = frameAncestorEntries(value);

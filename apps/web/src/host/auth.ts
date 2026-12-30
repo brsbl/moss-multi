@@ -16,7 +16,8 @@ export const inFrame = (): boolean => typeof window !== 'undefined' && window.se
 
 export const auth = createAuthStore({
   lookup: () => lookupSession(),
-  // Sign-in, sign-up and sign-out say when they come from a frame, so the Worker answers with the frame's cookie.
+  // Auth calls say when they come from a frame; the Worker heeds it on sign-in and sign-up, to answer with the frame's
+  // cookie, and reads every other request by the cookies it carries (auth/frame.ts).
   fetch: (input, init) => fetch(input, inFrame() ? { ...init, headers: { ...(init?.headers as Record<string, string>), [FRAME_HEADER]: '1' } } : init),
   leave: leaveTo,
   setAppState,

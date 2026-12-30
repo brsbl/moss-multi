@@ -9,6 +9,7 @@
 // caret in the first field of the new form. An invite's column says so without naming its email and still opens on
 // Sign in; a share link's offers the way back. Framed by another site (A§18), the card first checks that this browser
 // keeps the frame's session cookie; where it does not, it offers Moss in its own tab instead of a sign-in that won't stick.
+// A provider's sign-in always goes to a tab of its own there, since GitHub and Google refuse to be framed.
 import { Button } from '@moss/shared/components/ui/button';
 import { useHydrated } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
@@ -20,6 +21,7 @@ import {
 import { leaveTo } from '../navigation.ts';
 
 const PROVIDER_LABELS: Record<SocialProviderId, string> = { github: 'Continue with GitHub', google: 'Continue with Google' };
+const PROVIDER_NAMES: Record<SocialProviderId, string> = { github: 'GitHub', google: 'Google' };
 
 type Mode = 'sign-in' | 'sign-up';
 
@@ -224,7 +226,15 @@ export function LoginCard({ next, providers, minPasswordLength = null }: LoginCa
           </button>
         </form>
 
-        {providers.length > 0 && (
+        {providers.length > 0 && frameCookies !== 'not-framed' && (
+          // GitHub and Google refuse to be shown in a frame, so their sign-in happens in a tab of the app's own.
+          <Button asChild variant="secondary" size="sm" className="mt-3 w-full rounded-lg no-underline">
+            <a href={next} target="_blank" rel="noopener" data-login-frame-providers="">
+              Continue with {providers.map((provider) => PROVIDER_NAMES[provider]).join(' or ')} in a new tab
+            </a>
+          </Button>
+        )}
+        {providers.length > 0 && frameCookies === 'not-framed' && (
           <div className="mt-3 flex flex-col gap-3">
             {providers.map((provider) => (
               <Button key={provider} type="button" variant="secondary" size="sm" className="w-full rounded-lg" disabled={disabled} onClick={() => void continueWith(provider)}>

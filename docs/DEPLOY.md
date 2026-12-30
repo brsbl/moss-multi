@@ -80,7 +80,7 @@ The pilot holds the owner's real notes for the Moss pilot (T8.P1), apart from st
 - **Names.** Worker `moss-multi-pilot`, D1 `moss-multi-pilot`, R2 `moss-multi-pilot-assets` (`env.pilot` in `apps/web/wrangler.jsonc`). They are permanent: Durable Object storage is bound to the Worker name, so renaming the Worker loses every note.
 - **Sign-up.** Only the emails in the `PILOT_ALLOWED_EMAILS` secret can create an account. `env.pilot` sets `MOSS_SIGN_UP=allowlist`, and the deploy sends the list as the Worker secret `MOSS_ALLOWED_EMAILS`. Anyone else is refused 403 `SIGN_UP_NOT_ALLOWED`, and the login card tells them sign-up is invite-only. An empty or missing list admits no one. Signing in, the CLI's device login and agent keys work as usual for accounts that exist.
 - **No test hooks.** `MOSS_TEST_HOOKS` is `"0"`, and the smoke proves every hook path is the unknown-route 404.
-- **Framing.** The deploy sends `PILOT_FRAME_ANCESTORS` as the Worker secret `MOSS_FRAME_ANCESTORS`, empty when it is unset, so deleting the secret and deploying again stops the framing. The preflight refuses a value the Worker would refuse to serve. Rules: ARCHITECTURE §18, framing by other sites.
+- **Framing.** The deploy sends `PILOT_FRAME_ANCESTORS` as the Worker secret `MOSS_FRAME_ANCESTORS`, as a single space (no origins) when it is unset, so deleting the secret and deploying again stops the framing. The preflight refuses a value the Worker would refuse to serve. Rules: ARCHITECTURE §18, framing by other sites.
 
 ### One-time setup
 

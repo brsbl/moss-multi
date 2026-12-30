@@ -385,7 +385,7 @@ jobs:
       - run: mkdir -p .local-stack/prebuilt && tar -xzf web-dist.tgz -C .local-stack/prebuilt
       - name: Boot the Worker stack on the built bytes
         run: >
-          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist $([ -n "$STAGING_SUITE" ] || echo --hooks) --state-dir /dev/shm/moss-stack
+          node scripts/stack.mjs start --run-id "$RUN_ID" --prebuilt .local-stack/prebuilt/dist $([ -n "$STAGING_SUITE" ] || echo --hooks) $([ "${{ matrix.group }}" != frame ] || echo --framing) --state-dir /dev/shm/moss-stack
           --expect-commit "${{ needs.build.outputs.commit }}" --expect-bundle "${{ needs.build.outputs.bundleHash }}"
       - run: echo "STACK_STATE=$PWD/.local-stack/runs/$RUN_ID/state.json" >> "$GITHUB_ENV"
       # Staging's round trips on loopback: every packet on lo waits LATENCY ms, so each browser or Node request to the

@@ -95,6 +95,10 @@ export interface BrowserHooks {
   open(url: string): void;
   /** A new tab that keeps this one as its opener; false when the browser blocked it. */
   openWindow(url: string): boolean;
+  /** True in a page another site frames, whose session a new tab would not have (auth/frame.ts). */
+  framed: boolean;
+  /** Loads the print page in a hidden frame of this page, which prints itself once ready (host/pdf-print.ts). */
+  printInPlace(url: string): boolean;
   /** Saves `body` through the browser's downloads. */
   download(filename: string, body: Blob): void;
   /** This tab's session storage, and its opener's when an opener of this origin exists. */
@@ -162,6 +166,8 @@ const layoutKey = (id: string) => `moss-multi:layout:${id}`;
 const collapsedKey = (id: string) => `moss-multi:collapsed-headings:${id}`;
 /** The one PDF export session a tab holds: the next Save as PDF replaces it, so session storage never accumulates. */
 const PDF_SESSION_KEY = 'moss-multi:pdf-export';
+/** Marks the hidden print frame Save as PDF loads in a page another site frames. */
+export const PDF_EXPORT_FRAME_ATTR = 'data-pdf-export-frame';
 /** How long Save as Markdown waits for unacked edits before refusing. */
 export const EXPORT_ACK_WAIT_MS = 8_000;
 /** A listing read with no answer, headers or body, by then is given up and asked again. */
@@ -261,6 +267,8 @@ export const inertBrowser: BrowserHooks = {
   origin: 'http://localhost',
   open: noop,
   openWindow: () => false,
+  framed: false,
+  printInPlace: () => false,
   download: noop,
   session: null,
   openerSession: () => null,
@@ -709,12 +717,14 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
   };
   const docUrl = (id: string) => new URL(withShare(`/d/${encodeURIComponent(id)}`), browser.origin).href;
   /** moss's preview window id: any number for an opened tab, null when the browser blocked it. */
-  // The print tab loads the note's media through the share link too (B171).
+  // The print tab loads the note's media through the share link too (B171). In a frame on another site, a new tab
+  // holds none of the frame's session, so its media would not load: the print page is a hidden frame of this page.
   const pdfTab = (sessionId: string): number | null => {
     const query = new URLSearchParams({ pdfExportSessionId: sessionId });
     const token = share();
     if (token) query.set('share', token);
-    return browser.openWindow(`/pdf-export?${query}`) ? 1 : null;
+    const url = `/pdf-export?${query}`;
+    return (browser.framed ? browser.printInPlace(url) : browser.openWindow(url)) ? 1 : null;
   };
 
   // Folders (A§9): moss names a folder by its `Notes/...` path; the refreshed id↔path map turns it into a server id.
@@ -1294,6 +1304,18 @@ function windowBrowser(): BrowserHooks {
       window.open(url, '_blank', 'noopener');
     },
     openWindow: (url) => window.open(url, '_blank') !== null,
+    framed: window.self !== window.top,
+    printInPlace: (url) => {
+      document.querySelector(`iframe[${PDF_EXPORT_FRAME_ATTR}]`)?.remove();
+      const frame = Object.assign(document.createElement('iframe'), { src: url, title: 'Save as PDF', tabIndex: -1 });
+      frame.setAttribute(PDF_EXPORT_FRAME_ATTR, '');
+      frame.setAttribute('aria-hidden', 'true');
+      // Off screen but laid out at a page's width, so the note renders as it prints; it goes once printing ends.
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;';
+      frame.addEventListener('load', () => frame.contentWindow?.addEventListener('afterprint', () => frame.remove(), { once: true }));
+      document.body.appendChild(frame);
+      return true;
+    },
     download: (filename, body) => {
       const href = URL.createObjectURL(body);
       const link = Object.assign(document.createElement('a'), { href, download: filename });

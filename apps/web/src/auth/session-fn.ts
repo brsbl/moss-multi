@@ -14,8 +14,8 @@ export const lookupSession = createServerFn({ method: 'GET' }).handler(async ():
       import('./frame.ts'),
     ]);
     const appEnv = asAppEnv(env);
-    const { headers } = getRequest();
-    const found = await createAuth(appEnv, framedSession(headers, appEnv)).api.getSession({ headers });
+    const request = getRequest();
+    const found = await createAuth(appEnv, framedSession(request, appEnv)).api.getSession({ headers: request.headers });
     if (!found) return { kind: 'signed-out' };
     const { id, name, email } = found.user;
     return { kind: 'signed-in', user: { id, name, email } };

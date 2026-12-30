@@ -51,7 +51,7 @@ async function identify(request: Request, env: AuthEnv): Promise<Principal | nul
     // that cookie may have ridden in from another origin.
     const headers = new Headers(request.headers);
     if (bearer) headers.delete('cookie');
-    const found = await createAuth(env, framedSession(headers, env)).api.getSession({ headers });
+    const found = await createAuth(env, !bearer && framedSession(request, env)).api.getSession({ headers });
     if (found) {
       const { user, session } = found;
       return { type: 'user', id: user.id, name: user.name, email: user.email, sessionId: session.id, credential: bearer ? 'bearer' : 'cookie' };
