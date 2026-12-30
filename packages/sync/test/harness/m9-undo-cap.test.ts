@@ -47,3 +47,32 @@ for (const room of [8, 2, 0]) {
     expect(refusals(ada.socket), 'm9 admits her undo').toEqual([]);
   });
 }
+
+it('m9: alone, she removes the passage and presses Cmd+Z, uncapped and then with a cap of exactly what that needs', async () => {
+  async function run(cap: number | null) {
+    const limits = { ...DocDO.limits } as DocLimits;
+    class Capped extends DocDO {
+      static override limits = limits;
+    }
+    const opened: Opened = await start(openDoc(new Backing(), Capped as never));
+    await opened.dobj.create({ folderId: 'folder-1', ownerId: 'ada', markdown: NOTE });
+    const ada = await Pane.open(opened, ADA, 'ada-window-01');
+    onTestFinished(() => ada.doc.destroy());
+    const undo = new Y.UndoManager(ada.doc.get('root', Y.XmlText), { trackedOrigins: new Set([ada.lexical.binding]), captureTimeout: 0 });
+    const before = await opened.dobj.exportMarkdown();
+    if (cap !== null) limits.structCap = cap;
+    edit(ada.editor, () => {
+      for (const line of $getRoot().getChildren().slice(1, -1)) line.remove();
+    });
+    await ada.sync();
+    vi.advanceTimersByTime(1_000);
+    undo.undo();
+    await ada.sync();
+    return { needs: structsOf(opened.dobj.document), refused: refusals(ada.socket), restored: (await opened.dobj.exportMarkdown()) === before };
+  }
+  const open = await run(null);
+  const capped = await run(open.needs);
+  console.log('M9-CAP uncapped: needs ' + open.needs + ', restored ' + open.restored + '; capped at ' + open.needs + ': refusals ' + JSON.stringify(capped.refused) + ', restored ' + capped.restored);
+  expect(capped.refused).toEqual([]);
+  expect(capped.restored).toBe(true);
+});
