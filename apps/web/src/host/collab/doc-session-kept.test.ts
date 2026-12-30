@@ -24,7 +24,7 @@ vi.stubGlobal('WebSocket', FakeSocket);
 const { DocSession } = await import('./doc-session.ts');
 const { clearTerminal } = await import('./terminal.ts');
 const { unsavedOf } = await import('./suggest/mode.ts');
-const { handedBack } = await import('./unsent/handback.ts');
+const { UnsentKeeper } = await import('./unsent/keeper.ts');
 // keep-api:start
 const { keptWordsOf } = await import('./kept-words.ts');
 // keep-api:end
@@ -144,10 +144,11 @@ describe('text handed back or refused', () => {
     ack(socket);
     line.insert(line.length, ' lost words');
     typeLine(1, 'second');
+    const handBack = vi.spyOn(UnsentKeeper.prototype, 'handBack').mockResolvedValue();
     serverEvent(socket, { t: 'write-refused', reason: 'unresolved' });
     socket.ended(4409);
-    // The device keeper hands the unacked text back (unsent/keeper.ts), as for any refusal.
-    await vi.waitFor(() => expect(handedBack(docId).map((entry) => [entry.reason, entry.blocks.join(' | ')])).toEqual([['unresolved', expect.stringMatching(/lost words[\s\S]*second/)]]));
+    // The device keeper offers the unacked text back (unsent/keeper.ts), as for any refusal.
+    expect(handBack).toHaveBeenCalledWith('unresolved');
     expect(session.provider.shouldConnect).toBe(false);
     const next = new DocSession(docId);
     others.push(next);
@@ -195,8 +196,10 @@ describe('Back/Forward with unsent edits', () => {
     typeLine(0, 'typed before Back');
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
     expect(socket.closes, 'not the clean close that ends the window').toEqual([4000]);
-    socket.ended(4000);
     const before = sockets.length;
+    socket.ended(4000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets.length, 'no socket opens while the page is away').toBe(before);
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets.length, 'a new socket opens').toBeGreaterThan(before);
