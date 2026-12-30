@@ -73,20 +73,38 @@ async function tap(actor: Actor, target: Locator): Promise<void> {
   await actor.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
 }
 
+/**
+ * A long press on the picture, which shows its bar in a layer beside it (picture-touch.tsx). Chromium holds a real touch
+ * through its DevTools protocol; WebKit, which Playwright cannot hold a touch in, gets the touch's pointer events.
+ */
+async function longPress(actor: Actor, target: Locator, browserName: string): Promise<void> {
+  const box = (await target.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (browserName === 'chromium') {
+    const cdp = await actor.context.newCDPSession(actor.page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await actor.page.waitForTimeout(800);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    return;
+  }
+  const init = { pointerType: 'touch', isPrimary: true, pointerId: 1, bubbles: true, clientX: at.x, clientY: at.y };
+  await target.dispatchEvent('pointerdown', init);
+  await actor.page.waitForTimeout(800);
+  await target.dispatchEvent('pointerup', init);
+}
+
 /** Add comment on the picture's bar: the picture then waits for a click or a drag. */
-async function addComment(actor: Actor, id: string, touch = false): Promise<Locator> {
+async function addComment(actor: Actor, id: string, touch?: { browserName: string }): Promise<Locator> {
   const block = picture(actor, id);
   await block.scrollIntoViewIfNeeded();
   const button = block.locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])');
   if (touch) {
-    // A phone has no hover: a tap on the picture opens moss's full view, and closed, the picture keeps its bar.
-    await tap(actor, block);
-    const lightbox = actor.page.locator('[data-moss-media-lightbox]');
-    await expect(lightbox, `${actor.label}: a tap opens the full view`).toBeVisible();
-    await tap(actor, lightbox.locator('button').first());
-    await expect(lightbox).toHaveCount(0);
-    await expect(button, `${actor.label}: the bar stays after the full view`).toBeVisible();
-    await tap(actor, button);
+    // A phone has no hover, and a tap opens the full view: a long press shows the bar, beside the picture.
+    await longPress(actor, block.locator('img').first(), touch.browserName);
+    const shown = actor.page.locator('[data-picture-bar-layer] [data-media-node-header] button:has([class*="lucide-sticky-note"])');
+    await expect(shown, `${actor.label}: a long press shows the bar`).toBeVisible();
+    await tap(actor, shown);
   } else {
     await block.hover();
     // A commenter's read-only body is aria-disabled, so the click is forced, as a person's click lands regardless.
@@ -245,7 +263,7 @@ test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on
   const { id, ada } = await board(actors, stack.baseUrl, { width: 390, height: 844, mobile: true }, LONG);
 
   // A tap after Add comment: the whole picture.
-  const tapped = await addComment(ada, id, true);
+  const tapped = await addComment(ada, id, { browserName });
   const box = (await tapped.boundingBox())!;
   await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await send(ada, 'Tapped.');
@@ -259,7 +277,7 @@ test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on
     for (const [x, y] of points.slice(1)) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
-  const pick = await addComment(ada, id, true);
+  const pick = await addComment(ada, id, { browserName });
   const at = (await pick.boundingBox())!;
   const path: [number, number][] = Array.from({ length: 9 }, (_, i) => [at.x + at.width * (0.2 + i * 0.05), at.y + at.height * (0.2 + i * 0.05)]);
   await touch(path);
