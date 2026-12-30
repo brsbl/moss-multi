@@ -34,11 +34,12 @@ async function open(actor: Actor, id: string): Promise<void> {
 }
 
 /** Ada's note, with Ben on it at editor. */
-async function sharedNote(actors: Actors, baseUrl: string, adaViewport?: Viewport, markdown = SEED) {
+async function sharedNote(actors: Actors, baseUrl: string, adaViewport?: Viewport, markdown = SEED, prepare?: (setup: Actor, id: string) => Promise<void>) {
   const adaPrincipal = await actors.principal('ada');
   const benPrincipal = await actors.principal('ben');
   const setup = await actors.session(adaPrincipal);
   const id = await createNote(setup, baseUrl, markdown);
+  await prepare?.(setup, id);
   await grantDoc(setup, id, benPrincipal, 'editor');
   const ada = await actors.open(adaPrincipal, { path: '/d/' + id, ...(adaViewport ? { viewport: adaViewport } : {}) });
   await open(ada, id);
@@ -194,12 +195,14 @@ const BLOCKS = ['Intro.', '', 'Text above the picture.', '', '![First picture](a
   '![Pair one](assets/two.png)', '', '![Pair two](assets/three.png)', '', 'End.'].join('\n');
 
 test('j17-deletions: a paragraph with a picture or a code block below it, and two pictures, come back whole, once @p:mean-3', async ({ actors, stack }) => {
-  const { id, ada, ben } = await sharedNote(actors, stack.baseUrl, undefined, BLOCKS);
   const png = readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url));
-  for (const name of ['one.png', 'two.png', 'three.png']) {
-    const uploaded = await ben.context.request.post('/api/docs/' + id + '/assets?filename=' + name, { headers: { origin: stack.baseUrl, 'content-type': 'image/png' }, data: png });
-    expect(uploaded.status(), 'declared setup: the picture is uploaded').toBe(201);
-  }
+  // Its pictures are uploaded before anyone opens it.
+  const { id, ada, ben } = await sharedNote(actors, stack.baseUrl, undefined, BLOCKS, async (setup, note) => {
+    for (const name of ['one.png', 'two.png', 'three.png']) {
+      const uploaded = await setup.context.request.post('/api/docs/' + note + '/assets?filename=' + name, { headers: { origin: stack.baseUrl, 'content-type': 'image/png' }, data: png });
+      expect(uploaded.status(), 'declared setup: the picture is uploaded').toBe(201);
+    }
+  });
   const start = await contentOf(ben, id);
   expect(start, 'declared setup: the code is in the note').toContain('const a = 1;');
   // Each act removes top-level blocks: from the one at index, count of them.
