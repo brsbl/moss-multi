@@ -9,6 +9,12 @@
 [data-editor-pane][data-page='sheet'] {
   /* The lane the title, the note's text and the table share; none is the blocks lane, the table's own. */
   --sheet-lane-max-width: none;
+  /* The page's own width: none fills the window, where an ordinary note stops at Moss's blocks lane. */
+  --sheet-page-max-width: none;
+  /* The page's side margins in a pane 600 px wide or less, a phone's (styles.css) at any window width: left, and the
+     right one that holds the comment gutter's icons. */
+  --sheet-narrow-margin-left: 1.5rem;
+  --sheet-narrow-margin-right: 2.25rem;
 
   /* Cells: no padding but a gap after each column and below each row. */
   --sheet-column-gap: 32px;
@@ -34,6 +40,11 @@
   --sheet-stack-cell-gap: 40px;
   --sheet-stack-title-to-divider: 8px;
   --sheet-stack-divider-to-content: 12px;
+}
+
+/* The page fills the window. */
+[data-editor-pane][data-page='sheet'] [data-editor-canvas] .px-canvas-gutter.max-w-canvas-blocks {
+  max-width: var(--sheet-page-max-width);
 }
 
 /* One lane for the title, the text and the table. */
@@ -106,6 +117,11 @@
    column's title above it. The rows are one grid; `order` pairs each title with the first row's cell (12 columns;
    past that the rest of both rows follow them in order). */
 @container canvas (max-width: 600px) {
+  [data-editor-pane][data-page='sheet'] [data-editor-canvas] .px-canvas-gutter {
+    padding-left: var(--sheet-narrow-margin-left);
+    padding-right: var(--sheet-narrow-margin-right);
+  }
+
   [data-editor-pane][data-page='sheet'] table[data-sheet-table] {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
