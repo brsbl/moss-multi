@@ -6,10 +6,10 @@
 // @p:col-1 @p:R11 @p:note-8
 import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
 import {
-  $createTableNodeWithDimensions, $isTableCellNode, $isTableNode, $isTableRowNode, type TableCellNode, type TableNode,
+  $createTableNodeWithDimensions, $isTableCellNode, $isTableNode, $isTableRowNode, TableNode, type TableCellNode,
 } from '@lexical/table';
 import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type ElementNode, type TextNode } from 'lexical';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { createConverterEditor } from '@moss-multi/sync/converter';
 import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
@@ -20,6 +20,7 @@ import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
 import { createBindingUndoManager } from '../collab/undo.ts';
 import { holdSheetFill } from './fill.ts';
 import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
+import { registerSheetPaint } from './paint.ts';
 import { registerSheetWidths } from './widths.ts';
 
 const noop = () => {};
@@ -294,5 +295,39 @@ describe('people typing in a Sheet\'s cells @p:col-1', () => {
       ben.edit(typeAt(1, 1, 5, ' line'));
       await expectBoth(ada, ben, [TITLES, ['a', 'big serif line', 'c']]);
     } finally { dispose(); }
+  });
+});
+
+describe('typing in one table of a Sheet of several @p:note-8 @p:col-1', () => {
+  it('does no width or paint work in the other tables, and a column title edit or a new table is still looked at', async () => {
+    const { ada, dispose } = await pair([TITLES, ['a', 'b', 'c']]);
+    // A headless editor draws nothing: each table's element is looked up, and there is none.
+    vi.stubGlobal('HTMLTableElement', class {});
+    const elements = vi.spyOn(ada.editor, 'getElementByKey').mockImplementation(() => null);
+    const painter = registerSheetPaint(ada.editor, () => true);
+    try {
+      ada.edit(() => $getRoot().append($createTableNodeWithDimensions(2, 3, { rows: true, columns: false })));
+      const [first, second] = ada.read(() => $sheetTables().map((table) => table.getKey()));
+      const widths = vi.spyOn(TableNode.prototype, 'getColWidths');
+      elements.mockClear();
+      /** The tables each kind of work looked at since the last call. */
+      const work = () => {
+        const tables = { widths: new Set(widths.mock.contexts.map((node) => (node as unknown as { __key: string }).__key)), paint: new Set(elements.mock.calls.map(([key]) => key)) };
+        widths.mockClear(); elements.mockClear();
+        return tables;
+      };
+      for (let key = 0; key < 5; key++) ada.edit(typeAt(1, 1, 0, 'x'));
+      let tables = work();
+      expect(tables.widths.has(first!), 'the table typed in is looked at').toBe(true);
+      expect(tables.widths.has(second!), 'no width work in the other table').toBe(false);
+      expect(tables.paint.has(second!), 'no paint work in the other table').toBe(false);
+      ada.edit(() => ($sheetTables()[1]!.getFirstChild() as ElementNode).getFirstChild<ElementNode>()!.getFirstChild<ElementNode>()!.append($createTextNode('Shape')));
+      tables = work();
+      expect(tables.paint.has(second!), 'a column title edit repaints its table').toBe(true);
+      expect(tables.paint.has(first!)).toBe(false);
+      ada.edit(() => $getRoot().append($createTableNodeWithDimensions(2, 2, { rows: true, columns: false })));
+      tables = work();
+      expect(tables.paint.has(first!) && tables.paint.has(second!), 'a new table looks at every table').toBe(true);
+    } finally { painter.stop(); vi.restoreAllMocks(); vi.unstubAllGlobals(); dispose(); }
   });
 });

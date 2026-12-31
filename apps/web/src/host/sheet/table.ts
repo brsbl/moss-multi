@@ -5,7 +5,10 @@ import {
   $createTableCellNode, $createTableRowNode, $isTableCellNode, $isTableNode, $isTableRowNode, TableCellHeaderStates,
   type TableCellNode, type TableNode, type TableRowNode,
 } from '@lexical/table';
-import { $createParagraphNode, $isParagraphNode, $isRootNode, $isTextNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import {
+  $createParagraphNode, $getNodeByKey, $isParagraphNode, $isRootNode, $isTextNode, type EditorState, type LexicalEditor, type LexicalNode,
+  type NodeKey,
+} from 'lexical';
 import { $sheetTables as $topTables } from '@moss-multi/sync/sheet-widths';
 
 const sheets = new WeakMap<LexicalEditor, boolean>();
@@ -26,6 +29,22 @@ export const $sheetTables = (): TableNode[] => $topTables().flatMap((table) => (
 
 export const $isSheetTable = (node: LexicalNode | null | undefined): node is TableNode =>
   $isTableNode(node) && $isRootNode(node.getParent());
+
+/**
+ * The Sheet's tables an update can have changed, by key: those it dirtied, which typing in a cell, a column title or a
+ * row added does; null when it added, removed or moved a table, so every table is looked at. Typing elsewhere: none.
+ */
+export function touchedSheetTables(
+  editor: LexicalEditor, prev: EditorState, next: EditorState, dirtyElements: ReadonlyMap<NodeKey, boolean>,
+): Set<NodeKey> | null {
+  const tablesIn = (state: EditorState) => state.read(() => $sheetTables().map((table) => table.getKey()).join(','), { editor });
+  if (dirtyElements.get('root') && tablesIn(prev) !== tablesIn(next)) return null;
+  const touched = new Set<NodeKey>();
+  next.read(() => {
+    for (const key of dirtyElements.keys()) if ($isSheetTable($getNodeByKey(key))) touched.add(key);
+  }, { editor });
+  return touched;
+}
 
 const $isHeaderRow = (row: TableRowNode): boolean =>
   row.getChildren().some((cell) => $isTableCellNode(cell) && cell.hasHeaderState(TableCellHeaderStates.ROW));
