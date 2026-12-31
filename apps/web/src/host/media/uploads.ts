@@ -147,7 +147,9 @@ export function createImagesApi({ request, chooseFiles, share = shareToken, wait
       const picked = takePicked();
       const signal = picked?.signal;
       const results: SavedMedia[] = [];
-      for (const file of await chooseFiles(MEDIA_ACCEPT)) {
+      const files = await chooseFiles(MEDIA_ACCEPT);
+      await picked?.keep?.(files);
+      for (const file of files) {
         // She left the note: the rest are not sent.
         if (signal?.aborted) break;
         try {
