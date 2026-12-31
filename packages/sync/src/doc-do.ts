@@ -12,7 +12,7 @@ import {
   DOC_SOCKET_MAX_MS, MAX_CONNECTIONS, RESTORE_BASE_MAX_AGE_MS, STATE_CAP_BYTES, STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP, WORKING_EXPORT_DOC_RATE,
   WRITE_RATE,
 } from '@moss-multi/protocol/limits';
-import { LIMIT_WORDS } from '@moss-multi/protocol/push';
+import { LIMIT_WORDS, type MossFiles } from '@moss-multi/protocol/push';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { Spot } from '@moss-multi/core/suggest/apply';
@@ -28,7 +28,7 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import {
-  coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
+  coerceSidecar, commentSpans, sidecarOf, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
 } from './doc/comments.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
@@ -49,7 +49,7 @@ import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork }
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
-  attachPayloadSource, exportDocMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, readMarks, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -59,6 +59,9 @@ import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
 import { OpAnswers } from './doc/op-answers.ts';
 import { landPush } from './push.ts';
+import { planFileComments, type PlannedComment } from './doc/comment-merge.ts';
+import { remapRanges, renderMarkers, splitMarkers, type MarkerRange } from './moss-markers.ts';
+import { unitText } from '@moss-multi/core/comment-units';
 import { decodeRestoreBase, StaleBase, type DecodedBase } from './restore-base.ts';
 import {
   ACTIVITY_MS, ACTIVITY_UPDATES, VERSION_BOUNDS, VERSION_NAME_MAX, VERSION_SPILL_BYTES, VersionStore, type VersionBlobs,
@@ -73,8 +76,11 @@ export const CLI_PUSH = 'cli-push';
 
 /** What a push answers: the merge landed (possibly with hunks it could not place), or why it was refused. */
 export type PushVerdict =
-  /** `suggestionId`: a `--suggest` push landed as this open suggestion and the doc is unchanged. */
-  | { ok: true; applied: number; failedHunks: string[]; suggestionId?: string }
+  /**
+   * `suggestionId`: a `--suggest` push landed as this open suggestion and the doc is unchanged. `moss`: the note's files
+   * after a push that carried comments; `contentHash` is what an op id's stored answer keeps of them.
+   */
+  | { ok: true; applied: number; failedHunks: string[]; suggestionId?: string; moss?: MossFiles; contentHash?: string }
   | { ok: false; status: number; reason: string; deletedRatio?: number; message?: string; limit?: DocLimit };
 
 /** The awareness origin of an agent's Bot-badged presence entry (A§10.7). */
@@ -417,6 +423,10 @@ function missingShare(doc: Y.Doc, vector: Uint8Array): number {
   }
   return total > 0 ? missing / total : 0;
 }
+
+const hexOf = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+/** The id a comment's words are kept under when they cannot go where a push's file put them: fixed by both. */
+const keptId = (id: string, text: string): string => 'k' + hexOf(sha256(new TextEncoder().encode(id + '\n' + text))).slice(0, 20);
 
 /** A withheld id as an attachment keeps it: 72 bits of its SHA-256, so 64 of them fit beside the rest. */
 const withheldKey = (id: string): string => bytesToBase64(sha256(new TextEncoder().encode(id)).subarray(0, 9));
@@ -2112,7 +2122,23 @@ export class DocDO extends YServer<SyncEnv> {
     presence?: { id: string; name: string }; reviewer: Reviewer; actor?: CommentActor;
     /** The client's id for this push: sent again under it, a push that landed is answered as it was, never landed twice. */
     opId?: string;
+    /**
+     * Moss's files (comments.md §13): `newText` keeps its `%%m:` markers, `comments` is the file's comments.json and
+     * `baseComments` the one last agreed, merged into the doc's comments in this write. `keepsSource`: the file's
+     * `source` stands (a person's own sync); otherwise every comment is the pusher's as an agent. `deferNew`: clean
+     * text, so new threads wait for the push that carries their markers.
+     */
+    comments?: Record<string, unknown>;
+    baseComments?: Record<string, unknown>;
+    keepsSource?: boolean;
+    deferNew?: boolean;
   }): Promise<PushVerdict> {
+    const withComments = input.comments !== undefined;
+    if (withComments && input.suggest) return { ok: false, status: 400, reason: 'bad-request', message: 'a suggestion carries no comments' };
+    const split = withComments ? splitMarkers(input.newText) : null;
+    const newText = split ? split.clean : input.newText;
+    const file = withComments ? new Map(coerceSidecar(input.comments)) : null;
+    const agreed = withComments ? new Map(coerceSidecar(input.baseComments ?? {})) : null;
     const store = await this.#ready();
     const bases = this.#bases;
     if (!bases) throw new Error('DocDO started without a base cache');
@@ -2121,7 +2147,10 @@ export class DocDO extends YServer<SyncEnv> {
       if ((await sha256Hex(supplied)) !== input.baseHash) return { ok: false, status: 400, reason: 'base-mismatch' };
     }
     // The request an op id stands for: the same id with another text, base or mode is refused.
-    const fingerprint = input.opId ? await sha256Hex(JSON.stringify([input.newText, input.baseHash, input.suggest === true, input.force === true])) : '';
+    const fingerprint = input.opId ? await sha256Hex(JSON.stringify([
+      input.newText, input.baseHash, input.suggest === true, input.force === true,
+      ...(withComments ? [input.comments, input.baseComments ?? null, input.keepsSource === true, input.deferNew === true] : []),
+    ])) : '';
     const landed = { changed: false };
     // The note as it was, kept as a version before a push that replaces most of it or moves its blocks.
     let before: VersionContent | undefined;
@@ -2129,7 +2158,12 @@ export class DocDO extends YServer<SyncEnv> {
       const ops = this.#ops;
       if (input.opId && ops) {
         const seen = ops.get(input.opId, reviewer.id, fingerprint);
-        if (seen.kind === 'answer') return seen.answer;
+        if (seen.kind === 'answer') {
+          // Sent again: the files come back only while the note is still as that push left it.
+          if (!withComments || !seen.answer.ok) return seen.answer;
+          const moss = this.#mossFiles();
+          return moss.contentHash === seen.answer.contentHash ? { ...seen.answer, moss } : seen.answer;
+        }
         if (seen.kind === 'reused') return { ok: false, status: 409, reason: 'op-reused' };
       }
       const once = (): PushVerdict => {
@@ -2144,7 +2178,18 @@ export class DocDO extends YServer<SyncEnv> {
             }
             return suggested;
           }
-          const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true, keepBefore: () => { before ??= this.#capture(); } }, CLI_PUSH,
+          // The push's comments are planned on the doc as it is and checked against its limits before anything lands.
+          let plan: PlannedComment[] = [];
+          if (file && agreed && this.#comments) {
+            plan = planFileComments(file, agreed, this.#comments.live(), { id: reviewer.id, keepsSource: input.keepsSource === true },
+              keptId, Math.floor(Date.now() / 1000), { deferNew: input.deferNew === true });
+            const added = plan.filter((item) => item.kind === 'root' || item.kind === 'reply').length;
+            const structs = this.#commentLimit(COMMENT_STRUCTS * added);
+            if (structs) return { ok: false, status: 413, reason: 'too-large', ...(structs.limit ? { limit: structs.limit } : {}) };
+            const refused = this.#comments.fits(plan, this.#limits.maxComments, this.#commentRoom(store.stateBytes));
+            if (refused && !refused.ok) return refused.status === 413 ? { ok: false, status: 413, reason: 'too-large', limit: 'state' } : { ok: false, status: refused.status, reason: refused.error };
+          }
+          const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore: () => { before ??= this.#capture(); } }, CLI_PUSH,
             (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
           // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
           const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
@@ -2153,9 +2198,11 @@ export class DocDO extends YServer<SyncEnv> {
             return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
           }
           if (supplied !== null) bases.put(input.baseHash, supplied);
-          landed.changed = outcome.changed;
+          if (outcome.changed) this.#comments?.flush();
+          // On the text just landed, in the same write: a marker cannot meet other words or another picture meanwhile.
+          const wrote = plan.length && split ? this.#placeComments(plan, split, reviewer.id) : 0;
+          landed.changed = outcome.changed || wrote > 0;
           if (outcome.changed) {
-            this.#comments?.flush();
             this.#projections?.touch();
             this.#removals?.log.changed(reviewer.id, Date.now());
             if (!this.#versionAuthors.has(reviewer.id)) {
@@ -2170,9 +2217,19 @@ export class DocDO extends YServer<SyncEnv> {
           throw error;
         }
       };
-      const verdict = once();
-      // Stored in the turn that landed the change, so an answer is never lost while its change stays.
-      if (input.opId && ops && verdict.ok && landed.changed) ops.put(input.opId, reviewer.id, fingerprint, verdict);
+      let verdict = once();
+      // The note's files are read in the same write, so they are the doc this push left.
+      if (verdict.ok && withComments) {
+        const moss = this.#mossFiles();
+        verdict = { ...verdict, moss, contentHash: moss.contentHash };
+      }
+      // Stored in the turn that landed the change, so an answer is never lost while its change stays; the files are not
+      // stored, only the hash they had.
+      if (input.opId && ops && verdict.ok && landed.changed) {
+        const { moss: _files, ...stored } = verdict;
+        void _files;
+        ops.put(input.opId, reviewer.id, fingerprint, stored);
+      }
       return verdict;
     });
     if (landed.changed && before && this.#versions) {
@@ -2186,6 +2243,58 @@ export class DocDO extends YServer<SyncEnv> {
     if (landed.changed && input.presence) this.#showAgent(input.presence);
     if (landed.changed && !input.suggest) await this.#autoVersion(store, input.reviewer.id);
     return verdict;
+  }
+
+  /**
+   * A push's planned comments on the text it just landed: each new thread's passage is the file's markers for it,
+   * carried from the file's text onto the doc's export by a character diff and read as an import reads them, so it
+   * lands on the same words or the same picture; one whose words are gone is kept orphaned with them.
+   */
+  #placeComments(plan: readonly PlannedComment[], split: { clean: string; ranges: MarkerRange[] }, author: string): number {
+    const comments = this.#comments;
+    if (!comments) return 0;
+    const passages = new Set(plan.flatMap((item) => (item.kind === 'root' ? [item.passage] : [])));
+    const ranges = split.ranges.filter((range) => passages.has(range.id));
+    const quotes = new Map<string, string>();
+    for (const range of ranges) if (!quotes.has(range.id)) quotes.set(range.id, split.clean.slice(range.from, range.to).replace(/\s+/g, ' ').trim());
+    const spans = new Map<string, { first: number; last: number; block: boolean }>();
+    if (ranges.length) {
+      const exported = this.#export();
+      const moved = remapRanges(ranges, split.clean, exported);
+      if (moved.length) {
+        const marked = renderMarkers(exported, moved);
+        const parts = splitFrontmatter(marked);
+        const ids = Object.fromEntries([...new Set(moved.map((range) => range.id))].map((id) => [id, { text: id, createdAt: 0, updatedAt: 0 }]));
+        try {
+          const marks = readMarks(parts.hasFrontmatter && !parts.error ? parts.body : marked, ids);
+          if (marks.text === unitText(this.document)) {
+            for (const [id, range] of marks.ranges) spans.set(id, { first: range.first, last: range.last, block: Boolean(range.block) });
+          } else {
+            console.error('push comments: the marked export does not match the live units; new threads kept orphaned');
+          }
+        } catch (error) {
+          console.error('push comments: the markers could not be read; new threads kept orphaned', error);
+        }
+      }
+    }
+    return comments.applyPlan(plan, spans, quotes, author);
+  }
+
+  /** The note in moss's own files, read now (comments.md §13). */
+  #mossFiles(): MossFiles {
+    const base = this.#export();
+    const spans = commentSpans(this.document);
+    const text = spans.length ? (this.#export(() => exportMarkedMarkdown(this.document, spans, this.name)) ?? base) : base;
+    const contentHash = hexOf(sha256(new TextEncoder().encode(base)));
+    // A pull's export is the next push's base, so it is kept as one (A§17).
+    this.#bases?.put(contentHash, base);
+    return { text, comments: sidecarOf(this.document), base, contentHash };
+  }
+
+  /** The note in moss's own files, for a sync's pull (comments.md §13): any reader, in a serialized turn. */
+  async mossFiles(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<({ ok: true } & MossFiles) | ReviewRefusal> {
+    const result = await this.#review(input, 'viewer', () => this.#mossFiles());
+    return 'ok' in result ? result : { ok: true, ...result };
   }
 
   /**
@@ -2651,9 +2760,11 @@ export class DocDO extends YServer<SyncEnv> {
    * The export, read from the live doc in place. An update emitted on the doc meanwhile reached neither storage nor any
    * socket; the instance holding it is dropped, so the next one wakes from what was stored.
    */
-  #export(): string {
+  #export(): string;
+  #export<T>(read: () => T): T;
+  #export(read: () => unknown = () => exportDocMarkdown(this.document, this.name)): unknown {
     try {
-      return exportDocMarkdown(this.document, this.name);
+      return read();
     } catch (error) {
       if (error instanceof ExportWroteError) {
         console.error(`export of ${this.name} wrote to the doc it read; dropping the instance`);

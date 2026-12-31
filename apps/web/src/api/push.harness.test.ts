@@ -4,6 +4,7 @@
 // can fill that bucket), the role floor, and the actor re-validated inside the serialized write.
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { PUSH_BODY_MAX_BYTES } from './push.ts';
 import { liveCredentials } from '../../../../packages/sync/src/access-epoch.ts';
 import { DocDO } from '../../../../packages/sync/src/doc-do.ts';
 import { PrincipalDO } from '../../../../packages/sync/src/principal-do.ts';
@@ -356,11 +357,35 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(await content(docId, cookieOf(ada))).toBe(newText);
   }, 300_000);
 
+  it('takes comments with a push and answers the note in moss files; only her own key keeps their source', async () => {
+    const ada = await signedUpUser(env, 'push-ada', 'Ada');
+    const eve = await signedUpUser(env, 'push-eve', 'Eve');
+    const docId = await seeded(ada, 'One paragraph of words.\n\nAnother paragraph.');
+    await insertGrant(d1.db, { docId }, eve, 'editor');
+    const hers = await insertAgent(d1.db, ada);
+    const theirs = await insertAgent(d1.db, eve);
+    const pulled = await call('GET', `/api/docs/${docId}/moss`, bearer(hers.key));
+    expect(pulled.status).toBe(200);
+    const files = (await pulled.json()) as { text: string; base: string; comments: Record<string, unknown>; contentHash: string };
+    expect(files).toMatchObject({ comments: {}, contentHash: sha(files.base) });
+    const note = (id: string) => ({ [id]: { text: `note ${id}`, createdAt: 1_700_000_000, updatedAt: 1_700_000_000, source: 'user' } });
+    const marked = files.text.replace('words', '%%m:a1:start%%words%%m:a1:end%%');
+    const first = await push(docId, bearer(hers.key), { newText: marked, baseHash: sha(files.base), comments: note('a1'), baseComments: {} });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ ok: true, moss: { text: marked, comments: { a1: { source: 'user' } } } });
+    const moss = first.body.moss as typeof files;
+    const again = moss.text.replace('Another', '%%m:b1:start%%Another%%m:b1:end%%');
+    const second = await push(docId, bearer(theirs.key), { newText: again, baseHash: sha(moss.base), comments: { ...moss.comments, ...note('b1') }, baseComments: moss.comments });
+    expect(second.body).toMatchObject({ ok: true, moss: { comments: { a1: { source: 'user' }, b1: { source: 'agent' } } } });
+    const suggest = await push(docId, bearer(theirs.key), { newText: again, baseHash: sha(moss.base), suggest: true, comments: {} });
+    expect(suggest.status).toBe(400);
+  });
+
   it('refuses a push body past its cap with 413 before buffering it: declared before the token, streamed after it', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const docId = await seeded(ada, BODY);
     const base = await content(docId, cookieOf(ada));
-    const cap = 12 * MARKDOWN_MAX_BYTES + 64 * 1024;
+    const cap = PUSH_BODY_MAX_BYTES;
     const unread = new ReadableStream<Uint8Array>({ pull() { throw new Error('the body was read'); } });
     const declared = await raw(docId, cookieOf(ada), unread, { 'content-length': String(cap + 1) });
     expect(declared.status).toBe(413);

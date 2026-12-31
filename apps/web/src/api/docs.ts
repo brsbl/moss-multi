@@ -31,7 +31,7 @@ import { handleInviteLinks } from './invites.ts';
 import { handleLinks } from './links.ts';
 import { handleMembers, type MembersEnv } from './members.ts';
 import { restoreDoc, trashDoc } from './trash.ts';
-import { handlePush, PUSH_ROUTE } from './push.ts';
+import { handleMossFiles, handlePush, MOSS_ROUTE, PUSH_ROUTE } from './push.ts';
 import { handleVersions, VERSIONS_ROUTE } from './versions.ts';
 import { handleRemovals, REMOVALS_ROUTE } from './removals.ts';
 import { NO_STORE, notFound, parseJsonObject, readCapped, readJsonObject, refuse, unauthenticated } from './respond.ts';
@@ -467,6 +467,8 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
   if (suggestion) return handleSuggestion(request, env, suggestion[1], suggestion[2], suggestion[3] as 'preview' | 'accept' | 'reject' | 'withdraw');
   const pushed = PUSH_ROUTE.exec(pathname);
   if (pushed) return handlePush(request, env, pushed[1]);
+  const moss = MOSS_ROUTE.exec(pathname);
+  if (moss) return handleMossFiles(request, env, moss[1]);
   const content = CONTENT.exec(pathname);
   if (content) return only('GET', request, () => readContent(request, env, content[1]));
   const instance = INSTANCE.exec(pathname);

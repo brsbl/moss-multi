@@ -55,6 +55,21 @@ export class RateWindow {
     return granted;
   }
 
+  /**
+   * `n` takes at once, granted only together: at most `max`, so a change larger than one window still passes once the
+   * window is empty. A refusal counts as one attempt, as a single take's does.
+   */
+  takeMany(n: number, now = Date.now()): boolean {
+    const want = Math.min(Math.max(1, Math.floor(n)), this.max);
+    this.#attempts ??= this.store?.load() ?? [];
+    const recent = this.#attempts.filter((at) => at > now - this.windowMs);
+    const granted = recent.length + want <= this.max;
+    for (let i = 0; i < (granted ? want : this.grantsOnly ? 0 : 1); i += 1) recent.push(now);
+    this.#attempts = recent.slice(-this.max);
+    this.store?.save(this.#attempts);
+    return granted;
+  }
+
   /** Milliseconds until the oldest counted take leaves the window. */
   waitMs(now = Date.now()): number {
     const oldest = this.#attempts?.[0];
@@ -343,6 +358,12 @@ export class PrincipalDO extends Server<SyncEnv> {
   takeCommentToken(): boolean {
     this.#comments ??= new RateWindow(COMMENT_OP_RATE.max, COMMENT_OP_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'comment-ops'));
     return this.#comments.take();
+  }
+
+  /** `n` comment operations at once (a push's comments), granted together or not at all, in the same window. */
+  takeCommentTokens(n: number): boolean {
+    this.#comments ??= new RateWindow(COMMENT_OP_RATE.max, COMMENT_OP_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'comment-ops'));
+    return this.#comments.takeMany(n);
   }
 
   /** One suggestion accept, reject or withdraw by this principal; false past SUGGEST_REVIEW_RATE. Persisted, as above. */
