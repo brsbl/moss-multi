@@ -17,7 +17,7 @@ import { StickyNote } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTerminal } from '../collab/terminal.ts';
-import { createFromCommand, stashCommentSelection, useCanComment } from './adapter.ts';
+import { createFromCommand, pickPictureArea, stashCommentSelection, useCanComment } from './adapter.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 /** The open composer: where it anchors, and the block it comments on (none for a text selection). */
@@ -74,7 +74,10 @@ export function CommentOnlyTools({ noteId }: { noteId: string }): ReactNode {
   // A block header's Add comment (moss's editable editor handles it in FloatingSelectionTools, unmounted here).
   useEffect(() => {
     if (!allowed) return;
-    return editor.registerCommand(OPEN_BLOCK_COMMENT_COMMAND, ({ nodeKey }) => {
+    return editor.registerCommand(OPEN_BLOCK_COMMENT_COMMAND, (payload) => {
+      const { nodeKey } = payload;
+      // On a picture, a click or a drag picks the whole picture or a part of it first (comments.md §15).
+      if (pickPictureArea(editor, payload, () => editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey, picked: true } as { nodeKey: string }))) return true;
       const block = editor.getRootElement()?.querySelector(`[data-block-decorator-key="${CSS.escape(nodeKey)}"]`);
       if (!block) return false;
       const rect = block.getBoundingClientRect();

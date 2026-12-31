@@ -4,9 +4,10 @@
 // R item. A non-R item can then never land in `comments` (I1, proved from Yjs's integrate in comments.md §2), and
 // nothing here walks references, so the check costs O(frame · log).
 import * as Y from 'yjs';
+import { SHEET_WIDTHS } from '../sheet-widths.ts';
 
 /** The roots a client frame may name as a string parent. */
-export const CLIENT_ROOTS: ReadonlySet<string> = new Set(['root', 'title', 'frontmatter', 'frontmatterOrder', 'registers']);
+export const CLIENT_ROOTS: ReadonlySet<string> = new Set(['root', 'title', 'frontmatter', 'frontmatterOrder', 'registers', SHEET_WIDTHS]);
 
 /** The origin of every comments write; the anchor engine and the client UndoManagers skip it. */
 export const COMMENT_ORIGIN = 'server-comments';

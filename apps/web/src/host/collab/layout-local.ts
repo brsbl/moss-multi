@@ -1,6 +1,7 @@
 import { $collectTableLayoutMetadata, $collectTabGroupLayoutMetadata, type LocalLayoutMetadata } from '@moss-desktop/renderer/editor/markdown/transformers';
 import type { Binding } from '@lexical/yjs';
-import { $getRoot, $isElementNode, SKIP_DOM_SELECTION_TAG, type EditorState, type LexicalEditor, type LexicalNode } from 'lexical';
+import { isSheetPage, observeFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
+import { $getRoot, $isElementNode, $isRootNode, SKIP_DOM_SELECTION_TAG, type EditorState, type LexicalEditor, type LexicalNode } from 'lexical';
 import { $isTableNode } from '@lexical/table';
 import { getState } from 'yjs';
 import { publishBinding } from './binding-registry.ts';
@@ -84,10 +85,14 @@ export function bindLocalLayout(editor: LexicalEditor, binding: Binding): () => 
       const groups = nodes.filter(tabs);
       const live = new Set<string>();
       unresolved = false;
+      // A Sheet's tables show the note's shared widths (docs/design/sheet-page.md), not this viewer's: her own stay
+      // saved, and come back when the note is an ordinary note again.
+      const sheet = isSheetPage(readFrontmatter(binding.doc));
       for (const node of nodes) {
         const id = identity(node);
         if (!id) { unresolved = true; continue; }
         live.add(id);
+        if (sheet && $isTableNode(node) && $isRootNode(node.getParent())) { seen.delete(id); continue; }
         if (!seen.has(id)) {
           seen.add(id);
           let layout: Layout | undefined = saved[id];
@@ -156,7 +161,18 @@ export function bindLocalLayout(editor: LexicalEditor, binding: Binding): () => 
     restore(scan(editorState));
   });
   restore(scan(editor.getEditorState()));
+  let sheet = isSheetPage(readFrontmatter(binding.doc));
+  const stopFrontmatter = observeFrontmatter(binding.doc, (data) => {
+    if (isSheetPage(data) === sheet) return;
+    sheet = !sheet;
+    // After the tree takes the same update (a frontmatter and a body change can arrive together).
+    queueMicrotask(() => {
+      if (stopped) return;
+      editor.read(() => {});
+      if (!unresolved) restore(scan(editor.getEditorState()));
+    });
+  });
   const win = typeof window === 'undefined' ? null : window;
   win?.addEventListener('pagehide', flush);
-  return () => { stopped = true; stop(); win?.removeEventListener('pagehide', flush); flush(); unpublish(); };
+  return () => { stopped = true; stop(); stopFrontmatter(); win?.removeEventListener('pagehide', flush); flush(); unpublish(); };
 }

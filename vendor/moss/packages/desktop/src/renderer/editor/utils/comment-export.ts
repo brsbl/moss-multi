@@ -11,6 +11,13 @@ import { serializeCommentFooter, type CommentMetadataMap } from './comment-markd
 // Re-export for legacy compatibility helpers and tests.
 export { serializeCommentFooter, type CommentMetadataMap } from './comment-markdown';
 
+// moss-multi seam: picture-areas (comments.md §15): the part of a picture a comment covers and the picture's name,
+// carried from the comment as it was read (hydrateComments) into what is saved, untouched.
+function pictureFieldsOf(comment: object): Pick<CommentMetadataMap[string], 'area' | 'pictureLabel'> {
+  const { area, pictureLabel } = comment as Pick<CommentMetadataMap[string], 'area' | 'pictureLabel'>;
+  return { ...(area ? { area } : {}), ...(typeof pictureLabel === 'string' ? { pictureLabel } : {}) };
+}
+
 /**
  * Builds a CommentMetadataMap from the current noteCommentsMapAtom value.
  */
@@ -32,7 +39,8 @@ export function buildCommentMetadata(
       ...(comment.parentId ? { parentId: comment.parentId } : {}),
       ...(urls ? { imageUrls: urls } : {}),
       ...(typeof comment.resolvedAt === 'number' ? { resolvedAt: comment.resolvedAt } : {}),
-      ...(comment.resolvedBy ? { resolvedBy: comment.resolvedBy } : {})
+      ...(comment.resolvedBy ? { resolvedBy: comment.resolvedBy } : {}),
+      ...pictureFieldsOf(comment) // moss-multi seam: picture-areas
     };
   }
   return metadata;
