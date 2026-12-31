@@ -168,7 +168,7 @@ describe('pictures and the upload limit', () => {
       }
       return new Response('not here', { status: 404 });
     }) as typeof fetch;
-    return { held, seen, client: createApi({ serverUrl: 'http://notes.invalid', token: 'mm_sk_' + 'd'.repeat(64), fetchImpl }) };
+    return { held, seen, client: createApi({ serverUrl: 'http://notes.invalid', token: 'mm_sk_' + 'd'.repeat(64), fetchImpl, uploadRetries: 0 }) };
   }
 
   it('the first sync brings in every picture, waiting out each retry-after; only another refusal is listed, and the time is logged', async () => {

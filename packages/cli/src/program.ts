@@ -8,7 +8,7 @@ import { ASSET_DIR } from '@moss-multi/protocol/media';
 import { parseAreaArg } from '@moss-multi/protocol/picture-area';
 import type { PushRequest, PushResponse } from '@moss-multi/protocol/push';
 import { TRASH_COPY, TRASHED_ACTION } from '@moss-multi/protocol/retention';
-import { createApi, pushRefusal, type Api } from './api.ts';
+import { createApi, pushRefusal, type Api, type ApiOptions } from './api.ts';
 import { clearCredentials, configPath, deviceLogin, normalizeServer, resolveConfig, writeConfig } from './config.ts';
 import { resolveDocId } from './docref.ts';
 import { CliError, EXIT } from './errors.ts';
@@ -219,9 +219,9 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
     if (refused) throw new CliError(1, refused);
     return url;
   };
-  const api = (signal?: AbortSignal): Api => {
+  const api = (signal?: AbortSignal, more: Pick<ApiOptions, 'uploadRetries'> = {}): Api => {
     const config = resolveConfig(env);
-    return createApi({ serverUrl: server(), token: config.apiKey ?? config.sessionToken, fetchImpl, ...(signal ? { signal } : {}) });
+    return createApi({ serverUrl: server(), token: config.apiKey ?? config.sessionToken, fetchImpl, ...(signal ? { signal } : {}), ...more });
   };
   /** A command that finishes with a code other than 0 sets it here (`sync`); a CliError carries its own. */
   let exitCode: number = EXIT.ok;

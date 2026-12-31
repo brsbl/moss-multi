@@ -82,6 +82,8 @@ export interface ApiOptions {
   signal?: AbortSignal;
   /** Waits before an upload the server's rate refused is sent again; it ends early once `signal` aborts. */
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** How often an upload the rate refused is sent again (UPLOAD_RATE_RETRIES); 0 for a caller that waits itself. */
+  uploadRetries?: number;
 }
 
 /** Uploads past the per-minute rate wait for the server's Retry-After and go again, so a board of many pictures lands
@@ -269,7 +271,7 @@ export function createApi(options: ApiOptions) {
     uploadAsset: async (id: string, name: string, bytes: Uint8Array, contentType: string): Promise<string> => {
       const send = () => call(`${doc(id)}/assets?filename=${encodeURIComponent(name)}`, { method: 'POST', body: bytes as NonNullable<RequestInit['body']>, headers: { 'content-type': contentType } });
       let response = await send();
-      for (let attempt = 0; response.status === 429 && attempt < UPLOAD_RATE_RETRIES && !options.signal?.aborted; attempt += 1) {
+      for (let attempt = 0; response.status === 429 && attempt < (options.uploadRetries ?? UPLOAD_RATE_RETRIES) && !options.signal?.aborted; attempt += 1) {
         const seconds = Number(response.headers.get('retry-after'));
         await response.body?.cancel().catch(() => undefined);
         await (options.wait ?? sleep)(Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000, options.signal);

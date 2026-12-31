@@ -2,7 +2,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { ASSET_DIR } from '@moss-multi/protocol/media';
-import type { Api } from '../api.ts';
+import type { Api, ApiOptions } from '../api.ts';
 import { CliError } from '../errors.ts';
 import { mediaRefs } from '../workspace.ts';
 import { checkFolder, hashOf, isMossRel, lockFolder, readRegistered, readText, registerFolder, stateDirFor, unregisterFolder, updateRegistered, walkNotes } from './folder.ts';
@@ -30,7 +30,7 @@ export const NOTES_USAGE = [
 export interface NotesDeps {
   env: Record<string, string | undefined>;
   cwd: () => string;
-  api: (signal?: AbortSignal) => Api;
+  api: (signal?: AbortSignal, more?: Pick<ApiOptions, 'uploadRetries'>) => Api;
   line: (text: string) => void;
   stderr: (text: string) => void;
   json: (data: unknown) => void;
@@ -141,7 +141,8 @@ export async function notesCommand(args: string[], deps: NotesDeps): Promise<num
   const lock = lockFolder(stateDir, root);
   registerFolder(deps.env, root, stateDir);
   try {
-    const client = deps.api(signal);
+    // The service waits out the upload limit itself, counting each wait for her log.
+    const client = deps.api(signal, { uploadRetries: 0 });
     const sync = open(client, confirmed);
     const service = new NotesService({ sync, client, signal, log: deps.stderr });
     if (sub === 'sync') {
