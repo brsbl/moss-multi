@@ -13,8 +13,7 @@ import { coldAndWarm, collect, loadNotes, meta, report, warmMarks, type LoadNote
 
 const ENTRY_GZIP_BUDGET = 350 * 1024;
 /** The whole static critical path: the entry plus every chunk it imports statically (editor.json `preload`). */
-// 655, not 650, until the editor bundle leaves out the shared-note comment code it never runs; then back to 650.
-const CRITICAL_GZIP_BUDGET = 655 * 1024;
+const CRITICAL_GZIP_BUDGET = 650 * 1024;
 /** What both engines log for moss's static HTML preview, a sandboxed srcdoc frame that runs no script until Run. */
 const INERT_FRAME = /Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed/;
 const EDITABLE_BUDGET_MS = 1_000;
