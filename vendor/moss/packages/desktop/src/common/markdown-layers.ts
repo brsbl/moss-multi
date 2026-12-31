@@ -172,6 +172,33 @@ export interface CommentMetadata {
   imageUrls?: string[];
   resolvedAt?: number;
   resolvedBy?: 'user' | 'agent' | 'external';
+  // moss-multi seam: picture-areas (comments.md §15): the part of a picture a comment covers and the picture's name,
+  // which moss-multi writes into comments.json; a save keeps them as they are.
+  area?: CommentArea;
+  pictureLabel?: string;
+}
+
+// moss-multi seam: picture-areas: a part in 0 to 1 of the picture, and the key of the picture it was drawn on.
+export interface CommentArea {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  picture?: string;
+}
+
+// moss-multi seam: picture-areas: a comment's part and picture name, kept verbatim when they have their types.
+function pictureFields(raw: Record<string, unknown>): Pick<CommentMetadata, 'area' | 'pictureLabel'> {
+  const area = raw.area as Record<string, unknown> | null | undefined;
+  const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+  const kept =
+    area && typeof area === 'object' && !Array.isArray(area) && finite(area.x) && finite(area.y) && finite(area.w) && finite(area.h)
+      ? { x: area.x, y: area.y, w: area.w, h: area.h, ...(typeof area.picture === 'string' ? { picture: area.picture } : {}) }
+      : undefined;
+  return {
+    ...(kept ? { area: kept } : {}),
+    ...(typeof raw.pictureLabel === 'string' ? { pictureLabel: raw.pictureLabel } : {}),
+  };
 }
 
 export type CommentMetadataMap = Record<string, CommentMetadata>;
@@ -233,7 +260,8 @@ export function coerceCommentMetadataMap(value: unknown): CommentMetadataMap {
       ...(typeof raw.imageUrl === 'string' ? { imageUrl: raw.imageUrl } : {}),
       ...(imageUrls && imageUrls.length > 0 ? { imageUrls } : {}),
       ...(typeof raw.resolvedAt === 'number' && Number.isFinite(raw.resolvedAt) ? { resolvedAt: raw.resolvedAt } : {}),
-      ...(resolvedBy ? { resolvedBy } : {})
+      ...(resolvedBy ? { resolvedBy } : {}),
+      ...pictureFields(raw) // moss-multi seam: picture-areas
     };
   }
 
@@ -327,7 +355,8 @@ export function parseStrictCommentMetadataJson(jsonText: string): CommentMetadat
         ? { imageUrls: raw.imageUrls as string[] }
         : {}),
       ...(typeof raw.resolvedAt === 'number' ? { resolvedAt: raw.resolvedAt } : {}),
-      ...(raw.resolvedBy ? { resolvedBy: raw.resolvedBy as CommentMetadata['resolvedBy'] } : {})
+      ...(raw.resolvedBy ? { resolvedBy: raw.resolvedBy as CommentMetadata['resolvedBy'] } : {}),
+      ...pictureFields(raw as Record<string, unknown>) // moss-multi seam: picture-areas
     };
   }
 
