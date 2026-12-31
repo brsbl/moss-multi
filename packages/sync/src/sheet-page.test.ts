@@ -287,7 +287,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     };
   };
   const CASES = 150;
-  it(`${CASES} random mixes of an agent's row inserts, removals, moves and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
+  it(`${CASES} random mixes of an agent's row inserts, removals, moves, copies and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
     const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0 };
     for (let seed = 1; seed <= CASES; seed++) {
       const rand = random(seed);
@@ -304,7 +304,8 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const ops: string[] = [];
       let removedTyped = false;
       for (let n = 1 + below(4); n > 0; n--) {
-        const kind = (['insert', 'remove', 'move', 'caption', 'caption'] as const)[below(5)]!;
+        // A copied row is refused, as the file cannot say which copy is the old row: rarer, so most mixes still land.
+        const kind = (['insert', 'insert', 'remove', 'remove', 'move', 'move', 'caption', 'caption', 'caption', 'caption', 'copy'] as const)[below(11)]!;
         if (kind === 'insert') {
           const at = below(body.length + 1);
           body.splice(at, 0, `| Belt ${n} | Linen | Added. |`);
@@ -320,6 +321,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           const to = below(body.length + 1);
           body.splice(to, 0, line!);
           ops.push(`move${from}>${to}`);
+        } else if (kind === 'copy') {
+          const from = below(body.length);
+          const to = below(body.length + 1);
+          body.splice(to, 0, body[from]!);
+          ops.push(`copy${from}>${to}`);
         } else if (kind === 'caption') {
           const ids = body.flatMap((line) => [...line.matchAll(/!\[p(\d+)\.png\]/g)].map((match) => match[1]!))
             .filter((id) => !body.some((line) => line.includes(`${PHOTO(id)}\\n\\nUnder`)));
@@ -342,7 +348,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       else {
         tally.refused++;
         expect(exported(live), `${where}: a refused push lands nothing`).toBe(base);
-        expect(ops.some((op) => op.startsWith('move')), `${where}: only a moved row is refused`).toBe(true);
+        expect(ops.some((op) => /^(move|copy)/.test(op)), `${where}: only a moved or copied row is refused`).toBe(true);
       }
       exchange(live, ben);
       const merged = exported(live);
@@ -350,10 +356,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       if (landed) {
         for (const id of [...next.matchAll(/Under (\d+)/g)].map((match) => match[1]!)) {
           expect(merged, `${where}: caption ${id} under its own photo`).toContain(`${PHOTO(id)}\\n\\nUnder ${id}`);
-          expect(merged.split(`Under ${id}`).length - 1, `${where}: caption ${id} once`).toBe(1);
+          expect(merged.split(`Under ${id}`).length - 1, `${where}: caption ${id} as often as the push has it`).toBe(next.split(`Under ${id}`).length - 1);
         }
       }
-      const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`);
+      const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`) && merged.split(`Typed ${typedId}`).length === 2;
       if (kept) tally.typedKept++;
       else {
         expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed`).toBe(true);
@@ -392,6 +398,22 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     }
     reconcileBody(live, state, 'drop');
     return live;
+  }
+
+  // The file has the photo twice, so it cannot say which copy is the row she typed in: the push is refused, never a guess.
+  for (const dropped of [true, false]) {
+    it(`refuses a push that copies a row with a photo${dropped ? '' : ' not dropped'}, and words typed meanwhile in it stay`, () => {
+      const start = [['Belt', PHOTO('01'), 'Linen'], ['Coat', PHOTO('02'), 'Wool'], ['Hat', PHOTO('03'), 'Felt']];
+      const live = dropped ? sheetOf(start) : docOf(`${SHEET}| Coats | Shoes | Bags |\n| --- | --- | --- |\n${start.map(lineOf).join('\n')}\n`);
+      const base = exported(live);
+      const { ben } = typedInto(live, 2, 2, 'Typed');
+      const row = base.split('\n').find((line) => line.startsWith('| Coat '))!;
+      const next = base.replace(row, `${row}\n${row}`);
+      expect(() => landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toThrow(ReconcileRefused);
+      expect(exported(live), 'nothing lands').toBe(base);
+      exchange(live, ben);
+      expect(exported(live), 'her words stay in her row').toBe(base.replace('| Wool |', '| Wool Typed |'));
+    });
   }
 
   it('words typed offline in a row\'s empty cell stay when the agent clears only its photo', () => {
@@ -472,7 +494,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
   const MARK = 'Typed offline';
   const CELL_CASES = 150;
   it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into, or no file can say which cell was hers`, () => {
-    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
+    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, inACopy: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
     for (let seed = 1; seed <= CELL_CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -498,6 +520,8 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       let column = herColumn;
       let gone: string | null = null;
       let emptyRowRemoved = false;
+      // Her row and the agent's copies of it: the file cannot say which is the old one.
+      const herCopies = new Set<number>();
       // Where each column came from (-1: added), and whether an untitled empty column came or went beside her empty one.
       const origin = head.map((_, k) => k);
       let twinColumn = false;
@@ -517,7 +541,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           ops.push(`${op}${cell.r},${cell.c}`);
         };
         const ofHers = (cell: { r: number; c: number } | null) => cell && rows[cell.r]!.id === herRow && cell.c === column;
-        switch ((['clearPhoto', 'swapPhoto', 'caption', 'clearText', 'changeText', 'fill', 'insertRow', 'removeRow', 'moveRow', 'addColumn', 'removeColumn'] as const)[below(11)]) {
+        switch ((['clearPhoto', 'swapPhoto', 'caption', 'clearText', 'changeText', 'fill', 'insertRow', 'removeRow', 'moveRow', 'addColumn', 'removeColumn', 'copyRow'] as const)[below(12)]) {
           case 'clearPhoto': at(pick(isPhoto), () => '', 'clearPhoto'); break;
           case 'swapPhoto': at(pick(isPhoto), (old) => old.replace(/!\[p\d+\.png\]\(assets\/p\d+\.png\)/, () => PHOTO(`s${++photo}`)), 'swap'); break;
           case 'caption': at(pick((value) => isPhoto(value) && !value.includes('Under')), (old) => `${old}\\n\\nUnder`, 'caption'); break;
@@ -551,6 +575,14 @@ describe('an agent edits a table of dropped pictures while someone types beside 
             const to = below(rows.length + 1);
             rows.splice(to, 0, row!);
             ops.push(`moveRow${from}>${to}`);
+            break;
+          }
+          case 'copyRow': {
+            const from = below(rows.length);
+            const to = below(rows.length + 1);
+            if (rows[from]!.id === herRow || herCopies.has(rows[from]!.id)) herCopies.add(200 + n);
+            rows.splice(to, 0, { id: 200 + n, cells: [...rows[from]!.cells] });
+            ops.push(`copyRow${from}>${to}`);
             break;
           }
           case 'addColumn': {
@@ -596,6 +628,8 @@ describe('an agent edits a table of dropped pictures while someone types beside 
         const keptFilled = hers.cells.some((value) => value !== '' && (was.includes(value) || files(value).some((file) => was.some((old) => files(old).includes(file)))));
         const same = hers.cells.filter((value, k) => origin[k]! >= 0 && value === was[origin[k]!]).length;
         if (!keptFilled && same * 2 < hers.cells.length) gone = 'rewritten';
+        // Or kept none of its words while an empty row, or one beside it, went: no file tells it from that row.
+        else if (!keptFilled && emptyRowRemoved) gone = 'twin';
       }
       const next = [...lines.slice(0, first - 1), lineOf(head), lineOf(head.map(() => '---')), ...rows.map((row) => lineOf(row.cells))].join('\n');
       const where = `seed ${seed} (she types in a ${herKind} cell): ${ops.join(' ')}`;
@@ -613,11 +647,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       if (landed) tally.landed++;
       else {
         tally.refused++;
-        // Refused only for a row moved, which a push never does (it lists it), for a row or column that could be either
+        // Refused only for a row moved or copied, which a push never does (it lists it), for a row or column that could be either
         // of two, or for most of the note deleted.
         const guessed = /could be either of two (rows|columns)/.test(refusal);
         if (guessed) tally.guessRefused++;
-        expect(ops.some((op) => op.startsWith('moveRow')) || guessed || refusal === 'degenerate', `${where}: refused for a move (${refusal})`).toBe(true);
+        expect(ops.some((op) => /^(moveRow|copyRow)/.test(op)) || guessed || refusal === 'degenerate', `${where}: refused for a move or a copy (${refusal})`).toBe(true);
       }
       exchange(live, ben);
       const merged = exported(live);
@@ -629,12 +663,14 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const body = mLines.slice(mLines.findIndex((line) => line.startsWith('| ---')) + 1).map(cellsOfLine);
       const found = body.flatMap((cells, r) => cells.flatMap((value, c) => (value.includes(MARK) ? [[r, c]] : [])));
       const herCell = !landed ? [herRow, herColumn] : hers && gone !== 'column' ? [rows.indexOf(hers), column] : null;
-      if (!landed || !gone) {
+      const inACopy = landed && found.length === 1 && found[0]![1] === column && herCopies.has(rows[found[0]![0]]?.id ?? -1);
+      if (inACopy) tally.inACopy++;
+      else if (!landed || !gone) {
         expect(found, `${where}: her words in her cell`).toEqual([herCell]);
         tally.kept++;
       } else if (found.length && herCell && found[0]![0] === herCell[0] && found[0]![1] === herCell[1]) tally.kept++;
       else if (found.length) {
-        expect(['row', 'column', 'twinColumn'], `${where}: her words left her cell only with its row or column, into the one in its place`).toContain(gone);
+        expect(['row', 'column', 'twin', 'twinColumn'], `${where}: her words left her cell only with its row or column, into the one in its place`).toContain(gone);
         tally.inItsRowsPlace++;
       } else tally.goneWithItsRowOrColumn++;
     }

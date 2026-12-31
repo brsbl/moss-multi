@@ -182,10 +182,12 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
   };
   const pairs = align(reimported.map((node) => String(node.type)), target.map((node) => String(node.type)), weight);
   const from = new Map(pairs.map(([i, j]) => [j, i]));
+  // A row whose text is the same keeps its cells as they are only while each column is still in its place.
+  const inPlace = !columns || (columns.live === columns.target && [...columns.map].every(([t, l]) => t === l) && columns.map.size === columns.target);
   return target.map((node, j) => {
     const i = from.get(j);
     if (i === undefined) return node;
-    if (reimportedSigs[i] === targetSigs[j]) return live[i]!;
+    if (reimportedSigs[i] === targetSigs[j] && inPlace) return live[i]!;
     const liveCells = childrenOf(live[i]!);
     const reimportedCells = childrenOf(reimported[i]!);
     const targetCells = childrenOf(node);

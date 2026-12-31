@@ -700,6 +700,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   const liveCells = liveRowCells.map((cells) => cells && cellsOf(cells));
   // Under the table's columns, as its first rows pair, when the rows hold as many cells as they do.
   const columnsOf = parent.getType() === 'table' ? tableColumns(live, targets) : undefined;
+  const columnsInPlace = !columnsOf || (columnsOf.live === columnsOf.target && columnsOf.map.size === columnsOf.target && [...columnsOf.map].every(([t, l]) => t === l));
   // `strong`: only what tells rows apart, the empty cells they hold aside.
   const sharedCells = (li: number, json: SerializedNode, strong = false): number => {
     const own = liveCells[li];
@@ -814,7 +815,8 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       }
     }
     if (li < live.length && ti < targets.length) {
-      match.set(ti, { li, exact: isExact });
+      // A row of the same text still has its cells placed under the columns when they moved.
+      match.set(ti, { li, exact: isExact && columnsInPlace });
       paired.add(li);
     }
     prevL = li;
@@ -824,11 +826,20 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   // Within a gap too: a live subtree left unpaired that equals a target subtree left unmatched would be recreated.
   const created = new Set(targetFull.filter((_, ti) => !match.has(ti)));
   if (created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) throw new CrossingMove();
-  // A table row the push moved and edited: a row left unpaired that keeps a cell with something in it of a row created
-  // elsewhere would be recreated without what others typed in it.
+  // A table row the push moved and edited: a row left unpaired, or paired by place with one that kept none of its filled
+  // cells, that keeps a cell with something in it of a row created elsewhere would be recreated without what others
+  // typed in it.
   if (parent.getType() === 'table') {
     const filled = (cells: readonly string[]) => new Set(cells.filter((full) => /"type":"image"|"text":"[^"]/.test(full)));
-    const kept = live.map((node, li) => (!paired.has(li) && $isElementNode(node) ? filled(node.getChildren().map($fullOfNode)) : null));
+    const pairedTo = new Map([...match].map(([ti, m]) => [m.li, ti]));
+    const kept = live.map((node, li) => {
+      if (!$isElementNode(node)) return null;
+      const own = filled(node.getChildren().map($fullOfNode));
+      const ti = pairedTo.get(li);
+      if (ti === undefined) return own;
+      const theirs = filled(childrenOf(targets[ti]!).map(fullOf));
+      return [...own].some((full) => theirs.has(full)) ? null : own;
+    });
     const single = options.singleFiles ?? new Set<string>();
     const rowOfFile = new Map<string, number>();
     live.forEach((node, li) => {
