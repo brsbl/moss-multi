@@ -32,6 +32,23 @@ declare module '@moss-desktop/renderer/editor/components/ImageLightbox' {
   export const CANVAS_LIGHTBOX_SCOPE_ATTR: 'data-moss-lightbox-scope';
 }
 
+declare module '@moss-desktop/renderer/api/electron' {
+  import type { SaveInput } from './media/uploads.ts';
+  export const imagesApi: { save: { invoke(input: SaveInput): Promise<{ relativePath: string }> } };
+}
+
+declare module '@moss-desktop/renderer/editor/nodes/ImageNode' {
+  import type { LexicalNode } from 'lexical';
+  export function $createImageNode(src: string, altText?: string): LexicalNode;
+  export function $isImageNode(node: LexicalNode | null | undefined): node is LexicalNode & { getSrc(): string };
+}
+
+declare module '@moss-desktop/renderer/editor/nodes/VideoNode' {
+  import type { LexicalNode } from 'lexical';
+  export function $createVideoNode(src: string, altText?: string): LexicalNode;
+  export function $isVideoNode(node: LexicalNode | null | undefined): node is LexicalNode & { getSrc(): string };
+}
+
 declare module '@moss-desktop/renderer/error-analytics' {
   export function installRendererErrorAnalytics(): void;
 }
