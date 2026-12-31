@@ -1,42 +1,25 @@
 // The row under the picture in Moss's full view (ImageLightbox's seam), for the actions on the picture shown. Under a
 // finger it holds Comment (comments.md §15): the full view closes and the picture in the note waits for her to mark a
-// part, or tap for all of it, as its bar's Add comment does. On a mouse the row stays hidden (pictures.css): the
-// picture's bar is a hover away.
+// part, or tap for all of it, as its bar's Add comment does. It acts on the block the picture came from
+// (picture-touch.tsx's slides), only while that block still holds the picture and the picture on screen is it. On a
+// mouse the row stays hidden (pictures.css): the picture's bar is a hover away.
 import { useAtom } from 'jotai';
-import type { LexicalEditor } from 'lexical';
 import { StickyNote } from 'lucide-react';
-import type { JSX } from 'react';
+import { memo, useEffect, useReducer, useRef, type JSX } from 'react';
 import { OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
-import { CANVAS_LIGHTBOX_SCOPE_ATTR, lightboxSrcAtom, type LightboxState } from '@moss-desktop/renderer/editor/components/ImageLightbox';
+import { lightboxSrcAtom } from '@moss-desktop/renderer/editor/components/ImageLightbox';
 import { useBlockCanComment } from '../comments/adapter.ts';
+import { shownSlide, type Slide } from './picture-touch.tsx';
 
-interface Shown {
-  editor: LexicalEditor;
-  nodeKey: string;
-  block: HTMLElement;
+/** The slide's block, while it is still in its note and still holds the picture the slide showed; else null. */
+export function stillShows(slide: Slide): HTMLElement | null {
+  const block = slide.editor.getElementByKey(slide.nodeKey);
+  const img = block?.isConnected ? block.querySelector<HTMLImageElement>('img[data-note-picture]') : null;
+  return img && (img.currentSrc || img.src) === slide.src ? block : null;
 }
 
-/**
- * The picture block the full view shows: the picture at the shown place among its note's pictures (as a tap opens it,
- * picture-touch.tsx's notePictures), or else the first with its source.
- */
-function shownPicture(state: NonNullable<LightboxState>): Shown | null {
-  if (typeof document === 'undefined') return null;
-  const src = state.kind === 'carousel' ? state.sources[state.index] ?? '' : state.src;
-  const scope = [...document.querySelectorAll(`[${CANVAS_LIGHTBOX_SCOPE_ATTR}]`)].find((element) => element.getAttribute(CANVAS_LIGHTBOX_SCOPE_ATTR) === state.scope);
-  const images = [...(scope ?? document).querySelectorAll<HTMLImageElement>('img[data-note-picture]')];
-  const same = (img: HTMLImageElement | undefined) => !!img && (img.currentSrc || img.src) === src;
-  const at = state.kind === 'carousel' ? images[state.index] : undefined;
-  const image = src ? (same(at) ? at : images.find(same)) : undefined;
-  const block = image?.closest<HTMLElement>('[data-block-decorator-key]');
-  const root = block?.closest('[data-lexical-editor]') as (HTMLElement & { __lexicalEditor?: LexicalEditor }) | null | undefined;
-  const editor = root?.__lexicalEditor;
-  const nodeKey = block?.getAttribute('data-block-decorator-key');
-  return block && editor && nodeKey ? { editor, nodeKey, block } : null;
-}
-
-function CommentOnShown({ shown, close }: { shown: Shown; close: () => void }): JSX.Element | null {
-  const canComment = useBlockCanComment(shown.editor, shown.editor.isEditable());
+function CommentOnShown({ slide, close, redraw }: { slide: Slide; close: () => void; redraw: () => void }): JSX.Element | null {
+  const canComment = useBlockCanComment(slide.editor, slide.editor.isEditable());
   if (!canComment) return null;
   return (
     <button
@@ -45,10 +28,13 @@ function CommentOnShown({ shown, close }: { shown: Shown; close: () => void }): 
       className="flex h-9 items-center gap-1.5 rounded-full border border-border-subtle bg-surface-floating px-3 text-sm text-ink-default shadow-sm"
       onClick={(event) => {
         event.stopPropagation();
+        // Changed since it was drawn: the view stays, without Comment, and nothing else is aimed at.
+        const block = stillShows(slide);
+        if (!block) return redraw();
         close();
         // The picture in the note, in view, then its bar's Add comment: a part to mark, or a tap for all of it.
-        shown.block.scrollIntoView({ block: 'center' });
-        shown.editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey: shown.nodeKey });
+        block.scrollIntoView({ block: 'center' });
+        slide.editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey: slide.nodeKey });
       }}
     >
       <StickyNote className="h-4 w-4" aria-hidden="true" />
@@ -57,12 +43,31 @@ function CommentOnShown({ shown, close }: { shown: Shown; close: () => void }): 
   );
 }
 
-export function LightboxActions(): JSX.Element {
+/** Memoized: a pinch or a pan draws the full view again, and the row with it would look the picture up each time. */
+export const LightboxActions = memo(function LightboxActions(): JSX.Element {
   const [state, setState] = useAtom(lightboxSrcAtom);
-  const shown = state ? shownPicture(state) : null;
+  const slide = shownSlide(state);
+  const row = useRef<HTMLDivElement>(null);
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  // The picture on screen loading, and the note changing under the slide, draw the row again.
+  useEffect(() => {
+    if (!slide) return;
+    const img = row.current?.parentElement?.querySelector('img');
+    img?.addEventListener('load', redraw);
+    const stop = slide.editor.registerUpdateListener(() => redraw());
+    redraw();
+    return () => {
+      img?.removeEventListener('load', redraw);
+      stop();
+    };
+  }, [slide]);
+  // After a swipe the previous picture can stay on screen while the next loads: Comment waits for the one it is for.
+  const img = row.current?.parentElement?.querySelector('img');
+  const onScreen = !!slide && !!img && img.complete && img.naturalWidth > 0 && (img.currentSrc || img.src) === slide.src;
   return (
-    <div data-lightbox-actions="" className="mt-2 items-center justify-center gap-2">
-      {shown && <CommentOnShown shown={shown} close={() => setState(null)} />}
+    // Above the picture, which a pinch scales over it.
+    <div ref={row} data-lightbox-actions="" className="relative z-10 mt-2 items-center justify-center gap-2">
+      {slide && onScreen && stillShows(slide) && <CommentOnShown slide={slide} close={() => setState(null)} redraw={redraw} />}
     </div>
   );
-}
+});

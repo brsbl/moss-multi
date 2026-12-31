@@ -20,7 +20,7 @@ const SEED = ['A mood board.', '![The pattern](assets/pattern.png)', 'Words unde
 const LONG = [SEED, ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} under the board.`)].join('\n\n');
 
 interface Row {
-  id: string; text: string; status?: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string };
+  id: string; text: string; status?: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string; copy?: number };
   pictureChanged?: boolean; pictureLabel?: string;
 }
 
@@ -328,6 +328,116 @@ async function push(actor: Actor, id: string, baseUrl: string, edit: (text: stri
   });
   expect(pushed.status(), await pushed.text()).toBe(200);
 }
+
+test("j15-picture-areas: on a phone the full view's Comment aims at the picture it shows: a second copy, after a swipe, zoomed, a part marked after it, never once an agent replaced it, never for a reader @p:mean-1", async ({ actors, stack, browserName }) => {
+  const PHONE = { width: 390, height: 844, mobile: true };
+  const markdown = ['A mood board.', '![The pattern](assets/pattern.png)', '![The tiles](assets/tiles.jpg)', '![The pattern](assets/pattern.png)', ...Array.from({ length: 20 }, (_, i) => 'Line ' + (i + 1) + '.')].join('\n\n');
+  const { id, ada } = await board(actors, stack.baseUrl, PHONE, markdown);
+  for (const [name, file, type] of [['tiles.jpg', 'pattern.jpg', 'image/jpeg'], ['tiles-new.webp', 'pattern.webp', 'image/webp']] as const) {
+    const uploaded = await ada.context.request.post('/api/docs/' + id + '/assets?filename=' + name, {
+      headers: { origin: stack.baseUrl, 'content-type': type }, data: readFileSync(new URL('../fixtures/media/' + file, import.meta.url)),
+    });
+    expect(uploaded.status(), name + ' is uploaded').toBe(201);
+  }
+  await ada.page.reload();
+  await ui.waitLive(ada, id);
+  const pictures = (actor: Actor) => ui.body(actor, id).locator('[data-block-decorator-key]:has(img[data-note-picture])');
+  const lightbox = (actor: Actor) => actor.page.locator('[data-moss-media-lightbox]');
+  const comment = (actor: Actor) => lightbox(actor).locator('[data-lightbox-comment]');
+  const shows = (actor: Actor, file: string) => expect.poll(() => lightbox(actor).locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0 ? img.currentSrc : ''), { timeout: PEER_TIMEOUT }).toContain(file);
+  const fullView = async (actor: Actor, index: number) => {
+    const block = pictures(actor).nth(index);
+    await block.scrollIntoViewIfNeeded();
+    await tap(actor, block.locator('img[data-note-picture]'));
+    await expect(lightbox(actor), actor.label + ': a tap opens the full view').toBeVisible();
+  };
+  /** Comment in the full view: it closes, and the picture \`index\` in the note waits for a part or a tap. */
+  const commentOn = async (index: number) => {
+    await tap(ada, comment(ada));
+    await expect(lightbox(ada), 'Comment closes the full view').toHaveCount(0);
+    const pick = pictures(ada).nth(index).locator('[data-picture-area-pick]');
+    await expect(pick, 'the picture it showed waits for a part').toBeVisible();
+    return pick;
+  };
+  const whole = async (pick: Locator, text: string) => {
+    const box = (await pick.boundingBox())!;
+    await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await send(ada, text);
+  };
+  const saved = async (text: string) => {
+    await expect.poll(async () => (await rows(ada, id)).some((row) => row.text === text), { timeout: PEER_TIMEOUT }).toBe(true);
+    return (await rows(ada, id)).find((row) => row.text === text)!;
+  };
+
+  // The second copy of a picture the note holds twice.
+  await fullView(ada, 2);
+  await shows(ada, 'pattern.png');
+  await whole(await commentOn(2), 'On the second copy.');
+  expect((await saved('On the second copy.')).picture, 'saved on the second copy').toMatchObject({ alt: 'The pattern', copy: 2 });
+
+  // After a swipe to the next picture, once it shows.
+  await fullView(ada, 0);
+  if (browserName === 'chromium') {
+    const at = (await lightbox(ada).locator('img').first().boundingBox())!;
+    const cdp = await ada.context.newCDPSession(ada.page);
+    const y = at.y + at.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + at.width * 0.8, y }] });
+    for (let step = 1; step <= 6; step += 1) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + at.width * (0.8 - step * 0.1), y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+  } else {
+    await tap(ada, lightbox(ada).getByRole('button', { name: 'Next image' }));
+  }
+  await shows(ada, 'tiles.jpg');
+  await whole(await commentOn(1), 'After a swipe.');
+  expect((await saved('After a swipe.')).picture, 'saved on the picture swiped to').toMatchObject({ alt: 'The tiles' });
+
+  if (browserName === 'chromium') {
+    // Zoomed in, Comment stays on top and takes the tap; then a part marked by touch after the full view.
+    await fullView(ada, 0);
+    await shows(ada, 'pattern.png');
+    const at = (await lightbox(ada).locator('img').first().boundingBox())!;
+    const [cx, cy] = [at.x + at.width / 2, at.y + at.height / 2];
+    const cdp = await ada.context.newCDPSession(ada.page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx - 20, y: cy, id: 1 }, { x: cx + 20, y: cy, id: 2 }] });
+    for (let step = 1; step <= 8; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: cx - 20 - step * 20, y: cy - step * 20, id: 1 }, { x: cx + 20 + step * 20, y: cy + step * 20, id: 2 }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const pick = await commentOn(0);
+    const box = (await pick.boundingBox())!;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 }] });
+    for (let step = 1; step <= 8; step += 1) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * (0.2 + step * 0.05), y: box.y + box.height * (0.2 + step * 0.05) }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    await send(ada, 'A part, from the full view.');
+    const part = await saved('A part, from the full view.');
+    expect(part.picture, 'on the first copy').toMatchObject({ alt: 'The pattern', copy: 1 });
+    expect(part.area?.w ?? 0, 'with the part marked').toBeGreaterThan(0.3);
+  }
+
+  // An agent replaces the picture shown while the full view is open: Comment goes, and the view stays.
+  await fullView(ada, 1);
+  await shows(ada, 'tiles.jpg');
+  await expect(comment(ada)).toBeVisible();
+  const before = (await rows(ada, id)).length;
+  await push(ada, id, stack.baseUrl, (text) => text.replace('assets/tiles.jpg', 'assets/tiles-new.webp'));
+  await expect(comment(ada), 'Comment goes once the picture is replaced').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await expect(lightbox(ada), 'and the full view stays open').toBeVisible();
+  await expect(composerOf(ada), 'no comment box opens on anything else').toHaveCount(0);
+  await ada.page.keyboard.press('Escape');
+  expect((await rows(ada, id)).length).toBe(before);
+
+  // A reader opens the full view and gets no Comment.
+  const reader = await actors.principal('vera');
+  await grantDoc(ada, id, reader, 'viewer');
+  const vera = await actors.session(reader, { viewport: PHONE });
+  await vera.goto('/d/' + id);
+  await expect(ui.body(vera, id)).toHaveAttribute(BODY_BINDING_ATTR, 'readonly', { timeout: BIND_TIMEOUT });
+  await fullView(vera, 0);
+  await shows(vera, 'pattern.png');
+  await expect(comment(vera), 'a reader has no Comment').toHaveCount(0);
+});
 
 test('j15-picture-areas: a commenter Tabs to Add comment and picks a part by keyboard; unsent words stay with their part @p:mean-1 @p:ppl-2', async ({ actors, stack }) => {
   const { id, ada } = await board(actors, stack.baseUrl);
