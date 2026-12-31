@@ -10,7 +10,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { readSource } from '../../apps/web/vite-provenance.ts';
 import { HTML_FRAME_ISOLATED_DOCUMENT } from '../protocol/src/html-frame.ts';
 import { MOSS_EDITOR_API, MOSS_EDITOR_INFO } from './src/host/moss-editor-host.js';
-import { OUT as PUBLISHED_YJS, writePublished } from '../../scripts/yjs-published.mjs';
+import { OUT as PUBLISHED_YJS, writePublished, writePublishedLexicalYjs } from '../../scripts/yjs-published.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -42,6 +42,9 @@ const SUBSTITUTES: Record<string, string> = {
   [`${repoRoot}apps/web/src/host/media/web-asset-url.ts`]: `${here}src/substitutes/web-asset-url.ts`,
   [`${repoRoot}apps/web/src/host/comments/PictureAreas.tsx`]: `${here}src/substitutes/picture-areas.tsx`,
   [`${repoRoot}apps/web/src/host/platform/bb-plugin.ts`]: `${here}src/substitutes/bb-plugin-platform.ts`,
+  [`${repoRoot}apps/web/src/host/collab/kept-receipts.ts`]: `${here}src/substitutes/kept-receipts.ts`,
+  [`${repoRoot}apps/web/src/host/collab/kept-words.ts`]: `${here}src/substitutes/kept-words.ts`,
+  [`${repoRoot}packages/protocol/src/kept-words.ts`]: `${here}src/substitutes/kept-words.ts`,
 };
 
 /** The frame's CSP requirements (docs/design/editor-embed.md §9); CI's e2e runs the editor under exactly this. */
@@ -149,8 +152,9 @@ function manifest(): Plugin {
 }
 
 // The editor keeps one copy of a note and never merges another's updates, so the keep rule in the patched Yjs
-// (patches/yjs@13.6.31.patch, docs/ARCHITECTURE.md §10.12) never acts in it: the bundle takes published Yjs instead.
+// and @lexical/yjs (patches/, docs/ARCHITECTURE.md §10.12) never acts in it: the bundle takes the published ones.
 writePublished();
+const PUBLISHED_LEXICAL_YJS = writePublishedLexicalYjs();
 
 export default defineConfig({
   plugins: [substitutes(), viteReact(), extraFiles(), manifest()],
@@ -158,6 +162,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: /^yjs$/, replacement: PUBLISHED_YJS },
+      { find: /^@lexical\/yjs$/, replacement: PUBLISHED_LEXICAL_YJS },
       { find: /^@moss\/shared$/, replacement: `${vendor}/shared/src/index.ts` },
       { find: /^@moss\/shared\/(.*)$/, replacement: `${vendor}/shared/src/$1` },
       { find: /^@\/(.*)$/, replacement: `${vendor}/shared/src/$1` },
