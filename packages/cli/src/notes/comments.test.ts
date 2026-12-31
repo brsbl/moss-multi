@@ -257,7 +257,7 @@ describe('a comment on a photo made in the app', () => {
     await sync.round();
     const st = sync.noteOf(join('Board', 'Board.md'))!;
     // The server holds the note as it exports it, with no line break at the end.
-    server.her(st.docId, (text) => text.replace(/\n+$/, ''));
+    server.her(st.docId, (text) => text.trimEnd());
     await sync.syncNote(st);
     expect(st.agreedServer).toBe(BOARD);
     const end = readFileSync(path, 'utf8').endsWith('\n') ? '\n' : '';
