@@ -338,3 +338,21 @@ div:has(> [data-dialog-menu]) {
 [data-title-binding] {
   white-space: pre-wrap;
 }
+
+/* The caret waiting past a note's last table (host/line-below.tsx): an empty line under the table, the caret at its
+   start, where the next key starts a line. */
+[data-line-below]::after {
+  content: '';
+  display: block;
+  width: 0;
+  height: 1lh;
+  margin-top: 0.25rem;
+  border-left: 1.5px solid var(--ink-default);
+  animation: line-below-caret 1.1s steps(1) infinite;
+}
+
+@keyframes line-below-caret {
+  50% {
+    border-left-color: transparent;
+  }
+}

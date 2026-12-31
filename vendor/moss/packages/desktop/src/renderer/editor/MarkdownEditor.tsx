@@ -113,6 +113,8 @@ import { DecoratorBlockPlugin } from './plugins/DecoratorBlockPlugin';
 import { CalloutControlsPlugin } from './plugins/CalloutControlsPlugin';
 import { TabBarPlugin } from './plugins/TabBarPlugin';
 import { TabExitPlugin } from './plugins/TabExitPlugin';
+// moss-multi seam: line-below: a click under a note's last table, or the end-of-note key, puts the caret past it
+import { LineBelowPlugin, placeLineBelowAt } from '@moss-multi/host/line-below';
 import { TabSelectionScopePlugin } from './plugins/TabSelectionScopePlugin';
 import { CollapsibleHeadingPlugin } from './plugins/CollapsibleHeadingPlugin';
 import { EDITOR_UPDATE_TAGS } from './utils/editorUpdateTags';
@@ -4218,6 +4220,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       return false;
     }
 
+    // moss-multi seam: line-below
+    if (placeLineBelowAt(editor, clientY)) {
+      return true;
+    }
+
     const rootRect = rootElement.getBoundingClientRect();
     if (clientY < rootRect.top || clientY > rootRect.bottom) {
       return false;
@@ -4450,6 +4457,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         <TabBarPlugin />
         <TabSelectionScopePlugin />
         {!readOnly && <TabExitPlugin />}
+        {!readOnly && <LineBelowPlugin /> /* moss-multi seam: line-below */}
         {!readOnly && <MediaDropPlugin noteId={noteId} />}
         {!readOnly && <VideoPastePlugin />}
         {!readOnly && <ExternalImagePastePlugin />}

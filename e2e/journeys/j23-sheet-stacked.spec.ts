@@ -1,10 +1,11 @@
 // j23-sheet-stacked (docs/design/sheet-page.md): at a side panel's, a bb panel's or a phone's width a Sheet's rows
 // stack, each cell under its column title (an empty one under none), the titles still editable and no column edges to
-// drag. Enter right after arrowing out of a note's last table, a Sheet's usual end, starts a line below it. Apart from
-// j23-sheet so each fits its CI shard.
+// drag. Enter right after arrowing out of a note's last table, a Sheet's usual end, starts a line below it, and a click
+// or tap under that table or the end-of-note key puts the caret on a line there, writing nothing until she types; a
+// table made with / on a Sheet comes as its board's first one does. Apart from j23-sheet so each fits its CI shard.
 //
 // Notes are declared setup through the docs API.
-// journey-legs: 4
+// journey-legs: 5
 import type { Actor, Actors } from '../lib/actors.ts';
 import { APP_STATE_ATTR, SHEET_TABLE_ATTR } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -109,4 +110,50 @@ test('j23-sheet-stacked: Enter right after arrowing out of a note\'s last table 
     ada.page.off('pageerror', onError);
     expect(errors, `${kind}: the editor did not crash`).toEqual([]);
   }
+});
+
+test('j23-sheet-stacked: a click or tap under a note\'s last table, or the end-of-note key, puts the caret on a line below it and writes nothing until she types; a / table on a Sheet comes as its board does @p:note-8', async ({ actors, browserName }) => {
+  actors.solo('caret keys and a menu in one editor; no peer is involved');
+  const TOPS = ['---', 'page: sheet', '---', '## Tops', '', '| Shapes | Fabrics |', '| --- | --- |', '| Wool | Linen |', ''].join('\n');
+  // Playwright's WebKit takes a phone's taps; the end-of-note key is Cmd+ArrowDown on a Mac, Ctrl+End elsewhere.
+  for (const viewport of browserName === 'webkit' ? [DESKTOP, PHONE] : [DESKTOP]) {
+    const ada = await openShell(actors, 'ada', viewport);
+    for (const how of ['under the table', 'the end-of-note key'] as const) {
+      const docId = await noteFrom(ada, `Clothes, ${how}, ${viewport.width}`, TOPS);
+      await ada.goto(`/d/${docId}`);
+      await ui.waitBodyLive(ada, docId);
+      const before = await content(ada, docId);
+      if (how === 'under the table') {
+        const box = (await table(ada, docId).boundingBox())!;
+        if (viewport === PHONE) await ada.page.touchscreen.tap(box.x + 40, box.y + box.height + 60);
+        else await ada.page.mouse.click(box.x + 40, box.y + box.height + 60);
+      } else {
+        await table(ada, docId).getByText('Wool', { exact: true }).click();
+        await ada.page.keyboard.press(browserName === 'webkit' && viewport === DESKTOP ? 'Meta+ArrowDown' : 'Control+End');
+      }
+      await expect(ui.body(ada, docId), `${how}: the caret waits on a line under the table`).toHaveAttribute('data-line-below', '');
+      await ada.page.waitForTimeout(1_000);
+      expect(await content(ada, docId), `${how}: nothing is written before she types`).toBe(before);
+      await ada.page.keyboard.type('## Shoes');
+      await expect.poll(() => content(ada, docId), { message: `${how}: the heading starts a line below the table`, timeout: PEER_TIMEOUT }).toMatch(/\| Wool \| Linen \|\n\n## Shoes\n?$/);
+      await expect(ui.body(ada, docId), `${how}: the line is real now`).not.toHaveAttribute('data-line-below', '');
+    }
+  }
+
+  // A table made with / on a Sheet: empty column titles and one empty row, as "+ Note" makes the board's.
+  const ada = await openShell(actors, 'ada', DESKTOP);
+  const docId = await noteFrom(ada, 'Clothes, a second table', ['---', 'page: sheet', '---', '## Shoes', ''].join('\n'));
+  await ada.goto(`/d/${docId}`);
+  await ui.waitBodyLive(ada, docId);
+  // A new line under the heading: a click past its end, then Enter.
+  const heading = ui.body(ada, docId).getByRole('heading', { name: 'Shoes' });
+  const at = (await heading.boundingBox())!;
+  await ada.page.mouse.click(at.x + at.width - 4, at.y + at.height / 2);
+  await ada.page.keyboard.press('Enter');
+  await ada.page.keyboard.type('/');
+  await expect(ada.page.locator('button[data-index]').first(), 'the / menu opens').toBeVisible();
+  await ada.page.keyboard.type('table', { delay: 30 });
+  await expect(ada.page.locator('button[data-index]').first()).toContainText('Table');
+  await ada.page.keyboard.press('Enter');
+  await expect.poll(() => content(ada, docId), { message: 'no title text and one row', timeout: PEER_TIMEOUT }).toMatch(/## Shoes\n\n(\| {2}){3}\|\n(\| --- ){3}\|\n(\| {2}){3}\|\n?$/);
 });
