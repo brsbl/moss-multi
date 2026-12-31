@@ -1,5 +1,5 @@
-// The DocDO's D1 projections (A§5.1; R3): Y.Text('title') projects docs.title and docs.filename, and principal
-// edits touch docs.updated_at. The DO is their only writer. An empty title never projects, so clearing a title and
+// The DocDO's D1 projections (A§5.1; R3): Y.Text('title') projects docs.title and docs.filename, principal
+// edits touch docs.updated_at, and comment changes docs.comments_at. The DO is their only writer. An empty title never projects, so clearing a title and
 // typing it again cannot churn the filename. Writes run one at a time on one chain, in order. A failed title write
 // retries with backoff, coalesced to the latest title, and a wake reconciles a title D1 may still lack.
 import { filenameFor, slug } from '@moss-multi/core/filenames';
@@ -10,6 +10,8 @@ export interface ProjectionTarget {
   title(docId: string, title: string): Promise<void>;
   /** `docs.updated_at`. */
   touch(docId: string, at: number): Promise<void>;
+  /** `docs.comments_at`. */
+  commented(docId: string, at: number): Promise<void>;
 }
 
 export const TITLE_PROJECTION_MS = 750;
@@ -33,6 +35,8 @@ export class Projections {
   #touchTimer: ReturnType<typeof setTimeout> | null = null;
   /** A stamp waiting behind the write in flight: later touches raise it rather than queue their own. */
   #waiting: number | null = null;
+  /** The same for comments_at. */
+  #commentWaiting: number | null = null;
 
   /** `projected`: the title D1 last took, as the DO recorded it; `onProjected` records each one that lands. */
   constructor(
@@ -71,6 +75,21 @@ export class Projections {
       return;
     }
     this.#touchTimer ??= setTimeout(() => this.#trail(), TOUCH_INTERVAL_MS - (now - this.#touchedAt));
+  }
+
+  /** A comment changed: comments_at now, on the chain, never updated_at; a change while one waits raises that one. */
+  commented(): void {
+    const at = Date.now();
+    if (this.#commentWaiting !== null) {
+      this.#commentWaiting = Math.max(this.#commentWaiting, at);
+      return;
+    }
+    this.#commentWaiting = at;
+    this.#run(() => {
+      const stamp = this.#commentWaiting!;
+      this.#commentWaiting = null;
+      return this.target.commented(this.docId, stamp);
+    });
   }
 
   /** Someone left the note (closed it, switched away, hid the app): a trailing touch still due lands now. */
@@ -194,6 +213,10 @@ export function d1Projections(db: D1Database, publish: (docId: string, touch?: t
       await db.prepare('UPDATE docs SET updated_at = MAX(updated_at, ?) WHERE id = ?').bind(at, docId).run();
       // Only its time changed: readers refresh the listing, not the bell or backlinks.
       await notify(docId, true);
+    },
+    async commented(docId, at) {
+      // Read by the changed-since listing only; the bell has its own notice.
+      await db.prepare('UPDATE docs SET comments_at = MAX(COALESCE(comments_at, 0), ?) WHERE id = ?').bind(at, docId).run();
     },
   };
 }

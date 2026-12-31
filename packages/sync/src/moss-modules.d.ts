@@ -53,6 +53,11 @@ declare module '@moss-desktop/common/utils' {
   export function stripWikiLinks(text: string): string;
 }
 
+declare module '@moss-desktop/renderer/editor/markdown/normalize' {
+  /** Moss's fence walker: `transform` applied to each stretch outside fenced code blocks, the fences kept as they are. */
+  export const mapOutsideFencedCodeBlocksOnly: (md: string, transform: (segment: string) => string) => string;
+}
+
 declare module '@moss-desktop/renderer/editor/markdown/linear-import' {
   /** Lines kept literal at a budget, and the work charged, over all imports (measure/doc-worker.ts reports them). */
   export const linearImportStats: { cut: number; spent: number; peakLineShare: number; peakImportShare: number };
