@@ -356,17 +356,19 @@ export function MediaLightbox({
       onClick={onClose}
     >
       <div
+        data-lightbox-region="" /* moss-multi seam: picture-full-size: under a finger, the whole screen (pictures.css) */
         className="absolute flex items-center justify-center p-8"
         style={anchorRegionStyle}
       >
         <div
+          data-lightbox-content="" /* moss-multi seam: picture-full-size */
           className={`relative flex h-fit w-fit items-center justify-center ${
             constrainContent ? 'max-h-[90vh] max-w-[90vw]' : ''
           }`}
           onClick={(e) => e.stopPropagation()}
         >
           {showCloseButton ? (
-            <div className="pointer-events-auto absolute right-2 top-2 z-20">
+            <div data-lightbox-close="" /* moss-multi seam: picture-full-size */ className="pointer-events-auto absolute right-2 top-2 z-20">
               <MediaHeaderButton
                 icon={X}
                 title="Close lightbox"

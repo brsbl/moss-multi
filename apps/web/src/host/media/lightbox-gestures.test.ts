@@ -34,6 +34,25 @@ beforeEach(() => {
   Object.defineProperty(picture(), 'offsetWidth', { get: () => { reads += 1; return size.width; } });
   Object.defineProperty(picture(), 'offsetHeight', { get: () => { reads += 1; return size.height; } });
 });
+it("takes the picture's shape when it loads, so a finger's full view can size it to the screen, and forgets it for the next", () => {
+  function Shown({ src }: { src: string }) {
+    return createElement('img', { 'data-shown': '', src, ...useLightboxGestures(src) });
+  }
+  const host = document.body.appendChild(document.createElement('div'));
+  const shown = createRoot(host);
+  const img = () => host.querySelector<HTMLImageElement>('[data-shown]')!;
+  const ratio = () => img().style.getPropertyValue('--picture-ratio');
+  act(() => shown.render(createElement(Shown, { src: 'wide.png' })));
+  expect(ratio(), 'unknown before it loads').toBe('');
+  Object.defineProperties(img(), { naturalWidth: { value: 320 }, naturalHeight: { value: 180 } });
+  act(() => { img().dispatchEvent(new Event('load')); });
+  expect(Number(ratio())).toBeCloseTo(320 / 180);
+  act(() => shown.render(createElement(Shown, { src: 'tall.png' })));
+  expect(ratio(), 'the next picture starts unknown').toBe('');
+  act(() => shown.unmount());
+  host.remove();
+});
+
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
