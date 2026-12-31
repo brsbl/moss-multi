@@ -54,13 +54,33 @@ describe('a push merges its comments.json record by record', () => {
     expect(plan({ a: entry('a') }, { a: resolved }, { a: live('a', { resolved: true }) }, true)).toEqual([{ kind: 'resolve', id: 'a', resolved: false, by: 'user' }]);
   });
 
-  it('drops nothing the file deleted, and with deferNew makes no new thread', () => {
-    expect(plan({}, { a: entry('a') }, { a: live('a') })).toEqual([]);
+  it('resolves a thread the file dropped, unless the doc changed it since; an empty file drops nothing', () => {
+    const base = { a: entry('a'), b: entry('b') };
+    expect(plan({ b: entry('b') }, base, { a: live('a'), b: live('b') })).toEqual([{ kind: 'resolve', id: 'a', resolved: true, by: 'agent' }]);
+    expect(plan({ b: entry('b') }, base, { a: live('a'), b: live('b') }, true)).toEqual([{ kind: 'resolve', id: 'a', resolved: true, by: 'user' }]);
+    expect(plan({ b: entry('b') }, base, { a: live('edited'), b: live('b') }), 'edited in the doc').toEqual([]);
+    expect(plan({ b: entry('b') }, base, { a: live('a'), b: live('b'), n: live('new reply', { parentId: 'a' }) }), 'replied in the doc').toEqual([]);
+    expect(plan({ b: entry('b') }, base, { b: live('b') }), 'already gone').toEqual([]);
+    expect(plan({}, base, { a: live('a'), b: live('b') }), 'an empty file').toEqual([]);
+  });
+
+  it("deletes a reply the file dropped only when it is the pusher's own and unchanged", () => {
+    const base = { a: entry('a'), r: entry('r', { parentId: 'a' }) };
+    expect(plan({ a: entry('a') }, base, { a: live('a'), r: live('r', { parentId: 'a', author: 'agent' }) })).toEqual([{ kind: 'remove', id: 'r' }]);
+    expect(plan({ a: entry('a') }, base, { a: live('a'), r: live('r', { parentId: 'a' }) }), "someone else's").toEqual([]);
+    expect(plan({ a: entry('a') }, base, { a: live('a'), r: live('changed', { parentId: 'a', author: 'agent' }) }), 'changed in the doc').toEqual([]);
+    expect(plan({ x: entry('x') }, { ...base, x: entry('x') }, { a: live('a'), r: live('r', { parentId: 'a', author: 'agent' }), x: live('x') }), 'its thread dropped too')
+      .toEqual([{ kind: 'resolve', id: 'a', resolved: true, by: 'agent' }]);
+  });
+
+  it('with deferNew makes no new thread', () => {
     expect(plan({ a: entry('new'), r: entry('r', { parentId: 'a' }) }, {}, {}, false, true)).toEqual([]);
     expect(plan({ x: entry('x'), r: entry('r', { parentId: 'x' }) }, { x: entry('x') }, { x: live('x') }, false, true)).toMatchObject([{ kind: 'reply', id: 'r' }]);
   });
 
   it('counts what the file adds or changes', () => {
     expect(changedComments({ a: entry('a'), b: entry('b2'), c: entry('c') }, { a: entry('a'), b: entry('b') })).toBe(2);
+    expect(changedComments({ a: entry('a') }, { a: entry('a'), b: entry('b') }), 'a dropped comment').toBe(1);
+    expect(changedComments({}, { a: entry('a') }), 'an empty file').toBe(0);
   });
 });

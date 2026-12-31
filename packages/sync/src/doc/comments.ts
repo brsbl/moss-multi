@@ -402,7 +402,7 @@ export class DocComments {
     let bytes = 0;
     for (const item of plan) {
       if (item.kind === 'edit') bytes += entryBytes(`c:${item.id}`, { text: item.text }) + ITEM_OVERHEAD * 4;
-      else if (item.kind === 'resolve') bytes += ITEM_OVERHEAD * 4;
+      else if (item.kind === 'resolve' || item.kind === 'remove') bytes += ITEM_OVERHEAD * 4;
       else bytes += entryBytes(`c:${item.id}`, toRecord(item.entry, 'x'.repeat(64), 0)) + (item.kind === 'root' ? 3 * MAX_QUOTE + 4 * ITEM_OVERHEAD : 0);
     }
     return bytes > room ? refuse(413, 'doc-cap') : null;
@@ -439,7 +439,7 @@ export class DocComments {
     }
     // Keyed, so an edit and a resolve of one comment both land, each on the record the other wrote.
     const writes = new Map<string, unknown>();
-    const current = (id: string) => (writes.get(`c:${id}`) as CommentRecord | undefined) ?? this.#record(id);
+    const current = (id: string) => (writes.has(`c:${id}`) ? (writes.get(`c:${id}`) as CommentRecord | undefined) : this.#record(id));
     const anchors: [string, Anchor][] = [];
     let seq = this.#seq;
     for (const item of plan) {
@@ -464,6 +464,10 @@ export class DocComments {
         if (map.has(`c:${item.id}`)) continue;
         seq += 1;
         writes.set(`c:${item.id}`, { ...toRecord(item.entry, author, seq), parentId: item.parentId });
+      } else if (item.kind === 'remove') {
+        const record = current(item.id);
+        if (!record || record.parentId === undefined || record.author !== author) continue;
+        writes.set(`c:${item.id}`, undefined);
       } else if (item.kind === 'edit') {
         const record = current(item.id);
         if (!record || record.author !== author || record.text === item.text) continue;
@@ -481,7 +485,10 @@ export class DocComments {
     if (!writes.size) return 0;
     this.#seq = seq;
     this.#writer.write((target) => {
-      for (const [key, value] of writes) target.set(key, value);
+      for (const [key, value] of writes) {
+        if (value === undefined) target.delete(key);
+        else target.set(key, value);
+      }
       for (const [id, anchor] of anchors) target.set(`a:${id}`, anchor);
     });
     for (const [id, anchor] of anchors) this.#engine.set(id, anchor);

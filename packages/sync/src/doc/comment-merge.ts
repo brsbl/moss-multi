@@ -3,7 +3,8 @@
 // defines are read. A change one side made goes to the other; when both changed a comment's words, the doc's stay and
 // the file's are kept beside them as a reply; words the file changed on a comment the doc no longer has go in as a new
 // comment on the same passage. A kept comment's id is fixed by the comment and its words, so a push sent again adds
-// nothing. Deleting is the app's: a comment the file dropped stays in the doc.
+// nothing. A thread the file dropped is resolved, never erased, unless the doc changed it since; a reply the file dropped
+// is deleted only when it is the pusher's own and unchanged. A comments.json with no comments drops nothing.
 import { coerceSidecar, type CommentSource, type SidecarEntry } from './comments.ts';
 
 /** A comment the doc holds, as the merge reads it. */
@@ -25,7 +26,9 @@ export type PlannedComment =
   | { kind: 'root'; id: string; entry: SidecarEntry; passage: string }
   | { kind: 'reply'; id: string; entry: SidecarEntry; parentId: string }
   | { kind: 'edit'; id: string; text: string }
-  | { kind: 'resolve'; id: string; resolved: boolean; by: CommentSource };
+  | { kind: 'resolve'; id: string; resolved: boolean; by: CommentSource }
+  /** A reply the file dropped, the pusher's own and unchanged in the doc. */
+  | { kind: 'remove'; id: string };
 
 /** The id of the comment that keeps `text`, the file's words for comment `id`: given by the caller, from a hash of both. */
 export type KeptId = (id: string, text: string) => string;
@@ -126,13 +129,30 @@ export function planFileComments(
     if (!before && thread) add({ kind: 'reply', id, entry: own(entry), parentId: thread });
     else keep(id, entry, thread, root);
   }
+  // What the file dropped since the agreed copy: an empty or unread file drops nothing, so the doc's copy is written back.
+  if (file.size) {
+    for (const [id, before] of base) {
+      const comment = live.get(id);
+      if (file.has(id) || !comment || comment.text !== before.text) continue;
+      if (!comment.parentId) {
+        const replied = [...live].some(([other, reply]) => reply.parentId === id && !base.has(other));
+        if (!replied && !comment.resolved && before.resolvedAt === undefined) {
+          add({ kind: 'resolve', id, resolved: true, by: pusher.keepsSource ? 'user' : 'agent' });
+        }
+      } else if (file.has(comment.parentId) && comment.author === pusher.id) {
+        add({ kind: 'remove', id });
+      }
+    }
+  }
   return out;
 }
 
-/** How many comments a file's comments.json adds or changes against the agreed one: the comment rate a push spends. */
+/** How many comments a file's comments.json adds, changes or drops against the agreed one: the comment rate a push spends. */
 export function changedComments(file: unknown, base: unknown): number {
   const before = new Map(coerceSidecar(base));
+  const after = new Map(coerceSidecar(file));
   let n = 0;
-  for (const [id, entry] of coerceSidecar(file)) if (JSON.stringify(entry) !== JSON.stringify(before.get(id) ?? null)) n += 1;
+  for (const [id, entry] of after) if (JSON.stringify(entry) !== JSON.stringify(before.get(id) ?? null)) n += 1;
+  if (after.size) for (const id of before.keys()) if (!after.has(id)) n += 1;
   return n;
 }

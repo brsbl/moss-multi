@@ -15,7 +15,7 @@ async function note(markdown = BODY, comments: Record<string, unknown> = SIDECAR
   await opened.dobj.create({ folderId: 'f', ownerId: 'ada', author: 'ada', markdown, comments });
   const first = await opened.dobj.mossFiles(OWNER);
   if (!first.ok) throw new Error('no files');
-  let agreed = { base: first.base, comments: first.comments as Record<string, unknown> };
+  let agreed = { text: first.text, base: first.base, comments: first.comments as Record<string, unknown> };
   const push = async (text: string, comments: Record<string, unknown>, extra: { opId?: string; deferNew?: boolean; keepsSource?: boolean; who?: string; base?: typeof agreed } = {}) => {
     const from = extra.base ?? agreed;
     const who = extra.who ?? 'agent-1';
@@ -25,7 +25,7 @@ async function note(markdown = BODY, comments: Record<string, unknown> = SIDECAR
       ...(extra.opId ? { opId: extra.opId } : {}),
       reviewer: { id: who, role: 'editor' }, authorName: 'Scribe', actor: { kind: 'agent', principalId: who, sessionId: null, shareToken: null },
     });
-    if (verdict.ok && verdict.moss) agreed = { base: verdict.moss.base, comments: verdict.moss.comments };
+    if (verdict.ok && verdict.moss) agreed = { text: verdict.moss.text, base: verdict.moss.base, comments: verdict.moss.comments };
     return verdict;
   };
   const listed = async () => {
@@ -126,6 +126,38 @@ describe('a push carries comments', () => {
     ]);
   });
 
+  it('resolves a thread the file dropped and deletes its own dropped reply; an empty file drops nothing', async () => {
+    const doc = await note();
+    const added = doc.first.text.replace('First paragraph', '%%m:n1:start%%First paragraph%%m:n1:end%%');
+    const comments = { ...doc.first.comments, n1: entry('mine'), r1: entry('my reply', { parentId: 'n1', createdAt: T + 1 }), r2: entry('her reply', { parentId: 'c1', createdAt: T + 2 }) };
+    expect(await doc.push(added, comments)).toMatchObject({ ok: true });
+    const agreed = doc.agreed();
+    // An empty comments.json is not a deletion: nothing changes, and the answer has every comment.
+    const empty = await doc.push(agreed.text, {}, { base: agreed });
+    expect(empty.ok && Object.keys(empty.moss?.comments ?? {}).sort()).toEqual(['c1', 'n1', 'r1', 'r2']);
+    expect((await doc.listed()).filter((c) => c.resolved)).toEqual([]);
+    // Dropped from the file: the thread c1 is resolved and kept with its reply r2; the pusher's reply r1 alone is deleted.
+    const { c1: _c1, r2: _r2, r1: _r1, ...rest } = agreed.comments;
+    void _c1; void _r2; void _r1;
+    expect(await doc.push(agreed.text, rest, { base: agreed })).toMatchObject({ ok: true });
+    const all = await doc.listed();
+    expect(all.map((c) => [c.id, c.resolved])).toEqual([['c1', true], ['r2', false], ['n1', false]]);
+  });
+
+  it('leaves a dropped thread the note changed since, and a dropped reply someone else wrote', async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    expect(await doc.opened.dobj.createComment({ author: 'ada', id: 'r9', text: 'hers', parentId: 'c1' })).toMatchObject({ ok: true });
+    const withReply = await doc.push(agreed.text, { c1: entry('existing'), x: entry('x') }, { base: agreed });
+    expect(withReply).toMatchObject({ ok: true });
+    expect((await doc.listed()).map((c) => [c.id, c.resolved])).toEqual([['c1', false], ['r9', false], [expect.stringMatching(/^x$/), false]]);
+    const next = doc.agreed();
+    expect(await doc.push(next.text, { c1: entry('existing') }, { base: next })).toMatchObject({ ok: true });
+    const all = await doc.listed();
+    expect(all.find((c) => c.id === 'r9'), "her reply, dropped from the file, stays").toBeDefined();
+    expect(all.find((c) => c.id === 'x')).toMatchObject({ resolved: true });
+  });
+
   it('with deferNew, makes no new thread and leaves it for the push with markers', async () => {
     const doc = await note();
     const verdict = await doc.push(doc.first.base, { ...doc.first.comments, n1: entry('later') }, { deferNew: true });
@@ -146,7 +178,7 @@ describe('a push carries comments', () => {
     await other.push(other.first.text.replace('Last one.', 'Changed.'), other.first.comments, { opId: 'op-2', base: other.agreed() });
     const after = other.agreed();
     await other.push(after.base.replace('Changed.', 'Changed again.'), after.comments);
-    const replay = await other.push(other.first.text.replace('Last one.', 'Changed.'), other.first.comments, { opId: 'op-2', base: { base: other.first.base, comments: other.first.comments } });
+    const replay = await other.push(other.first.text.replace('Last one.', 'Changed.'), other.first.comments, { opId: 'op-2', base: { text: other.first.text, base: other.first.base, comments: other.first.comments } });
     expect(replay).toMatchObject({ ok: true });
     expect(replay.ok && replay.moss).toBeFalsy();
   });
