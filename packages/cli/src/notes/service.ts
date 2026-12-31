@@ -23,7 +23,7 @@ import { frontmatterOf, parseMoss, renderMoss } from '../moss-format.ts';
 import { checkRoot, confined, type MediaState } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
 import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, TooManyLines, withTail } from './lines.ts';
-import { asideText, cleanTemps, ensureId, hashOf, isMossRel, mtimeOf, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
+import { asideText, cleanTemps, ensureId, settleAsides, hashOf, isMossRel, mtimeOf, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
 import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
 import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
@@ -389,7 +389,9 @@ export class NotesSync {
     const twice = new Map<string, string[]>();
     const walked = walkNotes(this.root);
     let complete = walked.complete;
-    for (const rel of walked.rels) {
+    // A note file left aside by a write cut short goes back first, so the note is not taken as gone.
+    const back = settleAsides(this.root, walked.asides);
+    for (const rel of walked.rels.concat(back).sort()) {
       if (!isMossRel(rel) || !this.include(rel)) continue;
       let id: string | null | 'unreadable';
       try {

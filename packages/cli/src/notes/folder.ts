@@ -19,8 +19,9 @@ export const isMossRel = (rel: string): boolean => basename(dirname(rel)) === ba
  * Every .md under root, dot folders and the sync's own files aside, sorted; complete is false when a folder could not
  * be read, so a note missing from the list may only be out of sight for a moment.
  */
-export function walkNotes(root: string): { rels: string[]; complete: boolean } {
+export function walkNotes(root: string): { rels: string[]; complete: boolean; asides: string[] } {
   const out: string[] = [];
+  const asides: string[] = [];
   let complete = true;
   const go = (dir: string) => {
     let entries;
@@ -31,14 +32,46 @@ export function walkNotes(root: string): { rels: string[]; complete: boolean } {
       return;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (entry.name.startsWith('.')) {
+        if (entry.isFile() && ASIDE.test(entry.name)) asides.push(relative(root, join(dir, entry.name)));
+        continue;
+      }
       const path = join(dir, entry.name);
       if (entry.isDirectory()) go(path);
       else if (entry.isFile() && entry.name.endsWith('.md')) out.push(relative(root, path));
     }
   };
   go(root);
-  return { rels: out.sort(), complete };
+  return { rels: out.sort(), complete, asides };
+}
+
+/**
+ * The swap's own files a scan found: a temporary file goes; an aside
+ * whose note file is missing (its folder moved in the moment the place was empty, or a stop then) goes back in its
+ * place. Answers the notes put back.
+ */
+export function settleAsides(root: string, asides: readonly string[]): string[] {
+  const back: string[] = [];
+  for (const rel of asides) {
+    const path = join(root, rel);
+    // A write is never under way during a scan: a temporary file is one a stop left.
+    if (rel.endsWith('.tmp')) {
+      rmSync(path, { force: true });
+      continue;
+    }
+    const name = basename(rel).slice(1).replace(/\.[0-9a-f]{12}\.aside$/, '');
+    const target = join(dirname(path), name);
+    if (lstatOf(target)) continue;
+    try {
+      // A link, so a file that appeared meanwhile is never replaced.
+      linkSync(path, target);
+      rmSync(path, { force: true });
+      back.push(relative(root, target));
+    } catch {
+      // Taken meanwhile: that file is the note now, and the aside stays for the journal.
+    }
+  }
+  return back;
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -224,7 +257,7 @@ export function asideText(aside: string): string | null {
   }
 }
 
-/** Temporary files a stop left in the folder's note folders: removed at the start. Asides are the journal's. */
+/** Temporary files a stop left beside the given notes: removed at the start. Asides are the journal's. */
 export function cleanTemps(root: string, rels: readonly string[]): number {
   let n = 0;
   for (const dir of new Set(rels.map((rel) => join(root, dirname(rel))))) {

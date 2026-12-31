@@ -220,12 +220,8 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     const before = spans(Fwhole);
     const after = spans(file);
     for (const [id, words] of before) if (words && after.has(id) && !after.get(id)) return { ok: false, reason: 'a comment would lose its words' };
-    let back: string;
-    try {
-      back = await convert(file, moss);
-    } catch {
-      return { ok: false, reason: 'the converter failed' };
-    }
+    // A converter that cannot be reached is a passing failure: it is thrown, and the step runs again later.
+    const back = await convert(file, moss);
     if (withTail(back, S1) !== S1) return { ok: false, reason: 'the passage would not come back the same', retry: laidOut };
   }
   return { ok: true, file };

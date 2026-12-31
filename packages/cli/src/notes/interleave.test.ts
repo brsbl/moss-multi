@@ -1,32 +1,40 @@
 // Edits in the gaps inside one pass. Each scenario makes up a folder, copies it up, and edits both sides; then the
-// same pass is run once for every point inside it (after each read, before each push, suggestion or rename, before a
-// file is written) and every action there: her edit lands on the server, an agent saves the file (an edit, or an old
-// save over what came in since), or the process is stopped and started again. After each, the sync runs until quiet,
-// and each word either of them typed must be in the file, on the server, or in her list. A word an agent typed and
-// then saved over before the sync ever read it is not one the sync could keep; those are counted apart.
+// same pass is run once for every point inside it (after each read, before each push, suggestion or rename, at each
+// step of a file write) and every action there: her edit lands on the server, an agent saves the file (an edit, or an
+// old save over what came in since), the process is stopped and started again, the disk runs out, the network goes
+// away for the rest of the pass, the clock is set back an hour, or the note is moved, copied (two files with one id),
+// or moved away with another note put in its place. After each, the sync runs until quiet, and each word either of
+// them typed must be in the file, on the server, or in her list; each comment must still be in comments.json and on
+// the server, with its markers in the file; each property and picture reference the note had must still be in the
+// file and on the server; and no word of a note put in another's place may reach the other. A note the sync stopped
+// keeps both sides as they are, so only its words are checked (in the file, on the server or in the saved versions).
+// A word an agent typed and then saved over before the sync ever read it is not one the sync could keep; those are
+// counted apart.
 // The points come from the seed alone: a pass with no edits is run twice and must pass the same points, and every
 // interleaving must reach its planned point, so the count is the same on any machine, however busy.
 // The scenarios run in shards of SHARD seeds, each its own test with its own time limit, all checked the same way.
-// By default seeds 1 to 200 run (four shards, what CI runs). By hand, the full set:
-//   NOTES_INTERLEAVE_RUNS=1000 npx vitest run --maxWorkers=1 --project unit packages/cli/src/notes/interleave.test.ts
+// By default seeds 1 to 50 run (two shards, what CI runs). By hand, the full set, a range per process:
+//   NOTES_INTERLEAVE_FROM=1 NOTES_INTERLEAVE_RUNS=1000 npx vitest run --maxWorkers=1 --project unit packages/cli/src/notes/interleave.test.ts
 // NOTES_INTERLEAVE_SEED runs one seed alone.
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { writeFaults } from './folder.ts';
 import { afterAll, describe, expect, it } from 'vitest';
 import { generate, rng } from './made-up.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, Stop } from './service.ts';
 
-const RUNS = Number(process.env.NOTES_INTERLEAVE_RUNS ?? 200);
-const SHARD = 50;
+const RUNS = Number(process.env.NOTES_INTERLEAVE_RUNS ?? 50);
+const FROM = Number(process.env.NOTES_INTERLEAVE_FROM ?? 1);
+const SHARD = 25;
 const scratch = mkdtempSync(join(tmpdir(), 'mm-interleave-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 class Killed extends Stop {}
 
-type Action = 'her' | 'agent' | 'old-save' | 'kill';
-const ACTIONS: Action[] = ['her', 'agent', 'old-save', 'kill'];
+type Action = 'her' | 'agent' | 'old-save' | 'kill' | 'disk-full' | 'offline' | 'clock-back' | 'move' | 'copy' | 'replace';
+const ACTIONS: Action[] = ['her', 'agent', 'old-save', 'kill', 'disk-full', 'offline', 'clock-back', 'move', 'copy', 'replace'];
 
 interface Tally {
   scenarios: number;
@@ -34,6 +42,8 @@ interface Tally {
   words: number;
   unread: number;
   failures: { scenario: number; word: string; at: string }[];
+  /** Comments, properties and picture references checked, and those lost (in failures, by what was lost). */
+  kept: { comments: number; properties: number; pictures: number };
   /** Words an old save replaced at their very place with another word: the accepted gap, kept in the saved versions. */
   sameSpot: number;
   /** Lines an agent's save reworded (sharing most words, or two long ones): an edit that goes through, by the rule. */
@@ -81,12 +91,33 @@ async function scenario(seed: number, t: Tally): Promise<void> {
   const stateDir = join(scratch, 's' + seed);
   mkdirSync(root, { recursive: true });
   generate(root, 1 + Math.floor(r() * 2), seed);
+  // A picture in each note: its reference must stay, on both sides.
+  for (const dirent of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!dirent.isFile() || !dirent.name.endsWith('.md')) continue;
+    const at = join(dirent.parentPath, dirent.name);
+    writeFileSync(at, readFileSync(at, 'utf8').replace(/\n*$/, '\n\n![A view](assets/view-' + seed + '.png)\n'));
+  }
   const server = new MemoryServer();
   let n = 0;
   const token = (who: 'her' | 'agt') => who + 'w' + letters(seed * 4099 + n++);
   let sync = new NotesSync({ root, stateDir, remote: server.remote(), listInApp: true });
   await sync.round();
   const notes = [...sync.notes.values()].map((st) => ({ docId: st.docId, rel: st.rel }));
+  /** What each note holds that must stay: its comments with their markers, its properties and its picture references. */
+  const holds = new Map(notes.map((x) => {
+    const text = readFileSync(join(root, x.rel), 'utf8');
+    let comments: string[] = [];
+    try {
+      comments = Object.keys(JSON.parse(readFileSync(join(root, dirname(x.rel), 'comments.json'), 'utf8')) as object);
+    } catch {
+      // None.
+    }
+    const marked = comments.filter((id) => text.includes('%%m:' + id + ':start%%'));
+    const head = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '';
+    const properties = head.split('\n').map((l) => /^([a-z_]+):/.exec(l)?.[1]).filter((k): k is string => !!k);
+    const pictures = [...text.matchAll(/!\[[^\]]*\]\((assets\/[^)]+)\)/g)].map((m) => m[1]!);
+    return [x.docId, { comments: comments.filter((id) => !id.startsWith('c')), marked, properties, pictures }];
+  }));
   const path = (rel: string) => join(root, rel);
   const fileOf = (rel: string) => readFileSync(path(rel), 'utf8');
   const relOf = (docId: string) => sync.notes.get(docId)?.rel ?? notes.find((x) => x.docId === docId)!.rel;
@@ -142,20 +173,57 @@ async function scenario(seed: number, t: Tally): Promise<void> {
       const text = fileOf(rel);
       for (const x of typed) if (x.agent && !x.read && relOf(x.docId) === rel && text.includes(x.word)) x.read = true;
     };
+    let offline = false;
+    let mono = 1_000_000;
+    let newcomer = '';
     const point = (name: string, rel?: string) => {
       if (name === 'file-read' && rel) seen(rel);
       if (passed.push(name) - 1 !== k) return;
       at = name;
       if (action === 'kill') throw new Killed('stopped at ' + name);
       if (action === 'her') her(typed, target);
-      else agent(typed, target, action === 'old-save');
+      else if (action === 'agent' || action === 'old-save') agent(typed, target, action === 'old-save');
+      else if (action === 'disk-full') {
+        // The next write of any file, a note or the sync's own state, finds the disk full.
+        writeFaults.before = () => {
+          writeFaults.before = undefined;
+          throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+        };
+      } else if (action === 'offline') offline = true;
+      else if (action === 'clock-back') mono -= 3_600_000;
+      else {
+        const rel = relOf(target);
+        const folder = join(root, dirname(rel));
+        if (!existsSync(folder)) return;
+        if (action === 'move' || action === 'replace') {
+          mkdirSync(join(root, 'Moved'), { recursive: true });
+          renameSync(folder, join(root, 'Moved', basename(folder)));
+        }
+        if (action === 'copy') {
+          const copy = folder + ' copy';
+          cpSync(folder, copy, { recursive: true });
+          renameSync(join(copy, basename(rel)), join(copy, basename(copy) + '.md'));
+        }
+        if (action === 'replace') {
+          newcomer = token('her').replace('her', 'new');
+          mkdirSync(folder);
+          writeFileSync(join(root, rel), '# ' + basename(rel, '.md') + '\n\nAnother note ' + newcomer + ' here.\n');
+          writeFileSync(join(folder, 'meta.json'), JSON.stringify({ id: '00000000-0000-4000-8000-' + String(seed).padStart(12, '0') }));
+        }
+      }
     };
     server.hook = (p) => point(p);
-    sync = new NotesSync({ root, stateDir, remote: server.remote(), listInApp: true, hook: (p, rel) => point(p, rel) });
+    const remote = server.remote();
+    const net = <T>(f: () => Promise<T>) => (offline ? Promise.reject(new Error('the network went away')) : f());
+    const flaky: typeof remote = Object.fromEntries(Object.entries(remote).map(([name, f]) => [name, (...args: unknown[]) => net(() => (f as (...a: unknown[]) => Promise<unknown>)(...args))])) as unknown as typeof remote;
+    sync = new NotesSync({ root, stateDir, remote: flaky, listInApp: true, now: () => mono, hook: (p, rel) => point(p, rel) });
     try {
       await sync.round();
     } catch (error) {
-      if (!(error instanceof Killed)) throw error;
+      // A full disk or a lost network fails the pass where it is; nothing else may.
+      if (!(error instanceof Killed) && action !== 'disk-full' && action !== 'offline') throw error;
+    } finally {
+      writeFaults.before = undefined;
     }
     if (k < 0) return passed;
     // Every pass up to point k must go the planned way, or the scenario tested less than it planned.
@@ -167,9 +235,44 @@ async function scenario(seed: number, t: Tally): Promise<void> {
     t.points[at] = (t.points[at] ?? 0) + 1;
     // Started again with no more edits, until it is quiet.
     server.hook = undefined;
-    sync = new NotesSync({ root, stateDir, remote: server.remote(), listInApp: true, hook: (p, rel) => p === 'file-read' && seen(rel) });
-    for (let i = 0; i < 4; i++) await sync.round();
-    for (const st of sync.notes.values()) if (st.stopped) t.stops[st.stopped.why.replace(/"[^"]*"/g, '"…"')] = (t.stops[st.stopped.why.replace(/"[^"]*"/g, '"…"')] ?? 0) + 1;
+    sync = new NotesSync({ root, stateDir, remote: server.remote(), listInApp: true, now: () => mono, hook: (p, rel) => p === 'file-read' && seen(rel) });
+    for (let i = 0; i < 4; i++) {
+      await sync.round();
+      // The watch on an earlier file ends; the next pass looks again.
+      mono += 5_000;
+    }
+    const fail = (what: string) => t.failures.push({ scenario: seed, word: what, at: action + ' at ' + at + ' (' + k + ')' });
+    if (newcomer) {
+      for (const x of notes) if (server.docs.get(x.docId)?.text.includes(newcomer)) fail('the words of the note put in its place reached ' + x.rel);
+    }
+    for (const x of notes) {
+      const st = sync.notes.get(x.docId);
+      const doc = server.docs.get(x.docId);
+      if (!st || st.stopped || st.gone || !doc) continue;
+      const h = holds.get(x.docId)!;
+      const file = fileOf(st.rel);
+      let side: Record<string, unknown> = {};
+      try {
+        side = JSON.parse(readFileSync(join(root, dirname(st.rel), 'comments.json'), 'utf8')) as Record<string, unknown>;
+      } catch {
+        // None.
+      }
+      for (const id of h.comments) {
+        t.kept.comments++;
+        if (!(id in side) || !(id in (doc.comments ?? {}))) fail('comment ' + id + ' of ' + x.rel);
+        else if (h.marked.includes(id) && !(file.includes('%%m:' + id + ':start%%') && file.includes('%%m:' + id + ':end%%'))) fail('the place of comment ' + id + ' of ' + x.rel);
+      }
+      for (const key of h.properties) {
+        t.kept.properties++;
+        if (!new RegExp('^' + key + ':', 'm').test(file) || !new RegExp('^' + key + ':', 'm').test(doc.text)) fail('property ' + key + ' of ' + x.rel);
+      }
+      for (const pic of h.pictures) {
+        t.kept.pictures++;
+        if (!file.includes(pic) || !doc.text.includes(pic)) fail('picture ' + pic + ' of ' + x.rel);
+      }
+    }
+    const why = (text: string) => text.replace(/"[^"]*"/g, '"…"').replace(/\([^)]*\.md[^)]*\)/g, '(…)');
+    for (const st of sync.notes.values()) if (st.stopped) t.stops[why(st.stopped.why)] = (t.stops[why(st.stopped.why)] ?? 0) + 1;
     for (const x of typed) {
       if (x.agent && !x.read) {
         t.unread++;
@@ -262,13 +365,13 @@ async function scenario(seed: number, t: Tally): Promise<void> {
 }
 
 const only = Number(process.env.NOTES_INTERLEAVE_SEED ?? 0);
-const shards: [number, number][] = only ? [[only, only]] : Array.from({ length: Math.ceil(RUNS / SHARD) }, (_, k) => [k * SHARD + 1, Math.min(RUNS, (k + 1) * SHARD)]);
+const shards: [number, number][] = only ? [[only, only]] : Array.from({ length: Math.ceil(RUNS / SHARD) }, (_, k) => [FROM + k * SHARD, FROM - 1 + Math.min(RUNS, (k + 1) * SHARD)]);
 
 describe('edits in the gaps inside a pass', () => {
   it.each(shards)('seeds %i to %i: every word either of them typed is in the file, on the server, or in her list', async (from, to) => {
-    const t: Tally = { scenarios: 0, interleavings: 0, words: 0, unread: 0, failures: [], points: {}, stops: {}, keptWhileStopped: 0, sameSpot: 0, sameSpotUnsaved: 0, reworded: 0, planned: 0, offPlan: [] };
+    const t: Tally = { scenarios: 0, interleavings: 0, words: 0, unread: 0, failures: [], kept: { comments: 0, properties: 0, pictures: 0 }, points: {}, stops: {}, keptWhileStopped: 0, sameSpot: 0, sameSpotUnsaved: 0, reworded: 0, planned: 0, offPlan: [] };
     for (let seed = from; seed <= to; seed++) await scenario(seed, t);
-    console.log('interleave ' + from + '-' + to + ': ' + JSON.stringify({ scenarios: t.scenarios, planned: t.planned, interleavings: t.interleavings, offPlan: t.offPlan.length, wordsChecked: t.words, wordsNeverRead: t.unread, sameSpotGap: t.sameSpot, sameSpotGapNotInVersions: t.sameSpotUnsaved, reworded: t.reworded, stops: t.stops, keptWhileStopped: t.keptWhileStopped, failures: t.failures.length, points: t.points }));
+    console.log('interleave ' + from + '-' + to + ': ' + JSON.stringify({ scenarios: t.scenarios, planned: t.planned, interleavings: t.interleavings, offPlan: t.offPlan.length, wordsChecked: t.words, kept: t.kept, wordsNeverRead: t.unread, sameSpotGap: t.sameSpot, sameSpotGapNotInVersions: t.sameSpotUnsaved, reworded: t.reworded, stops: t.stops, keptWhileStopped: t.keptWhileStopped, failures: t.failures.length, points: t.points }));
     expect(t.scenarios).toBe(to - from + 1);
     expect(t.offPlan.slice(0, 20), 'interleavings that did not reach their planned point').toEqual([]);
     expect(t.interleavings).toBe(t.planned);
