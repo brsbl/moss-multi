@@ -14,6 +14,8 @@ import { CliError, EXIT } from './errors.ts';
 import { fieldSafe, jsonSafe, redact, ttySafe } from './output.ts';
 import { noteMedia, rewriteRefs } from './media.ts';
 import { exactPattern, noteFolderName, parseScope, readScope, SCOPE_FILE, scopePath } from './scope.ts';
+import { notesCommand, NOTES_USAGE } from './notes/command.ts';
+import { notesOwner } from './notes/folder.ts';
 import { adopt, describe, readSidecar, syncExitCode, syncOnce, type SyncResult, watchLoop, workspaceScope } from './sync.ts';
 import {
   confined, ensureStateDir, ensureTaintStore, findRoot, foldsAt, localName, lockWorkspace, metaForFile, notInNested, pinRoot, probeFoldsCase, readBase, readConfined, readMeta, readStateFile,
@@ -89,7 +91,7 @@ export const USAGE = `moss-multi: pull, push and manage moss-multi notes from a 
                                                only notes in it, and a note follow reaches that only the server
                                                holds is pulled; --json counts the rest as "out-of-scope"
   watch [dir] [--interval <s>]                 sync on every change and every 60 s, until Ctrl+C
-  history <doc> [--json]                       the doc's versions
+${NOTES_USAGE}  history <doc> [--json]                       the doc's versions
   comments <doc> [--json]                      the doc's comment threads
   suggestions <doc> [--json]                   the doc's open suggestions
   snapshot <doc> <name>                        save a named version
@@ -240,9 +242,16 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
   const workspaceAt = (dir?: string): string => {
     const start = resolve(cwd(), dir ?? '.');
     if (!existsSync(start)) throw new CliError(1, `no such directory: ${dir ?? start}`);
+    refuseNotesFolder(start);
     const root = findRoot(start);
     if (!root) throw new CliError(1, `${dir ?? start} is not in a moss-multi workspace; run \`moss-multi init\` in the folder to sync, or \`moss-multi pull <doc>\` there`);
+    refuseNotesFolder(root);
     return root;
+  };
+  /** sync and watch rewrite whole notes, so they never run on a folder the notes sync owns. */
+  const refuseNotesFolder = (path: string) => {
+    const owned = notesOwner(env, path);
+    if (owned) throw new CliError(1, owned + ' is synced by `moss-multi notes`, which writes it passage by passage; sync and watch do not run on it');
   };
 
   const commands: Record<string, (rest: string[]) => Promise<number | void>> = {
@@ -544,6 +553,7 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
       if (!scoped && (depth !== undefined || Object.values(lists).some((list) => list.length > 0))) throw new CliError(1, `--allow, --follow, --deny and --depth go with --scope: moss-multi ${usage}`);
       const root = resolve(cwd(), dir ?? '.');
       if (!existsSync(root)) throw new CliError(1, `no such directory: ${dir ?? root}`);
+      refuseNotesFolder(root);
       if (!scoped) {
         ensureStateDir(root);
         ensureTaintStore(root);
@@ -667,6 +677,10 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
       } finally {
         unhook();
       }
+    },
+
+    async notes(rest) {
+      exitCode = await notesCommand(rest, { env, cwd, api, line, stderr, json, signal: deps.signal, sleep: deps.sleep });
     },
 
     async history(rest) {

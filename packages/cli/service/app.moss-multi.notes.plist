@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- moss-multi notes watch as a launchd agent: the notes sync for one folder of moss notes, started at login. Replace
+     /Users/YOU with your home folder and NOTES_FOLDER with the folder, install to ~/Library/LaunchAgents/, then:
+     launchctl bootstrap gui/$(id -u) <plist>. The sync keeps its state and the notes' earlier versions outside the folder. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.moss-multi.notes</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string>
+    <string>/Users/YOU/.config/moss-multi/notes.env</string>
+    <string>NOTES_FOLDER</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MOSS_MULTI_NO_OPEN</key>
+    <string>1</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/Library/Logs/moss-multi/notes.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/Library/Logs/moss-multi/notes.log</string>
+</dict>
+</plist>

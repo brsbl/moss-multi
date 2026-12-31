@@ -85,3 +85,44 @@ describe('the watch service', () => {
     expect(plist).toContain('<key>StandardErrorPath</key> <string>/Users/YOU/Library/Logs/moss-multi/watch.log</string>');
   });
 });
+
+describe('the notes sync service', () => {
+  it('runs moss-multi notes watch on the folder with the env file\'s server and key, and refuses a readable env file', () => {
+    const envFile = join(dir, 'watch.env');
+    writeFileSync(envFile, 'MOSS_MULTI_SERVER=https://notes.example.invalid\nMOSS_MULTI_API_KEY=' + KEY + '\n');
+    const stub = join(dir, 'stub.mjs');
+    writeFileSync(stub, 'console.log(JSON.stringify({ argv: process.argv.slice(2), server: process.env.MOSS_MULTI_SERVER, noOpen: process.env.MOSS_MULTI_NO_OPEN }));\n');
+    const folder = join(dir, 'Notes Folder');
+    const run = (mode: number) => {
+      chmodSync(envFile, mode);
+      return spawnSync('sh', [join(SERVICE, 'moss-multi-notes.sh'), envFile, folder], {
+        env: { PATH: process.env.PATH ?? '', HOME: dir, MOSS_MULTI_NODE: process.execPath, MOSS_MULTI_CLI: stub }, encoding: 'utf8', timeout: 30_000,
+      });
+    };
+    const ok = run(0o600);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(JSON.parse(ok.stdout)).toEqual({ argv: ['notes', 'watch', folder], server: 'https://notes.example.invalid', noOpen: '1' });
+    const refused = run(0o644);
+    expect(refused.status).toBe(78);
+    expect(refused.stdout).toBe('');
+  });
+
+  it('the launchd agent starts at login, restarts after a failure and names a placeholder folder', () => {
+    const plist = readFileSync(join(SERVICE, 'app.moss-multi.notes.plist'), 'utf8').replace(/\s+/g, ' ');
+    expect(plist).toContain('<key>RunAtLoad</key> <true/>');
+    expect(plist).toContain('<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>');
+    expect(plist).toContain('<string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string> <string>/Users/YOU/.config/moss-multi/notes.env</string> <string>NOTES_FOLDER</string>');
+  });
+
+  it('docs/SYNC.md section 4 needs no login, gives the key its own file, confirms the list first, and undo removes what it made', () => {
+    const doc = readFileSync(fileURLToPath(new URL('../../../docs/SYNC.md', import.meta.url)), 'utf8');
+    const four = doc.slice(doc.indexOf('## 4.'));
+    expect(four.split('\n').some((l) => l.trim().startsWith('moss-multi login')), 'no login step').toBe(false);
+    expect(four).toMatch(/install -m 600 \/dev\/null ~\/\.config\/moss-multi\/notes\.env/);
+    expect(four).toContain('moss-multi notes dry-run /path/to/notes-folder');
+    expect(four).toContain('moss-multi notes confirm /path/to/notes-folder <code>');
+    const undo = four.slice(four.indexOf('To undo it'));
+    for (const part of ['launchctl bootout', 'app.moss-multi.notes.plist', 'moss-multi-notes.sh', 'notes.log', 'notes.env', 'moss-multi notes undo /path/to/notes-folder']) expect(undo).toContain(part);
+    expect(undo).toMatch(/revoke/);
+  });
+});
