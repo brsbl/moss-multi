@@ -4,13 +4,13 @@
 // once after, or its cell does, or its photo. A move lands whole or not at all: a row she changed or moved since the
 // base is not moved, as which row is meant no merge can say.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { $getRoot, type ElementNode, type LexicalNode } from 'lexical';
-import { $isTableCellNode, $isTableRowNode } from '@lexical/table';
+import { $createParagraphNode, $createTextNode, $getRoot, type ElementNode, type LexicalNode } from 'lexical';
+import { $createTableCellNode, $createTableRowNode, $isTableCellNode, $isTableRowNode } from '@lexical/table';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { bodyState } from '../../src/reconcile.ts';
 import { serverWrite } from '../../src/server-doc.ts';
 import { captureRestoreBase } from '../../src/restore-base.ts';
-import { openDoc, start } from './do-harness.ts';
+import { openDoc, start, wake } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
 import { typeAfter } from './keep-harness.ts';
 
@@ -170,6 +170,77 @@ describe('a move lands whole, or not at all @p:agt-1', () => {
     expect(await doc.comments()).toEqual(ALL_ON);
   });
 
+  // A row moved and edited is another line in the push: its photo says which row it is.
+  const MOVED_HALL = HALL.replace('| Hall |', '| Hall, moved |');
+
+  it('a photo row moved and edited after she changed it is refused, so the row is never left in both places', async () => {
+    for (const next of [board([BATH, DEN, MOVED_HALL, LOFT]), board([BATH, DEN, MOVED_HALL, LOFT], ['| Lamp | shop | soon |', '| Porch | open | bright |'])]) {
+      const doc = await note(undefined, ['| Porch | open | bright |', '| Lamp | shop | soon |']);
+      const hers = board([HALL.replace('![The tiles]', '![The new tiles]'), BATH, DEN, LOFT], ['| Porch | open | bright |', '| Lamp | shop | soon |']);
+      expect(await doc.push(hers, doc.created, 'ada')).toMatchObject({ ok: true });
+      expect(await doc.push(next)).toMatchObject({ ok: false, reason: 'push-unverified', message: REFUSED });
+      expect(await doc.now()).toBe(hers);
+      expect(await doc.comments()).toEqual(ALL_ON);
+    }
+  });
+
+  it('a photo row moved and edited to where she added a row is refused, so the row is never lost', async () => {
+    const doc = await note();
+    const hers = board([HALL, BATH, DEN, '| Attic | dusty | cold |', LOFT]);
+    expect(await doc.push(hers, doc.created, 'ada')).toMatchObject({ ok: true });
+    expect(await doc.push(board([BATH, DEN, MOVED_HALL, LOFT]))).toMatchObject({ ok: false, reason: 'push-unverified', message: REFUSED });
+    expect(await doc.now()).toBe(hers);
+    expect(await doc.comments()).toEqual(ALL_ON);
+  });
+
+  it('a photo row moved and edited lands when she changed another row, or commented on part of its photo', async () => {
+    const elsewhere = await note();
+    expect(await elsewhere.push(board([HALL, BATH, DEN, LOFT.replace('later', 'later on')]), elsewhere.created, 'ada')).toMatchObject({ ok: true });
+    expect(await elsewhere.push(board([BATH, DEN, MOVED_HALL, LOFT]))).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await elsewhere.now()).toBe(board([BATH, DEN, MOVED_HALL, LOFT.replace('later', 'later on')]));
+    expect(await elsewhere.comments()).toEqual(ALL_ON);
+
+    const area = await note();
+    expect(await area.opened.dobj.createComment({ author: 'ada', id: 'a2', text: 'This part', anchor: { kind: 'block', picture: 'assets/tiles.png' }, area: AREA })).toMatchObject({ ok: true });
+    expect(await area.push(board([BATH, DEN, MOVED_HALL, LOFT]))).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await area.now()).toBe(board([BATH, DEN, MOVED_HALL, LOFT]));
+    expect(await area.comments()).toEqual({ ...ALL_ON, a2: { status: 'anchored', quote: '\ufffc', picture: 'assets/tiles.png', area: AREA } });
+  });
+
+  it('a photo row moved and edited into another table keeps the comment on its unchanged cell and its photo, and the note is kept first', async () => {
+    const doc = await note();
+    await doc.comment('b1', 'Bath');
+    const next = board([HALL, DEN, LOFT], ['| Lamp | shop | soon |', BATH.replace('too dark', 'too dark still')]);
+    expect(await doc.push(next)).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await doc.now()).toBe(next);
+    expect(await doc.comments()).toEqual({ ...ALL_ON, b1: on('Bath') });
+    expect(await doc.kept(doc.created)).toBe(true);
+  });
+
+  it('a commented photo copied into another row while rows move: its comment detaches, with its part, as for any copy', async () => {
+    const copy = '| Porch | ![Other site](assets/site.png) | open |';
+    for (const rows of [[HALL, BATH, DEN, LOFT, copy], [DEN, HALL, BATH, LOFT, copy]]) {
+      const doc = await note();
+      const next = board(rows);
+      expect(await doc.push(next)).toMatchObject({ ok: true });
+      expect(await doc.now()).toBe(next);
+      const now = await doc.comments();
+      expect(now.a1, rows[0]).toMatchObject({ status: 'orphaned', area: AREA });
+      expect(now.p1).toEqual(ALL_ON.p1);
+    }
+  });
+
+  it('a word comment never jumps to another row whose cell now reads its words', async () => {
+    const doc = await note([HALL.replace('warm grey', 'Approved'), BATH.replace('too dark', 'Pending'), DEN, LOFT]);
+    await doc.comment('s1', 'Approved');
+    const next = board([BATH.replace('too dark', 'Approved'), HALL.replace('warm grey', 'Review'), DEN, LOFT]);
+    expect(await doc.push(next)).toMatchObject({ ok: true });
+    const s1 = (await doc.comments()).s1 as { status: string; quote: string };
+    const listed = await doc.opened.dobj.listComments(OWNER);
+    const where = 'comments' in listed ? listed.comments.find((c) => c.id === 's1') : undefined;
+    expect(s1.status === 'orphaned' || !JSON.stringify(where).includes('Bath'), JSON.stringify(where)).toBe(true);
+  });
+
   it('a row moved and edited in one push keeps the comments on its unchanged cells and on its photos, the marked part too', async () => {
     const doc = await note();
     await doc.comment('b1', 'Bath');
@@ -212,6 +283,67 @@ describe('a move lands whole, or not at all @p:agt-1', () => {
 
 describe('a push waits for a row someone is changing @p:agt-1 @p:col-1', () => {
   afterEach(() => vi.useRealTimers());
+  const all = (node: LexicalNode): LexicalNode[] => [node, ...('getChildren' in node ? (node as ElementNode).getChildren().flatMap(all) : [])];
+  const typeIn = (ada: LiveClient, from: string, to: string) => ada.editor.update(() => {
+    const text = all($getRoot()).find((node) => node.getTextContent() === from && node.getType() === 'text');
+    if (!text) throw new Error('no text ' + from);
+    (text as unknown as { setTextContent(value: string): void }).setTextContent(to);
+  }, { discrete: true });
+
+  it('the half minute holds across a wake of the note: still try again soon at twenty seconds, landing at thirty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const doc = await note();
+    const ada = await LiveClient.open(doc.opened, { id: 'ada', name: 'Ada' });
+    await ada.sync();
+    typeIn(ada, 'warm grey', 'warm grey, she says');
+    await ada.up();
+    const now = await doc.now();
+    const moved = board([BATH, DEN, HALL.replace('warm grey', 'warm grey, she says'), LOFT]);
+    const woken = await start(wake(doc.opened));
+    const push = async () => woken.dobj.push({ newText: moved, baseHash: await sha256Hex(now), baseText: now, force: false, suggest: false, reviewer: { id: 'agent-1', role: 'editor' }, authorName: 'agent-1' } as never);
+    vi.setSystemTime(Date.now() + 20_000);
+    expect(await push()).toMatchObject({ ok: false, status: 429, reason: 'row-in-use' });
+    vi.setSystemTime(Date.now() + 10_001);
+    expect(await push()).toMatchObject({ ok: true, failedHunks: [] });
+  });
+
+  it('a whole row she just pasted in one go holds a push that takes it out, not one that moves a row beside it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const doc = await note();
+    const ada = await LiveClient.open(doc.opened, { id: 'ada', name: 'Ada' });
+    await ada.sync();
+    ada.editor.update(() => {
+      const hall = all($getRoot()).find((node) => $isTableRowNode(node) && node.getTextContent().startsWith('Hall'))!;
+      const row = $createTableRowNode();
+      for (const word of ['Attic', 'dusty', 'cold']) row.append($createTableCellNode().append($createParagraphNode().append($createTextNode(word))));
+      hall.insertAfter(row);
+    }, { discrete: true });
+    await ada.up();
+    const now = await doc.now();
+    expect(now).toBe(board([HALL, '| Attic | dusty | cold |', BATH, DEN, LOFT]));
+    const push = async (next: string) => doc.opened.dobj.push({ newText: next, baseHash: await sha256Hex(now), baseText: now, force: false, suggest: false, reviewer: { id: 'agent-1', role: 'editor' }, authorName: 'agent-1' } as never);
+    expect(await push(board([HALL, BATH, DEN, LOFT, '| Attic | dusty | cold |']))).toMatchObject({ ok: false, status: 429, reason: 'row-in-use' });
+    expect(await push(board([HALL, '| Attic | dusty | cold |', DEN, BATH, LOFT]))).toMatchObject({ ok: true });
+  });
+
+  it('rows swapped between two tables wait while she changed one of them', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const doc = await note();
+    const ada = await LiveClient.open(doc.opened, { id: 'ada', name: 'Ada' });
+    await ada.sync();
+    typeIn(ada, 'cosy', 'cosy, she says');
+    await ada.up();
+    const now = await doc.now();
+    const den = '| Den | plain | cosy, she says |';
+    const next = board([HALL, BATH, '| Lamp | shop | soon |', LOFT], [den]);
+    const push = async () => doc.opened.dobj.push({ newText: next, baseHash: await sha256Hex(now), baseText: now, force: false, suggest: false, reviewer: { id: 'agent-1', role: 'editor' }, authorName: 'agent-1' } as never);
+    expect(await push()).toMatchObject({ ok: false, status: 429, reason: 'row-in-use' });
+    expect(await doc.now()).toBe(now);
+    vi.setSystemTime(Date.now() + 30_001);
+    expect(await push()).toMatchObject({ ok: true });
+    expect(await doc.now()).toBe(next);
+  });
+
 
   it('her change in the row in the last thirty seconds: try again soon, nothing lands; after that, it lands with her words', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

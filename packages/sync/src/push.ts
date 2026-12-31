@@ -375,6 +375,10 @@ function storedAsMossWrites(expected: string, actual: string, current: string): 
   return true;
 }
 
+const MOVED_ROW = 'a table row this push moves was changed or moved since its base';
+/** A picture in a table row, by its file. */
+const ROW_PHOTO = /!\[[^\]]*\]\(<?([^)\s>]+)/g;
+
 const OVER_BUDGET = 'the push changes too many places in a note that changed since it was pulled to merge them safely, so nothing changed; pull and push again';
 
 /** Whether the pushed file is a Sheet's (docs/design/sheet-page.md): by its frontmatter block, or the note's own without one. */
@@ -409,7 +413,16 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
   if (!fastForward) {
     const rows = (text: string) => text.split('\n').reduce((n, line) => (/^\s*\|/.test(line) && !/^[\s|:-]+$/.test(line) ? n.set(line, (n.get(line) ?? 0) + 1) : n), new Map<string, number>());
     const [was, pushed, now, merged] = [base, next, current, merge.target].map(rows);
-    if ([...was!].some(([row, n]) => pushed!.get(row) === n && (merged!.get(row) ?? 0) !== (now!.get(row) ?? 0))) throw new ReconcileRefused('unverified', 'a table row this push moves was changed or moved since its base');
+    if ([...was!].some(([row, n]) => pushed!.get(row) === n && (merged!.get(row) ?? 0) !== (now!.get(row) ?? 0))) throw new ReconcileRefused('unverified', MOVED_ROW);
+    // A row the push moves and edits is no longer the same line: its photos, each in one row on both sides, say which
+    // row it is. One of them in more or fewer rows of the merge than of the note now: half the move landed.
+    const photos = (counts: Map<string, number>) => {
+      const out = new Map<string, number>();
+      for (const [row, n] of counts) for (const [, src] of row.matchAll(ROW_PHOTO)) out.set(src!, (out.get(src!) ?? 0) + n);
+      return out;
+    };
+    const [wasPhotos, pushedPhotos, nowPhotos, mergedPhotos] = [was!, pushed!, now!, merged!].map(photos);
+    if ([...wasPhotos!].some(([src, n]) => n === 1 && pushedPhotos!.get(src) === 1 && (mergedPhotos!.get(src) ?? 0) !== (nowPhotos!.get(src) ?? 0))) throw new ReconcileRefused('unverified', MOVED_ROW);
   }
   const target = partsOf(merge.target);
   const expected = withoutFinalEol(target.body);
