@@ -38,6 +38,8 @@ type WindowRow = {
   id: string;
   principal: string;
   seen: number;
+  /** The newest release this window answered (releases are numbered apart from marks). */
+  rseen: number;
   open: number;
   dropped_at: number | null;
 };
@@ -48,7 +50,7 @@ type SkeletonRow = {
   died: number;
   at: number;
   window: string | null;
-  /** The position of the release sent to its deleter's window, or null before one. */
+  /** The number of the release sent to its deleter's window, or null before one. */
   released: number | null;
   /** 1 once a take-back under the limit asked its open deleter's window to let it go. */
   asked: number;
@@ -61,12 +63,12 @@ export class KeepRoom {
 
   constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
     this.#sql = sql;
-    sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, open INTEGER NOT NULL, dropped_at INTEGER)');
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, rseen INTEGER NOT NULL DEFAULT 0, open INTEGER NOT NULL, dropped_at INTEGER)');
     sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, window TEXT, released INTEGER, asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client, clock))');
   }
 
   #windows(): WindowRow[] {
-    return this.#sql.exec<WindowRow>('SELECT id, principal, seen, open, dropped_at FROM keep_windows').toArray();
+    return this.#sql.exec<WindowRow>('SELECT id, principal, seen, rseen, open, dropped_at FROM keep_windows').toArray();
   }
 
   #skeletons(): SkeletonRow[] {
@@ -162,11 +164,21 @@ export class KeepRoom {
     );
   }
 
-  /** The window's answer to a mark: it has applied everything before `n` and sent everything it typed before that. */
-  seen(window: string, n: number, newest: number): boolean {
+  /**
+   * The window's answer to a mark: it has applied everything before `n` and sent everything it typed before that. `r`,
+   * when given, is the release it answers too: a mark's answer never stands for a release's.
+   */
+  seen(window: string, n: number, newest: number, r: number | null = null): boolean {
     if (!Number.isSafeInteger(n) || n < 0 || n > newest) return false;
-    this.#sql.exec('UPDATE keep_windows SET seen = max(seen, ?) WHERE id = ?', n, window);
+    if (r !== null && (!Number.isSafeInteger(r) || r < 0 || r > this.#lastRelease())) return false;
+    this.#sql.exec('UPDATE keep_windows SET seen = max(seen, ?), rseen = max(rseen, ?) WHERE id = ?', n, r ?? 0, window);
     return true;
+  }
+
+  /** The newest release number given out: on the blocks still listed, or answered by a window. */
+  #lastRelease(): number {
+    const row = this.#sql.exec<{ n: number | null }>('SELECT max(n) AS n FROM (SELECT max(released) AS n FROM keep_skeletons UNION ALL SELECT max(rseen) AS n FROM keep_windows)').toArray()[0];
+    return Number(row?.n ?? 0);
   }
 
   /** Whether any editor window other than `except` could still be typing: open, or dropped and not given up. */
@@ -214,7 +226,7 @@ export class KeepRoom {
       const home = this.#home(row);
       // Every other window has seen it die, and its deleter's window has answered its release (or is gone).
       // A block a take-back asked for waits on its deleter's answer alone.
-      const done = !home || windows.every((w) => (w.id === row.window ? row.released !== null && w.seen >= row.released : row.asked === 1 || w.seen >= row.died));
+      const done = !home || windows.every((w) => (w.id === row.window ? row.released !== null && w.rseen >= row.released : row.asked === 1 || w.seen >= row.died));
       if (!done) continue;
       if (home) stable.push(home);
       this.#held = null;
@@ -256,23 +268,24 @@ export class KeepRoom {
 
   /**
    * The blocks no window but their deleter's can still type into, by that window, while it is open: a release is due
-   * to it (sent again on each mark round until answered). `n` is the position the release names.
+   * to it (sent again on each mark round until answered) under one new release number, returned as `r`.
    */
-  releasable(n: number): Map<string, [number, number][]> {
+  releasable(): { r: number; due: Map<string, [number, number][]> } {
     const windows = this.#windows();
+    const r = this.#lastRelease() + 1;
     const byId = new Map(windows.map((w) => [w.id, w]));
     const due = new Map<string, [number, number][]>();
     for (const row of this.#skeletons()) {
       const deleter = row.window === null ? undefined : byId.get(row.window);
-      if (!deleter?.open || (row.released !== null && deleter.seen >= row.released)) continue;
+      if (!deleter?.open || (row.released !== null && deleter.rseen >= row.released)) continue;
       if (!row.asked && !windows.every((w) => w.id === row.window || w.seen >= row.died)) continue;
       if (!this.#home(row)) continue;
-      this.#sql.exec('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', n, row.client, row.clock);
+      this.#sql.exec('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', r, row.client, row.clock);
       const homes = due.get(deleter.id) ?? [];
       homes.push([Number(row.client), Number(row.clock)]);
       due.set(deleter.id, homes);
     }
-    return due;
+    return { r, due };
   }
 
   /** When the next window is given up, so the alarm can run collectStable then; null when none waits. */

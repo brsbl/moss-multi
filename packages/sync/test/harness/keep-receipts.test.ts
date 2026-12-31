@@ -85,6 +85,26 @@ describe('receipts', () => {
     expect(windowRows(opened.backing).find((w) => w.id === 'ben-window-01')?.seen).toBe(n);
   });
 
+  it('her answer to a mark does not stand for her answer to the release at the same position', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    vi.advanceTimersByTime(1_000);
+    await ben.down();
+    await ben.seen();
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    const release = ada.socket.events.filter((event) => event.t === 'release').at(-1) as { n: number; r: number } | undefined;
+    expect(release, 'her window is sent a release').toBeDefined();
+    // A receipt that names only the position, as an answer to a mark there would.
+    await ada.seen(release!.n);
+    expect(skeletonRows(opened.backing), 'the line waits for her answer to the release').toHaveLength(1);
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'and goes once she gives it').toEqual([]);
+  });
+
   it('windows and dead blocks survive a restart, and the words a window typed before it still find their block', async () => {
     const opened = await note();
     const ada = await pane(opened, ADA, 'ada-window-01');
@@ -296,7 +316,7 @@ describe('at the note limits', () => {
     await back.pump();
     const release = back.events.filter((event) => event.t === 'release').at(-1);
     expect(release, 'her window is told the lines may go').toBeDefined();
-    await back.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: (release as { n: number }).n }));
+    await back.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: (release as { n: number }).n, r: (release as { r: number }).r }));
     const collectMs = ms(started);
     const structs2 = structsOf(doc);
     const heap2 = process.memoryUsage().heapUsed;

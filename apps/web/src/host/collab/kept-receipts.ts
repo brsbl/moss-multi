@@ -24,21 +24,28 @@ export function takeRetired(docId: string): string | null {
  * older can still arrive from it. `own` is the window's clock when the mark was heard.
  */
 export class Receipts {
-  #due: { n: number; own: number } | null = null;
+  #due: { n: number; own: number; r: number | null } | null = null;
 
   constructor(private readonly doc: Y.Doc, private readonly send: (text: string) => boolean) {}
 
-  heard(n: number): void {
-    if (!Number.isSafeInteger(n) || n < 0) return;
-    const own = Y.getState(this.doc.store, this.doc.clientID);
-    this.#due = this.#due && this.#due.n >= n ? this.#due : { n, own: Math.max(own, this.#due?.own ?? 0) };
+  /** A mark at `n`; a release also names its number `r`, which the answer carries. */
+  heard(n: number, r: number | null = null): void {
+    if (!Number.isSafeInteger(n) || n < 0 || (r !== null && (!Number.isSafeInteger(r) || r < 0))) return;
+    const release = Math.max(r ?? -1, this.#due?.r ?? -1);
+    const r2 = release < 0 ? null : release;
+    // A newer due mark stands: an older one adds nothing to wait for. A release is answered with whatever is due.
+    if (this.#due && this.#due.n >= n) {
+      this.#due = { ...this.#due, r: r2 };
+      return;
+    }
+    this.#due = { n, own: Math.max(Y.getState(this.doc.store, this.doc.clientID), this.#due?.own ?? 0), r: r2 };
   }
 
   /** After each ack: answers the mark once `acked` (the server's clock for this window) covers it. */
   settle(acked: number): void {
     const due = this.#due;
     if (!due || acked < due.own) return;
-    if (this.send(JSON.stringify({ t: 'seen', n: due.n }))) this.#due = null;
+    if (this.send(JSON.stringify(due.r === null ? { t: 'seen', n: due.n } : { t: 'seen', n: due.n, r: due.r }))) this.#due = null;
   }
 
   /** A new socket: the server marks again when this window is behind. */

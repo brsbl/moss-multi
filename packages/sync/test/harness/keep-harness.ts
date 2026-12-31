@@ -101,7 +101,7 @@ export class Pane {
     const releases = this.socket.events.flatMap((event) => (event.t === 'release' ? [event] : []));
     for (const event of releases.slice(this.#released)) {
       releaseHomes(this.doc, event.homes);
-      await this.seen(event.n);
+      await this.socket.deliver(CUSTOM_PREFIX + JSON.stringify({ t: 'seen', n: event.n, r: event.r }));
     }
     this.#released = releases.length;
   }

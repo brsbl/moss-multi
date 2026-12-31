@@ -128,9 +128,9 @@ export type ServerEvent =
   | { t: 'mark'; n: number }
   /**
    * To the window that removed these blocks (T9.57): no other window can still type into them, so its undo is to put
-   * them back as copies from now on. Answered with {t:'seen', n} like a mark; the blocks go once it is.
+   * them back as copies from now on. Answered with {t:'seen', n, r}, naming the release; the blocks go once it is.
    */
-  | { t: 'release'; n: number; homes: [client: number, clock: number][] }
+  | { t: 'release'; n: number; r: number; homes: [client: number, clock: number][] }
   /**
    * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
    * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads

@@ -1433,7 +1433,7 @@ export class DocSession {
       // Before anything else this window does: from here its undo of these blocks puts copies back.
       releaseHomes(this.doc, event.homes);
       setTimeout(() => {
-        this.#receipts.heard(event.n);
+        this.#receipts.heard(event.n, event.r);
         this.#receipts.settle(this.#ackedSv.get(this.doc.clientID) ?? 0);
       }, 0);
     } else if (event.t === 'mark') {

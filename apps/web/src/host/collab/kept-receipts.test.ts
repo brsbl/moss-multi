@@ -25,6 +25,14 @@ function windowOf() {
 const seen = (n: number) => ({ t: 'seen', n });
 
 describe('Receipts', () => {
+  it('names the release it answers, so a mark\'s answer never stands for it', () => {
+    const { sent, receipts, clock } = windowOf();
+    receipts.heard(4);
+    receipts.heard(4, 2);
+    receipts.settle(clock());
+    expect(sent).toEqual([{ t: 'seen', n: 4, r: 2 }]);
+  });
+
   it('answers a mark once the server has acked the clock the window had when it heard it', () => {
     const { line, sent, receipts, clock } = windowOf();
     line.insert(0, 'typed');

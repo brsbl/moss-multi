@@ -1206,7 +1206,8 @@ export class DocDO extends YServer<SyncEnv> {
     // A window's receipt (T9.57): small, answered by nothing, never counted as a write.
     if (message.length <= SEEN_MAX_CHARS && message.startsWith('{"t":"seen"')) {
       try {
-        this.#seen(connection, (JSON.parse(message) as { n?: unknown }).n);
+        const receipt = JSON.parse(message) as { n?: unknown; r?: unknown };
+        this.#seen(connection, receipt.n, receipt.r);
       } catch {
         // A malformed receipt confirms nothing.
       }
@@ -3000,7 +3001,7 @@ export class DocDO extends YServer<SyncEnv> {
     const store = this.#store;
     if (!keep || !store) return;
     const behind = keep.behind();
-    const released = keep.releasable(store.lastSeq);
+    const { r, due: released } = keep.releasable();
     if (behind.size === 0 && released.size === 0) return;
     const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
     for (const connection of only ? [only] : this.getConnections()) {
@@ -3008,18 +3009,18 @@ export class DocDO extends YServer<SyncEnv> {
       if (!window) continue;
       const homes = released.get(window);
       // A release is a mark too: one answer covers both.
-      if (homes) this.sendCustomMessage(connection, JSON.stringify({ t: 'release', n: store.lastSeq, homes } satisfies ServerEvent));
+      if (homes) this.sendCustomMessage(connection, JSON.stringify({ t: 'release', n: store.lastSeq, r, homes } satisfies ServerEvent));
       else if (behind.has(window)) this.sendCustomMessage(connection, event);
     }
   }
 
   /** A window's answer to a mark (T9.57): blocks every window has now seen die are collected. */
-  #seen(connection: Connection, n: unknown): void {
+  #seen(connection: Connection, n: unknown, r?: unknown): void {
     const keep = this.#keep;
     const store = this.#store;
     const window = attachmentOf(connection)?.window;
     if (!keep || !store || !window || typeof n !== 'number') return;
-    if (keep.seen(window, n, store.lastSeq)) {
+    if (keep.seen(window, n, store.lastSeq, typeof r === 'number' ? r : null)) {
       keep.collectStable(Date.now());
       // Another window's answer may leave blocks only their deleter's window holds: it is told.
       this.#markSoon();
