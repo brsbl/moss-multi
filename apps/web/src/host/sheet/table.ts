@@ -46,16 +46,34 @@ export function $bodyCells(table: TableNode): TableCellNode[] {
   return cells;
 }
 
+/** The body cell after `cell` in reading order, or null past the last: a walk from it, not a scan of the grid. */
+export function $bodyCellAfter(cell: TableCellNode): TableCellNode | null {
+  for (let next = cell.getNextSibling(); next; next = next.getNextSibling()) if ($isTableCellNode(next)) return next;
+  for (let row = cell.getParent()?.getNextSibling() ?? null; row; row = row.getNextSibling()) {
+    if (!$isTableRowNode(row) || $isHeaderRow(row)) continue;
+    const first = row.getChildren().find($isTableCellNode);
+    if (first) return first;
+  }
+  return null;
+}
+
+/** Whether `cell` is a column title. */
+export const $isHeaderCell = (cell: TableCellNode): boolean => {
+  const row = cell.getParent();
+  return $isTableRowNode(row) && $isHeaderRow(row);
+};
+
 /** A cell with nothing in it: empty paragraphs only. */
 export const $isEmptyCell = (cell: TableCellNode): boolean =>
   cell.getChildren().every((child) => $isParagraphNode(child) && child.getChildren().every((leaf) => $isTextNode(leaf) && leaf.getTextContentSize() === 0));
 
-/** A new last row of empty cells, one per column. */
-export function $appendRow(table: TableNode): void {
+/** A new last row of empty cells, one per column; returns its first cell. */
+export function $appendRow(table: TableNode): TableCellNode {
   const columns = Math.max(1, table.getColumnCount());
   const row = $createTableRowNode();
   for (let index = 0; index < columns; index += 1) {
     row.append($createTableCellNode(TableCellHeaderStates.NO_STATUS).append($createParagraphNode()));
   }
   table.append(row);
+  return row.getFirstChildOrThrow<TableCellNode>();
 }

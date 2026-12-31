@@ -1,13 +1,15 @@
 // Each picked file's result as soon as it has uploaded, a refused one as null (images.pick in uploads.ts reports them),
 // so a Sheet places each chosen picture in its own cell as it lands (docs/design/sheet-page.md). moss's callers still
 // get the landed files together at the end. A listener is for one pick: the next pick to start takes it, so a second
-// pick made while the first still uploads has its own, and each file reaches the pick it was chosen in.
-type Listener = (result: object | null) => void;
+// pick made while the first still uploads has its own, and each file reaches the pick it was chosen in. Its signal,
+// once aborted (she left the note), stops the pick's uploads.
+type Listener = ((result: object | null) => void) & { signal?: AbortSignal };
 let next: Listener | null = null;
 
-/** `listen` hears each result of the next pick to start. Returns a release that drops it if no pick took it. */
-export const onPicked = <T extends object>(listen: (result: T | null) => void): (() => void) => {
-  const mine = listen as Listener;
+/** `listen` hears each result of the next pick to start, which stops uploading once `signal` aborts. Returns a release
+ * that drops it if no pick took it. */
+export const onPicked = <T extends object>(listen: (result: T | null) => void, signal?: AbortSignal): (() => void) => {
+  const mine: Listener = Object.assign((result: object | null) => listen(result as T | null), signal ? { signal } : {});
   next = mine;
   return () => {
     if (next === mine) next = null;
