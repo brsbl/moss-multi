@@ -1,6 +1,6 @@
 // Test-only helpers for the keep-rule harness tests (docs/ARCHITECTURE.md §10.12): a doc socket that names its editor
-// window, a pane that binds Lexical to such a socket, Lexical edits by the text they
-// touch, and readers of the tables the keep rule stores.
+// window, a pane that binds Lexical to such a socket, Lexical edits by the text they touch, and readers of the tables
+// the keep rule stores.
 import { $getRoot, $isElementNode, $isTextNode, type LexicalEditor, type LexicalNode, type TextNode } from 'lexical';
 import { onTestFinished } from 'vitest';
 import * as Y from 'yjs';
