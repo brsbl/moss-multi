@@ -77,7 +77,9 @@ per column of each table, keyed by the Yjs identity of the column's title cell, 
 began, and written in proportion with what the map holds (the first widths written add up to 960). So two people
 dragging different edges at once, in windows of any size, both keep theirs. The table takes the shared
 widths whenever they or its columns change: a peer's resize, an undo or a redo (the map is in the body's undo scope),
-or this viewer's saved layout. An entry that is missing or not a width falls back to the others' average; with none,
+or this viewer's saved layout. A Sheet's tables are left out of the widths each viewer saves for an ordinary note
+(`host/collab/layout-local.ts`), so the widths she set before it became a Sheet come back when it is an ordinary note
+again. An entry that is missing or not a width falls back to the others' average; with none,
 the table has no widths and its columns are equal. When a file write changes any width, a column it leaves out keeps
 the width it showed, and each width it gives is kept exactly; only a drag in the browser, which measures within a
 pixel, leaves a column it moved by one pixel or less as it was.
