@@ -54,6 +54,10 @@ export async function handleExperiments(request: Request, env: ExperimentsEnv): 
   const principal = await resolvePrincipal(request, env);
   if (!principal || principal.type === 'anonymous') return unauthenticated();
   if (principal.type !== 'user') return refuse(403, 'forbidden', 'Experiments are a person’s own setting.');
-  if (item) return set(request, env, principal.id, decodeURIComponent(item[1]!));
+  if (item) {
+    let id: string;
+    try { id = decodeURIComponent(item[1]!); } catch { return refuse(400, 'bad-request', 'That isn’t an experiment.'); }
+    return set(request, env, principal.id, id);
+  }
   return json({ experiments: await read(env, principal.id) }, 200, NO_STORE);
 }
