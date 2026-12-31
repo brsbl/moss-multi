@@ -341,11 +341,15 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
   };
 }
 
+/** The note each editor last offered kept words for: a binding again (a reconnect, a role change) is the same opening. */
+const offeredIn = new WeakMap<LexicalEditor, string>();
+
 /**
  * Once the note's body is bound, and so its comments are here, offers back what the device kept of its comment boxes
- * (kept.ts): once per pane.
+ * (kept.ts): once each time a pane opens the note, not again when its binding is made again, while its boxes stand.
  */
 function offerWhenBound(editor: LexicalEditor, binding: Binding): () => void {
+  if (offeredIn.get(editor) === binding.id) return () => undefined;
   // Only what this page's boxes kept before the note opened: what she types after is hers to send.
   const mark = kept.mark();
   let done = false;
@@ -354,6 +358,7 @@ function offerWhenBound(editor: LexicalEditor, binding: Binding): () => void {
     const state = editor.getRootElement()?.getAttribute(BODY_BINDING_ATTR);
     if (done || (state !== 'live' && state !== 'readonly')) return;
     done = true;
+    offeredIn.set(editor, binding.id);
     observer?.disconnect();
     const model = modelFor(binding.doc);
     void kept.take(binding.id, mark, (words) => landedIn((id) => model.record(id), myPrincipalId(), words))
