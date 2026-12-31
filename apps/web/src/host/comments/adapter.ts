@@ -60,7 +60,12 @@ export function stashCommentBlock(editor: LexicalEditor, nodeKey: string): void 
   if (painter) openedIn.set(painter.docId, editor);
 }
 
-/** The editor note `noteId`'s composer last opened in, and what it opened on (kept-boxes.ts's composerTarget). */
+/** editor's pane closed: the composer no longer names it (kept-boxes.ts's restoreWhenBound stop). */
+export function releaseComposer(editor: LexicalEditor): void {
+  for (const [noteId, opened] of openedIn) if (opened === editor) openedIn.delete(noteId);
+}
+
+/** The editor note `noteId`'s composer last opened in, and what it opened on (kept-boxes.ts's composerBox). */
 export function composerOpenedOn(noteId: string): { editor: LexicalEditor; target: Target } | null {
   const editor = openedIn.get(noteId);
   const target = editor && stashed.get(editor);

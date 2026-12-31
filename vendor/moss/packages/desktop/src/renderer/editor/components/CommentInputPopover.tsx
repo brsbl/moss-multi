@@ -29,7 +29,7 @@ import { acquireCommentUiOpenFlag } from '../utils/comment-ui-open-flag';
 import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
 import { draftKeyOf, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
-import { keepNewComment, sentNewComment } from '@moss-multi/host/comments/kept-boxes'; // moss-multi seam: kept-boxes
+import { keepNewComment } from '@moss-multi/host/comments/kept-boxes'; // moss-multi seam: kept-boxes
 
 export interface CommentInputPopoverProps {
   /** Whether the popover is open */
@@ -241,7 +241,6 @@ export function CommentInputPopover({
       const generation = openGenerationRef.current;
       void answer.then((result) => {
         if (!result.ok) return;
-        sentNewComment(noteId, trimmedText); // moss-multi seam: kept-boxes
         const showing = openGenerationRef.current === generation || (key !== null && openDraftKeyRef.current === key);
         const showsSent = showing && textRef.current.trim() === trimmedText;
         if (showing && !showsSent) return;

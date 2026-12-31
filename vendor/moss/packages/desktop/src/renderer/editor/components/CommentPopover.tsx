@@ -63,7 +63,7 @@ import {
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 // moss-multi seam: kept-boxes (comments.md §16): a reply or an edit being typed is kept on the device as it is typed
-import { closedThread, doneEdit, keepEdit, keepReply, keptEdit, keptReply, sentReply, useKeptThread } from '@moss-multi/host/comments/kept-boxes';
+import { doneEdit, handedBackThread, keepEdit, keepReply, keptEdit, keptReply, useKeptThread } from '@moss-multi/host/comments/kept-boxes';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
 
 const TOOLBAR_HEIGHT = 72;
@@ -698,7 +698,6 @@ export function CommentPopover({
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       if (!nextOpen) {
-        if (shared) closedThread(noteId, root.id, editingId); // moss-multi seam: kept-boxes: closed, its boxes are cleared
         releaseFocusLock();
         setEditingId(null);
         setEditText('');
@@ -708,7 +707,7 @@ export function CommentPopover({
       }
       onOpenChange(nextOpen);
     },
-    [onOpenChange, releaseFocusLock, resetReplyComposer, shared, noteId, root.id, editingId] // moss-multi seam: kept-boxes
+    [onOpenChange, releaseFocusLock, resetReplyComposer]
   );
 
   useEffect(() => {
@@ -729,7 +728,7 @@ export function CommentPopover({
     const edited = editingId ? commentsMap[editingId] ?? shown.commentsMap[editingId] : undefined;
     const unsaved = edited && editNeedsSave(noteId, edited.id, editTextRef.current.trim(), edited.text) ? editTextRef.current : '';
     const handed = handBack(noteId, cause, replyTextRef.current, unsaved, shown.rootId, offeredRef.current, editingId ?? undefined);
-    closedThread(noteId, shown.rootId, editingId); // moss-multi seam: kept-boxes: handed back, the device lets them go
+    handedBackThread(noteId, shown.rootId, editingId); // moss-multi seam: kept-boxes: handed back, held.ts keeps them
     if (!handed && !editingId && !deleteTarget) return;
     setEditingId(null);
     setEditText('');
@@ -762,8 +761,7 @@ export function CommentPopover({
     [noteId, shared]
   );
 
-  // moss-multi seam: kept-boxes (comments.md §16): a thread opens again on the edit it kept, and one that goes clears
-  // its boxes as moss does, the device letting their words go
+  // moss-multi seam: kept-boxes (comments.md §16): a thread opens again on the edit it kept
   useKeptThread(noteId, shared, open, root, replies, editingId, startEdit);
 
   useLayoutEffect(() => {
@@ -954,7 +952,6 @@ export function CommentPopover({
       const images = replyImageUrls;
       const rootId = root.id;
       void answer?.then((result) => {
-        if (result.ok) sentReply(noteId, rootId, text); // moss-multi seam: kept-boxes
         if (result.ok || replyRootRef.current !== rootId) return;
         if (!replyTextRef.current.trim()) setReplyImageUrls(images);
       });

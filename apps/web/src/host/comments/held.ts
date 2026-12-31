@@ -2,16 +2,20 @@
 // typed, or an edit not yet saved, when the comment it was typed under stops being the same comment, or the person
 // can no longer comment. The thread view hands the text here before anything clears it, and the pane offers it back
 // until the person dismisses it. Nothing here puts held text anywhere: it reaches a thread only by the person's own
-// paste, into the thread they choose. It lives in this window's memory alone; nothing is stored or sent.
+// paste, into the thread they choose. It is kept on the device until she dismisses it (kept.ts), and never sent.
 import { splitCommentMentionSegments } from '@moss-desktop/renderer/editor/utils/comment-mentions';
 import { COMMENT_HELD_ATTR, KEEPS_THREAD_ATTR } from '@moss-multi/protocol/dom-contract';
 import { useSyncExternalStore } from 'react';
 import { markKept } from '../collab/unacked.ts';
+import { kept, type Offered } from './kept.ts';
 
-/** Why a thread could not keep a text: its first comment is gone, or the person can no longer comment. */
-export type HeldCause = 'deleted' | 'read-only' | 'gone';
+/**
+ * Why a box could not keep a text: its comment is gone or resolved, the person can no longer comment, a tab she closed
+ * kept it while this one holds newer words, or the server refused it while the box holds newer words.
+ */
+export type HeldCause = 'deleted' | 'read-only' | 'gone' | 'resolved' | 'tab' | 'refused';
 export type HeldKind = 'reply' | 'edit' | 'comment';
-export interface HeldText { id: number; kind: HeldKind; cause: HeldCause; text: string; at: number }
+export interface HeldText { id: number; kind: HeldKind; cause: HeldCause; text: string; at: number; oid?: string }
 
 /**
  * What tells one comment record from another: its id, its author, and the marks the DocDO gave it when it wrote it. An
@@ -80,21 +84,23 @@ function notify(): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** What a dismissal lets go of besides the offered text: words the device kept for it (kept-boxes.ts). */
-const releases = new Map<number, () => void>();
-
 /**
- * Takes a thread view's texts: the reply box's and an edit's that still needs a save, each kept as typed unless it is
- * blank, and words kept on the device for a new comment whose passage is gone (comment), which `release` lets go of
- * once she dismisses them. True when it took anything.
+ * Takes a thread view's texts: the reply box's and an edit's that still needs a save, and a new comment's whose place
+ * is gone, each kept as typed unless it is blank, on the device too until she dismisses it. True when it took anything.
  */
-export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, comment = '', release?: () => void): boolean {
-  const taken: HeldText[] = [];
-  const at = Date.now();
-  if (edit.trim()) taken.push({ id: nextId++, kind: 'edit', cause, text: edit, at });
-  if (reply.trim()) taken.push({ id: nextId++, kind: 'reply', cause, text: reply, at });
-  if (comment.trim()) taken.push({ id: nextId++, kind: 'comment', cause, text: comment, at });
-  if (release) for (const entry of taken) releases.set(entry.id, release);
+export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, comment = ''): boolean {
+  const taken: Offered[] = [];
+  if (edit.trim()) taken.push(kept.offer(docId, 'edit', cause, edit));
+  if (reply.trim()) taken.push(kept.offer(docId, 'reply', cause, reply));
+  if (comment.trim()) taken.push(kept.offer(docId, 'comment', cause, comment));
+  return showOffered(docId, taken);
+}
+
+/** Shows words the device keeps to offer back (kept.ts), each once. True when it showed anything. */
+export function showOffered(docId: string, records: readonly Offered[]): boolean {
+  const shown = new Set((held.get(docId) ?? []).map((entry) => entry.oid));
+  const taken: HeldText[] = records.filter((record) => !shown.has(record.oid))
+    .map(({ oid, kind, cause, text, at }) => ({ id: nextId++, kind, cause, text, at, oid }));
   if (!taken.length) return false;
   held.set(docId, [...(held.get(docId) ?? []), ...taken]);
   // Only this window has it: a reload or a closed tab asks first, as for a closed suggestion's text.
@@ -111,8 +117,8 @@ export function dismissHeld(docId: string, id: number): void {
   const all = held.get(docId) ?? [];
   const left = all.filter((entry) => entry.id !== id);
   if (left.length === all.length) return;
-  releases.get(id)?.();
-  releases.delete(id);
+  const oid = all.find((entry) => entry.id === id)?.oid;
+  if (oid) kept.dismiss(docId, oid);
   if (left.length) held.set(docId, left);
   else {
     held.delete(docId);
@@ -149,6 +155,21 @@ const BECAUSE: Record<HeldCause, Record<HeldKind, string>> = {
     reply: 'The thread you were replying to is gone, so your reply was not added.',
     edit: 'The comment you were editing is gone, so your changes were not saved.',
     comment: 'What you were commenting on is no longer in this note, so your comment was not added.',
+  },
+  resolved: {
+    reply: 'The thread you were replying to was resolved, so your reply was not added.',
+    edit: 'The thread was resolved while you were editing, so your changes were not saved.',
+    comment: 'That thread was resolved, so your comment was not added.',
+  },
+  tab: {
+    reply: 'You wrote this reply in a tab you closed. The reply box here has newer words.',
+    edit: 'You wrote these changes in a tab you closed. The edit here has newer words.',
+    comment: 'You wrote this comment in a tab you closed. The comment box here has newer words.',
+  },
+  refused: {
+    reply: 'This reply couldn’t be added, and the reply box has newer words.',
+    edit: 'These changes couldn’t be saved, and the edit has newer words.',
+    comment: 'This comment couldn’t be added, and the comment box has newer words.',
   },
 };
 

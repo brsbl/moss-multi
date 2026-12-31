@@ -19,6 +19,7 @@ function store(lookups: unknown[], respond: (path: string, init?: RequestInit) =
     leave: vi.fn(),
     setAppState: vi.fn(),
     onHeld: vi.fn(),
+    afterSignOut: vi.fn(async () => undefined),
     // Backoff waits end at once; a lookup's timeout ends only when woken, so a quick answer always beats it.
     sleep: vi.fn(async (ms: number, wake: Promise<void>) => (ms === LOOKUP_TIMEOUT_MS ? wake : undefined)),
   };
@@ -129,6 +130,15 @@ describe('the auth store (the single auth-state writer)', () => {
     expect(await auth.signOut()).toMatchObject({ ok: false });
     expect(auth.get()).toEqual({ status: 'signed-in', user: ADA });
     expect(deps.leave).not.toHaveBeenCalled();
+    expect(deps.afterSignOut, 'what the device keeps stays: the session did not end').not.toHaveBeenCalled();
+  });
+
+  it('lets the device go of what it keeps only once the session has ended, before leaving', async () => {
+    const { auth, deps } = store([{ kind: 'signed-in', user: ADA }], () => Response.json({ success: true }));
+    await auth.resolve();
+    vi.mocked(deps.afterSignOut!).mockImplementation(async () => { expect(deps.leave).not.toHaveBeenCalled(); });
+    await expect(auth.signOut()).resolves.toEqual({ ok: true });
+    expect(deps.afterSignOut).toHaveBeenCalledTimes(1);
   });
 
   it('asks the server when the sign-out response is lost, and leaves for /login when the session is gone', async () => {

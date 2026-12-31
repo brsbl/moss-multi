@@ -7,7 +7,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
  import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 +import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
 +import { draftKeyOf, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
-+import { keepNewComment, sentNewComment } from '@moss-multi/host/comments/kept-boxes'; // moss-multi seam: kept-boxes
++import { keepNewComment } from '@moss-multi/host/comments/kept-boxes'; // moss-multi seam: kept-boxes
  
  export interface CommentInputPopoverProps {
    /** Whether the popover is open */
@@ -72,7 +72,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
  
    const handleSubmit = (currentText?: string) => {
      const nextText = typeof currentText === 'string' ? currentText : text;
-@@ -214,6 +230,31 @@ export function CommentInputPopover({
+@@ -214,6 +230,30 @@ export function CommentInputPopover({
      const created = onCreate(trimmedText, imageUrls.length > 0 ? imageUrls : undefined);
      if (!created) return;
  
@@ -86,7 +86,6 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
 +      const generation = openGenerationRef.current;
 +      void answer.then((result) => {
 +        if (!result.ok) return;
-+        sentNewComment(noteId, trimmedText); // moss-multi seam: kept-boxes
 +        const showing = openGenerationRef.current === generation || (key !== null && openDraftKeyRef.current === key);
 +        const showsSent = showing && textRef.current.trim() === trimmedText;
 +        if (showing && !showsSent) return;
@@ -104,7 +103,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
      // Clear matching draft before closing
      clearMatchingDraft();
  
-@@ -241,6 +282,7 @@ export function CommentInputPopover({
+@@ -241,6 +281,7 @@ export function CommentInputPopover({
    );
  
    return (
@@ -112,7 +111,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
      <Popover.Root open={isVisible} onOpenChange={handleRootOpenChange}>
        <Popover.Anchor virtualRef={virtualRef} />
        <Popover.Portal>
-@@ -289,7 +331,10 @@ export function CommentInputPopover({
+@@ -289,7 +330,10 @@ export function CommentInputPopover({
            <div>
              <CommentTextInput
                value={text}
@@ -124,7 +123,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
                onSubmit={handleSubmit}
                submitDisabled={!hasText && imageUrls.length === 0}
                autoFocus
-@@ -306,6 +351,7 @@ export function CommentInputPopover({
+@@ -306,6 +350,7 @@ export function CommentInputPopover({
          </Popover.Content>
        </Popover.Portal>
      </Popover.Root>

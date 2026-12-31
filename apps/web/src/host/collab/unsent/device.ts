@@ -6,7 +6,7 @@ import { DEVICE_KEY_PATH } from '@moss-multi/protocol/unsent';
 import { heldRead } from '../../leave.ts';
 import { base64ToBytes } from '@moss-multi/protocol/sync';
 import { useSyncExternalStore } from 'react';
-import { forgetJournal, Journal, journalKey, type JournalStorage } from './journal.ts';
+import { COMMENT_PREFIX, forgetJournal, Journal, journalKey, type JournalStorage } from './journal.ts';
 import { openEditStore, type EditStore, type NewEdit, type Sealed } from './store.ts';
 
 export interface Locks {
@@ -31,6 +31,8 @@ export interface Device {
   framed: boolean;
   /** Each kept write's synchronous first copy, until its row is stored (journal.ts); none where there is no storage. */
   journal?: Journal | null;
+  /** Words typed in comment boxes, kept the same way, apart (comments/kept.ts). */
+  comments?: Journal | null;
   seal(data: Uint8Array): Promise<Sealed>;
   open(sealed: Sealed): Promise<Uint8Array>;
 }
@@ -160,9 +162,6 @@ export const deviceReady = (): Promise<Device | null> => ready;
 
 export const isDiscarded = (): boolean => discarded;
 
-/** Whether this tab knows its device yet (deviceReady has settled): before sign-in is known, nothing is kept. */
-export const deviceKnown = (): boolean => current !== undefined;
-
 /**
  * Called once the tab knows who is signed in (host/auth.ts): opens the store and fetches the account's key. A tab
  * signs in at most once; a different person means a new page (sign-out leaves it).
@@ -187,7 +186,8 @@ export function startDevice(signedIn: string | null): void {
     }
     const storage = localStore();
     const journal = storage && keys.journal ? new Journal(storage, keys.journal) : null;
-    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), journal, ...sealerFor(keys.key) });
+    const comments = storage && keys.journal ? new Journal(storage, keys.journal, COMMENT_PREFIX) : null;
+    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), journal, comments, ...sealerFor(keys.key) });
   })();
 }
 
@@ -296,10 +296,26 @@ export async function keptOnDevice(): Promise<boolean> {
       }
     }
     if (unreadable.length) await device.store.remove(unreadable).catch(() => undefined);
-    return readable;
+    return readable || (await commentsKept(device));
   } catch {
     return false;
   }
+}
+
+/** Whether the comment journal holds words of this account's that can be read; ones that cannot go. */
+async function commentsKept(device: Device): Promise<boolean> {
+  const journal = device.comments;
+  if (!journal) return false;
+  let readable = false;
+  for (const { name, copy } of journal.list(device.account)) {
+    try {
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await journal.open(copy)));
+      readable = true;
+    } catch {
+      journal.remove(name);
+    }
+  }
+  return readable;
 }
 
 /** The sign-out's discard (sign-out-guard.ts): everything this account keeps here goes, and nothing more is kept. */

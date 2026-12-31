@@ -13,6 +13,7 @@ import { refuseInput } from '../refusal.ts';
 import { holdShape, PENDING_PICTURE, settleShape } from './areas.ts';
 import { handBack, sameRecord, type Stamped } from './held.ts';
 import { keepSent, settleSent } from './kept-sends.ts';
+import type { Box } from './kept.ts';
 import type { Minted } from './mint.ts';
 import { modelFor, type CommentRecord } from './model.ts';
 import { myPrincipalId } from './people.ts';
@@ -60,7 +61,10 @@ async function post(path: string, body: unknown, method = 'POST', keepalive = fa
     });
     if (response.ok) return { ok: true };
     const answer = (await response.json().catch(() => ({}))) as { error?: unknown };
-    return { ok: false, error: typeof answer.error === 'string' ? answer.error : String(response.status) };
+    if (typeof answer.error === 'string') return { ok: false, error: answer.error };
+    // No answer from the server itself: bb's edge while it is offline or restarting, a timeout, a rate limit.
+    if (response.status >= 500 || response.status === 408 || response.status === 429) return { ok: false, error: 'network' };
+    return { ok: false, error: String(response.status) };
   } catch {
     return { ok: false, error: 'network' };
   }
@@ -138,6 +142,12 @@ export function draftOf(docId: string, slot: DraftSlot): Draft | undefined {
   return held(docId, slot).at(-1);
 }
 
+/** Whether comment id is on its way from this tab: submitted, and not answered yet. */
+export function inFlight(docId: string, id: string): boolean {
+  for (const [key, list] of drafts) if (key.startsWith(docId + '\n') && list.some((draft) => draft.id === id && draft.failed === undefined)) return true;
+  return false;
+}
+
 /** The slot's failed submits, oldest first. */
 export function failedDrafts(docId: string, slot: DraftSlot): Draft[] {
   return held(docId, slot).filter((draft) => draft.failed !== undefined);
@@ -171,13 +181,15 @@ function place(docId: string, slot: DraftSlot, entry: Draft, remove = false): vo
  * `replaces` matches are dropped first, as this submit carries what the composer now holds in their place.
  */
 function submit(
-  docId: string, slot: DraftSlot, draft: Omit<Draft, 'done' | 'failed'>, write: () => Promise<Completion>, replaces: (old: Draft) => boolean,
+  docId: string, slot: DraftSlot, draft: Omit<Draft, 'done' | 'failed'>, write: (replaced: string[]) => Promise<Completion>, replaces: (old: Draft) => boolean,
 ): Draft {
-  for (const old of failedDrafts(docId, slot)) if (replaces(old)) place(docId, slot, old, true);
+  const replaced = failedDrafts(docId, slot).filter(replaces);
+  for (const old of replaced) place(docId, slot, old, true);
   const entry: Draft = { ...draft, done: Promise.resolve<Completion>({ ok: true }) };
   place(docId, slot, entry);
-  entry.done = write().then((result) => {
-    if (result.ok) place(docId, slot, entry, true);
+  entry.done = write(replaced.map((old) => old.id)).then((result) => {
+    // Offered: its words went to the pane's offered texts (kept-sends.ts), as the box holds newer ones.
+    if (result.ok || result.error === 'offered') place(docId, slot, entry, true);
     else if (entry.parentId !== undefined && (result.error === 'parent-missing' || !stillUnder(entry))) {
       // A reply whose thread is gone, or whose parent id now holds another record: its text goes back to the person
       // (held.ts), and no reply box is told of it.
@@ -192,16 +204,16 @@ function submit(
   return entry;
 }
 
-/** Sends a comment or reply, kept on the device until the server answers (kept-sends.ts). */
-export async function send(docId: string, doc: Doc, id: string, body: Record<string, unknown>): Promise<Completion> {
-  const model = modelFor(doc);
-  keepSent(docId, id, body);
-  const result = await sendOnce(docId, id, body, model);
-  settleSent(docId, id, body, result);
-  return result;
+/**
+ * Sends a comment or reply from `box`, kept on the device until the server answers (kept-sends.ts), with the failed
+ * sends it corrects (`retires`) let go in the same step.
+ */
+async function send(docId: string, doc: Doc, id: string, body: Record<string, unknown>, box: Box, under?: Stamped, retires: readonly string[] = []): Promise<Completion> {
+  keepSent(docId, id, body, box, under, retires);
+  return settleSent(docId, doc, id, await sendOnce(docId, id, body, modelFor(doc)));
 }
 
-async function sendOnce(docId: string, id: string, body: Record<string, unknown>, model: ReturnType<typeof modelFor>): Promise<Completion> {
+export async function sendOnce(docId: string, id: string, body: Record<string, unknown>, model: ReturnType<typeof modelFor>): Promise<Completion> {
   for (let attempt = 0; ; attempt += 1) {
     const result = await post(`/api/docs/${encodeURIComponent(docId)}/comments`, { id, ...body });
     // A lost answer to a write that landed: the record is already here.
@@ -242,8 +254,9 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
   const anchor: Anchor = { kind: minted.kind, start: minted.start, end: minted.end, status: 'anchored', quote: minted.quote };
   // A pending area has no picture key yet: it paints as drawn, never as "picture changed".
   modelFor(doc).addPending(id, { ...pendingRecord(text), ...(area ? { area: { ...area, picture: PENDING_PICTURE } } : {}) }, anchor);
-  submit(docId, 'root', { id, text, anchor: minted, ...(area ? { area } : {}) }, () =>
-    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area: drawn(area, drawnOn) } : {}) }), onAnchor);
+  const box: Box = { kind: 'comment', anchor: minted, ...(area ? { area } : {}) };
+  submit(docId, 'root', { id, text, anchor: minted, ...(area ? { area } : {}) }, (replaced) =>
+    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area: drawn(area, drawnOn) } : {}) }, box, undefined, replaced), onAnchor);
   return id;
 }
 
@@ -302,7 +315,8 @@ export function replyTo(docId: string, doc: Doc, parentId: string, text: string)
   const parent = modelFor(doc).record(parentId);
   const under = { doc, record: parent && { id: parentId, author: parent.author, seq: parent.seq, createdAt: parent.createdAt } };
   modelFor(doc).addPending(id, pendingRecord(text, parentId));
-  submit(docId, slot, { id, text, parentId, under }, () => send(docId, doc, id, { text, parentId }), (old) => old.id === id || holds.has(old.id));
+  submit(docId, slot, { id, text, parentId, under }, (replaced) =>
+    send(docId, doc, id, { text, parentId }, { kind: 'reply', rootId: parentId }, under.record, replaced), (old) => old.id === id || holds.has(old.id));
   return id;
 }
 

@@ -2,6 +2,6 @@
 // so a comment sent from it is never kept on the device to be sent again.
 const nothing = (): void => undefined;
 
-export const keepSent: (docId: string, id: string, body: Record<string, unknown>) => void = nothing;
-export const settleSent: (docId: string, id: string, body: Record<string, unknown>, result: { ok: boolean }) => void = nothing;
-export const resendKept: (...args: never[]) => Promise<{ ok: boolean }> = async () => ({ ok: true });
+export const keepSent: (...args: never[]) => void = nothing;
+export const settleSent = <T>(_docId: string, _doc: unknown, _id: string, result: T): T => result;
+export const resendKept: (...args: never[]) => Promise<void> = async () => undefined;

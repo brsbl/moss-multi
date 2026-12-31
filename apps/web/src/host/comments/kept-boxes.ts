@@ -1,47 +1,42 @@
 // The comment boxes' side of the words kept on the device (kept.ts, docs/design/comments.md §16): what each box
-// keeps as she types, what it lets go of when its words are sent or emptied, and, once a note's body is bound again,
-// the box put back where it was with her words in it. Only the newest box opens; the others' words come back when she
-// opens that box (moss's own drafts for a new comment, the thread's reply or edit box). Words whose comment, thread or
-// passage is gone are offered back to copy (held.ts), and the device keeps them until she dismisses them.
+// keeps as she types, and, once a note's body is bound, what a closed tab left put back: the newest box opens where it
+// was with her words in it, the others' words come back when she opens their box (moss's own drafts for a new comment,
+// the thread's reply or edit box), and words whose comment, thread or place is gone are offered back to copy (held.ts).
+// Sends a page left unconfirmed go again then, and whenever the connection comes back.
 import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
 import { commentDraftAtom, OPEN_BLOCK_COMMENT_COMMAND } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
 import { OPEN_COMMENT_THREAD_EVENT } from '@moss-desktop/renderer/editor/utils/comment-entry-point';
 import { getDefaultStore } from 'jotai';
 import { KEY_DOWN_COMMAND, type LexicalEditor } from 'lexical';
-import { useEffect, useRef } from 'react';
-import type { PictureArea } from '@moss-multi/protocol/picture-area';
+import { useEffect } from 'react';
+import { editNeedsSave } from './api.ts';
 import { draftArea, finishPick, partDraftKey, startPick } from './areas.ts';
-import { canComment, composerOpenedOn, isMine } from './adapter.ts';
+import { canComment, composerOpenedOn, isMine, releaseComposer } from './adapter.ts';
 import { resendKept } from './kept-sends.ts';
-import { handBack, type HeldCause } from './held.ts';
-import { kept, type KeptDraft } from './kept.ts';
-import { $mintNode, type Minted } from './mint.ts';
+import { handBack, showOffered, type HeldCause } from './held.ts';
+import { kept, type Box, type KeptRecord } from './kept.ts';
+import { $mintNode } from './mint.ts';
 import { modelFor } from './model.ts';
 import { noteBound, painterOf } from './paint.ts';
 
-/** What note noteId's new-comment box is on now: the words minted at open, or the block and its part. */
-function composerTarget(noteId: string): { anchor: Minted; area?: PictureArea } | null {
+/** The box note noteId's new-comment composer is on now: the words minted at open, or the block and its part. */
+function composerBox(noteId: string): Box | null {
   const opened = composerOpenedOn(noteId);
   const painter = opened && painterOf(opened.editor);
   if (!opened || !painter || painter.docId !== noteId) return null;
   const { editor, target } = opened;
-  if ('text' in target) return target.text ? { anchor: target.text } : null;
+  if ('text' in target) return target.text ? { kind: 'comment', anchor: target.text } : null;
   const anchor = editor.getEditorState().read(() => $mintNode(painter.binding, target.block));
   if (!anchor) return null;
   const area = draftArea(editor, target.block);
-  return area ? { anchor, area } : { anchor };
+  return { kind: 'comment', anchor, ...(area ? { area } : {}) };
 }
 
-/** A new comment's box in note noteId holds text now. */
+/** A new comment's box in note noteId holds text now; empty, it lets its words go. */
 export function keepNewComment(noteId: string, text: string): void {
   if (!noteBound(noteId)) return;
-  const target = composerTarget(noteId);
-  if (target) kept.keep(noteId, { kind: 'comment', ...target }, text);
-}
-
-/** The server took a new comment with text: the box that held it lets its words go, if it still holds them. */
-export function sentNewComment(noteId: string, text: string): void {
-  for (const draft of kept.shownIn(noteId)) if (draft.target.kind === 'comment') kept.forgetIf(noteId, draft.key, text);
+  const box = composerBox(noteId);
+  if (box) kept.keep(noteId, box, text);
 }
 
 /** The reply box of thread rootId holds text now. */
@@ -49,38 +44,19 @@ export function keepReply(noteId: string, rootId: string, text: string): void {
   if (noteBound(noteId)) kept.keep(noteId, { kind: 'reply', rootId }, text);
 }
 
-/** The server took the reply text: the box lets it go, unless something else has been typed in it since. */
-export function sentReply(noteId: string, rootId: string, text: string): void {
-  kept.forgetIf(noteId, 'reply:' + rootId, text);
+/** The reply words thread rootId's box kept, to put back in it. */
+export const keptReply = (noteId: string, rootId: string): string | null => kept.draft(noteId, { kind: 'reply', rootId });
+
+/** Thread rootId's boxes handed their words back (held.ts keeps them now): the boxes' own words go. */
+export function handedBackThread(noteId: string, rootId: string, editingId?: string | null): void {
+  kept.keep(noteId, { kind: 'reply', rootId }, '');
+  if (editingId) kept.keep(noteId, { kind: 'edit', commentId: editingId }, '');
 }
 
-/**
- * Thread rootId closed, or handed its words back (held.ts): its reply box and edit are cleared, as moss clears them,
- * so the device lets their words go too. Only a page that goes with the thread open leaves them to come back.
- */
-export function closedThread(noteId: string, rootId: string, editingId?: string | null): void {
-  kept.forget(noteId, 'reply:' + rootId);
-  if (editingId) kept.forget(noteId, 'edit:' + editingId);
-}
-
-/**
- * A thread view's kept boxes (CommentPopover): opened, it starts the edit of her comment that kept one; gone, or giving
- * way to another thread, it clears its boxes as moss does, and the device lets their words go. A page that goes with
- * the thread open runs none of this, so its words stay to come back.
- */
+/** A thread view (CommentPopover), opened, starts the edit of her comment that kept one. */
 export function useKeptThread<T extends { id: string }>(
   noteId: string, shared: boolean, open: boolean, root: T, replies: readonly T[], editingId: string | null, startEdit: (entry: T) => void,
 ): void {
-  const was = useRef({ shared, noteId, rootId: root.id, editingId });
-  useEffect(() => {
-    const before = was.current;
-    if (before.shared && before.rootId !== root.id) closedThread(before.noteId, before.rootId, before.editingId);
-    was.current = { shared, noteId, rootId: root.id, editingId };
-  });
-  useEffect(() => () => {
-    const before = was.current;
-    if (before.shared) closedThread(before.noteId, before.rootId, before.editingId);
-  }, []);
   useEffect(() => {
     if (!open || !shared || editingId) return;
     const edited = [root, ...replies].find((entry) => isMine(entry) && keptEdit(noteId, entry.id) !== null);
@@ -89,24 +65,20 @@ export function useKeptThread<T extends { id: string }>(
   }, [open, shared, root.id]);
 }
 
-/** The reply words thread rootId's box kept, to put back in it. */
-export const keptReply = (noteId: string, rootId: string): string | null => kept.shown(noteId, 'reply:' + rootId)?.text ?? null;
-
-/** Comment commentId's edit box holds text, the comment's own text being was. */
+/** Comment commentId's edit box holds text, stored as `was`: kept while it still needs a save. */
 export function keepEdit(noteId: string, commentId: string, text: string, was: string): void {
   if (!noteBound(noteId)) return;
-  if (text.trim() === was.trim()) kept.forget(noteId, 'edit:' + commentId);
-  else kept.keep(noteId, { kind: 'edit', commentId }, text);
+  kept.keep(noteId, { kind: 'edit', commentId }, editNeedsSave(noteId, commentId, text.trim(), was) ? text : '');
 }
 
-/** The edit was saved as text, or (text null) discarded with Cancel. */
+/** The edit was saved as text, or (text null) she discarded it with Cancel. */
 export function doneEdit(noteId: string, commentId: string, text: string | null): void {
-  if (text === null) kept.forget(noteId, 'edit:' + commentId);
-  else kept.forgetIf(noteId, 'edit:' + commentId, text);
+  const box: Box = { kind: 'edit', commentId };
+  if (text === null || kept.draft(noteId, box)?.trim() === text.trim()) kept.keep(noteId, box, '');
 }
 
 /** The edit words comment commentId's box kept, to start its edit from. */
-export const keptEdit = (noteId: string, commentId: string): string | null => kept.shown(noteId, 'edit:' + commentId)?.text ?? null;
+export const keptEdit = (noteId: string, commentId: string): string | null => kept.draft(noteId, { kind: 'edit', commentId });
 
 /** Opens moss's comment box on the selected words, as its shortcut does (MarkdownEditor's Cmd+Shift+A). */
 function openOnSelection(editor: LexicalEditor): void {
@@ -129,12 +101,11 @@ function seedComposer(noteId: string, key: string, text: string, part?: string):
  * How draft comes back in editor: a function that opens its box with its words, or the reason it cannot. A box that
  * is not opened now still gets its words when she opens it.
  */
-function placeOf(editor: LexicalEditor, noteId: string, draft: KeptDraft): { open: () => void } | { gone: HeldCause } {
+function placeOf(editor: LexicalEditor, noteId: string, draft: Extract<KeptRecord, { t: 'draft' }>): { open: () => void } | { gone: HeldCause } {
   const painter = painterOf(editor);
   if (!painter) return { gone: 'gone' };
   if (!canComment(noteId)) return { gone: 'read-only' };
-  const target = draft.target;
-  if (target.kind === 'sent') return { gone: 'gone' };
+  const target = draft.box;
   const model = modelFor(painter.binding.doc);
   if (target.kind === 'reply' || target.kind === 'edit') {
     const id = target.kind === 'reply' ? target.rootId : target.commentId;
@@ -182,20 +153,22 @@ function placeOf(editor: LexicalEditor, noteId: string, draft: KeptDraft): { ope
   };
 }
 
-/** Takes the boxes this note kept and puts them back in editor: the newest opens, the gone ones are offered back. */
+/**
+ * Takes what tabs no longer open left for this note and puts it back in editor: the newest box opens, words whose place
+ * is gone are offered back, and kept sends go again.
+ */
 async function restore(editor: LexicalEditor, noteId: string, live: () => boolean): Promise<void> {
-  const drafts = await kept.take(noteId);
-  if (!live() || !drafts.length) return;
-  // What a page sent and the server never confirmed goes again, each once, under its own id.
-  const doc = painterOf(editor)?.binding.doc;
-  for (const draft of drafts) if (draft.target.kind === 'sent' && doc) void resendKept(noteId, doc, draft.target.id, draft.target.body);
+  const taken = await kept.take(noteId);
+  if (!live()) return;
+  showOffered(noteId, taken.offered);
   let opened = false;
-  for (const draft of drafts) {
-    if (draft.target.kind === 'sent') continue;
+  for (const draft of taken.drafts) {
     const place = placeOf(editor, noteId, draft);
     if ('gone' in place) {
-      const kind = draft.target.kind;
-      handBack(noteId, place.gone, kind === 'reply' ? draft.text : '', kind === 'edit' ? draft.text : '', kind === 'comment' ? draft.text : '', () => kept.forget(noteId, draft.key));
+      const kind = draft.box.kind;
+      // Offered first, then the box lets go: the words are kept all along.
+      handBack(noteId, place.gone, kind === 'reply' ? draft.text : '', kind === 'edit' ? draft.text : '', kind === 'comment' ? draft.text : '');
+      kept.keep(noteId, draft.box, '');
       continue;
     }
     if (!opened) {
@@ -203,34 +176,61 @@ async function restore(editor: LexicalEditor, noteId: string, live: () => boolea
       place.open();
     }
   }
+  const doc = painterOf(editor)?.binding.doc;
+  if (doc) void resendKept(noteId, doc);
 }
 
+/** The bound notes' editors, whose kept sends go again when the connection comes back. */
+const boundNotes = new Map<string, LexicalEditor>();
+
+function resendAll(): void {
+  for (const [noteId, editor] of boundNotes) {
+    const doc = painterOf(editor)?.binding.doc;
+    if (doc) void resendKept(noteId, doc);
+  }
+}
+
+if (typeof window !== 'undefined') window.addEventListener('online', resendAll);
+
 /**
- * Once editor's body for noteId is bound (synced, and live or read-only), puts back the boxes this note kept. Called
- * as the painter starts; returns the stop.
+ * Once editor's body for noteId is bound (synced, and live or read-only), puts back what this note kept; each time it
+ * is bound again, as after a reconnect, sends again what is still kept. Called as the painter starts; returns the stop,
+ * which also lets go of the editor.
  */
 export function restoreWhenBound(editor: LexicalEditor, noteId: string): () => void {
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const bound = () => {
-    const state = editor.getRootElement()?.getAttribute(BODY_BINDING_ATTR);
-    return (state === 'live' || state === 'readonly') && noteBound(noteId);
-  };
-  const look = (tries: number) => {
-    timer = null;
+  let restored = false;
+  let wasBound = false;
+  let observer: MutationObserver | null = null;
+  const look = () => {
     if (stopped) return;
-    if (!bound()) {
-      if (tries > 0) timer = setTimeout(() => look(tries - 1), 100);
-      return;
+    const state = editor.getRootElement()?.getAttribute(BODY_BINDING_ATTR);
+    const bound = (state === 'live' || state === 'readonly') && noteBound(noteId);
+    if (bound && !wasBound) {
+      boundNotes.set(noteId, editor);
+      if (!restored) {
+        restored = true;
+        // A frame for the body's first layout, so a box opens beside words that are on the page.
+        requestAnimationFrame(() => {
+          if (!stopped) void restore(editor, noteId, () => !stopped && painterOf(editor) !== undefined);
+        });
+      } else resendAll();
     }
-    // A frame for the body's first layout, so a box opens beside words that are on the page.
-    requestAnimationFrame(() => {
-      if (!stopped) void restore(editor, noteId, () => !stopped && painterOf(editor) !== undefined);
-    });
+    wasBound = bound;
   };
-  if (typeof window !== 'undefined') look(300);
+  const unroot = typeof MutationObserver === 'undefined' ? () => undefined : editor.registerRootListener((root) => {
+    observer?.disconnect();
+    observer = null;
+    if (!root) return;
+    observer = new MutationObserver(look);
+    observer.observe(root, { attributes: true, attributeFilter: [BODY_BINDING_ATTR] });
+    look();
+  });
   return () => {
     stopped = true;
-    if (timer) clearTimeout(timer);
+    observer?.disconnect();
+    unroot();
+    if (boundNotes.get(noteId) === editor) boundNotes.delete(noteId);
+    releaseComposer(editor);
   };
 }

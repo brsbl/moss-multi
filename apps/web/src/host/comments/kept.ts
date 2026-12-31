@@ -1,351 +1,292 @@
-// Words typed in a comment box, kept on this device as they are typed (docs/design/comments.md §16): a new
-// comment's, a reply's, or an edit's, with what the box is on. A page can go with no warning (a frame removed, a
-// phone closing it, a reload), so each change is stored as it is made, never on leaving. What is kept is sealed with
-// the account's device key, as unsent note text is (unsent/device.ts), in a database of its own, so an app built
-// before this one still opens the unsent store as it was. Each tab writes rows of its own, so two tabs with the same
-// box open never overwrite each other's words; a tab that has gone leaves its rows for the next one to take. A box
-// sent, or emptied, lets go of its row; a sign-out clears every row of the account.
+// Words typed in comment boxes, kept on this device as they are typed (docs/design/comments.md §16): a new comment's,
+// a reply's or an edit's, a comment or reply sent and not yet confirmed, and words offered back to copy. Each is one
+// record in the comment journal (unsent/journal.ts, device.comments), sealed and written to localStorage in the same
+// moment as the keystroke, so a page torn down at once (a frame removed, a phone closing it, a reload) loses none of
+// it. There is no other store. A record goes only when the server confirms it, when she empties or discards its box
+// or dismisses what was offered, or once a sign-out has succeeded (device.ts discardKept). Each tab owns the records it
+// wrote, under its owner lock; a tab that has gone leaves them for the next tab that opens the note.
 import type { PictureArea } from '@moss-multi/protocol/picture-area';
-import { COMMENT_DRAFTS_DB, COMMENT_DRAFTS_STORE } from '@moss-multi/protocol/unsent';
-import { deviceKnown, deviceReady, isDiscarded, onDiscard, type Device } from '../collab/unsent/device.ts';
-import type { Sealed } from '../collab/unsent/store.ts';
+import { deviceReady, isDiscarded, onDiscard, ownerLock, type Device } from '../collab/unsent/device.ts';
+import type { Journal } from '../collab/unsent/journal.ts';
+import type { HeldCause, HeldKind, Stamped } from './held.ts';
 import type { Minted } from './mint.ts';
 
-/**
- * What a box is on: words or a block (and a part of a picture) for a new comment, a thread, or a comment; or a comment
- * or reply sent and not yet confirmed (`sent`: its proposed id and the body it was sent with, sent again once).
- */
-export type KeptTarget =
+/** A comment box: a new comment's on its place (words, or a block and the part of its picture), a reply's, an edit's. */
+export type Box =
   | { kind: 'comment'; anchor: Minted; area?: PictureArea }
   | { kind: 'reply'; rootId: string }
-  | { kind: 'edit'; commentId: string }
-  | { kind: 'sent'; id: string; body: Record<string, unknown> };
+  | { kind: 'edit'; commentId: string };
 
-export interface KeptDraft {
-  key: string;
-  target: KeptTarget;
-  text: string;
-  at: number;
+/** A box's identity in its note: two boxes never share one, so the same words in two boxes stay apart. */
+export function boxKey(box: Box): string {
+  if (box.kind === 'reply') return 'reply:' + box.rootId;
+  if (box.kind === 'edit') return 'edit:' + box.commentId;
+  const { area } = box;
+  return 'comment:' + box.anchor.kind + ':' + box.anchor.start + ':' + box.anchor.end + (area ? ':' + [area.x, area.y, area.w, area.h].join(',') : '');
 }
 
-/** A box's key in its note: one per target. */
-export function keyOf(target: KeptTarget): string {
-  if (target.kind === 'sent') return 'sent:' + target.id;
-  if (target.kind === 'reply') return 'reply:' + target.rootId;
-  if (target.kind === 'edit') return 'edit:' + target.commentId;
-  return 'comment:' + target.anchor.kind + ':' + target.anchor.start + ':' + target.anchor.end;
-}
+/** What is kept: a box's words, a send waiting for its answer, or words offered back until she dismisses them. */
+export type KeptRecord =
+  | { t: 'draft'; box: Box; text: string; at: number }
+  | { t: 'send'; id: string; box: Box; body: Record<string, unknown>; under?: Stamped; at: number }
+  | { t: 'offered'; oid: string; kind: HeldKind; cause: HeldCause; text: string; at: number };
 
-/** A kept box, sealed. In the clear only what finding and taking it needs. */
-export interface DraftRow {
-  id: string;
-  account: string;
-  doc: string;
-  /** The tab that writes it; another tab takes it only once that tab's lock is free. */
-  owner: string;
-  at: number;
-  sealed: Sealed;
-}
+export type Offered = Extract<KeptRecord, { t: 'offered' }>;
 
-export interface DraftStore {
-  put(row: DraftRow): Promise<void>;
-  remove(ids: string[]): Promise<void>;
-  list(account: string, doc?: string): Promise<DraftRow[]>;
-  clear(account: string): Promise<void>;
-}
+const keyOf = (record: KeptRecord): string =>
+  record.t === 'draft' ? 'draft:' + boxKey(record.box) : record.t === 'send' ? 'send:' + record.id : 'offered:' + record.oid;
 
-/** Words not touched for this long are dropped when the note is next opened. */
-export const KEPT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-
-const BY_NOTE = 'by-note';
-
-const result = <T>(request: IDBRequest<T>): Promise<T> =>
-  new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-
-const committed = (tx: IDBTransaction): Promise<void> =>
-  new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new DOMException('aborted', 'AbortError'));
-    tx.onerror = () => reject(tx.error ?? new DOMException('failed', 'UnknownError'));
-  });
-
-class IdbDraftStore implements DraftStore {
-  constructor(private readonly db: IDBDatabase) {}
-
-  #tx(mode: IDBTransactionMode): { tx: IDBTransaction; store: IDBObjectStore } {
-    const tx = this.db.transaction(COMMENT_DRAFTS_STORE, mode, mode === 'readwrite' ? { durability: 'strict' } : undefined);
-    return { tx, store: tx.objectStore(COMMENT_DRAFTS_STORE) };
-  }
-
-  async put(row: DraftRow): Promise<void> {
-    const { tx, store } = this.#tx('readwrite');
-    store.put(row);
-    await committed(tx);
-  }
-
-  async remove(ids: string[]): Promise<void> {
-    if (!ids.length) return;
-    const { tx, store } = this.#tx('readwrite');
-    for (const id of ids) store.delete(id);
-    await committed(tx);
-  }
-
-  async list(account: string, doc?: string): Promise<DraftRow[]> {
-    const { tx, store } = this.#tx('readonly');
-    const range = doc === undefined ? IDBKeyRange.bound([account], [account, []]) : IDBKeyRange.only([account, doc]);
-    const rows = await result(store.index(BY_NOTE).getAll(range) as IDBRequest<DraftRow[]>);
-    await committed(tx);
-    return rows;
-  }
-
-  async clear(account: string): Promise<void> {
-    const { tx, store } = this.#tx('readwrite');
-    const keys = await result(store.index(BY_NOTE).getAllKeys(IDBKeyRange.bound([account], [account, []])));
-    for (const key of keys) store.delete(key);
-    await committed(tx);
-  }
-}
-
-async function openDraftStore(): Promise<DraftStore | null> {
-  try {
-    if (typeof indexedDB === 'undefined') return null;
-    const request = indexedDB.open(COMMENT_DRAFTS_DB, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(COMMENT_DRAFTS_STORE, { keyPath: 'id' }).createIndex(BY_NOTE, ['account', 'doc']);
-    };
-    return new IdbDraftStore(await result(request));
-  } catch {
-    return null;
-  }
-}
-
-/** The store in memory: tests. */
-export class MemoryDraftStore implements DraftStore {
-  readonly rows = new Map<string, DraftRow>();
-  async put(row: DraftRow): Promise<void> {
-    this.rows.set(row.id, structuredClone(row));
-  }
-  async remove(ids: string[]): Promise<void> {
-    for (const id of ids) this.rows.delete(id);
-  }
-  async list(account: string, doc?: string): Promise<DraftRow[]> {
-    return [...this.rows.values()].filter((row) => row.account === account && (doc === undefined || row.doc === doc)).map((row) => structuredClone(row));
-  }
-  async clear(account: string): Promise<void> {
-    for (const row of await this.list(account)) this.rows.delete(row.id);
-  }
-}
-
-const ownerLock = (tab: string): string => 'moss-multi:comment-drafts:owner:' + tab;
-const takeLock = (account: string, doc: string): string => 'moss-multi:comment-drafts:take:' + account + ':' + doc;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-/** A box's words with another tab's words for the same box after them, as a failed reply comes back to its box. */
-const joined = (text: string, more: string): string => (text.trim().includes(more.trim()) ? text : text.trim() + '\n\n' + more.trim());
+/** The format a record is written in, as the journal entry's protocol: one this build cannot read is left alone. */
+export const RECORD_VERSION = 1;
 
 export interface KeptPlace {
   device: Device;
-  store: DraftStore;
+  journal: Journal;
 }
 
-type Due = { doc: string; draft: KeptDraft } | null;
+/** What another tab, gone now, left for a note: drafts for its boxes, words to offer back, sends to send again. */
+export interface Taken {
+  drafts: Extract<KeptRecord, { t: 'draft' }>[];
+  offered: Offered[];
+  sends: Extract<KeptRecord, { t: 'send' }>[];
+}
 
-/**
- * One tab's kept boxes. Each change to a box is stored in the order it was made, one write at a time, the newest text
- * of a box replacing any of it not yet written, so a burst of typing is at most one write behind the last key.
- */
-export class KeptDrafts {
+interface Held {
+  record: KeptRecord;
+  /** Its copy in the journal; null until one is written. */
+  name: string | null;
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const textOf = (record: KeptRecord): string => (record.t === 'send' ? (typeof record.body.text === 'string' ? record.body.text : '') : record.text);
+const heldKind = (box: Box): HeldKind => (box.kind === 'reply' ? 'reply' : box.kind === 'edit' ? 'edit' : 'comment');
+const claimLock = (account: string, doc: string): string => 'moss-multi:comment-journal:claim:' + account + ':' + doc;
+
+/** One tab's kept comment words, by note. */
+export class KeptComments {
   #tab: string | null = null;
   /** This tab's id, made on first use: the server's render loads this module, and a Worker makes no random value then. */
   get tab(): string {
     return (this.#tab ??= crypto.randomUUID());
   }
-  /** The newest text of each box this tab holds, by note and key: what a box opened again in this tab shows. */
-  readonly #shown = new Map<string, Map<string, KeptDraft>>();
-  /** Boxes whose newest text is not stored yet, by row id; null lets the row go. */
-  readonly #due = new Map<string, Due>();
-  #writing: Promise<void> | null = null;
-  /** Changes not yet queued for writing: the store is still opening. */
-  readonly #queued = new Set<Promise<void>>();
-  #ready: Promise<KeptPlace | null> | null = null;
+  readonly #notes = new Map<string, Map<string, Held>>();
+  #place: KeptPlace | null = null;
+  #starting: Promise<KeptPlace | null> | null = null;
   #stopped = false;
+  #seq = 0;
+  /** Records whose newest version is not written yet: the next change, or a key stream made, writes them. */
+  readonly #unwritten = new Set<Held>();
 
-  /** `known`: whether the device is known yet; until it is, place waits and this tab has kept nothing. */
-  constructor(private readonly place: () => Promise<KeptPlace | null>, private readonly known: () => boolean = () => true) {
-    // A sign-out that discards what the device keeps (device.ts) lets these go too, whether this tab kept any or not.
-    onDiscard(() => this.discard());
+  constructor(private readonly placeOf: () => Promise<KeptPlace | null>) {
+    // A sign-out that succeeded, in this tab or another: nothing more is kept (device.ts clears the journal).
+    onDiscard(() => this.stop());
   }
 
-  #start(): Promise<KeptPlace | null> {
-    this.#ready ??= this.place().then(async (ready) => {
-      if (!ready) return null;
-      // Held for this tab's life: another tab takes these rows only once it has gone.
-      await ready.device.locks.hold(ownerLock(this.tab)).catch(() => undefined);
-      return ready;
+  /** Resolves once this tab can write: its owner lock is held and every change made before is written. */
+  started(): Promise<KeptPlace | null> {
+    this.#starting ??= this.placeOf().then(async (place) => {
+      if (!place) return null;
+      await place.device.locks.hold(ownerLock(this.tab)).catch(() => undefined);
+      this.#place = place;
+      for (const [doc, held] of this.#notes) for (const entry of held.values()) if (!entry.name) this.#write(doc, entry);
+      return place;
     }).catch(() => null);
-    return this.#ready;
+    return this.#starting;
   }
 
-  #rowId(account: string, doc: string, key: string): string {
-    return account + '\n' + doc + '\n' + key + '\n' + this.tab;
+  #note(doc: string): Map<string, Held> {
+    let held = this.#notes.get(doc);
+    if (!held) this.#notes.set(doc, (held = new Map()));
+    return held;
   }
 
-  /** What this tab shows in box key of note doc, if anything. */
-  shown(doc: string, key: string): KeptDraft | undefined {
-    return this.#shown.get(doc)?.get(key);
-  }
-
-  /** Every box this tab shows for note doc. */
-  shownIn(doc: string): KeptDraft[] {
-    return [...(this.#shown.get(doc)?.values() ?? [])];
-  }
-
-  /** The box on target, in note doc, now holds text; blank text lets it go. */
-  keep(doc: string, target: KeptTarget, text: string): void {
-    if (!text.trim()) {
-      this.forget(doc, keyOf(target));
+  /** Writes entry's record now; the copy it replaces goes only once the new one is written. */
+  #write(doc: string, entry: Held): void {
+    const place = this.#place;
+    if (!place || this.#stopped || isDiscarded()) return;
+    const { device, journal } = place;
+    const name = journal.write({ account: device.account, doc, owner: this.tab, seq: this.#seq++, at: entry.record.at, protocol: RECORD_VERSION }, encoder.encode(JSON.stringify(entry.record)));
+    // None could be written (no key stream yet, or full): the older copy stays. It is tried once more when a key
+    // stream is ready, and again with the next change.
+    if (!name) {
+      if (!this.#unwritten.has(entry)) {
+        this.#unwritten.add(entry);
+        void journal.ready().then(() => {
+          if (this.#notes.get(doc)?.get(keyOf(entry.record)) === entry && this.#unwritten.has(entry) && !entry.name) this.#write(doc, entry);
+        });
+      }
       return;
     }
-    const draft: KeptDraft = { key: keyOf(target), target, text, at: Date.now() };
-    let shown = this.#shown.get(doc);
-    if (!shown) this.#shown.set(doc, (shown = new Map()));
-    shown.set(draft.key, draft);
-    this.#enqueue(doc, draft.key, { doc, draft });
+    this.#unwritten.delete(entry);
+    const old = entry.name;
+    entry.name = name;
+    if (old) journal.remove(old);
   }
 
-  /** Box key of note doc was sent or emptied: its words go, here and on the device. */
-  forget(doc: string, key: string): void {
-    const shown = this.#shown.get(doc);
-    shown?.delete(key);
-    if (shown?.size === 0) this.#shown.delete(doc);
-    this.#enqueue(doc, key, null);
-  }
 
-  /** As forget, only while the box still holds text: a send's answer, with nothing typed since. */
-  forgetIf(doc: string, key: string, text: string): void {
-    const now = this.shown(doc, key);
-    if (now && now.text.trim() === text.trim()) this.forget(doc, key);
-  }
-
-  #enqueue(doc: string, key: string, entry: Due): void {
-    const queued = this.#queue(doc, key, entry).finally(() => this.#queued.delete(queued));
-    this.#queued.add(queued);
-  }
-
-  async #queue(doc: string, key: string, entry: Due): Promise<void> {
-    const ready = await this.#start();
-    if (!ready || this.#stopped || isDiscarded()) return;
-    this.#due.set(this.#rowId(ready.device.account, doc, key), entry);
-    this.#writing ??= this.#write(ready).finally(() => {
-      this.#writing = null;
-    });
-  }
-
-  async #write(ready: KeptPlace): Promise<void> {
-    while (this.#due.size && !this.#stopped) {
-      const [id, entry] = this.#due.entries().next().value as [string, Due];
-      this.#due.delete(id);
-      try {
-        if (!entry) await ready.store.remove([id]);
-        else {
-          const sealed = await ready.device.seal(encoder.encode(JSON.stringify(entry.draft)));
-          // Newer words for this box arrived while sealing: they are written next, and these never land after them.
-          if (this.#due.has(id) || this.#stopped) continue;
-          await ready.store.put({ id, account: ready.device.account, doc: entry.doc, owner: this.tab, at: entry.draft.at, sealed });
-        }
-      } catch {
-        // A store that fails keeps nothing more; the box still holds the words.
-      }
+  /** Puts record in place of the one under its key (null: lets it go). */
+  #set(doc: string, key: string, record: KeptRecord | null): void {
+    if (this.#stopped || isDiscarded()) return;
+    const held = this.#note(doc);
+    const was = held.get(key);
+    if (!record) {
+      held.delete(key);
+      if (was?.name) this.#place?.journal.remove(was.name);
+      if (was) this.#unwritten.delete(was);
+      return;
     }
+    const entry: Held = { record, name: was?.name ?? null };
+    if (was) this.#unwritten.delete(was);
+    held.set(key, entry);
+    this.#write(doc, entry);
+    void this.started();
   }
 
-  /** Resolves once every change made so far is stored. */
-  async flushed(): Promise<void> {
-    while (this.#queued.size || this.#writing) {
-      await Promise.all([...this.#queued]);
-      if (this.#writing) await this.#writing;
-    }
+  #get(doc: string, key: string): KeptRecord | undefined {
+    return this.#notes.get(doc)?.get(key)?.record;
+  }
+
+  /** The box now holds text; blank text is her emptying it, and lets its words go. */
+  keep(doc: string, box: Box, text: string): void {
+    this.#set(doc, 'draft:' + boxKey(box), text.trim() ? { t: 'draft', box, text, at: Date.now() } : null);
+  }
+
+  /** The words this tab keeps for box, if any. */
+  draft(doc: string, box: Box): string | null {
+    const record = this.#get(doc, 'draft:' + boxKey(box));
+    return record?.t === 'draft' ? record.text : null;
   }
 
   /**
-   * Opening note doc: takes the boxes that tabs no longer open left for it, and shows them in this tab, newest first.
-   * Two tabs' words for one box come back together in it, the newer first.
+   * Sending the box's words as comment id: in one step the send is kept, the box's words that it carries go, and the
+   * sends it corrects (`retires`, earlier versions that failed) go, so none of them is sent again.
    */
-  async take(doc: string): Promise<KeptDraft[]> {
-    const ready = await this.#start();
-    if (!ready || this.#stopped || isDiscarded()) return [];
-    const { device, store } = ready;
-    await this.flushed();
-    try {
-      return await device.locks.exclusive(takeLock(device.account, doc), async () => {
-        const live = await device.locks.held();
-        const now = Date.now();
-        const gone: string[] = [];
-        const found: { row: DraftRow; draft: KeptDraft }[] = [];
-        for (const row of await store.list(device.account, doc)) {
-          // This tab's own rows are boxes it still shows; another tab's, only once that tab has gone.
-          if (row.owner === this.tab || live.has(ownerLock(row.owner))) continue;
-          if (now - row.at > KEPT_MAX_AGE_MS) {
-            gone.push(row.id);
-            continue;
-          }
-          try {
-            found.push({ row, draft: JSON.parse(decoder.decode(await device.open(row.sealed))) as KeptDraft });
-          } catch {
-            // Sealed under a key this account no longer has: it can never be read.
-            gone.push(row.id);
-          }
-        }
-        found.sort((a, b) => b.draft.at - a.draft.at);
-        const boxes = new Map<string, { draft: KeptDraft; rows: DraftRow[] }>();
-        for (const { row, draft } of found) {
-          const box = boxes.get(draft.key);
-          if (!box) boxes.set(draft.key, { draft: { ...draft }, rows: [row] });
-          else if (draft.target.kind === 'sent') box.rows.push(row);
-          else {
-            box.draft.text = joined(box.draft.text, draft.text);
-            box.rows.push(row);
-          }
-        }
-        const taken: KeptDraft[] = [];
-        for (const { draft, rows } of boxes.values()) {
-          const id = this.#rowId(device.account, doc, draft.key);
-          // This tab holds the box now: one row of its own, written before the old ones go.
-          await store.put({ id, account: device.account, doc, owner: this.tab, at: draft.at, sealed: await device.seal(encoder.encode(JSON.stringify(draft))) });
-          for (const row of rows) gone.push(row.id);
-          taken.push(draft);
-        }
-        await store.remove(gone);
-        let shown = this.#shown.get(doc);
-        if (!shown) this.#shown.set(doc, (shown = new Map()));
-        for (const draft of taken) if (!shown.has(draft.key)) shown.set(draft.key, draft);
-        return taken;
-      });
-    } catch {
-      return [];
-    }
+  sending(doc: string, id: string, box: Box, body: Record<string, unknown>, under?: Stamped, retires: readonly string[] = []): void {
+    const send: KeptRecord = { t: 'send', id, box, body, ...(under ? { under } : {}), at: Date.now() };
+    this.#set(doc, keyOf(send), send);
+    const draft = this.draft(doc, box);
+    if (draft !== null && draft.trim() === textOf(send).trim()) this.keep(doc, box, '');
+    for (const old of retires) if (old !== id) this.#set(doc, 'send:' + old, null);
   }
 
-  /** The sign-out: nothing more is kept in this tab, and what this account kept on this device goes. */
-  async discard(): Promise<void> {
+  /** This tab's sends of note doc still waiting for an answer, oldest first. */
+  sends(doc: string): Extract<KeptRecord, { t: 'send' }>[] {
+    return [...(this.#notes.get(doc)?.values() ?? [])].map((entry) => entry.record)
+      .filter((record): record is Extract<KeptRecord, { t: 'send' }> => record.t === 'send').sort((a, b) => a.at - b.at);
+  }
+
+  send(doc: string, id: string): Extract<KeptRecord, { t: 'send' }> | undefined {
+    const record = this.#get(doc, 'send:' + id);
+    return record?.t === 'send' ? record : undefined;
+  }
+
+  /** The server has comment id: its send goes. */
+  confirmed(doc: string, id: string): void {
+    this.#set(doc, 'send:' + id, null);
+  }
+
+  /**
+   * The server refused send id: its words become its box's draft again when the box holds none, and are offered back
+   * when it does, so nothing newer is touched. Returns what was offered, for the pane to show (held.ts showOffered).
+   */
+  refused(doc: string, id: string): Offered | null {
+    const send = this.send(doc, id);
+    if (!send) return null;
+    const text = textOf(send);
+    const newer = this.draft(doc, send.box);
+    if (newer === null || !newer.trim()) {
+      // The draft is written before the send goes: in one step, with no moment where neither is kept.
+      this.keep(doc, send.box, text);
+      this.confirmed(doc, id);
+      return null;
+    }
+    const offered = newer.includes(text.trim()) ? null : this.offer(doc, heldKind(send.box), 'refused', text);
+    this.confirmed(doc, id);
+    return offered;
+  }
+
+  /** Words offered back to copy, kept until she dismisses them. */
+  offer(doc: string, kind: HeldKind, cause: HeldCause, text: string): Offered {
+    const record: Offered = { t: 'offered', oid: crypto.randomUUID(), kind, cause, text, at: Date.now() };
+    this.#set(doc, keyOf(record), record);
+    return record;
+  }
+
+  dismiss(doc: string, oid: string): void {
+    this.#set(doc, 'offered:' + oid, null);
+  }
+
+  /**
+   * Opening note doc: takes what tabs no longer open left for it. A gone tab's draft goes in its box when this tab has
+   * no words there; else it is offered back, never written over this tab's newer words. Its sends and offered words
+   * become this tab's. Each is written as this tab's before the gone tab's copy goes.
+   */
+  async take(doc: string): Promise<Taken> {
+    const taken: Taken = { drafts: [], offered: [], sends: [] };
+    const place = await this.started();
+    if (!place || this.#stopped || isDiscarded()) return taken;
+    const { device, journal } = place;
+    try {
+      await device.locks.exclusive(claimLock(device.account, doc), async () => {
+        const live = await device.locks.held();
+        const found: { name: string; record: KeptRecord }[] = [];
+        for (const { name, copy } of journal.list(device.account)) {
+          if (copy.doc !== doc || copy.owner === this.tab || live.has(ownerLock(copy.owner))) continue;
+          if (copy.protocol > RECORD_VERSION) continue;
+          try {
+            found.push({ name, record: JSON.parse(decoder.decode(await journal.open(copy))) as KeptRecord });
+          } catch {
+            // Sealed under a key this account no longer has: it can never be read.
+            journal.remove(name);
+          }
+        }
+        found.sort((a, b) => b.record.at - a.record.at);
+        for (const { name, record } of found) {
+          if (this.#stopped || isDiscarded()) return;
+          if (record.t === 'draft') {
+            const mine = this.draft(doc, record.box);
+            if (mine === null || !mine.trim()) {
+              this.#set(doc, keyOf(record), record);
+              taken.drafts.push(record);
+            } else if (!mine.includes(record.text.trim())) {
+              taken.offered.push(this.offer(doc, heldKind(record.box), 'tab', record.text));
+            }
+          } else if (record.t === 'send') {
+            if (!this.send(doc, record.id)) {
+              this.#set(doc, keyOf(record), record);
+              taken.sends.push(record);
+            }
+          } else if (!this.#get(doc, keyOf(record))) {
+            this.#set(doc, keyOf(record), record);
+            taken.offered.push(record);
+          }
+          journal.remove(name);
+        }
+        // A box whose words are exactly a send's that goes again (a failed send's words given back to retry it): the
+        // send carries them, so the box does not come back with them to be sent twice.
+        for (const send of this.sends(doc)) {
+          if (this.draft(doc, send.box)?.trim() !== textOf(send).trim()) continue;
+          this.keep(doc, send.box, '');
+          taken.drafts = taken.drafts.filter((draft) => boxKey(draft.box) !== boxKey(send.box));
+        }
+      });
+    } catch {
+      // No lock: the next open takes them.
+    }
+    return taken;
+  }
+
+  /** After a sign-out has succeeded: nothing more is kept in this tab (the journal is cleared by device.ts). */
+  stop(): void {
     this.#stopped = true;
-    this.#shown.clear();
-    this.#due.clear();
-    if (!this.known()) return;
-    await this.flushed();
-    const ready = await this.place().catch(() => null);
-    await ready?.store.clear(ready.device.account).catch(() => undefined);
+    this.#notes.clear();
+    this.#unwritten.clear();
   }
 }
 
-/** This tab's kept boxes. */
-export const kept = new KeptDrafts(async () => {
+/** This tab's kept comment words. */
+export const kept = new KeptComments(async () => {
   const device = await deviceReady();
-  if (!device) return null;
-  const store = await openDraftStore();
-  return store ? { device, store } : null;
-}, deviceKnown);
+  return device?.comments ? { device, journal: device.comments } : null;
+});

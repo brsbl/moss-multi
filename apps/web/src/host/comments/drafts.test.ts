@@ -11,6 +11,8 @@ import { rememberRole } from '../access.ts';
 import { refusalMessage, subscribeRefusal } from '../refusal.ts';
 import { carrying, editNeedsSave, failedDraftText, failedReplies, handBack, mutate, onDraftFailed, submitted } from './adapter.ts';
 import { createComment, draftOf } from './api.ts';
+import { resendKept } from './kept-sends.ts';
+import { kept } from './kept.ts';
 import { heldNotice, heldOf } from './held.ts';
 import type { Minted } from './mint.ts';
 import { modelFor } from './model.ts';
@@ -496,4 +498,38 @@ it('an unsaved edit handed back leaves no save of it for its comment, so Edit op
   server.gate = null;
   expect(failedDraftText('doc-edit-held', 'edit:r2'), 'the save that failed late is not given to an edit box').toBeNull();
   expect(heldOf('doc-edit-held').map((entry) => entry.text), 'each text once').toEqual(['Words not saved', 'Words on their way']);
+});
+
+it('a reply sent offline is kept and sent again when the connection comes back, landing once; a corrected one never goes', async () => {
+  const { doc, editor } = boundEditor('doc-resend');
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'p1', text: 'Offline reply' });
+  expect(await submitted('doc-resend', 'reply:p1')).toEqual({ ok: false, error: 'network' });
+  mutate(editor, { type: 'reply', parentId: 'p2', text: 'First version' });
+  expect(await submitted('doc-resend', 'reply:p2')).toEqual({ ok: false, error: 'network' });
+  // Its words given back to the box and corrected, sent again: the first version is retired with it.
+  const offered = failedReplies('doc-resend', 'reply:p2').map((draft) => draft.id);
+  carrying('doc-resend', 'p2', offered, () => mutate(editor, { type: 'reply', parentId: 'p2', text: 'First version, corrected' }));
+  expect(await submitted('doc-resend', 'reply:p2')).toEqual({ ok: false, error: 'network' });
+  expect(kept.sends('doc-resend').map((send) => send.body.text)).toEqual(['Offline reply', 'First version, corrected']);
+  server.mode = 'ok';
+  await resendKept('doc-resend', doc);
+  await resendKept('doc-resend', doc);
+  expect([...server.landed.values()].map((body) => body.text).sort()).toEqual(['First version, corrected', 'Offline reply']);
+  expect(kept.sends('doc-resend'), 'confirmed, the device lets them go').toEqual([]);
+  expect(draftOf('doc-resend', 'reply:p1'), 'and the box no longer offers them to retry').toBeUndefined();
+});
+
+it('a kept reply whose thread was deleted meanwhile is offered back, never posted', async () => {
+  const { doc, editor } = boundEditor('doc-resend-gone');
+  doc.transact(() => doc.getMap('comments').set('c:p1', { author: 'ben', text: 'Root', createdAt: 1, updatedAt: 1, seq: 3, source: 'user' }));
+  server.mode = 'network-before';
+  mutate(editor, { type: 'reply', parentId: 'p1', text: 'Too late' });
+  expect(await submitted('doc-resend-gone', 'reply:p1')).toEqual({ ok: false, error: 'network' });
+  doc.transact(() => doc.getMap('comments').delete('c:p1'));
+  server.mode = 'ok';
+  await resendKept('doc-resend-gone', doc);
+  expect(server.landed.size).toBe(0);
+  expect(kept.sends('doc-resend-gone')).toEqual([]);
+  expect(heldOf('doc-resend-gone').map((entry) => entry.text)).toContain('Too late');
 });

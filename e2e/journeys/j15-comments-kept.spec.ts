@@ -2,8 +2,9 @@
 // typed. A page reloaded, a frame its host removes with no warning, and a phone's page closed with no unload event each
 // leave them, and the note opened again puts the box back where it was with the words in it: a new comment on words,
 // one on part of a picture, a reply, and an edit. A box whose thread is gone offers its words back to copy; two tabs
-// typing in one box both keep theirs; a box sent, and a sign-out, leave nothing behind. A comment or reply sent offline,
-// or whose answer the connection lost, is kept until the server confirms it and sent again by itself, once.
+// typing in one box both keep theirs, the closed one's offered back; a box emptied or sent leaves nothing behind, and a
+// sign-out asks first and then clears it. A comment or reply sent offline, or whose answer the connection lost, is kept
+// until the server confirms it and sent again by itself, once.
 import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import type { LexicalEditor } from 'lexical';
@@ -11,7 +12,6 @@ import type { Actor, Actors } from '../lib/actors.ts';
 import { COMMENT_HELD_ATTR, NAMES } from '../lib/contract.ts';
 import { expect, test, ui } from '../lib/test.ts';
 import { reopen, swallowLifecycle } from '../lib/unsent.ts';
-import { COMMENT_DRAFTS_DB, COMMENT_DRAFTS_STORE } from '../../packages/protocol/src/unsent.ts';
 
 const PEER_TIMEOUT = 10_000;
 const RESTORE_TIMEOUT = 15_000;
@@ -33,27 +33,15 @@ const editBox = (actor: Actor) => thread(actor).locator('[data-comment-edit-comp
 const held = (actor: Actor) => actor.page.locator('[' + COMMENT_HELD_ATTR + ']');
 const picture = (actor: Actor, id: string): Locator => ui.body(actor, id).locator('[data-block-decorator-key]:has(img[alt="The pattern"])').first();
 
-/** The rows kept on this page's device, and whether any of them shows text in the clear. */
+/** The comment journal's prefix in localStorage (apps/web/src/host/collab/unsent/journal.ts COMMENT_PREFIX). */
+const COMMENT_JOURNAL = 'moss-multi:comment-journal:';
+
+/** The records kept on this page's device, and whether any of them shows text in the clear. */
 const keptRows = (actor: Actor, clear: string) =>
-  actor.page.evaluate(({ name, store, clear }) => new Promise<{ rows: number; clear: boolean }>((resolve) => {
-    const request = indexedDB.open(name);
-    request.onupgradeneeded = () => request.transaction?.abort();
-    request.onerror = () => resolve({ rows: 0, clear: false });
-    request.onsuccess = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(store)) {
-        db.close();
-        resolve({ rows: 0, clear: false });
-        return;
-      }
-      const all = db.transaction(store).objectStore(store).getAll();
-      all.onsuccess = () => {
-        db.close();
-        resolve({ rows: all.result.length, clear: JSON.stringify(all.result).includes(clear) });
-      };
-      all.onerror = () => resolve({ rows: 0, clear: false });
-    };
-  }), { name: COMMENT_DRAFTS_DB, store: COMMENT_DRAFTS_STORE, clear });
+  actor.page.evaluate(({ prefix, clear }) => {
+    const values = Object.keys(localStorage).filter((name) => name.startsWith(prefix)).map((name) => localStorage.getItem(name) ?? '');
+    return { rows: values.length, clear: values.some((value) => value.includes(clear)) };
+  }, { prefix: COMMENT_JOURNAL, clear });
 
 async function expectKeptRows(actor: Actor, rows: number, message: string): Promise<void> {
   await expect.poll(async () => (await keptRows(actor, HALF)).rows, { message, timeout: PEER_TIMEOUT }).toBe(rows);
@@ -281,7 +269,7 @@ test('j15-comments-kept: a reply kept for a thread deleted meanwhile is offered 
   await expectKeptRows(back, 0, 'dismissed, the device lets them go');
 });
 
-test('j15-comments-kept: two tabs typing in one reply box both keep their words @p:mean-1', async ({ actors, stack }) => {
+test('j15-comments-kept: two tabs typing in one reply box both keep their words, the closed one’s offered back @p:mean-1', async ({ actors, stack }) => {
   actors.solo('one person, one device, two tabs');
   const { ada, id } = await note(actors, stack.baseUrl);
   await ada.goto('/d/' + id);
@@ -299,10 +287,13 @@ test('j15-comments-kept: two tabs typing in one reply box both keep their words 
   const back = await reopen(actors, ada, '/d/' + id, 'ada-back');
   await waitBound(back, id);
   await expect(thread(back), 'the thread is open again').toBeVisible({ timeout: RESTORE_TIMEOUT });
-  await expect(replyBox(back), 'with both tabs’ words, the newer first').toHaveText(/From the second tab\s*From the first tab/);
+  await expect(replyBox(back), 'with the newer words').toHaveText('From the second tab');
+  await expect(held(back), 'the other tab’s words are offered back, never written over').toContainText('You wrote this reply in a tab you closed.', { timeout: RESTORE_TIMEOUT });
+  if ((await held(back).locator('pre').count()) === 0) await held(back).getByRole('button', { name: 'Show text' }).click();
+  await expect(held(back).locator('pre')).toHaveText('From the first tab');
 });
 
-test('j15-comments-kept: a box emptied, a box sent, and a sign-out leave nothing on the device @p:mean-1', async ({ actors, stack }) => {
+test('j15-comments-kept: a box emptied or sent leaves nothing on the device, and a sign-out asks first, then clears it @p:mean-1', async ({ actors, stack }) => {
   actors.solo('one person, one device');
   const { ada, id } = await note(actors, stack.baseUrl);
   await ada.goto('/d/' + id);
@@ -324,8 +315,12 @@ test('j15-comments-kept: a box emptied, a box sent, and a sign-out leave nothing
   await ada.page.keyboard.type(HALF);
   await expectKeptRows(ada, 1, 'a new comment’s words are kept');
   await ada.page.keyboard.press('Escape');
+  await expectKeptRows(ada, 1, 'a closed box keeps its words');
   await ui.signOutThroughSettings(ada);
-  await expectKeptRows(ada, 0, 'a sign-out clears what the device kept');
+  const confirmation = ada.page.getByRole('alertdialog');
+  await expect(confirmation, 'kept comment words are asked about').toBeVisible({ timeout: PEER_TIMEOUT });
+  await confirmation.getByRole('button', { name: 'Sign out anyway', exact: true }).click();
+  await expectKeptRows(ada, 0, 'signed out, the device lets them go');
 });
 
 for (const kind of ['reply', 'words'] as const) {
