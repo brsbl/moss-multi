@@ -134,6 +134,11 @@ export interface DocLimits {
   structCap: number;
   /** How far past it a write of only deletions, or only formats and properties, may take the note (STRUCT_HEADROOM). */
   structHeadroom: number;
+  /**
+   * The structs kept blocks may hold beyond the note's own (T9.57; STRUCT_CAP, so twice it in all). Past it the oldest
+   * are taken back whatever their age or window.
+   */
+  heldStructCap: number;
   maxConnections: number;
   writeRate: { max: number; windowMs: number };
   awarenessMaxBytes: number;
@@ -452,6 +457,7 @@ export class DocDO extends YServer<SyncEnv> {
     textCharCap: TEXT_CHAR_CAP,
     structCap: STRUCT_CAP,
     structHeadroom: STRUCT_HEADROOM,
+    heldStructCap: STRUCT_CAP,
     maxConnections: MAX_CONNECTIONS,
     writeRate: WRITE_RATE,
     awarenessMaxBytes: AWARENESS_MAX_BYTES,
@@ -3139,6 +3145,7 @@ export class DocDO extends YServer<SyncEnv> {
    * is admitted. `extra`: bytes a write still to come adds (create's title, admitted with its body).
    */
   #admitServerWrite(store: DocStore, diff: Uint8Array, payloads: [string, Uint8Array][], extra = 0): void {
+    this.#capHeld();
     const before = this.#size();
     const after = this.#sizeAfter(before, diff);
     const limit = this.#serverWriteLimit(before, after.size, payloads, after.headroom && !payloads.length);
@@ -3219,7 +3226,19 @@ export class DocDO extends YServer<SyncEnv> {
       // Blocks an open deleter's window holds go once it answers its release.
       this.#markSoon();
     }
+    this.#capHeld();
     return this.#noteLimit(store, update);
+  }
+
+  /**
+   * The hard ceiling on what kept blocks hold (heldStructCap): past it the oldest are taken back whatever their age or
+   * window, until within it. A window that later sends words for one is refused and offered its text back.
+   */
+  #capHeld(): void {
+    const keep = this.#keep;
+    if (!keep?.skeletonCount) return;
+    const over = keep.heldStructs() - this.#limits.heldStructCap;
+    if (over > 0) keep.takeBack(Date.now(), over, true);
   }
 
   #noteLimit(store: DocStore, update: Uint8Array): DocLimit | null {

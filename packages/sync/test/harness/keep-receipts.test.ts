@@ -258,6 +258,31 @@ describe('take-back under the structure limit', () => {
     expect(heldIds(opened), 'and it keeps its insides').toContain(idOf(young));
   });
 
+  it('past the ceiling on what kept blocks hold, the oldest go whatever their age, even while her window is open', async () => {
+    const limits = { ...DocDO.limits } as DocLimits;
+    class Capped extends DocDO {
+      static override limits = limits;
+    }
+    const lines = Array.from({ length: 12 }, (_, i) => 'Line ' + i + ' with **bold** and *slanted* words.');
+    const opened = await note('Keep.\n\n' + lines.join('\n\n') + '\n\nTail.\n', new Backing(), Capped);
+    const { ada } = await deaths(opened, lines.map((_, i): [string, number] => ['Line ' + i + ' with', i * 1_000]));
+    const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
+    const held = room.heldStructs();
+    const newest = skeletonRows(opened.backing).at(-1)!;
+    expect(held).toBeGreaterThan(0);
+    limits.heldStructCap = Math.floor(held / 2);
+    edit(ada.editor, () => {
+      $getRoot().getLastChildOrThrow().insertAfter($createParagraphNode().append($createTextNode('One more.')));
+    });
+    await ada.sync();
+    expect(refusals(ada.socket), 'her line is admitted').toEqual([]);
+    const after = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
+    expect(after.heldStructs(), 'within the ceiling').toBeLessThanOrEqual(limits.heldStructCap);
+    expect(skeletonRows(opened.backing).length, 'some went, though every one is younger than the floor').toBeLessThan(lines.length);
+    expect(skeletonRows(opened.backing).map(idOf), 'the oldest first').toContain(idOf(newest));
+    expect(await opened.dobj.exportMarkdown()).toContain('One more.');
+  });
+
   it('takes the oldest first, as many as asked for, and none younger than TAKE_BACK_FLOOR_MS', async () => {
     const opened = await note(OLD);
     const { ada, t0 } = await deaths(opened, [['Old one', 0], ['Old two', MINUTE], ['Young three', 2 * MINUTE]]);

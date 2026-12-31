@@ -243,9 +243,10 @@ export class KeepRoom {
 
   /**
    * Under the size limit: takes back listed blocks older than the floor, oldest first, `want` structs' worth or all of
-   * them. A window that later sends words for one is refused and offered its text back.
+   * them. `force` (the hard ceiling): whatever their age, and an open deleter's too. A window that later sends words
+   * for one is refused and offered its text back.
    */
-  takeBack(now: number, want = Infinity): number {
+  takeBack(now: number, want = Infinity, force = false): number {
     let freed = 0;
     const homes: Y.Item[] = [];
     const counted = new Map<Y.Item, number>();
@@ -257,8 +258,8 @@ export class KeepRoom {
     const unseen = (row: SkeletonRow) => windows.some((w) => w.id !== row.window && w.seen < row.died && live(w));
     for (const row of this.#skeletons()) {
       if (freed >= want) break;
-      if (now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
-      if (open(row)) {
+      if (!force && now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
+      if (!force && open(row)) {
         if (!row.asked) this.#sql.exec('UPDATE keep_skeletons SET asked = 1 WHERE client = ? AND clock = ?', row.client, row.clock);
         continue;
       }
