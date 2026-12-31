@@ -3,7 +3,7 @@
 // `suggest-delete` validation, continuations, merge, undelete and withdraw, and the cost of ingest and of the
 // body-frame lease check, which grows with neither the doc nor its closed records.
 import * as encoding from 'lib0/encoding';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STATE_CAP_BYTES, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { deleteUpdate, recordDigest, type Spot } from '@moss-multi/core/suggest/apply';
@@ -617,8 +617,9 @@ function deletedRun(client: number, n: number): Uint8Array {
 }
 
 /** Ingest of one fixed `suggest-ops` frame after `closed` closed records, aimed at a chain `depth` accepts deep. */
-function fixedFrameRun(closed: number, depth: number): { first: number; median: number; bytes: number } {
-  const live = seededBody();
+function fixedFrameRun(closed: number, depth: number, seed = seededBody()): { first: number; median: number; sizes: number[] } {
+  const live = new Y.Doc();
+  Y.applyUpdate(live, Y.encodeStateAsUpdate(seed));
   // As in the DocDO: records are written under S, so a close drops S clocks.
   new SuggestionsWriter(live, newSuggestionsClient(live));
   let n = 0;
@@ -650,13 +651,13 @@ function fixedFrameRun(closed: number, depth: number): { first: number; median: 
     return grant.record;
   });
   const times: number[] = [];
-  let bytes = 0;
+  const sizes: number[] = [];
   for (let i = 0; i < 9; i += 1) {
     withLease((who, grant) => {
       // The paragraph's structs alone, as a fork's transaction sends them: encodeStateAsUpdate would add the whole
       // delete set of the note, whose closed records' cleared ops grow it, so the frame would not be fixed.
       const update = encodeFrame({ structs: decodeFrame(frame(live, grant.client, (doc) => append(doc, paragraph('fixed frame of typing')))).structs, ds: new Map() });
-      bytes = Math.max(bytes, update.byteLength);
+      sizes.push(update.byteLength);
       const started = performance.now();
       // Aimed at the chain's first record: it lands in a fresh continuation of the accepted head.
       const result = ingest.ops(who, first, update);
@@ -666,13 +667,33 @@ function fixedFrameRun(closed: number, depth: number): { first: number; median: 
     });
   }
   // The first frame walks the whole chain (as after a wake); later ones ride the compressed path.
-  return { first: times[0], median: median(times), bytes };
+  return { first: times[0], median: median(times), sizes };
 }
 
-/** The first frame is a single sample, so a GC pause can swamp it: keep the best of `n` runs. */
-function fixedFrameBest(closed: number, depth: number, n = 3): { first: number; median: number; bytes: number } {
-  const runs = Array.from({ length: n }, () => fixedFrameRun(closed, depth));
-  return { first: Math.min(...runs.map((r) => r.first)), median: Math.min(...runs.map((r) => r.median)), bytes: Math.max(...runs.map((r) => r.bytes)) };
+/**
+ * Yjs writes a client id as a varint, so one below 2^28 takes a byte less in every struct that names it. A frame names
+ * its lease's client and the seed's, both random, so scenarios compared for one frame size start from one seed, and
+ * the lease and record clients are drawn from a fixed sequence of numbers at or above 2^31.
+ */
+const FRAME_SEED = seededBody();
+
+function sameLengthClients<T>(run: () => T): T {
+  let next = 0;
+  const draws = vi.spyOn(crypto, 'getRandomValues').mockImplementation(<A extends ArrayBufferView | null>(array: A): A => {
+    if (array instanceof Uint32Array) for (let i = 0; i < array.length; i += 1) array[i] = (0x8000_0000 | (Math.imul((next += 1), 0x9e37_79b1) >>> 1)) >>> 0;
+    return array;
+  });
+  try {
+    return run();
+  } finally {
+    draws.mockRestore();
+  }
+}
+
+/** The first frame is a single sample, so a GC pause can swamp it: keep the best of `n` runs, and every frame's size. */
+function fixedFrameBest(closed: number, depth: number, n = 3): { first: number; median: number; sizes: number[] } {
+  const runs = Array.from({ length: n }, () => sameLengthClients(() => fixedFrameRun(closed, depth, FRAME_SEED)));
+  return { first: Math.min(...runs.map((r) => r.first)), median: Math.min(...runs.map((r) => r.median)), sizes: runs.flatMap((r) => r.sizes) };
 }
 
 describe('T5.2 cost: ingest and the lease check are O(frame) @p:mean-2', () => {
@@ -817,7 +838,7 @@ describe('T5.4 cost at fuzz scale @p:mean-2', () => {
     const few = fixedFrameBest(5, 1, 2);
     const many = fixedFrameBest(10_000, 1, 2);
     const deep = fixedFrameBest(5, 5_000, 2);
-    expect(new Set([few.bytes, many.bytes, deep.bytes]).size, 'one fixed frame size in every scenario').toBe(1);
+    expect(new Set([...few.sizes, ...many.sizes, ...deep.sizes]), 'one fixed frame size for every frame of every scenario').toHaveProperty('size', 1);
     console.log(
       `T5.4 fixed frame: ${few.median.toFixed(3)} ms (5 closed, depth 1); ${many.median.toFixed(3)} ms (10 000 closed); ${deep.median.toFixed(3)} ms (depth 5 000); ` +
         `first frame ${few.first.toFixed(3)} / ${many.first.toFixed(3)} / ${deep.first.toFixed(3)} ms`,

@@ -8,13 +8,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+import { LINE_END } from './keys.ts';
 import { EDITOR_DIST, serveEditor, type EditorServer } from './server.ts';
 import { coldAndWarm, collect, loadNotes, meta, report, warmMarks, type LoadNote, type LoadRun } from '../lib/load-timing.ts';
 
 const ENTRY_GZIP_BUDGET = 350 * 1024;
 /** The whole static critical path: the entry plus every chunk it imports statically (editor.json `preload`). */
-// 655, not 650, until the editor bundle leaves out the shared-note comment code it never runs; then back to 650.
-const CRITICAL_GZIP_BUDGET = 655 * 1024;
+const CRITICAL_GZIP_BUDGET = 650 * 1024;
 /** What both engines log for moss's static HTML preview, a sandboxed srcdoc frame that runs no script until Run. */
 const INERT_FRAME = /Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed/;
 const EDITABLE_BUDGET_MS = 1_000;
@@ -226,7 +226,7 @@ test('heavy families load on first use: none for a plain note, then each renders
     );
   try {
     await body.getByText('The last line of the note.').click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await body.evaluate((element, text) => {
       const clipboardData = new DataTransfer();
       clipboardData.setData('text/plain', text);
@@ -280,7 +280,7 @@ test('a newer external reload wins over an older one still waiting on its family
     await write('# Plan\n\nVersion B final\n');
     await expect(body).toContainText('Version B final');
     await body.getByText('Version B final').click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' typed');
     await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).editorFixture.status()), { timeout: 1_000 }).toBe('dirty');
     // Past the chunk's arrival.
@@ -396,7 +396,7 @@ test('a title typed while a reload waits for its chart chunk is kept, and the re
     await page.waitForTimeout(500);
     // The title commits only on blur, Enter or Tab: this typing is a draft the reload must not overwrite.
     await title.click({ timeout: 1_000 });
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' renamed');
     await expect(title).toHaveText('Plan renamed');
     await page.waitForTimeout(3_000);

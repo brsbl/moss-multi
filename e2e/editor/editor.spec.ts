@@ -14,6 +14,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { LINE_END, LINE_START } from './keys.ts';
 import { framePolicy, serveEditor, type EditorServer } from './server.ts';
 import {
   SELECTION_CASES,
@@ -245,7 +246,7 @@ test.describe('embeddable editor', () => {
       await mountNote(page, `# Family\n\n${markdown}`, { comments: existsSync(sidecar) ? readFileSync(sidecar, 'utf8') : null, title: 'Family' });
       // A retitle makes the editor write the whole note, as any edit does.
       await title(page).click();
-      await page.keyboard.press('End');
+      await page.keyboard.press(LINE_END);
       await page.keyboard.type('!');
       expect(await page.evaluate(() => window.editorFixture.flush()), `${name}: flush`).toMatchObject({ kind: 'saved' });
       const golden = readFileSync(join(FAMILIES, 'goldens', `${name}.export.md`), 'utf8');
@@ -387,7 +388,7 @@ test.describe('embeddable editor', () => {
     // Moss saves again, and bb's next write is based on the version before it.
     await page.evaluate(() => window.editorFixture.silentWrite('/Moss/Notes/Plan/Plan.md', '# Plan\n\nMoss saved this\n'));
     await body(page).getByText('Changed in the Mac app').click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' plus bb');
     const banner = page.locator('[data-moss-editor-conflict]');
     await expect(banner).toBeVisible({ timeout: 10_000 });
@@ -409,7 +410,7 @@ test.describe('embeddable editor', () => {
     await expect(body(page).locator('h1')).toHaveText('Section');
     await expect.poll(() => page.evaluate(() => window.editorFixture.events().map((event) => event.kind))).toContain('reloaded');
     await body(page).getByText('Body', { exact: true }).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' more');
     expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
     expect((await files(page))['/Moss/Notes/Plan/Plan.md']).toMatch(/^# Plan\n\n# Section\n\nBody more\n?$/);
@@ -423,7 +424,7 @@ test.describe('embeddable editor', () => {
     const target = body(page).getByText('Line 30', { exact: true });
     await target.scrollIntoViewIfNeeded();
     await target.click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await frames(page);
     const before = await scrollTop(page);
     expect(before, 'the note scrolls').toBeGreaterThan(0);
@@ -445,7 +446,7 @@ test.describe('embeddable editor', () => {
     const seen = await open(page);
     await mountNote(page, '# Plan\n\nFirst line\n');
     await body(page).getByText('First line').click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' bb edit');
     expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
     await page.evaluate(() => window.editorFixture.externalWrite('/Moss/Notes/Plan/Plan.md', '# Plan\n\nThe Mac app rewrote this\n'));
@@ -465,7 +466,7 @@ test.describe('embeddable editor', () => {
     const seen = await open(page);
     await mountNote(page, '# Plan\n\nAlpha beta gamma\n');
     await body(page).getByText('Alpha beta gamma').click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' delta');
     await selectWord(page, 'Alpha beta gamma delta', 'beta');
     await page.keyboard.press('ControlOrMeta+Shift+A');
@@ -517,7 +518,7 @@ test.describe('embeddable editor', () => {
     const seen = await open(page);
     await mountNote(page, '# Plan\n\nFirst line\n');
     await body(page).getByText('First line', { exact: true }).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' mine');
     expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
     await page.evaluate(() => window.editorFixture.externalWrite('/Moss/Notes/Plan/Plan.md', '# Plan\n\nTheirs from Mac\n'));
@@ -528,7 +529,7 @@ test.describe('embeddable editor', () => {
     await expect(body(page).getByText('First line', { exact: true })).toBeVisible();
     expect(await body(page).innerText()).not.toContain('mine');
     await body(page).getByText('First line', { exact: true }).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type('!');
     expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
     expect((await files(page))['/Moss/Notes/Plan/Plan.md']).toMatch(/^# Plan\n\nFirst line!\n?$/);
@@ -542,7 +543,7 @@ test.describe('embeddable editor', () => {
     await mountNote(page, '# Plan\n\nUploads\n');
     const line = body(page).getByText('Uploads', { exact: true });
     await line.click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     const png = readFileSync(join(MEDIA, 'pattern.png')).toString('base64');
     await body(page).evaluate((root, base64) => {
@@ -590,7 +591,7 @@ test.describe('embeddable editor', () => {
     expect(urls.own).toMatch(/^blob:/);
     expect(urls.other).toMatch(/^blob:/);
     await body(page).getByText('Paste here', { exact: true }).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await frames(page);
     await body(page).evaluate((root, { own, other }) => {
       const data = new DataTransfer();
@@ -882,7 +883,7 @@ test.describe('embeddable editor', () => {
     // A host-issued URL for a note the user never opened, as pasted content could carry one.
     const urls = await page.evaluate(({ id, other }) => ({ own: window.editorFixture.assetUrl(id, 'assets/own.png'), other: window.editorFixture.assetUrl(other, 'assets/pattern.png') }), { id: ID, other: OTHER });
     await body(page).getByText('Paste here', { exact: true }).click();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await frames(page);
     await body(page).evaluate((root, { own, other }) => {
       const data = new DataTransfer();
@@ -1287,7 +1288,7 @@ test.describe('desktop editor session commit and naming', () => {
     await page.evaluate((next) => window.editorFixture.externalWrite('/Moss/Notes/Plan/meta.json', JSON.stringify(next, null, 2)), { ...meta('Plan'), commentColors: { a: 2, b: 2 } });
     await expect.poll(() => page.evaluate(() => window.editorFixture.calls().filter((call) => call.op === 'read').length)).toBeGreaterThan(1);
     await body(page).getByText('Alpha', { exact: false }).first().click();
-    await page.keyboard.press('Home');
+    await page.keyboard.press(LINE_START);
     await page.keyboard.type('Edited ');
     expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
     const written = await files(page);
@@ -1453,7 +1454,7 @@ function mountSelectionNote(page: Page, options: { share?: boolean | 'fail' } = 
 /** The note as a save writes it (a retitle makes the editor write the whole file), with the original title line. */
 async function savedSelectionNote(page: Page): Promise<string> {
   await title(page).click();
-  await page.keyboard.press('End');
+  await page.keyboard.press(LINE_END);
   await page.keyboard.type('!');
   expect(await page.evaluate(() => window.editorFixture.flush())).toMatchObject({ kind: 'saved' });
   const written = (await files(page))[`/Moss/Notes/${SELECTION_TITLE}!/${SELECTION_TITLE}!.md`];
