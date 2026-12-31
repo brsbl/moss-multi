@@ -14,7 +14,7 @@
 // both are in the note's journal before the step, so a step cut short is sent again as the same request, or its
 // file put right, before anything else at the next start. A step's journal entry goes once its answer is applied and
 // the note's state saved. The agreed texts move on only once what was written reads back as written.
-import { constants, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
 import { parseFrontmatter } from '@moss-multi/core/frontmatter';
@@ -23,7 +23,7 @@ import { frontmatterOf, parseMoss, renderMoss } from '../moss-format.ts';
 import { checkRoot, confined, type MediaState } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
 import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, TooManyLines, withTail } from './lines.ts';
-import { asideText, cleanTemps, ensureId, settleAsides, hashOf, isMossRel, mtimeOf, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
+import { asideText, cleanTemps, ensureId, settleAsides, hashOf, isMossRel, mtimeOf, putBack, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
 import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
 import { carryMarkers, type Convert, meaningful, sameMeaning, writeBack, type WriteBackFault } from './write-back.ts';
@@ -500,13 +500,7 @@ export class NotesSync {
         // Stopped in the moment the place was empty: the file that stood there goes back, by a link, so a file that
         // appeared meanwhile is never replaced.
         try {
-          try {
-            linkSync(w.aside, target);
-          } catch (error) {
-            // A volume without hard links: an exclusive copy, which never replaces a file either.
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
-            copyFileSync(w.aside, target, constants.COPYFILE_EXCL);
-          }
+          putBack(w.aside, target);
           rmSync(w.aside, { force: true });
         } catch {
           // Something took the place: the aside stays, and is read below as a save.
@@ -764,7 +758,7 @@ export class NotesSync {
     } catch (error) {
       if (error instanceof Stop) throw error;
       // Gone for a moment (moved, or set aside by a write cut short): the next pass finds it.
-      if (!lstatOf(join(this.root, st.rel))) return;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || !lstatOf(join(this.root, st.rel))) return;
       await this.stop(st, 'the file could not be read');
       return;
     }

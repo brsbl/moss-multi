@@ -67,13 +67,7 @@ export function settleAsides(root: string, asides: readonly string[], restore: (
       continue;
     }
     try {
-      // A link, so a file that appeared meanwhile is never replaced; an exclusive copy where links cannot be made.
-      try {
-        linkSync(path, target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
-        copyFileSync(path, target, constants.COPYFILE_EXCL);
-      }
+      putBack(path, target);
       rmSync(path, { force: true });
       back.push(relative(root, target));
     } catch {
@@ -237,7 +231,7 @@ export function swapFile(root: string, rel: string, next: string, expected: stri
     // The folder holds another note now (its file and meta.json replaced): its file goes back, and nothing is placed.
     if (owns && !owns()) {
       try {
-        linkSync(aside, target);
+        putBack(aside, target);
         rmSync(aside, { force: true });
       } catch {
         // Taken meanwhile: the aside stays, kept by the next scan with the versions of the note the folder holds.
@@ -261,6 +255,23 @@ export function swapFile(root: string, rel: string, next: string, expected: stri
     rmSync(temp, { force: true });
   }
   return { result: 'written', aside, ...displacedOf(aside, expected) };
+}
+
+/**
+ * Puts a file set aside back at target, never over a file that appeared meanwhile: by a link when the aside has no
+ * other name, else (a kept version shares it, or the volume has no links) by an exclusive copy, so the note never has a
+ * second name the read gate refuses.
+ */
+export function putBack(aside: string, target: string): void {
+  if ((lstatOf(aside)?.nlink ?? 1) <= 1) {
+    try {
+      linkSync(aside, target);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
+    }
+  }
+  copyFileSync(aside, target, constants.COPYFILE_EXCL);
 }
 
 /** The aside's text when it is not what was expected: a save between the read and the swap. */

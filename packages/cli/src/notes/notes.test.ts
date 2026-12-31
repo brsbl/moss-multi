@@ -1,13 +1,13 @@
 // The notes sync's pieces that need no server: one folder, one writer and no sharing with sync or watch; ids in
 // moss's shape; the earlier versions; the line algebra's rule; and the passage write-back, against a stand-in converter.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseMoss } from '../moss-format.ts';
 import { createApi } from '../api.ts';
 import { runCli } from '../program.ts';
-import { checkFolder, ensureId, lockFolder, notesOwner, stateDirFor, Versions } from './folder.ts';
+import { checkFolder, ensureId, lockFolder, notesOwner, putBack, stateDirFor, Versions } from './folder.ts';
 import { type Forced, type Known, merge3, putBacks } from './lines.ts';
 import { NotesService } from './service-loop.ts';
 import type { NoteState, NotesSync } from './service.ts';
@@ -148,6 +148,13 @@ describe('the passage write-back', () => {
     expect(wb).toEqual({ ok: true, file: '# Note\n\nAlpha %%m:c1:start%%one two%%m:c1:end%% four.\n\nBravo   spaced   line.\n' });
   });
 
+  it('writes into a passage with old-style comment markers, and they stay on their words', async () => {
+    const F = '# Note\n\nBeans {%c:c1%}in April{%/c%} and peas.\n\nLast line.\n';
+    const S0 = await convert(F);
+    const S1 = S0.replace('and peas', 'and herwren peas');
+    expect(await writeBack(F, S0, S1, true, convert)).toEqual({ ok: true, file: '# Note\n\nBeans {%c:c1%}in April{%/c%} and herwren peas.\n\nLast line.\n' });
+  });
+
   it('refuses a write-back that would not come back the same, and the planted faults skip the checks', async () => {
     const F = '# Note\n\nAlpha one.\n\nBravo two.\n';
     const S0 = await convert(F);
@@ -212,5 +219,23 @@ describe('pictures and the upload limit', () => {
       expect.stringMatching(/^notes sync: 12 picture\(s\) in, the last [\d.]+ s after the start; \d+ wait\(s\) for the upload limit, \d+ s in all$/),
       expect.stringMatching(/^first copy complete: 1 notes, 12 pictures, took \d+ s; 1 waiting in the list$/),
     ]);
+  });
+});
+
+describe('a file set aside goes back', () => {
+  it('with no second name when a kept version shares it, and never over a file that appeared', () => {
+    const at = mkdtempSync(join(tmpdir(), 'mm-putback-'));
+    try {
+      writeFileSync(join(at, 'aside'), 'Alpha one.\n');
+      linkSync(join(at, 'aside'), join(at, 'kept'));
+      putBack(join(at, 'aside'), join(at, 'note.md'));
+      expect(readFileSync(join(at, 'note.md'), 'utf8')).toBe('Alpha one.\n');
+      expect(lstatSync(join(at, 'note.md')).nlink).toBe(1);
+      writeFileSync(join(at, 'other'), 'Bravo two.\n');
+      expect(() => putBack(join(at, 'other'), join(at, 'note.md'))).toThrow();
+      expect(readFileSync(join(at, 'note.md'), 'utf8')).toBe('Alpha one.\n');
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
   });
 });

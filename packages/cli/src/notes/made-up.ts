@@ -104,7 +104,7 @@ export function generate(root: string, n: number, seed = 5) {
       else if (k < 0.6) { const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('- [' + (r() < 0.4 ? 'x' : ' ') + '] ' + sentence(4)); lines.push(''); }
       else if (k < 0.68) {
         // A table right under the line before it, or after a blank line.
-        if (r() < 0.5 && lines[lines.length - 1] === '' && lines.length > 1 && !/^(```|#|||---)/.test(lines[lines.length - 2]!)) lines.pop();
+        if (r() < 0.5 && lines[lines.length - 1] === '' && lines.length > 1 && !/^(```|#|\||---)/.test(lines[lines.length - 2]!)) lines.pop();
         lines.push('| ' + words(3).join(' | ') + ' |', '| --- | --- | --- |'); const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('| ' + [sentence(2), sentence(3), pick(WORDS)].join(' | ') + ' |'); lines.push(''); }
       else if (k < 0.73) lines.push('> ' + sentence(9), '');
       else if (k < 0.78) lines.push(F3 + 'moss-callout', 'info', sentence(10), F3, '');

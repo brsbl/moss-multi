@@ -1062,6 +1062,21 @@ describe('layout', () => {
     expect(b.file('Field')).toBe(NOTE.replace('* second', '- second herwren'));
   });
 
+  it('her edit in a passage with old-style comment markers is written in, and the markers stay on their words', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Old'));
+    writeFileSync(b.path('Old'), '# Old\n\nBeans {%c:c1%}in April{%/c%} and peas.\n\nLast line.\n');
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('Old', 'Old.md'))!;
+    b.server.her(st.docId, (t) => t.replace('and peas', 'and herwren peas'));
+    await sync.syncNote(st);
+    await sync.syncNote(st);
+    expect(st.stopped).toBeUndefined();
+    expect(b.server.listText(st.docId)).toBe('');
+    expect(b.file('Old')).toBe('# Old\n\nBeans {%c:c1%}in April{%/c%} and herwren peas.\n\nLast line.\n');
+  });
+
   it('a change that is layout alone, on either side, never stops the note and is never a suggestion', async () => {
     const { b, sync } = layoutBox();
     await sync.round();

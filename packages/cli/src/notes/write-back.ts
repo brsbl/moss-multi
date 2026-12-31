@@ -11,13 +11,12 @@ import { type Hunk, lineDiff, withTail } from './lines.ts';
 export type Convert = (file: string, moss: boolean) => Promise<string>;
 
 const MODERN = /%%m:[^%\n:]+(?::[^%\n:]+)*:(?:start|end)%%/g;
-const LEGACY_OPEN = '{%c:';
-const LEGACY_CLOSE = '{%/c%}';
 const LEGACY = /\{%c:[^%\n}]*%\}|\{%\/c%\}/g;
 
 /** The text without comment markers of either form. */
 export const stripMarkers = (s: string): string => s.replace(MODERN, '').replace(LEGACY, '');
-const hasLegacy = (s: string) => s.includes(LEGACY_OPEN) || s.includes(LEGACY_CLOSE);
+/** Markers of either form, which move with their words alike. */
+const ANY = /%%m:[^%\n:]+(?::[^%\n:]+)*:(?:start|end)%%|\{%c:[^%\n}]*%\}|\{%\/c%\}/g;
 
 const leading = (L: string[]) => {
   let k = 0;
@@ -213,11 +212,10 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     const Fr = oldF.join('\n');
     const Or = oldS.join('\n');
     const Nr = newS.join('\n');
-    if (hasLegacy(Fr)) return { ok: false, reason: 'old-style comment markers in the passage' };
     const markers: { at: number; token: string }[] = [];
     let clean = '';
     let last = 0;
-    for (const m of Fr.matchAll(MODERN)) {
+    for (const m of Fr.matchAll(ANY)) {
       clean += Fr.slice(last, m.index);
       markers.push({ at: clean.length, token: m[0] });
       last = m.index + m[0].length;
