@@ -95,7 +95,7 @@ async function scenario(seed: number, t: Tally): Promise<void> {
   for (const dirent of readdirSync(root, { recursive: true, withFileTypes: true })) {
     if (!dirent.isFile() || !dirent.name.endsWith('.md')) continue;
     const at = join(dirent.parentPath, dirent.name);
-    writeFileSync(at, readFileSync(at, 'utf8').replace(/\n*$/, '\n\n![A view](assets/view-' + seed + '.png)\n'));
+    writeFileSync(at, readFileSync(at, 'utf8').trimEnd() + '\n\n![A view](assets/view-' + seed + '.png)\n');
   }
   const server = new MemoryServer();
   let n = 0;
@@ -271,7 +271,8 @@ async function scenario(seed: number, t: Tally): Promise<void> {
         if (!file.includes(pic) || !doc.text.includes(pic)) fail('picture ' + pic + ' of ' + x.rel);
       }
     }
-    const why = (text: string) => text.replace(/"[^"]*"/g, '"…"').replace(/\([^)]*\.md[^)]*\)/g, '(…)');
+    // Paths and names out, so one reason counts once.
+    const why = (text: string) => text.replace(/"[^"]*"/g, '"…"').split(' (').map((part, i) => (i > 0 && part.includes('.md') ? '…' + part.slice(part.indexOf(')')) : part)).join(' (');
     for (const st of sync.notes.values()) if (st.stopped) t.stops[why(st.stopped.why)] = (t.stops[why(st.stopped.why)] ?? 0) + 1;
     for (const x of typed) {
       if (x.agent && !x.read) {
