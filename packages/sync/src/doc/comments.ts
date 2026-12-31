@@ -1090,8 +1090,9 @@ export function sidecarOf(doc: Y.Doc): Record<string, Record<string, unknown>> {
     const record = value as CommentRecord;
     if (typeof record.text === 'string') records.set(key.slice(2), record);
   }
-  // No prototype: an id such as __proto__ is an ordinary key.
-  const out = Object.create(null) as Record<string, Record<string, unknown>>;
+  // Built from entries: an id such as __proto__ is an own key, and the object an ordinary one, which a Durable Object's
+  // call can pass back (one with no prototype cannot be cloned).
+  const out: [string, Record<string, unknown>][] = [];
   for (const id of [...records.keys()].sort()) {
     const record = records.get(id)!;
     const parent = record.parentId !== undefined ? records.get(record.parentId) : undefined;
@@ -1115,9 +1116,9 @@ export function sidecarOf(doc: Y.Doc): Record<string, Record<string, unknown>> {
       }
       Object.assign(entry, pictureFields(doc, anchor, record, copies));
     }
-    out[id] = entry;
+    out.push([id, entry]);
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 /**
