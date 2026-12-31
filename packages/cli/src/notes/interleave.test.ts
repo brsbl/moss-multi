@@ -6,7 +6,10 @@
 // then saved over before the sync ever read it is not one the sync could keep; those are counted apart.
 // The points come from the seed alone: a pass with no edits is run twice and must pass the same points, and every
 // interleaving must reach its planned point, so the count is the same on any machine, however busy.
-// NOTES_INTERLEAVE_RUNS sets how many scenarios.
+// The scenarios run in shards of SHARD seeds, each its own test with its own time limit, all checked the same way.
+// By default seeds 1 to 200 run (four shards, what CI runs). By hand, the full set:
+//   NOTES_INTERLEAVE_RUNS=1000 npx vitest run --maxWorkers=1 --project unit packages/cli/src/notes/interleave.test.ts
+// NOTES_INTERLEAVE_SEED runs one seed alone.
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +18,8 @@ import { generate, rng } from './made-up.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, Stop } from './service.ts';
 
-const RUNS = Number(process.env.NOTES_INTERLEAVE_RUNS ?? 60);
+const RUNS = Number(process.env.NOTES_INTERLEAVE_RUNS ?? 200);
+const SHARD = 50;
 const scratch = mkdtempSync(join(tmpdir(), 'mm-interleave-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -257,14 +261,17 @@ async function scenario(seed: number, t: Tally): Promise<void> {
   for (const p of [root, stateDir, snapRoot, snapState]) rmSync(p, { recursive: true, force: true });
 }
 
+const only = Number(process.env.NOTES_INTERLEAVE_SEED ?? 0);
+const shards: [number, number][] = only ? [[only, only]] : Array.from({ length: Math.ceil(RUNS / SHARD) }, (_, k) => [k * SHARD + 1, Math.min(RUNS, (k + 1) * SHARD)]);
+
 describe('edits in the gaps inside a pass', () => {
-  it('every word either of them typed is in the file, on the server, or in her list', async () => {
+  it.each(shards)('seeds %i to %i: every word either of them typed is in the file, on the server, or in her list', async (from, to) => {
     const t: Tally = { scenarios: 0, interleavings: 0, words: 0, unread: 0, failures: [], points: {}, stops: {}, keptWhileStopped: 0, sameSpot: 0, sameSpotUnsaved: 0, reworded: 0, planned: 0, offPlan: [] };
-    const only = Number(process.env.NOTES_INTERLEAVE_SEED ?? 0);
-    for (let seed = only || 1; seed <= (only || RUNS); seed++) await scenario(seed, t);
-    console.log('interleave: ' + JSON.stringify({ scenarios: t.scenarios, planned: t.planned, interleavings: t.interleavings, offPlan: t.offPlan.length, wordsChecked: t.words, wordsNeverRead: t.unread, sameSpotGap: t.sameSpot, sameSpotGapNotInVersions: t.sameSpotUnsaved, reworded: t.reworded, stops: t.stops, keptWhileStopped: t.keptWhileStopped, failures: t.failures.length, points: t.points }));
+    for (let seed = from; seed <= to; seed++) await scenario(seed, t);
+    console.log('interleave ' + from + '-' + to + ': ' + JSON.stringify({ scenarios: t.scenarios, planned: t.planned, interleavings: t.interleavings, offPlan: t.offPlan.length, wordsChecked: t.words, wordsNeverRead: t.unread, sameSpotGap: t.sameSpot, sameSpotGapNotInVersions: t.sameSpotUnsaved, reworded: t.reworded, stops: t.stops, keptWhileStopped: t.keptWhileStopped, failures: t.failures.length, points: t.points }));
+    expect(t.scenarios).toBe(to - from + 1);
     expect(t.offPlan.slice(0, 20), 'interleavings that did not reach their planned point').toEqual([]);
     expect(t.interleavings).toBe(t.planned);
     expect(t.failures.slice(0, 20)).toEqual([]);
-  }, 3_600_000);
+  }, 1_200_000);
 });

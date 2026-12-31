@@ -17,7 +17,7 @@ import type { MossFiles, PushResponse } from '@moss-multi/protocol/push';
 import { parseMoss, renderMoss } from '../moss-format.ts';
 import { checkRoot, confined } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
-import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced } from './lines.ts';
+import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, withTail } from './lines.ts';
 import { ensureId, hashOf, isMossRel, metaId, mtimeOf, readRaw, readText, Versions, walkNotes, withEndings } from './folder.ts';
 import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
@@ -513,8 +513,9 @@ export class NotesSync {
    */
   async fileToServer(st: NoteState, F: string, S: string, side = readComments(this.root, st.rel)): Promise<void> {
     this.versions.save(st.docId, withEndings(st.agreedFile, this.raw(st.rel)));
-    const X = await this.convert(F, true);
     const B = st.agreedServer;
+    // The newlines after the last block are the app's (empty paragraphs it keeps there): a file cannot hold them.
+    const X = withTail(await this.convert(F, true), B);
     if (X === B && !this.#commentsChanged(st, side)) {
       st.known.push({ file: F, server: X, from: 'file' });
       st.agreedFile = F;
@@ -584,12 +585,14 @@ export class NotesSync {
 
   /** After a push landed: the file's version where the server kept another becomes one suggestion; then the file. */
   async afterPush(st: NoteState): Promise<void> {
-    const p = st.pending!;
+    const pushed = st.pending!;
     const S2 = await this.remote.export(st.docId);
     if (S2 === null) {
       await this.goneFromApp(st);
       return;
     }
+    // The server keeps the empty paragraphs after the last block (a fresh note's one, say), which the file cannot hold.
+    const p = { ...pushed, X: withTail(pushed.X, S2) };
     const { M, groups } = merge3(p.B, S2, p.X);
     let T = M;
     for (const g of [...groups].sort((a, b) => b.at - a.at)) T = replaceAt(T, g.at, g.len, g.t);
@@ -641,7 +644,7 @@ export class NotesSync {
       }
       // A pushed answer places the held comments' markers where the file has them; a read copy knows nothing of them.
       const G = F === st.agreedFile ? withServerMarkers(F, moss, answer?.moss ? new Set() : new Set(st.heldComments)) : null;
-      if (F !== null && G !== null && G !== F && (await this.convert(G, true)) === st.agreedServer && this.writeFile(st, F, G) === 'written') {
+      if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), st.agreedServer) === st.agreedServer && this.writeFile(st, F, G) === 'written') {
         st.known.push({ file: G, server: st.agreedServer, from: 'server' });
         st.agreedFile = G;
       }
@@ -708,7 +711,7 @@ export class NotesSync {
     if (!file) {
       // The whole note in the file's form, its title line kept: used only when it converts back exactly.
       const whole = renderMoss(V, st.title ?? parseMoss(st.agreedFile).title ?? '', []);
-      if ((await this.convert(whole, true)) === V) file = whole;
+      if (withTail(await this.convert(whole, true), V) === V) file = whole;
     }
     if (file === null) {
       await this.stop(st, 'the app\'s changes could not be written into the file exactly (' + (wb.ok ? '' : wb.reason) + ')');

@@ -72,6 +72,18 @@ export const replaceAt = (text: string, at: number, len: number, lines: string[]
   return all.join('\n');
 };
 
+/** The newlines after a note's last block: empty paragraphs the app keeps there, which a file cannot hold. */
+export const tailOf = (text: string): string => text.slice(bodyEnd(text));
+
+/** text ending in the newlines `like` ends in, in place of its own. */
+export const withTail = (text: string, like: string): string => text.slice(0, bodyEnd(text)) + tailOf(like);
+
+function bodyEnd(text: string): number {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '\n') end--;
+  return end;
+}
+
 export const touches = (a0: number, a1: number, b0: number, b1: number): boolean => a0 <= b1 && b0 <= a1;
 
 /** Whether two ranges overlap; an empty range overlaps what holds it strictly inside, or starts where it is. */

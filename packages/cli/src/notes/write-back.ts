@@ -5,7 +5,7 @@
 // file must convert back to S1 exactly.
 import { DIFF_DELETE, DIFF_EQUAL, makeDiff, xIndex } from '@sanity/diff-match-patch';
 import { parseMoss, remapMarkers } from '../moss-format.ts';
-import { type Hunk, lineDiff } from './lines.ts';
+import { type Hunk, lineDiff, withTail } from './lines.ts';
 
 /** The server's form of a file: what a note created from it would hold. */
 export type Convert = (file: string, moss: boolean) => Promise<string>;
@@ -67,7 +67,8 @@ export type WriteBack = { ok: true; file: string } | { ok: false; reason: string
  * fault skips the checks, as a faulty write-back would.
  */
 export async function writeBack(Fwhole: string, S0: string, S1: string, moss: boolean, convert: Convert, fault: WriteBackFault = ''): Promise<WriteBack> {
-  if (S0 === S1) return { ok: true, file: Fwhole };
+  // Only the newlines after the last block changed (an empty paragraph the app keeps there): nothing for the file.
+  if (withTail(S0, S1) === S1) return { ok: true, file: Fwhole };
   const first = await attempt(Fwhole, S0, S1, moss, convert, fault, false);
   if (first.ok || !first.retry) return first;
   // A passage the file lays out its own way (two bold words where the server holds one bold span, say) cannot always
@@ -225,7 +226,7 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     } catch {
       return { ok: false, reason: 'the converter failed' };
     }
-    if (back !== S1) return { ok: false, reason: 'the passage would not come back the same', retry: laidOut };
+    if (withTail(back, S1) !== S1) return { ok: false, reason: 'the passage would not come back the same', retry: laidOut };
   }
   return { ok: true, file };
 }
