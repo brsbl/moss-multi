@@ -368,6 +368,9 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
     await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await send(ada, text);
   };
+  // A finger's moves come a frame or more apart. Sent at once they are a flick so fast that Chromium flings on, and
+  // takes the next tap, wherever it lands, as the one that stops the fling: no click.
+  const fingerPace = () => new Promise((resolve) => setTimeout(resolve, 50));
   const saved = async (text: string) => {
     await expect.poll(async () => (await rows(ada, id)).some((row) => row.text === text), { timeout: PEER_TIMEOUT }).toBe(true);
     return (await rows(ada, id)).find((row) => row.text === text)!;
@@ -386,7 +389,10 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
     const cdp = await ada.context.newCDPSession(ada.page);
     const y = at.y + at.height / 2;
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + at.width * 0.8, y }] });
-    for (let step = 1; step <= 6; step += 1) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + at.width * (0.8 - step * 0.1), y }] });
+    for (let step = 1; step <= 6; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + at.width * (0.8 - step * 0.1), y }] });
+      await fingerPace();
+    }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await cdp.detach();
   } else {
@@ -406,12 +412,16 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx - 20, y: cy, id: 1 }, { x: cx + 20, y: cy, id: 2 }] });
     for (let step = 1; step <= 8; step += 1) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: cx - 20 - step * 20, y: cy - step * 20, id: 1 }, { x: cx + 20 + step * 20, y: cy + step * 20, id: 2 }] });
+      await fingerPace();
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     const pick = await commentOn(0);
     const box = (await pick.boundingBox())!;
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 }] });
-    for (let step = 1; step <= 8; step += 1) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * (0.2 + step * 0.05), y: box.y + box.height * (0.2 + step * 0.05) }] });
+    for (let step = 1; step <= 8; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * (0.2 + step * 0.05), y: box.y + box.height * (0.2 + step * 0.05) }] });
+      await fingerPace();
+    }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await cdp.detach();
     await send(ada, 'A part, from the full view.');
@@ -429,7 +439,8 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
   await expect(comment(ada), 'Comment goes once the picture is replaced').toHaveCount(0, { timeout: PEER_TIMEOUT });
   await expect(lightbox(ada), 'and the full view stays open').toBeVisible();
   await expect(composerOf(ada), 'no comment box opens on anything else').toHaveCount(0);
-  await ada.page.keyboard.press('Escape');
+  await lightbox(ada).getByRole('button', { name: 'Close lightbox' }).tap();
+  await expect(lightbox(ada)).toHaveCount(0);
   expect((await rows(ada, id)).length).toBe(before);
 
   // A reader opens the full view and gets no Comment.
@@ -438,9 +449,12 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
   const vera = await actors.session(reader, { viewport: PHONE });
   await vera.goto('/d/' + id);
   await expect(ui.body(vera, id)).toHaveAttribute(BODY_BINDING_ATTR, 'readonly', { timeout: BIND_TIMEOUT });
-  await fullView(vera, 0);
+  // The second copy: its comment is on all of it, so a tap opens the full view, not a part's comment.
+  await fullView(vera, 2);
   await shows(vera, 'pattern.png');
   await expect(comment(vera), 'a reader has no Comment').toHaveCount(0);
+  await lightbox(vera).getByRole('button', { name: 'Close lightbox' }).tap();
+  await expect(lightbox(vera)).toHaveCount(0);
 });
 
 test('j15-picture-areas: a commenter Tabs to Add comment and picks a part by keyboard; unsent words stay with their part @p:mean-1 @p:ppl-2', async ({ actors, stack }) => {
