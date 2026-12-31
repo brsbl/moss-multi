@@ -60,7 +60,7 @@ import { BaseCache, sha256Hex } from './doc/bases.ts';
 import { OpAnswers } from './doc/op-answers.ts';
 import { landPush } from './push.ts';
 import { planFileComments, type PlannedComment } from './doc/comment-merge.ts';
-import { remapRanges, renderMarkers, splitMarkers, type MarkerRange } from './moss-markers.ts';
+import { heldMarkers, remapRanges, renderMarkers, splitMarkers, type MarkerRange } from './moss-markers.ts';
 import { unitText } from '@moss-multi/core/comment-units';
 import { decodeRestoreBase, StaleBase, type DecodedBase } from './restore-base.ts';
 import {
@@ -2201,13 +2201,24 @@ export class DocDO extends YServer<SyncEnv> {
     }
     const newText = split ? split.clean : input.newText;
     const agreed = withComments ? new Map(coerceSidecar(input.baseComments ?? {})) : null;
-    /** The note's files, with each held entry as the file has it, so writing them back loses none. */
+    /**
+     * The note's files, with each held entry as the file has it and its markers carried from the pushed text onto the
+     * note, so writing them back loses neither the entry nor its place. One whose words are gone keeps its entry, detached.
+     */
     const files = (base?: string): MossFiles => {
       const moss = this.#mossFiles(base);
-      if (!read?.raw.size) return moss;
+      if (!read?.raw.size || !split) return moss;
       const comments = Object.assign(Object.create(null) as Record<string, Record<string, unknown>>, moss.comments);
-      for (const [id, entry] of read.raw) if (entry && typeof entry === 'object') comments[id] = entry as Record<string, unknown>;
-      return { ...moss, comments };
+      for (const [id, entry] of read.raw) if (entry && typeof entry === 'object' && !Array.isArray(entry)) comments[id] = entry as Record<string, unknown>;
+      const marked = heldMarkers(moss, split, read.held);
+      if (!marked) return { ...moss, comments };
+      for (const id of marked.gone) {
+        const entry = comments[id];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const quote = typeof entry.quote === 'string' && entry.quote ? entry.quote : marked.quotes.get(id);
+        comments[id] = { ...entry, detached: true, ...(quote ? { quote } : {}) };
+      }
+      return { ...moss, text: marked.text, comments };
     };
     const store = await this.#ready();
     const bases = this.#bases;
