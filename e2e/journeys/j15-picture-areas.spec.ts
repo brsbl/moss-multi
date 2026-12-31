@@ -333,6 +333,8 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
   const PHONE = { width: 390, height: 844, mobile: true };
   const markdown = ['A mood board.', '![The pattern](assets/pattern.png)', '![The tiles](assets/tiles.jpg)', '![The pattern](assets/pattern.png)', ...Array.from({ length: 20 }, (_, i) => 'Line ' + (i + 1) + '.')].join('\n\n');
   const { id, ada } = await board(actors, stack.baseUrl, PHONE, markdown);
+  // The note opens before its second picture is uploaded: that picture's first load is a 404, and the reload a remount.
+  ada.expectHttp(404, '/api/docs/' + id + '/assets/tiles.jpg');
   for (const [name, file, type] of [['tiles.jpg', 'pattern.jpg', 'image/jpeg'], ['tiles-new.webp', 'pattern.webp', 'image/webp']] as const) {
     const uploaded = await ada.context.request.post('/api/docs/' + id + '/assets?filename=' + name, {
       headers: { origin: stack.baseUrl, 'content-type': type }, data: readFileSync(new URL('../fixtures/media/' + file, import.meta.url)),
@@ -341,6 +343,7 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
   }
   await ada.page.reload();
   await ui.waitLive(ada, id);
+  await ada.declareRemount(id);
   const pictures = (actor: Actor) => ui.body(actor, id).locator('[data-block-decorator-key]:has(img[data-note-picture])');
   const lightbox = (actor: Actor) => actor.page.locator('[data-moss-media-lightbox]');
   const comment = (actor: Actor) => lightbox(actor).locator('[data-lightbox-comment]');
@@ -353,7 +356,8 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
   };
   /** Comment in the full view: it closes, and the picture \`index\` in the note waits for a part or a tap. */
   const commentOn = async (index: number) => {
-    await tap(ada, comment(ada));
+    // Tapped once it takes a tap: it shows only once the picture it is for has loaded.
+    await comment(ada).tap();
     await expect(lightbox(ada), 'Comment closes the full view').toHaveCount(0);
     const pick = pictures(ada).nth(index).locator('[data-picture-area-pick]');
     await expect(pick, 'the picture it showed waits for a part').toBeVisible();
