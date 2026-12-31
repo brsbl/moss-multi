@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { decodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1 } from '@moss-multi/protocol/sync';
+import { CUSTOM_PREFIX, decodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1 } from '@moss-multi/protocol/sync';
 
 const sockets: FakeSocket[] = [];
 class FakeSocket extends EventTarget {
@@ -335,6 +335,26 @@ it('a hidden idle tab sends no frames or reconnects and immediately re-announces
   expect(clock()).toBeGreaterThan(before);
   expect(session.provider.awareness.getLocalState()).toEqual(state);
   expect(socket.sent.length).toBeGreaterThan(sent);
+});
+
+it('tells the server it left the note on blur, on hiding, on pagehide and on release, and never once disposed', async () => {
+  const socket = latest(); socket.open(); session.provider.synced = true;
+  const lefts = () => socket.sent.filter((frame) => frame === `${CUSTOM_PREFIX}${LEFT_FRAME}`).length;
+  window.dispatchEvent(new Event('blur'));
+  expect(lefts(), 'blur').toBe(1);
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(lefts(), 'hidden').toBe(2);
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(lefts(), 'shown again: no leave').toBe(2);
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
+  expect(lefts(), 'pagehide').toBe(3);
+  session.release();
+  expect(lefts(), 'release').toBe(4);
+  session.dispose();
+  window.dispatchEvent(new Event('blur'));
+  expect(lefts(), 'disposed: its listeners are gone').toBe(4);
 });
 
 it('a persisted pageshow restores the presence and caret saved before pagehide', async () => {

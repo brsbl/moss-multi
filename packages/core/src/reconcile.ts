@@ -90,6 +90,9 @@ const UNSPACED = '\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Thai}\\p{sc=
 const WORD_SOURCE = `[${UNSPACED}]|(?:(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}])+`;
 const wordPattern = () => new RegExp(WORD_SOURCE, 'gu');
 const HAS_WORD = /[\p{L}\p{N}\p{M}]/u;
+const JOINS_WORD = new RegExp(`^(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}]$`, 'u');
+/** Whether one character (a code point) joins its neighbours into a word, as the word tokenizer reads it. */
+export const joinsWord = (char: string): boolean => JOINS_WORD.test(char);
 
 /** JSON with sorted keys, so signatures do not depend on key order. */
 export function stableStringify(value: unknown): string {
