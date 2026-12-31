@@ -193,9 +193,14 @@ export function planFileComments(
 export function changedComments(file: unknown, base: unknown): number {
   const before = new Map(coerceSidecar(base));
   const after = new Map(coerceSidecar(file));
+  // What the server writes for a reader (a picture's part and name) is no change, kept, dropped or older.
   const shape = (entry: SidecarEntry | undefined) => {
-    if (!entry?.parentId) return JSON.stringify(entry ?? null);
-    const { resolvedAt: _at, resolvedBy: _by, ...reply } = entry;
+    if (!entry) return 'null';
+    const { area: _area, pictureLabel: _label, ...words } = entry;
+    void _area;
+    void _label;
+    if (!words.parentId) return JSON.stringify(words);
+    const { resolvedAt: _at, resolvedBy: _by, ...reply } = words;
     void _at;
     void _by;
     return JSON.stringify(reply);

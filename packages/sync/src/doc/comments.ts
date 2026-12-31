@@ -1050,6 +1050,7 @@ export function commentSpans(doc: Y.Doc): MarkSpan[] {
  */
 export function sidecarOf(doc: Y.Doc): Record<string, Record<string, unknown>> {
   const map = doc.getMap<unknown>('comments');
+  const copies = new Map<string, Y.Item[]>();
   const records = new Map<string, CommentRecord>();
   for (const [key, value] of map) {
     if (!key.startsWith('c:') || !value || typeof value !== 'object') continue;
@@ -1079,9 +1080,29 @@ export function sidecarOf(doc: Y.Doc): Record<string, Record<string, unknown>> {
         entry.detached = true;
         if (typeof anchor?.quote === 'string' && anchor.quote) entry.quote = anchor.quote;
       }
+      Object.assign(entry, pictureFields(doc, anchor, record, copies));
     }
     out[id] = entry;
   }
+  return out;
+}
+
+/**
+ * What a root on a picture says of it in comments.json, for a reader such as an agent (comments.md §15): `picture`, the
+ * picture as the note writes it (its source and alt text, and which copy when the note holds it more than once);
+ * `area`, the part it covers; `pictureLabel`, its name when the comment was made, which still names it once detached.
+ * Moss ignores them, and a push reads none of them as a change.
+ */
+function pictureFields(doc: Y.Doc, anchor: Partial<Anchor> | undefined, record: CommentRecord, copies: Map<string, Y.Item[]>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const on = anchor?.status === 'anchored' && typeof anchor.start === 'string' ? pictureOn(doc, anchor as Anchor) : null;
+  if (on) {
+    const copy = pictureCopy(doc, anchor as Anchor, copies);
+    out.picture = { src: on.src.slice(0, MAX_QUOTE), ...(on.alt ? { alt: on.alt } : {}), ...(copy ?? {}) };
+  }
+  const area = coerceStoredArea(record.area) ?? coerceArea(record.area);
+  if (area) out.area = area;
+  if (typeof record.pictureLabel === 'string' && record.pictureLabel.trim()) out.pictureLabel = record.pictureLabel;
   return out;
 }
 
