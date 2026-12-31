@@ -10,7 +10,7 @@ import { createConverterEditor } from '@moss-multi/sync/converter';
 import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
 import { bindRegisters } from '@moss-multi/sync/registers';
 import { isOwnOrigin, syncUnderOrigin } from './origins.ts';
-import { copyBookkeeping, createBindingUndoManager } from './undo.ts';
+import { copyBookkeeping, createBindingUndoManager, tidyBookkeeping } from './undo.ts';
 
 const noop = () => {};
 const provider = {
@@ -393,6 +393,39 @@ describe('a large undo of peer-authored lines keeps its authorship bookkeeping O
       expect(spent.get(lines), `${lines} lines`).toBeLessThanOrEqual(16 * items * Math.log2(items));
     }
     // Four times the lines: about 4.8 times the work at K log K, 16 times when quadratic.
+    expect(spent.get(2_000)! / spent.get(500)!, 'growth from 500 to 2,000 lines').toBeLessThan(6);
+  }, 120_000);
+});
+
+describe('a large undo keeps its text-map tidy O(K log K) (T9.57) @p:col-3', () => {
+  const work = async (lines: number) => {
+    const { ada, ben, dispose } = await pair(() => {
+      for (let i = 0; i < lines; i++) $getRoot().append($createParagraphNode().append($createTextNode('Line ' + i + '.')));
+    });
+    try {
+      const full = ada.text();
+      // A line removed and a character cut from each line kept: delete ranges of their own, in blocks the step changed.
+      ada.step(() => {
+        $getRoot().getChildren().forEach((line, i) => {
+          if (i % 2 === 1) line.remove();
+          else ((line as ElementNode).getFirstChild() as TextNode).spliceText(0, 1, '');
+        });
+      });
+      tidyBookkeeping.work = 0;
+      ada.undo.undo(); ada.undo.redo(); ada.undo.undo();
+      const spent = tidyBookkeeping.work;
+      await expectBoth(ada, ben, text => expect(text).toBe(full));
+      return spent;
+    } finally { dispose(); }
+  };
+  it('undo, redo and undo of cutting into 2,000 lines stays within K log K', async () => {
+    const spent = new Map<number, number>();
+    for (const lines of [500, 2_000]) {
+      spent.set(lines, await work(lines));
+      expect(spent.get(lines), 'the tidy looks at the lines it changed').toBeGreaterThan(lines);
+      const items = lines * 3;
+      expect(spent.get(lines), lines + ' lines').toBeLessThanOrEqual(16 * items * Math.log2(items));
+    }
     expect(spent.get(2_000)! / spent.get(500)!, 'growth from 500 to 2,000 lines').toBeLessThan(6);
   }, 120_000);
 });
