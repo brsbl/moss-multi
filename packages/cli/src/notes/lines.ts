@@ -317,7 +317,12 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30): For
       const known = new Set([...Pr, ...Br]);
       const solid = (xs: string[]) => xs.filter((l) => l.trim() !== '');
       const Fc = solid(Fr).filter((l) => known.has(l));
-      if (same(Fr, Pr) || (same(Fc, solid(Pr)) && !same(Fc, solid(Br)) && Fc.length > 0)) {
+      // Or the edit's own lines back as they were and its new ones gone, whatever the diff paired beside them: a
+      // neighbouring line the saver changed too can pull the edit into a larger region that matches neither side.
+      const was = solid(P.slice(h.a0, h.a1));
+      const now = solid(Bl.slice(h.b0, h.b1));
+      const back = was.length > 0 && now.length > 0 && was.every((l) => Fr.includes(l)) && now.every((l) => !Fr.includes(l) && !Xl.includes(l));
+      if (same(Fr, Pr) || (same(Fc, solid(Pr)) && !same(Fc, solid(Br)) && Fc.length > 0) || back) {
         if (!elsewhere(Br, d[0], d[1])) out.push({ a0: e0, a1: e1, kind: 'putback' });
         continue;
       }

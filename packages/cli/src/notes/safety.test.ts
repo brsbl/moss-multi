@@ -297,6 +297,30 @@ describe('a sync stopped part way', () => {
     expect(b.server.replays).toBeGreaterThan(0);
   });
 
+  it('stopped after a push landed, its answer no longer kept: op-done, and the note is read, not stopped', async () => {
+    const b = await box({ Agenda: 'Alpha one two.\n' });
+    const st = b.st('Agenda');
+    b.save('Agenda', b.file('Agenda').replace('two.', 'two agentonce.'));
+    let once = true;
+    b.server.hook = (point) => {
+      if (point === 'after-push' && once) {
+        once = false;
+        b.server.her(st.docId, (t) => t.replace('Alpha', 'Alpha herlater'));
+        for (const op of b.server.ops.keys()) b.server.spent.add(op);
+        throw new Stop('killed');
+      }
+    };
+    await expect(b.sync.syncNote(st)).rejects.toThrow('killed');
+    b.restart();
+    for (let i = 0; i < 2; i++) await b.sync.round();
+    const text = b.server.docs.get(b.st('Agenda').docId)!.text;
+    expect(text.split('agentonce')).toHaveLength(2);
+    expect(b.file('Agenda')).toContain('herlater');
+    expect(b.file('Agenda')).toContain('agentonce');
+    expect(b.st('Agenda').stopped).toBeUndefined();
+    expect(b.server.replays).toBeGreaterThan(0);
+  });
+
   it('stopped after a create landed but before its answer: one note in the app, tied to the file', async () => {
     const b = await box({});
     b.server.hook = (point) => {

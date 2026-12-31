@@ -68,6 +68,8 @@ export class MemoryServer {
   ops = new Map<string, Answer>();
   /** Requests answered from ops, for tests. */
   replays = 0;
+  /** For tests: op ids whose answers are no longer kept; sent again, a push under one is answered op-done. */
+  spent = new Set<string>();
   hook?: (point: ServerPoint, docId: string) => void;
   /** For tests: each suggestion keeps only part of what was sent. */
   partialSuggestions = false;
@@ -124,6 +126,10 @@ export class MemoryServer {
   #replay<K extends Answer['kind']>(op: string, kind: K): Extract<Answer, { kind: K }>['v'] | null {
     const a = this.ops.get(op);
     if (!a) return null;
+    if (this.spent.has(op) && a.kind === 'push') {
+      this.replays++;
+      return { ok: false, reason: 'op-done' } as never;
+    }
     if (a.kind !== kind) throw new CliError(1, 'op-reused', 409);
     this.replays++;
     return a.v as never;

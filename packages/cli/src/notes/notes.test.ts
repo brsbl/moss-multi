@@ -93,6 +93,19 @@ describe('ids and earlier versions', () => {
 const known = (...servers: string[]): Known[] => servers.map((server, i) => ({ file: server, server, from: i === 0 ? 'adopt' : 'server' }));
 
 describe('the rule', () => {
+  it('an old save that puts back her edit and also changes the line after it still keeps her words', () => {
+    const S0 = ['- [x] Raven falcon meadow garnet.', '', 'Compass canyon linen orchard raven cedar ridge saffron.', '', 'Falcon umber silver tundra walnut falcon fable pebble sorrel compass delta fable copper.', ''].join('\n');
+    const S1 = S0 + '\nPlover agtone marrow cobble iris.\n';
+    const S2 = S1.replace('saffron.', 'saffron. herword');
+    // The old save: the text before both, with a word of the agent's on the next line. The diff pairs her line with it.
+    const X = S0.replace('copper.', 'copper. agttwo');
+    const history: Known[] = [{ file: S0, server: S0, from: 'adopt' }, { file: S1, server: S1, from: 'file' }, { file: S2, server: S2, from: 'server' }];
+    const forced = putBacks(history, S2, X);
+    const { M } = merge3(S2, S2, X, forced);
+    expect(M).toContain('saffron. herword');
+    expect(M).toContain('Plover agtone');
+  });
+
   const P = ['Alpha one.', '', 'Bravo two.', '', 'Charlie three.'].join('\n');
   const Q = ['Alpha one.', '', 'Her new line.', '', 'Bravo two.', '', 'Charlie three.'].join('\n');
 

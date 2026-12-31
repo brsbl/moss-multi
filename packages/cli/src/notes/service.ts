@@ -559,6 +559,11 @@ export class NotesSync {
           base: p.base, next: p.next, comments: JSON.parse(p.comments) as Comments, baseComments: JSON.parse(p.baseComments ?? '{}') as Comments, op: p.op,
           ...(p.deferNew ? { deferNew: true } : {}),
         });
+      // Landed under this op id before, and its answer is no longer kept: the note is read like after any landed push.
+      if (!v.ok && v.reason === 'op-done') {
+        await this.afterPush(st);
+        return;
+      }
       if (!v.ok) {
         await this.stop(st, 'the app would not take the file\'s save (' + refusalOf(v) + ')');
         return;
