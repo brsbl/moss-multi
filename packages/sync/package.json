@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./converter": "./src/converter/index.ts",
+    "./convert-note": "./src/convert-note.ts",
     "./excluded-properties": "./src/excluded-properties.ts",
     "./lean-defaults": "./src/lean-defaults.ts",
     "./note-size": "./src/note-size.ts",

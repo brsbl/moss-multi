@@ -3,7 +3,7 @@ import { CLOSE, TRUSTED } from '@moss-multi/protocol/sync';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
   ACCESS_DEADLINE_MS, ACCESS_TICK_MS, COMMENT_OP_RATE, DOC_CREATE_DAILY, DOC_CREATE_RATE, NAMED_VERSION_RATE, PUSH_RATE,
-  REMOTE_FETCH_RATE, REST_WRITE_RATE, SESSION_MAX_MS, SUGGEST_PREVIEW_RATE, SUGGEST_REVIEW_RATE, UPLOAD_RATE,
+  CONVERT_RATE, REMOTE_FETCH_RATE, REST_WRITE_RATE, SESSION_MAX_MS, SUGGEST_PREVIEW_RATE, SUGGEST_REVIEW_RATE, UPLOAD_RATE,
 } from '@moss-multi/protocol/limits';
 import { liveCredentials, TRY_AGAIN, withDeadline } from './access-epoch.ts';
 import { windowed } from './doc/admission.ts';
@@ -20,6 +20,9 @@ type ChannelState = { sessionId?: string | null };
 
 /** The registry key of an agent's sockets, which belong to the principal rather than a session. */
 const PRINCIPAL_KEY = '';
+/** How long a create's op id keeps the note id it made. */
+/** How long a create's op id stays tied to the note it made: a resend in that time never makes another. */
+const CREATE_OP_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 /** Where a window keeps its attempts between wakes. */
 export interface AttemptStore {
@@ -100,6 +103,7 @@ export class PrincipalDO extends Server<SyncEnv> {
   #comments: RateWindow | null = null;
   #reviews: RateWindow | null = null;
   #previews: RateWindow | null = null;
+  #converts: RateWindow | null = null;
   #versions: RateWindow | null = null;
   #creates: RateWindow | null = null;
   #createsDaily: RateWindow | null = null;
@@ -314,6 +318,24 @@ export class PrincipalDO extends Server<SyncEnv> {
     return this.#createsDaily.take(now) || this.#createsDaily.waitMs(now);
   }
 
+  /**
+   * The note id a create sent under `opId` by this user or their agents makes: minted at the first send (or the id it
+   * chose), the same for every resend of the same request, so a create sent again finds the note it made; `reused` for
+   * the same id with another request. Kept CREATE_OP_TTL_MS, pruned by its index.
+   */
+  createOpDoc(opId: string, fingerprint: string, chosenId: string | null): string | 'reused' {
+    const sql = this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS create_requests (op_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL)');
+    sql.exec('CREATE INDEX IF NOT EXISTS create_requests_at ON create_requests (at)');
+    const now = Date.now();
+    sql.exec('DELETE FROM create_requests WHERE at < ?', now - CREATE_OP_TTL_MS);
+    const [row] = sql.exec<{ doc_id: string; fingerprint: string }>('SELECT doc_id, fingerprint FROM create_requests WHERE op_id = ?', opId).toArray();
+    if (row) return row.fingerprint === fingerprint ? row.doc_id : 'reused';
+    const docId = chosenId ?? crypto.randomUUID();
+    sql.exec('INSERT INTO create_requests (op_id, doc_id, fingerprint, at) VALUES (?, ?, ?, ?)', opId, docId, fingerprint, now);
+    return docId;
+  }
+
   /** One server fetch of a caller-supplied URL (an unfurl, a remote image); false past REMOTE_FETCH_RATE. */
   takeFetchToken(): boolean {
     this.#fetches ??= new RateWindow(REMOTE_FETCH_RATE.max, REMOTE_FETCH_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'remote-fetches'));
@@ -336,6 +358,12 @@ export class PrincipalDO extends Server<SyncEnv> {
   takePreviewToken(): boolean {
     this.#previews ??= new RateWindow(SUGGEST_PREVIEW_RATE.max, SUGGEST_PREVIEW_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'suggest-previews'));
     return this.#previews.take();
+  }
+
+  /** One file conversion for this person; false past CONVERT_RATE. Persisted, as above. */
+  takeConvertToken(): boolean {
+    this.#converts ??= new RateWindow(CONVERT_RATE.max, CONVERT_RATE.windowMs, sqlAttempts(this.ctx.storage.sql, 'converts'));
+    return this.#converts.take();
   }
 
   /** One named version saved by this principal on any doc; false past NAMED_VERSION_RATE. Persisted, as above. */

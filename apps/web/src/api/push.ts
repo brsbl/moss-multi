@@ -5,7 +5,7 @@
 // Every answer is a PushResponse, refusals included, so the CLI can say why.
 import { getServerByName } from 'partyserver';
 import { MARKDOWN_MAX_BYTES, PUSH_RATE } from '@moss-multi/protocol/limits';
-import { LIMIT_WORDS, type PushLimit, type PushResponse } from '@moss-multi/protocol/push';
+import { LIMIT_WORDS, OP_ID, type PushLimit, type PushResponse } from '@moss-multi/protocol/push';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
 import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
 import { createDb } from '../db/client.ts';
@@ -66,11 +66,14 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
   // Access resolves again once the body is in, so a revocation, demotion or trash during a slow body still wins.
   const access = await resolve();
   if (!access || access.deleted) return notFound();
-  const { newText, baseHash, baseText, force, suggest } = body ?? {};
+  const { newText, baseHash, baseText, force, suggest, opId } = body ?? {};
   // A suggestion needs suggester; an edit, editor (A§8 capabilities).
   if (!roleAtLeast(access.role, suggest === true ? 'suggester' : 'editor')) return answer({ ok: false, reason: 'forbidden' }, 403);
   if (typeof newText !== 'string' || typeof baseHash !== 'string' || !HASH.test(baseHash) || (baseText !== undefined && typeof baseText !== 'string')) {
     return json({ error: 'bad-request', message: 'A push needs newText and a sha-256 baseHash' }, 400, NO_STORE);
+  }
+  if (opId !== undefined && (typeof opId !== 'string' || !OP_ID.test(opId))) {
+    return json({ error: 'bad-request', message: 'opId is 8 to 128 letters, digits, - or _' }, 400, NO_STORE);
   }
   if (encoder.encode(newText).byteLength > MARKDOWN_MAX_BYTES) return tooLarge('markdown');
   if (typeof baseText === 'string' && encoder.encode(baseText).byteLength > 2 * MARKDOWN_MAX_BYTES) return tooLarge('markdown');
@@ -81,6 +84,7 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
     ...(typeof baseText === 'string' ? { baseText } : {}),
     force: force === true,
     suggest: suggest === true,
+    ...(typeof opId === 'string' ? { opId } : {}),
     authorName: principal.name,
     // An agent's push shows it, Bot-badged, in the face pile of everyone in the note (A§10.7).
     ...(principal.type === 'agent' ? { presence: { id: principal.id, name: principal.name } } : {}),
@@ -96,6 +100,8 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
   if (verdict.ok) return answer({ ok: true, mode: 'edit', applied: verdict.applied ?? 0, failedHunks: verdict.failedHunks ?? [] }, 200);
   switch (verdict.reason) {
     case 'base-missing': return answer({ ok: false, reason: 'base-missing' }, 409);
+    case 'op-reused': return answer({ ok: false, reason: 'op-reused' }, 409);
+    case 'op-done': return answer({ ok: false, reason: 'op-done' }, 409);
     case 'degenerate': return answer({ ok: false, reason: 'degenerate', deletedRatio: verdict.deletedRatio ?? 1 }, 409);
     case 'too-large': return tooLarge(verdict.limit ?? 'state');
     case 'suggest-refused': return answer({ ok: false, reason: 'suggest-refused', message: verdict.message ?? 'the suggestion was refused' }, 409);
