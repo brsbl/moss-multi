@@ -29,7 +29,6 @@ import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awarene
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
 import { Handbacks, textMissing } from './doc/handback.ts';
-import { AgentWrites } from './doc/agent-writes.ts';
 import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn } from './keep-rule.ts';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
@@ -577,15 +576,9 @@ export class DocDO extends YServer<SyncEnv> {
   #keep: KeepRoom | null = null;
   /** Stored note writes whose blocks are decided once every transaction of the turn is over (#settleKeep). */
   #keepWork: { txn: Y.Transaction; origin: unknown; seq: number }[] = [];
-  /** Agent writes a person's concurrent words may still clash with (doc/agent-writes.ts). */
-  #agentWrites: AgentWrites | null = null;
   #markTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The agent a running push acts for (doc/agent-writes.ts). */
-  #actor: { principalId: string; isAgent: boolean } | null = null;
   /** Blocks a transaction of this turn changed, to look for bare text in (bare-text.ts). */
   readonly #bareCheck = new Set<Y.XmlText>();
-  /** The base text the running push was made from, for its clash check (doc/agent-writes.ts). */
-  #pushBase: string | null = null;
   #comments: DocComments | null = null;
   /** Where a socket's finished paste moved commented text, for its next sync frame (T4.W). */
   readonly #moves = new WeakMap<Connection, AnchorMove[]>();
@@ -717,13 +710,6 @@ export class DocDO extends YServer<SyncEnv> {
     this.#bases = new BaseCache(this.ctx.storage.sql);
     // Each transaction also yields its update in the old form, for the copy the earlier build opens (T9.57).
     askOldForm(this.document);
-    // What an agent write deleted keeps its text until every window has confirmed the write (T9.57).
-    const agents = new AgentWrites(this.ctx.storage.sql, this.document);
-    this.#agentWrites = agents;
-    this.document.gcFilter = (item) => !agents.protects(item);
-    this.document.on('beforeObserverCalls', (txn: Y.Transaction) => {
-      if (txn.origin === CLI_PUSH && this.#actor?.isAgent) agents.hold(txn);
-    });
     // A large note's copy, left by its last save to be read now: alone, before the note is in memory (COPY_READ_STRUCTS).
     const due = store.switched ? store.meta(COPY_CHECK_DUE) : null;
     const copyReads = due && due !== '0' ? this.#readCopy(store, due) : null;
@@ -2277,20 +2263,11 @@ export class DocDO extends YServer<SyncEnv> {
           }
           return suggested;
         }
-        // The push acts for its agent: what it deletes is held for concurrent words, and a clash is told back (T9.57).
-        this.#actor = { principalId: reviewer.id, isAgent: true };
-        this.#pushBase = base;
         const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
           (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
         // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
         const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
-        let outcome: ReturnType<typeof land>;
-        try {
-          outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
-        } finally {
-          this.#actor = null;
-          this.#pushBase = null;
-        }
+        const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
         if (!outcome.ok) {
           return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
         }
@@ -2305,9 +2282,7 @@ export class DocDO extends YServer<SyncEnv> {
             store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
           }
         }
-        // Edits an earlier push could not place, because a person was editing the same words, come back as failed hunks.
-        const notPlaced = this.#agentWrites?.notices(reviewer.id) ?? [];
-        return { ok: true, applied: outcome.applied, failedHunks: [...notPlaced, ...outcome.failedHunks] };
+        return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
       } catch (error) {
         if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
         if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
@@ -3120,29 +3095,13 @@ export class DocDO extends YServer<SyncEnv> {
     if (!keep || !store || work.length === 0) return;
     const now = Date.now();
     let marks = false;
-    const clashes: [Parameters<AgentWrites['rollBack']>[0], Y.XmlText][] = [];
     for (const { txn, origin, seq } of work) {
       const writer = isConnection(origin) ? attachmentOf(origin) : null;
-      if (origin === CLI_PUSH && this.#actor?.isAgent && this.#agentWrites) {
-        this.#agentWrites.recorded(txn, this.#actor.principalId, seq, now);
-        marks = true;
-        // A person's words the push's base did not hold, beside what it rewrote: theirs stay, its change there goes.
-        if (this.#pushBase !== null) {
-          const row = { seq, principal: this.#actor.principalId, ...this.#agentWrites.rangesOf(txn) };
-          for (const block of this.#agentWrites.unseenBy(txn, this.#pushBase, this.document.clientID)) clashes.push([row, block]);
-        }
-      } else if (writer && writer.kind !== 'agent' && this.#agentWrites) {
-        // A person typed against words an agent rewrote at the same time: theirs stay, the agent's change goes.
-        for (const [row, blocks] of this.#agentWrites.clashes(txn, writer.window ? (keep.seenOf(writer.window) ?? 0) : 0)) {
-          for (const block of blocks) clashes.push([row, block]);
-        }
-      }
       // Words arrived for a block that had died: it leaves the list.
       for (const home of keptIn(txn)) keep.revived(home);
       const died = diedIn(txn).filter((home) => isHome(home));
       if (died.length && keep.died(died, seq, now, writer?.window ?? null)) marks = true;
     }
-    for (const [row, block] of clashes) this.#agentWrites?.rollBack(row, block, now);
     if (marks) this.#markSoon();
   }
 
@@ -3229,7 +3188,7 @@ export class DocDO extends YServer<SyncEnv> {
     const keep = this.#keep;
     const store = this.#store;
     if (!keep || !store || !store.switched) return;
-    const behind = keep.behind(this.#agentWrites?.newest ?? 0);
+    const behind = keep.behind();
     const released = keep.releasable(store.lastSeq);
     if (behind.size === 0 && released.size === 0) return;
     const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
@@ -3251,7 +3210,6 @@ export class DocDO extends YServer<SyncEnv> {
     if (!keep || !store || !window || typeof n !== 'number') return;
     if (keep.seen(window, n, store.lastSeq)) {
       keep.collectStable(Date.now());
-      this.#agentWrites?.settle(keep.floor());
       // Another window's answer may leave blocks only their deleter's window holds: it is told.
       this.#markSoon();
     }

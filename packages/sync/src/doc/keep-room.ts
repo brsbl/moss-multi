@@ -283,28 +283,16 @@ export class KeepRoom {
   }
 
   /** The windows that have not answered past the newest listed death another window caused: a mark to them is due. */
-  behind(also = 0): Set<string> {
+  behind(): Set<string> {
     const deaths = this.#sql.exec<{ died: number; window: string | null }>('SELECT died, window FROM keep_skeletons').toArray();
     const out = new Set<string>();
     for (const w of this.#windows()) {
       if (!w.open) continue;
-      let newest = also;
+      let newest = 0;
       for (const row of deaths) if (row.window !== w.id && row.died > newest) newest = Number(row.died);
       if (w.seen < newest) out.add(w.id);
     }
     return out;
-  }
-
-  /** The smallest position every window has answered: a server write at or below it was seen by all. */
-  floor(): number {
-    const row = this.#sql.exec<{ n: number | null }>('SELECT min(seen) AS n FROM keep_windows').toArray()[0];
-    return row?.n == null ? Infinity : Number(row.n);
-  }
-
-  /** Each window's answered position, for the agent-write check (T9.57). */
-  seenOf(window: string): number | null {
-    const row = this.#sql.exec<{ seen: number }>('SELECT seen FROM keep_windows WHERE id = ?', window).toArray()[0];
-    return row ? Number(row.seen) : null;
   }
 }
 
