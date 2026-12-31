@@ -8,7 +8,6 @@ import * as Y from 'yjs';
 import * as published from '../test/fixtures/yjs-published/yjs.mjs';
 import { addBlock, allText, blocksUnder, indexIn, newDoc, ownText, read, REMOTE, rootOf } from './keep-test-support.ts';
 // keep-api:start
-import { encodeOldFormState } from './keep-rule.ts';
 // keep-api:end
 
 /** Published Yjs, typed as the installed one: the same API. */
@@ -214,11 +213,6 @@ function runSchedule(seed: number) {
   if (lost.length) problems.push(lost.length + ' typed characters lost that no copy showing them deleted: ' + lost.join(''));
   const observed = shown(rootOf(PY, observer));
   const publishedLost = [...typed].filter((char) => !licensed.has(char) && !observed.has(char)).length;
-  // keep-api:start
-  const earlier = newDoc(PY, 101);
-  PY.applyUpdate(earlier, encodeOldFormState(peers[0].doc));
-  if (read(rootOf(PY, earlier)) !== reads[0]) problems.push('the old form reads differently on published Yjs');
-  // keep-api:end
   return { problems, publishedLost, log };
 }
 

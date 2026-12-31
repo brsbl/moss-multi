@@ -10,7 +10,7 @@ import {
 } from './keep-test-support.ts';
 // keep-api:start
 import { profile } from './keep-test-support.ts';
-import { collectHomes, diedIn, encodeOldFormState, isSkeleton, isSpared, keptIn, lostOnArrival, revivedIn, skeletonsOf } from './keep-rule.ts';
+import { collectHomes, diedIn, isSkeleton, isSpared, keptIn, lostOnArrival, skeletonsOf } from './keep-rule.ts';
 // keep-api:end
 
 /** Published Yjs, typed as the installed one: the same API. */
@@ -221,28 +221,6 @@ describe('the merge converges in any delivery order', () => {
 // keep-api:start
 const liveText = (doc: Y.Doc) => allText(rootOf(Y, doc));
 
-describe('encodeOldFormState', () => {
-  it.each(CASES)('gives a state a fresh doc reads with the kept text as ordinary text: $name', (c) => {
-    const { deleter } = concurrently(Y, c);
-    const old = encodeOldFormState(deleter);
-    const fresh = newDoc(Y, 9);
-    Y.applyUpdate(fresh, old);
-    expect(read(rootOf(Y, fresh))).toBe(read(rootOf(Y, deleter)));
-    expect(namedLive(fresh), 'nothing in it is a spared block').toEqual([]);
-    const earlier = newDoc(PY, 9);
-    PY.applyUpdate(earlier, old);
-    expect(read(rootOf(PY, earlier)), 'published Yjs reads it as the note').toBe(read(rootOf(Y, deleter)));
-    const newForm = newDoc(PY, 9);
-    PY.applyUpdate(newForm, Y.encodeStateAsUpdate(deleter));
-    expect(allText(rootOf(PY, newForm)), 'the new form would lose the words there').not.toContain(c.words);
-  });
-
-  it('is the ordinary state when nothing was kept', () => {
-    const { deleter } = concurrently(Y, CASES[0], false);
-    expect(encodeOldFormState(deleter)).toEqual(Y.encodeStateAsUpdate(deleter));
-  });
-});
-
 /** A note on the deleter, a patched server copy and a published copy; the deleter removes the first line. */
 function deadLine() {
   const deleter = newDoc(Y, 1);
@@ -394,7 +372,6 @@ describe('lostOnArrival', () => {
     Y.applyUpdate(server, Y.encodeStateAsUpdate(typist, Y.encodeStateVector(server)), REMOTE);
     expect(transactions).toHaveLength(1);
     expect(keptIn(transactions[0]).map((home) => ownText((home.content as Y.ContentType).type as Y.XmlText)).sort()).toEqual([' big', 'x']);
-    expect(revivedIn(transactions[0])).toBe(true);
     expect(liveText(server)).toContain(' big');
   });
 });

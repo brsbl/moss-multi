@@ -28,7 +28,7 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
-import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn } from './keep-rule.ts';
+import { diedIn, isHome, keptIn, lostOnArrival } from './keep-rule.ts';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
@@ -47,13 +47,11 @@ import { positionItem } from '@moss-multi/core/anchor-frame';
 import { migrateFrontmatter } from '@moss-multi/core/frontmatter';
 import { seedPayload } from './payload-docs.ts';
 import { growthOf, structCount, TextCount } from './note-size.ts';
-import { adoptBareText, SERVER_BARE } from './bare-text.ts';
 import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork } from './payloads.ts';
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
   attachPayloadSource, exportDocMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, seedSheetIntro, serverLeanDefaults,
-  payloadSourceOf,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -71,47 +69,10 @@ import {
 /** A restore's server write (A§14). */
 export const VERSION_RESTORE = 'version-restore';
 
-/** Writes that are not a person's or an agent's edit, so a note's first one does not switch its form (T9.57). */
-const UNEDITED = new Set<string>([SERVER_SEED, 'frontmatter-migration', JANITOR]);
 /** Marks for one burst of deaths go out together. */
 const MARK_DELAY_MS = 150;
 /** A receipt is a few dozen characters. */
 const SEEN_MAX_CHARS = 64;
-
-/** How each of a note's shared types reads, by name: what copyDiffers compares. */
-export function readsOf(doc: Y.Doc): Map<string, string> {
-  const reads = new Map<string, string>();
-  for (const [name, type] of doc.share) {
-    reads.set(name, JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : (type as { toJSON(): unknown }).toJSON()));
-  }
-  return reads;
-}
-
-/**
- * Above this many structs the copy is not read beside the note after a save, which would hold two full docs at once
- * (past the isolate's budget at the note limits): the next wake reads the copy alone first, then the note.
- */
-const COPY_READ_STRUCTS = 60_000;
-/** Meta key: a save of a large note left its copy for the next wake to read; its value names the note's roots. */
-const COPY_CHECK_DUE = 'copyCheckDue';
-const ROOT_KINDS = { XmlText: Y.XmlText, Text: Y.Text, Map: Y.Map, Array: Y.Array, XmlFragment: Y.XmlFragment } as const;
-type RootKind = keyof typeof ROOT_KINDS;
-const kindOf = (type: unknown): RootKind | null => {
-  for (const [kind, ctor] of Object.entries(ROOT_KINDS)) if ((type as object).constructor === ctor) return kind as RootKind;
-  return null;
-};
-
-/** The names of the note's shared types that read differently in `copy` (T9.57 dual write); names only, never content. */
-export function copyDiffers(live: Y.Doc, copy: Y.Doc): string[] {
-  const differs: string[] = [];
-  const read = (type: unknown) => JSON.stringify(type instanceof Y.XmlText || type instanceof Y.Text ? type.toString() : (type as { toJSON(): unknown }).toJSON());
-  for (const [name, type] of live.share) {
-    // A root the update named but nothing read yet is a bare AbstractType: read it as the note's own type.
-    const theirs: unknown = copy.get(name, type.constructor as never);
-    if (read(type) !== read(theirs)) differs.push(name);
-  }
-  return differs;
-}
 
 /** A CLI push's server write (A§17). */
 export const CLI_PUSH = 'cli-push';
@@ -574,8 +535,6 @@ export class DocDO extends YServer<SyncEnv> {
   /** Stored note writes whose blocks are decided once every transaction of the turn is over (#settleKeep). */
   #keepWork: { txn: Y.Transaction; origin: unknown; seq: number }[] = [];
   #markTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Blocks a transaction of this turn changed, to look for bare text in (bare-text.ts). */
-  readonly #bareCheck = new Set<Y.XmlText>();
   #comments: DocComments | null = null;
   /** Where a socket's finished paste moved commented text, for its next sync frame (T4.W). */
   readonly #moves = new WeakMap<Connection, AnchorMove[]>();
@@ -705,11 +664,6 @@ export class DocDO extends YServer<SyncEnv> {
     this.#versions = new VersionStore(this.ctx.storage.sql, this.name, () => Doc.versionBlobs(this.env), Doc.versionSpillBytes,
       (run) => this.ctx.storage.transactionSync(run), () => Doc.versionBounds);
     this.#bases = new BaseCache(this.ctx.storage.sql);
-    // Each transaction also yields its update in the old form, for the copy the earlier build opens (T9.57).
-    askOldForm(this.document);
-    // A large note's copy, left by its last save to be read now: alone, before the note is in memory (COPY_READ_STRUCTS).
-    const due = store.switched ? store.meta(COPY_CHECK_DUE) : null;
-    const copyReads = due && due !== '0' ? this.#readCopy(store, due) : null;
     this.#removals = new Removals(new RemovalLog(this.ctx.storage.sql, () => Doc.removalBounds), {
       capture: () => this.#capture(),
       saveBefore: (content, at) => this.#saveBefore(content, at),
@@ -725,8 +679,6 @@ export class DocDO extends YServer<SyncEnv> {
       },
     });
     store.load(this.document);
-    if (copyReads && store.switched) this.#compareCopy(store, copyReads);
-    store.startFresh();
     // Before anything counts the note: the load retains every dead block, and only those a window may still type
     // into stay (T9.57). A note nobody has edited since the update then holds exactly what the earlier build held.
     const keep = new KeepRoom(this.ctx.storage.sql, this.document);
@@ -743,21 +695,6 @@ export class DocDO extends YServer<SyncEnv> {
     this.document.on('afterAllTransactions', () => this.#settleKeep());
     this.document.on('afterTransaction', (txn: Y.Transaction) => {
       if (txn.deleteSet.clients.size > 0) this.#deleted = null;
-      // Blocks whose text may have lost its text node's map (T9.57 bare text): looked at once the turn is over.
-      if (txn.origin !== SERVER_BARE) {
-        const root = this.document.share.get('root');
-        for (const type of txn.changed.keys()) if (type instanceof Y.XmlText && (type as unknown) !== root) this.#bareCheck.add(type);
-        // A block revived in this transaction reads as inserted, so it and what is in it are not among the changed types.
-        const revived = (txn as Y.Transaction & { _revived?: Set<Y.Item> | null })._revived;
-        if (revived) for (const item of revived) if (item.content instanceof Y.ContentType) this.#blocksUnder(item.content.type);
-      }
-    });
-    // Bare text gets its map before anything reads the note (bare-text.ts): published @lexical/yjs would delete it.
-    this.document.on('afterAllTransactions', () => {
-      if (this.#bareCheck.size === 0) return;
-      const blocks = [...this.#bareCheck];
-      this.#bareCheck.clear();
-      adoptBareText(this.document, blocks);
     });
     // R from meta and the anchor indexes from the `a:` records (comments.md §3, I8).
     this.#comments = new DocComments(this.document, store);
@@ -851,7 +788,6 @@ export class DocDO extends YServer<SyncEnv> {
     const started = Date.now();
     const wrote = !!this.#store && this.#store.pendingRows > 0;
     if (this.#store && wrote) this.#store.compact(this.document);
-    if (this.#store && wrote) this.#checkCopy(this.#store);
     await this.#feedSearch();
     if (this.#store) await this.#activityVersion(this.#store);
     this.#saveMs = Date.now() - started;
@@ -3006,12 +2942,15 @@ export class DocDO extends YServer<SyncEnv> {
     this.#exported = null;
     this.#working = null;
     if (origin === PERSISTENCE) return;
-    // The note's first edit under the keep rule (T9.57): a version of it as it stood, then the new form from here on.
-    if (!store.switched && !UNEDITED.has(origin as string)) this.#switchForm(store);
-    if (store.switched && txn) {
-      store.record(update, oldFormUpdateOf(txn), revivedIn(txn));
-      this.#keepWork.push({ txn, origin, seq: store.lastSeq });
-    } else store.record(update);
+    try {
+      store.record(update);
+    } catch (error) {
+      // An edit the rows lack is never acknowledged: the instance goes, the next one wakes from what was stored, and
+      // each window sends again what it has not had acked.
+      console.error('DocDO: could not store an update; dropping the instance', error);
+      this.ctx.abort('the note could not be stored');
+    }
+    if (txn) this.#keepWork.push({ txn, origin, seq: store.lastSeq });
     this.#edited(store);
     this.#versionTouched(store, origin);
     if (isConnection(origin)) {
@@ -3024,28 +2963,6 @@ export class DocDO extends YServer<SyncEnv> {
       // repair runs inside a client frame's apply, before that purge, so the frame's own #afterFrame compacts.
       store.compactIfDue(this.document);
     }
-  }
-
-  /**
-   * The note's first edit under the keep rule (T9.57): a normal auto version of the note as it stood just before, read
-   * from its stored rows (the edit has not been stored yet), written in this same turn; then the new form. A version
-   * that cannot be written stops the edit's turn: the note is never switched without one.
-   */
-  #switchForm(store: DocStore): void {
-    const versions = this.#versions;
-    if (!versions) throw new Error('DocDO started without its versions');
-    const stored = store.storedOld();
-    const before = new Y.Doc();
-    try {
-      if (stored) Y.applyUpdate(before, stored, PERSISTENCE);
-      attachPayloadSource(before, payloadSourceOf(this.document));
-      const prepared = versions.stage(versions.prepare(captureContent(before, this.name)));
-      versions.insert('auto', prepared, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
-    } finally {
-      before.destroy();
-    }
-    store.switchForm();
-    if (versions.staged()) void this.#versionsChanged();
   }
 
   /**
@@ -3069,76 +2986,6 @@ export class DocDO extends YServer<SyncEnv> {
     if (marks) this.#markSoon();
   }
 
-  /** Every text block at and under `type`, for the bare-text check. */
-  #blocksUnder(type: unknown): void {
-    if (!(type instanceof Y.XmlText)) return;
-    this.#bareCheck.add(type);
-    for (let child = type._start; child; child = child.right) if (!child.deleted && child.content instanceof Y.ContentType) this.#blocksUnder(child.content.type);
-  }
-
-  /**
-   * The old-form copy against the note (T9.57): every shared type (text and blocks, title, frontmatter, comments,
-   * suggestions) must read the same in both. A mismatch is logged without content and the copy rebuilt; the note
-   * itself is never touched. Runs after a save, never inside a frame.
-   */
-  #checkCopy(store: DocStore): boolean {
-    if (!store.switched) return true;
-    if (structCount(this.document) > COPY_READ_STRUCTS) {
-      const roots = JSON.stringify([...this.document.share].map(([name, type]) => [name, kindOf(type)]).filter(([, kind]) => kind));
-      if (store.meta(COPY_CHECK_DUE) !== roots) store.setMeta(COPY_CHECK_DUE, roots);
-      return true;
-    }
-    const stored = store.oldCopy();
-    if (!stored) return true;
-    const started = Date.now();
-    const copy = new Y.Doc({ gc: true });
-    let differs: string[];
-    try {
-      Y.applyUpdate(copy, stored, PERSISTENCE);
-      differs = copyDiffers(this.document, copy);
-    } catch {
-      differs = ['(unreadable)'];
-    } finally {
-      copy.destroy();
-    }
-    const ms = Date.now() - started;
-    if (ms > SLOW_FRAME_MS) console.warn(`DocDO: the old-form copy check took ${ms} ms (${stored.byteLength} bytes)`);
-    if (differs.length === 0) return true;
-    console.error(`DocDO: the old-form copy differs from the note in ${differs.join(', ')}; rebuilding it`);
-    store.rebuildOld(this.document);
-    return false;
-  }
-
-  /** How the stored copy reads, built and dropped before the note loads; null when there is none. */
-  #readCopy(store: DocStore, due: string): Map<string, string> | null {
-    const stored = store.oldCopy();
-    if (!stored) return null;
-    const copy = new Y.Doc({ gc: true });
-    try {
-      // Each root as the type the note used at the save, so a root read in both reads the same way.
-      for (const [name, kind] of JSON.parse(due) as [string, RootKind][]) copy.get(name, ROOT_KINDS[kind] as never);
-      Y.applyUpdate(copy, stored, PERSISTENCE);
-      const reads = readsOf(copy);
-      for (const [name, type] of copy.share) if (!kindOf(type)) reads.delete(name);
-      return reads;
-    } catch {
-      return new Map([['(unreadable)', '']]);
-    } finally {
-      copy.destroy();
-    }
-  }
-
-  /** The wake-time half of a large note's copy check: the copy as read before the load, against the note. */
-  #compareCopy(store: DocStore, copyReads: Map<string, string>): void {
-    store.setMeta(COPY_CHECK_DUE, '0');
-    const live = readsOf(this.document);
-    const differs = [...live].filter(([name, read]) => copyReads.has(name) && copyReads.get(name) !== read).map(([name]) => name);
-    if (copyReads.has('(unreadable)')) differs.push('(unreadable)');
-    if (differs.length === 0) return;
-    console.error('DocDO: the old-form copy differs from the note in ' + differs.join(', ') + '; rebuilding it');
-    store.rebuildOld(this.document);
-  }
-
   /** A mark to every editor window that has not confirmed the newest death, soon (receipts, keep-room.ts). */
   #markSoon(): void {
     if (this.#markTimer !== undefined) return;
@@ -3151,7 +2998,7 @@ export class DocDO extends YServer<SyncEnv> {
   #sendMarks(only?: Connection): void {
     const keep = this.#keep;
     const store = this.#store;
-    if (!keep || !store || !store.switched) return;
+    if (!keep || !store) return;
     const behind = keep.behind();
     const released = keep.releasable(store.lastSeq);
     if (behind.size === 0 && released.size === 0) return;

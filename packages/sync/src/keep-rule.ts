@@ -20,17 +20,14 @@ export const isSkeleton = (struct: unknown): struct is Y.Item => isHome(struct) 
 
 interface KeepTransaction {
   _kept?: Set<Y.Item> | null;
-  _revived?: Set<Y.Item> | null;
-  _oldFormUpdate?: Uint8Array | null;
 }
 
 interface KeepYjs {
-  encodeOldFormStateAsUpdate(doc: Y.Doc): Uint8Array;
   collectHomes(doc: Y.Doc, homes: Y.Item[]): number;
 }
 
 const patched = Y as unknown as Partial<KeepYjs>;
-if (typeof patched.encodeOldFormStateAsUpdate !== 'function' || typeof patched.collectHomes !== 'function') {
+if (typeof patched.collectHomes !== 'function') {
   // A build that loaded published Yjs would delete kept words on sight: never run it.
   throw new Error('yjs is not patched with the keep rule (patches/yjs@13.6.31.patch)');
 }
@@ -41,25 +38,6 @@ export function keptIn(transaction: Y.Transaction): Y.Item[] {
   const kept = (transaction as unknown as KeepTransaction)._kept;
   return kept ? [...kept].filter((item) => !item.deleted) : [];
 }
-
-/** Whether `transaction` brought back a block that was dead before it. */
-export function revivedIn(transaction: Y.Transaction): boolean {
-  const revived = (transaction as unknown as KeepTransaction)._revived;
-  return !!revived && [...revived].some((item) => !item.deleted);
-}
-
-/** The doc asks each transaction for its update in the old form too (oldFormUpdateOf). */
-export function askOldForm(doc: Y.Doc): void {
-  (doc as unknown as { _oldForm?: boolean })._oldForm = true;
-}
-
-/** `transaction`'s update as published Yjs would write it; null when it only named a spared block. */
-export function oldFormUpdateOf(transaction: Y.Transaction): Uint8Array | null {
-  return (transaction as unknown as KeepTransaction)._oldFormUpdate ?? null;
-}
-
-/** The doc's state as published Yjs would write it: a spared block is an ordinary live block there. */
-export const encodeOldFormState = (doc: Y.Doc): Uint8Array => keep.encodeOldFormStateAsUpdate(doc);
 
 /** Collects dead blocks in place, as published Yjs would have when they died. Sends and emits nothing. */
 export const collectHomes = (doc: Y.Doc, homes: Y.Item[]): number => (homes.length ? keep.collectHomes(doc, homes) : 0);

@@ -1,5 +1,5 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471fac2fa022 100644
+index 5b5690eb2f172cd99d244ff33394ff59f44fe103..2d9a8bc78f999822aec38f76d04b2ff2c095c909 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
 @@ -257,11 +257,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -16,7 +16,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
              len += next.length;
            }
          }
-@@ -329,6 +329,263 @@ const readDeleteSet = decoder => {
+@@ -329,6 +329,258 @@ const readDeleteSet = decoder => {
   * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
   */
  
@@ -48,13 +48,8 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
 +const isHomeType = type => type !== null && type._item != null && isHome(type._item);
 +/** @param {any} struct */
 +const isNamedLive = struct => struct.constructor === Item && (struct.info & NAMED_BIT) !== 0 && !struct.deleted;
-+/**
-+ * While set, this copy encodes the old form: the names published Yjs would write, so a spared home reads as an
-+ * ordinary live block there (encodeOldFormStateAsUpdate, Transaction._oldFormUpdate).
-+ */
-+let oldForm = false;
-+/** Named, as a delete set must carry it: deleted, or spared (not in the old form). @param {any} struct */
-+const isNamed = struct => struct.deleted || (!oldForm && struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
++/** Named, as a delete set must carry it: deleted, or spared. @param {any} struct */
++const isNamed = struct => struct.deleted || (struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
 +/** A deleted item whose content must outlive the delete: a home, or the current value of a home's attribute. @param {any} item */
 +/** The homes collectHomes is collecting now, whose retention it lifts. @type {Set<any>|null} */
 +let collecting = null;
@@ -261,7 +256,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
 +/** The ids this transaction's update must name beside its deletes: each home a delete set named and this copy spared. @param {any} transaction */
 +const sparedDeleteSet = transaction => {
 +  const namedNow = transaction._namedNow;
-+  if (namedNow === null || oldForm) {
++  if (namedNow === null) {
 +    return null
 +  }
 +  let ds = null;
@@ -280,7 +275,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
  /**
   * @param {DSDecoderV1 | DSDecoderV2} decoder
   * @param {Transaction} transaction
-@@ -374,7 +631,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+@@ -374,7 +626,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
                if (clockEnd < struct.id.clock + struct.length) {
                  structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
                }
@@ -289,29 +284,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
              }
            } else {
              break
-@@ -1860,6 +2117,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
-  */
- const encodeStateAsUpdate = (doc, encodedTargetStateVector) => encodeStateAsUpdateV2(doc, encodedTargetStateVector, new UpdateEncoderV1());
- 
-+/**
-+ * moss-multi patch (T9.57): the doc's state in the old form, the names published Yjs would write, so a home kept for
-+ * words its deleter never saw is an ordinary live block when published Yjs reads it.
-+ * @param {Doc} doc
-+ * @return {Uint8Array}
-+ */
-+const encodeOldFormStateAsUpdate = doc => {
-+  oldForm = true;
-+  try {
-+    return encodeStateAsUpdate(doc)
-+  } finally {
-+    oldForm = false;
-+  }
-+};
-+
- /**
-  * Read state vector from Decoder and return as Map
-  *
-@@ -3152,6 +3424,24 @@ class Transaction {
+@@ -3152,6 +3404,21 @@ class Transaction {
       * @type {boolean}
       */
      this._needFormattingCleanup = false;
@@ -330,32 +303,12 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
 +    // Homes this transaction spared or revived: words kept that their deleter never saw. The host reads it.
 +    /** @type {Set<any>|null} */
 +    this._kept = null;
-+    // The transaction's update in the old form, when the doc asks for it (doc._oldForm).
-+    /** @type {Uint8Array|null} */
-+    this._oldFormUpdate = null;
    }
  }
  
-@@ -3160,13 +3450,30 @@ class Transaction {
-  * @param {Transaction} transaction
+@@ -3161,12 +3428,13 @@ class Transaction {
   * @return {boolean} Whether data was written.
   */
-+/**
-+ * moss-multi patch (T9.57): a transaction's update in the old form, or null when it carries nothing there (it only
-+ * named a spared home).
-+ * @param {Transaction} transaction
-+ * @return {Uint8Array|null}
-+ */
-+const oldFormUpdateOf = transaction => {
-+  oldForm = true;
-+  try {
-+    const encoder = new UpdateEncoderV1();
-+    return writeUpdateMessageFromTransaction(encoder, transaction) ? encoder.toUint8Array() : null
-+  } finally {
-+    oldForm = false;
-+  }
-+};
-+
  const writeUpdateMessageFromTransaction = (encoder, transaction) => {
 -  if (transaction.deleteSet.clients.size === 0 && !map__namespace.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
 +  const spared = sparedDeleteSet(transaction); // moss-multi patch (T9.57)
@@ -369,7 +322,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
    return true
  };
  
-@@ -3180,7 +3487,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+@@ -3180,7 +3448,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
   */
  const addChangedTypeToTransaction = (transaction, type, parentSub) => {
    const item = type._item;
@@ -379,7 +332,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
      map__namespace.setIfUndefined(transaction.changed, type, set__namespace.create).add(parentSub);
    }
  };
-@@ -3233,7 +3541,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3233,7 +3502,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
          if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
            break
          }
@@ -388,7 +341,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
            struct.gc(store, false);
          }
        }
-@@ -3246,22 +3554,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3246,22 +3515,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -437,7 +390,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
    });
  };
  
-@@ -3287,6 +3609,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3287,6 +3570,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
      const ds = transaction.deleteSet;
      const mergeStructs = transaction._mergeStructs;
      try {
@@ -457,18 +410,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
        sortAndMergeDeleteSet(ds);
        transaction.afterState = getStateVector(transaction.doc.store);
        doc.emit('beforeObserverCalls', [transaction, doc]);
-@@ -3386,6 +3721,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
-         const encoder = new UpdateEncoderV1();
-         const hasContent = writeUpdateMessageFromTransaction(encoder, transaction);
-         if (hasContent) {
-+          // moss-multi patch (T9.57): the same update as published Yjs writes it, for the old-form copy.
-+          if (doc._oldForm === true) {
-+            transaction._oldFormUpdate = oldFormUpdateOf(transaction);
-+          }
-           doc.emit('update', [encoder.toUint8Array(), transaction.origin, doc, transaction]);
-         }
-       }
-@@ -3559,6 +3898,11 @@ const popStackItem = (undoManager, stack, eventType) => {
+@@ -3559,6 +3855,11 @@ const popStackItem = (undoManager, stack, eventType) => {
            performedChange = true;
          }
        }
@@ -480,7 +422,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
        undoManager.currStackItem = performedChange ? stackItem : null;
      }
      transaction.changed.forEach((subProps, type) => {
-@@ -4685,7 +5029,8 @@ class YEvent {
+@@ -4685,7 +4986,8 @@ class YEvent {
     * @return {boolean}
     */
    adds (struct) {
@@ -490,7 +432,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
    }
  
    /**
-@@ -9651,6 +9996,104 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9651,6 +9953,104 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -595,7 +537,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
  /**
   * Redoes the effect of this operation.
   *
-@@ -9673,6 +10116,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9673,6 +10073,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -614,7 +556,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9686,10 +10141,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9686,10 +10098,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -643,7 +585,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9731,6 +10201,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9731,6 +10158,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -655,7 +597,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9766,6 +10241,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9766,6 +10198,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -666,7 +608,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
    return redoneItem
  };
  
-@@ -10047,9 +10526,17 @@ class Item extends AbstractStruct {
+@@ -10047,9 +10483,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -686,7 +628,7 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10149,6 +10636,12 @@ class Item extends AbstractStruct {
+@@ -10149,6 +10593,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -699,17 +641,16 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..bb294039f6bd3447385e007c1e3d471f
      }
    }
  
-@@ -10398,6 +10891,8 @@ exports.emptySnapshot = emptySnapshot;
+@@ -10398,6 +10848,7 @@ exports.emptySnapshot = emptySnapshot;
  exports.encodeRelativePosition = encodeRelativePosition;
  exports.encodeSnapshot = encodeSnapshot;
  exports.encodeSnapshotV2 = encodeSnapshotV2;
 +exports.collectHomes = collectHomes;
-+exports.encodeOldFormStateAsUpdate = encodeOldFormStateAsUpdate;
  exports.encodeStateAsUpdate = encodeStateAsUpdate;
  exports.encodeStateAsUpdateV2 = encodeStateAsUpdateV2;
  exports.encodeStateVector = encodeStateVector;
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca4304502b728280 100644
+index 10d633d8e71171b2702c45376553832504921877..e947d950bd0c3e2e6c7de05781d79637dcf6d94b 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
 @@ -220,11 +220,11 @@ const createDeleteSetFromStructStore = ss => {
@@ -726,7 +667,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
              len += next.length;
            }
          }
-@@ -292,6 +292,263 @@ const readDeleteSet = decoder => {
+@@ -292,6 +292,258 @@ const readDeleteSet = decoder => {
   * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
   */
  
@@ -758,13 +699,8 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
 +const isHomeType = type => type !== null && type._item != null && isHome(type._item);
 +/** @param {any} struct */
 +const isNamedLive = struct => struct.constructor === Item && (struct.info & NAMED_BIT) !== 0 && !struct.deleted;
-+/**
-+ * While set, this copy encodes the old form: the names published Yjs would write, so a spared home reads as an
-+ * ordinary live block there (encodeOldFormStateAsUpdate, Transaction._oldFormUpdate).
-+ */
-+let oldForm = false;
-+/** Named, as a delete set must carry it: deleted, or spared (not in the old form). @param {any} struct */
-+const isNamed = struct => struct.deleted || (!oldForm && struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
++/** Named, as a delete set must carry it: deleted, or spared. @param {any} struct */
++const isNamed = struct => struct.deleted || (struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
 +/** A deleted item whose content must outlive the delete: a home, or the current value of a home's attribute. @param {any} item */
 +/** The homes collectHomes is collecting now, whose retention it lifts. @type {Set<any>|null} */
 +let collecting = null;
@@ -971,7 +907,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
 +/** The ids this transaction's update must name beside its deletes: each home a delete set named and this copy spared. @param {any} transaction */
 +const sparedDeleteSet = transaction => {
 +  const namedNow = transaction._namedNow;
-+  if (namedNow === null || oldForm) {
++  if (namedNow === null) {
 +    return null
 +  }
 +  let ds = null;
@@ -990,7 +926,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
  /**
   * @param {DSDecoderV1 | DSDecoderV2} decoder
   * @param {Transaction} transaction
-@@ -337,7 +594,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+@@ -337,7 +589,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
                if (clockEnd < struct.id.clock + struct.length) {
                  structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
                }
@@ -999,29 +935,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
              }
            } else {
              break
-@@ -1823,6 +2080,21 @@ const encodeStateAsUpdateV2 = (doc, encodedTargetStateVector = new Uint8Array([0
-  */
- const encodeStateAsUpdate = (doc, encodedTargetStateVector) => encodeStateAsUpdateV2(doc, encodedTargetStateVector, new UpdateEncoderV1());
- 
-+/**
-+ * moss-multi patch (T9.57): the doc's state in the old form, the names published Yjs would write, so a home kept for
-+ * words its deleter never saw is an ordinary live block when published Yjs reads it.
-+ * @param {Doc} doc
-+ * @return {Uint8Array}
-+ */
-+const encodeOldFormStateAsUpdate = doc => {
-+  oldForm = true;
-+  try {
-+    return encodeStateAsUpdate(doc)
-+  } finally {
-+    oldForm = false;
-+  }
-+};
-+
- /**
-  * Read state vector from Decoder and return as Map
-  *
-@@ -3115,6 +3387,24 @@ class Transaction {
+@@ -3115,6 +3367,21 @@ class Transaction {
       * @type {boolean}
       */
      this._needFormattingCleanup = false;
@@ -1040,32 +954,12 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
 +    // Homes this transaction spared or revived: words kept that their deleter never saw. The host reads it.
 +    /** @type {Set<any>|null} */
 +    this._kept = null;
-+    // The transaction's update in the old form, when the doc asks for it (doc._oldForm).
-+    /** @type {Uint8Array|null} */
-+    this._oldFormUpdate = null;
    }
  }
  
-@@ -3123,13 +3413,30 @@ class Transaction {
-  * @param {Transaction} transaction
+@@ -3124,12 +3391,13 @@ class Transaction {
   * @return {boolean} Whether data was written.
   */
-+/**
-+ * moss-multi patch (T9.57): a transaction's update in the old form, or null when it carries nothing there (it only
-+ * named a spared home).
-+ * @param {Transaction} transaction
-+ * @return {Uint8Array|null}
-+ */
-+const oldFormUpdateOf = transaction => {
-+  oldForm = true;
-+  try {
-+    const encoder = new UpdateEncoderV1();
-+    return writeUpdateMessageFromTransaction(encoder, transaction) ? encoder.toUint8Array() : null
-+  } finally {
-+    oldForm = false;
-+  }
-+};
-+
  const writeUpdateMessageFromTransaction = (encoder, transaction) => {
 -  if (transaction.deleteSet.clients.size === 0 && !map.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
 +  const spared = sparedDeleteSet(transaction); // moss-multi patch (T9.57)
@@ -1079,7 +973,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
    return true
  };
  
-@@ -3143,7 +3450,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+@@ -3143,7 +3411,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
   */
  const addChangedTypeToTransaction = (transaction, type, parentSub) => {
    const item = type._item;
@@ -1089,7 +983,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
      map.setIfUndefined(transaction.changed, type, set.create).add(parentSub);
    }
  };
-@@ -3196,7 +3504,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3196,7 +3465,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
          if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
            break
          }
@@ -1098,7 +992,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
            struct.gc(store, false);
          }
        }
-@@ -3209,22 +3517,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -3209,22 +3478,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -1147,7 +1041,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
    });
  };
  
-@@ -3250,6 +3572,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+@@ -3250,6 +3533,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
      const ds = transaction.deleteSet;
      const mergeStructs = transaction._mergeStructs;
      try {
@@ -1167,18 +1061,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
        sortAndMergeDeleteSet(ds);
        transaction.afterState = getStateVector(transaction.doc.store);
        doc.emit('beforeObserverCalls', [transaction, doc]);
-@@ -3349,6 +3684,10 @@ const cleanupTransactions = (transactionCleanups, i) => {
-         const encoder = new UpdateEncoderV1();
-         const hasContent = writeUpdateMessageFromTransaction(encoder, transaction);
-         if (hasContent) {
-+          // moss-multi patch (T9.57): the same update as published Yjs writes it, for the old-form copy.
-+          if (doc._oldForm === true) {
-+            transaction._oldFormUpdate = oldFormUpdateOf(transaction);
-+          }
-           doc.emit('update', [encoder.toUint8Array(), transaction.origin, doc, transaction]);
-         }
-       }
-@@ -3522,6 +3861,11 @@ const popStackItem = (undoManager, stack, eventType) => {
+@@ -3522,6 +3818,11 @@ const popStackItem = (undoManager, stack, eventType) => {
            performedChange = true;
          }
        }
@@ -1190,7 +1073,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
        undoManager.currStackItem = performedChange ? stackItem : null;
      }
      transaction.changed.forEach((subProps, type) => {
-@@ -4648,7 +4992,8 @@ class YEvent {
+@@ -4648,7 +4949,8 @@ class YEvent {
     * @return {boolean}
     */
    adds (struct) {
@@ -1200,7 +1083,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
    }
  
    /**
-@@ -9614,6 +9959,104 @@ const splitItem = (transaction, leftItem, diff) => {
+@@ -9614,6 +9916,104 @@ const splitItem = (transaction, leftItem, diff) => {
   */
  const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
  
@@ -1305,7 +1188,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
  /**
   * Redoes the effect of this operation.
   *
-@@ -9636,6 +10079,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9636,6 +10036,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (redone !== null) {
      return getItemCleanStart(transaction, redone)
    }
@@ -1324,7 +1207,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
    let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
    /**
     * @type {Item|null}
-@@ -9649,10 +10104,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9649,10 +10061,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    if (parentItem !== null && parentItem.deleted === true) {
      // try to undo parent if it will be undone anyway
      if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
@@ -1353,7 +1236,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
      }
    }
    const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
-@@ -9694,6 +10164,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9694,6 +10121,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
      }
    } else {
      right = null;
@@ -1365,7 +1248,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
      if (item.right && !ignoreRemoteMapChanges) {
        left = item;
        // Iterate right while right is in itemsToDelete
-@@ -9729,6 +10204,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+@@ -9729,6 +10161,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
    item.redone = nextId;
    keepItem(redoneItem, true);
    redoneItem.integrate(transaction, 0);
@@ -1376,7 +1259,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
    return redoneItem
  };
  
-@@ -10010,9 +10489,17 @@ class Item extends AbstractStruct {
+@@ -10010,9 +10446,17 @@ class Item extends AbstractStruct {
        this.content.integrate(transaction, this);
        // add parent to transaction.changed
        addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
@@ -1396,7 +1279,7 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
        }
      } else {
        // parent is not defined. Integrate GC struct instead
-@@ -10112,6 +10599,12 @@ class Item extends AbstractStruct {
+@@ -10112,6 +10556,12 @@ class Item extends AbstractStruct {
        addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
        addChangedTypeToTransaction(transaction, parent, this.parentSub);
        this.content.delete(transaction);
@@ -1409,10 +1292,10 @@ index 10d633d8e71171b2702c45376553832504921877..3f1f1c385c6d1c9df211426aca430450
      }
    }
  
-@@ -10295,5 +10788,5 @@ if (glo[importIdentifier] === true) {
+@@ -10295,5 +10745,5 @@ if (glo[importIdentifier] === true) {
  }
  glo[importIdentifier] = true;
  
 -export { AbsolutePosition, AbstractConnector, AbstractStruct, AbstractType, YArray as Array, ContentAny, ContentBinary, ContentDeleted, ContentDoc, ContentEmbed, ContentFormat, ContentJSON, ContentString, ContentType, Doc, GC, ID, Item, YMap as Map, PermanentUserData, RelativePosition, Skip, Snapshot, YText as Text, Transaction, UndoManager, UpdateDecoderV1, UpdateDecoderV2, UpdateEncoderV1, UpdateEncoderV2, YXmlElement as XmlElement, YXmlFragment as XmlFragment, YXmlHook as XmlHook, YXmlText as XmlText, YArrayEvent, YEvent, YMapEvent, YTextEvent, YXmlEvent, applyUpdate, applyUpdateV2, cleanupYTextFormatting, compareIDs, compareRelativePositions, convertUpdateFormatV1ToV2, convertUpdateFormatV2ToV1, createAbsolutePositionFromRelativePosition, createDeleteSet, createDeleteSetFromStructStore, createDocFromSnapshot, createID, createRelativePositionFromJSON, createRelativePositionFromTypeIndex, createSnapshot, decodeRelativePosition, decodeSnapshot, decodeSnapshotV2, decodeStateVector, decodeUpdate, decodeUpdateV2, diffUpdate, diffUpdateV2, emptySnapshot, encodeRelativePosition, encodeSnapshot, encodeSnapshotV2, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, encodeStateVectorFromUpdate, encodeStateVectorFromUpdateV2, equalDeleteSets, equalSnapshots, findIndexSS, findRootTypeKey, getItem, getItemCleanEnd, getItemCleanStart, getState, getTypeChildren, isDeleted, isParentOf, iterateDeletedStructs, logType, logUpdate, logUpdateV2, mergeDeleteSets, mergeUpdates, mergeUpdatesV2, obfuscateUpdate, obfuscateUpdateV2, parseUpdateMeta, parseUpdateMetaV2, readUpdate, readUpdateV2, relativePositionToJSON, snapshot, snapshotContainsUpdate, transact, tryGc, typeListToArraySnapshot, typeMapGetAllSnapshot, typeMapGetSnapshot };
-+export { AbsolutePosition, AbstractConnector, AbstractStruct, AbstractType, YArray as Array, ContentAny, ContentBinary, ContentDeleted, ContentDoc, ContentEmbed, ContentFormat, ContentJSON, ContentString, ContentType, Doc, GC, ID, Item, YMap as Map, PermanentUserData, RelativePosition, Skip, Snapshot, YText as Text, Transaction, UndoManager, UpdateDecoderV1, UpdateDecoderV2, UpdateEncoderV1, UpdateEncoderV2, YXmlElement as XmlElement, YXmlFragment as XmlFragment, YXmlHook as XmlHook, YXmlText as XmlText, YArrayEvent, YEvent, YMapEvent, YTextEvent, YXmlEvent, applyUpdate, applyUpdateV2, cleanupYTextFormatting, collectHomes, compareIDs, compareRelativePositions, convertUpdateFormatV1ToV2, convertUpdateFormatV2ToV1, createAbsolutePositionFromRelativePosition, createDeleteSet, createDeleteSetFromStructStore, createDocFromSnapshot, createID, createRelativePositionFromJSON, createRelativePositionFromTypeIndex, createSnapshot, decodeRelativePosition, decodeSnapshot, decodeSnapshotV2, decodeStateVector, decodeUpdate, decodeUpdateV2, diffUpdate, diffUpdateV2, emptySnapshot, encodeRelativePosition, encodeSnapshot, encodeSnapshotV2, encodeOldFormStateAsUpdate, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, encodeStateVectorFromUpdate, encodeStateVectorFromUpdateV2, equalDeleteSets, equalSnapshots, findIndexSS, findRootTypeKey, getItem, getItemCleanEnd, getItemCleanStart, getState, getTypeChildren, isDeleted, isParentOf, iterateDeletedStructs, logType, logUpdate, logUpdateV2, mergeDeleteSets, mergeUpdates, mergeUpdatesV2, obfuscateUpdate, obfuscateUpdateV2, parseUpdateMeta, parseUpdateMetaV2, readUpdate, readUpdateV2, relativePositionToJSON, snapshot, snapshotContainsUpdate, transact, tryGc, typeListToArraySnapshot, typeMapGetAllSnapshot, typeMapGetSnapshot };
++export { AbsolutePosition, AbstractConnector, AbstractStruct, AbstractType, YArray as Array, ContentAny, ContentBinary, ContentDeleted, ContentDoc, ContentEmbed, ContentFormat, ContentJSON, ContentString, ContentType, Doc, GC, ID, Item, YMap as Map, PermanentUserData, RelativePosition, Skip, Snapshot, YText as Text, Transaction, UndoManager, UpdateDecoderV1, UpdateDecoderV2, UpdateEncoderV1, UpdateEncoderV2, YXmlElement as XmlElement, YXmlFragment as XmlFragment, YXmlHook as XmlHook, YXmlText as XmlText, YArrayEvent, YEvent, YMapEvent, YTextEvent, YXmlEvent, applyUpdate, applyUpdateV2, cleanupYTextFormatting, collectHomes, compareIDs, compareRelativePositions, convertUpdateFormatV1ToV2, convertUpdateFormatV2ToV1, createAbsolutePositionFromRelativePosition, createDeleteSet, createDeleteSetFromStructStore, createDocFromSnapshot, createID, createRelativePositionFromJSON, createRelativePositionFromTypeIndex, createSnapshot, decodeRelativePosition, decodeSnapshot, decodeSnapshotV2, decodeStateVector, decodeUpdate, decodeUpdateV2, diffUpdate, diffUpdateV2, emptySnapshot, encodeRelativePosition, encodeSnapshot, encodeSnapshotV2, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, encodeStateVectorFromUpdate, encodeStateVectorFromUpdateV2, equalDeleteSets, equalSnapshots, findIndexSS, findRootTypeKey, getItem, getItemCleanEnd, getItemCleanStart, getState, getTypeChildren, isDeleted, isParentOf, iterateDeletedStructs, logType, logUpdate, logUpdateV2, mergeDeleteSets, mergeUpdates, mergeUpdatesV2, obfuscateUpdate, obfuscateUpdateV2, parseUpdateMeta, parseUpdateMetaV2, readUpdate, readUpdateV2, relativePositionToJSON, snapshot, snapshotContainsUpdate, transact, tryGc, typeListToArraySnapshot, typeMapGetAllSnapshot, typeMapGetSnapshot };
  //# sourceMappingURL=yjs.mjs.map

@@ -167,7 +167,7 @@ const isNew = (transaction: Transaction, item: Item): boolean => item.id.clock >
  * Run inside each undo and redo step (T9.57), on the blocks it changed, as Lexical would normalize the text nodes after
  * it: a text node's map whose characters the step emptied goes with them, and a map the step left right after a run of
  * characters with the same properties goes, so the two runs are one text node. The map may be another client's (the
- * server gives bare text its map, bare-text.ts), which no step of this client holds. Done in the step, the stack item
+ * binding gives bare text its map when its properties change), which no step of this client holds. Done in the step, the stack item
  * holds it; Lexical doing it after would write under the binding's origin and clear the other stack.
  */
 function tidyTextMaps(transaction: Transaction): void {
