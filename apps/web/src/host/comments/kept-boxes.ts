@@ -10,7 +10,7 @@ import { getDefaultStore } from 'jotai';
 import { KEY_DOWN_COMMAND, type LexicalEditor } from 'lexical';
 import { useEffect, useRef } from 'react';
 import type { PictureArea } from '@moss-multi/protocol/picture-area';
-import { draftArea, finishPick, startPick } from './areas.ts';
+import { draftArea, finishPick, partDraftKey, startPick } from './areas.ts';
 import { canComment, composerOpenedOn, isMine } from './adapter.ts';
 import { resendKept } from './kept-sends.ts';
 import { handBack, type HeldCause } from './held.ts';
@@ -114,11 +114,14 @@ function openOnSelection(editor: LexicalEditor): void {
   editor.dispatchCommand(KEY_DOWN_COMMAND, new KeyboardEvent('keydown', { key: 'a', shiftKey: true, metaKey: mac, ctrlKey: !mac, cancelable: true }));
 }
 
-/** moss's draft for a new comment's box, under the key its box opens with (CommentInputPopover, getDraftKey). */
-function seedComposer(noteId: string, key: string, text: string): void {
+/**
+ * moss's draft for a new comment's box, under the key its box opens with (CommentInputPopover, getDraftKey, under the
+ * note's id); on a part of a picture, the part's own key (areas.ts draftKeyOf).
+ */
+function seedComposer(noteId: string, key: string, text: string, part?: string): void {
   const store = getDefaultStore();
   const drafts = new Map(store.get(commentDraftAtom));
-  drafts.set(noteId + ':' + key, { text, savedAt: Date.now() });
+  drafts.set(part ?? noteId + ':' + key, { text, savedAt: Date.now() });
   store.set(commentDraftAtom, drafts);
 }
 
@@ -144,9 +147,10 @@ function placeOf(editor: LexicalEditor, noteId: string, draft: KeptDraft): { ope
   if (!placed) return { gone: 'gone' };
   if (placed.block) {
     const nodeKey = placed.key;
-    seedComposer(noteId, 'node:' + nodeKey, draft.text);
+    const part = () => (target.area ? partDraftKey(editor, noteId, nodeKey, target.area) : undefined);
+    seedComposer(noteId, 'node:' + nodeKey, draft.text, part());
     const openBox = () => {
-      seedComposer(noteId, 'node:' + nodeKey, draft.text);
+      seedComposer(noteId, 'node:' + nodeKey, draft.text, part());
       editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey, picked: true } as { nodeKey: string });
     };
     return {

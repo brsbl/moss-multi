@@ -116,6 +116,11 @@ export function draftKeyOf(noteId: string, key: string): string {
   return part ? partKey(base, part.area, part.picture) : base;
 }
 
+/** The draft key of a box on part area of the picture nodeKey in noteId, drawn on the picture shown now. */
+export function partDraftKey(editor: LexicalEditor, noteId: string, nodeKey: string, area: PictureArea): string {
+  return partKey(noteId + ':node:' + nodeKey, area, shownPicture(editor, nodeKey));
+}
+
 /** Each part of the picture nodeKey with unsent words, newest first. */
 function partsWithWords(store: Store, noteId: string, nodeKey: string): { key: string; area: PictureArea; picture: string | null }[] {
   const prefix = noteId + ':node:' + nodeKey + PART_MARK;
