@@ -35,6 +35,22 @@ export class SuggestionsWriter {
   }
 
   write(fn: () => void): void {
+    // A write inside a write (a push's ops, recorded together) is part of the outer one.
+    if (this.#writing) {
+      fn();
+      return;
+    }
+    this.#writing = true;
+    try {
+      this.#write(fn);
+    } finally {
+      this.#writing = false;
+    }
+  }
+
+  #writing = false;
+
+  #write(fn: () => void): void {
     const own = this.doc.clientID;
     const before = Y.getState(this.doc.store, this.client);
     this.doc.clientID = this.client;
@@ -315,7 +331,8 @@ export function partsOf(doc: Y.Doc, id: string): Y.Array<DeletePart> {
 export function closeRecord(doc: Y.Doc, id: string, patch: Partial<RecordMeta>): void {
   let meta: RecordMeta | null = null;
   writeSuggestions(doc, () => {
-    meta = patchMeta(doc, id, patch);
+    // A closed record's guards guard nothing.
+    meta = patchMeta(doc, id, { ...patch, spots: undefined });
     const ops = opsOf(doc, id);
     const parts = partsOf(doc, id);
     ops.delete(0, ops.length);

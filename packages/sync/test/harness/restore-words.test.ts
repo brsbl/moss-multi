@@ -468,14 +468,15 @@ describe('T9.64 a push and a push as a suggestion @p:agt-1 @p:mean-3', () => {
     }
   });
 
-  // A known fault of its own, not this task's: these cards still read "Outdated".
+  // These read "Outdated" while a push's removals went into one op; each unbroken run is its own op now.
   it.each([
     ['a paragraph lightly reworded', alone(START2, START2.replace(SAM, 'Sam drafts the launch note and sends it to the team before Friday\'s review.'))],
     ['a paragraph heavily reworded', alone(START2, START2.replace(SAM, 'The launch note is drafted by Sam; the team gets it ahead of Friday.'))],
     ['two words replaced in one paragraph', alone(START, START.replace('beta', 'BETA').replace('delta', 'DELTA'))],
     ['two paragraphs that are not neighbours removed', alone(START, START.replace('Alpha beta gamma delta epsilon.\n\n', '').replace('Third paragraph stays.\n\n', ''))],
-  ] as Array<[string, Case]>)('a suggestion still answered outdated, as today: %s', async (_name, test) => {
+  ] as Array<[string, Case]>)('a suggestion that changes several places can be shown and accepted: %s', async (_name, test) => {
     const out = await write(test, 'suggest');
-    expect(out.result).toMatchObject({ preview: { ok: false, reason: 'outdated' } });
+    expect(out.result, 'its card is shown and accepted').toMatchObject({ preview: { ok: true }, accepted: { ok: true } });
+    expect(out.landed, 'the note is the pushed file').toBe(test.after);
   });
 });

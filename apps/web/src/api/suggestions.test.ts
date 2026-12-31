@@ -337,6 +337,16 @@ describe('a live suggestion notifies the people who can review it @p:ppl-3 @p:me
     expect(notices.find((n) => n.type === 'suggestion')).toMatchObject({ by: 'Ben', target: { id: docId }, suggestionId: 'r1' });
   });
 
+  it("an agent's suggestion reaches the bell under the agent's name", async () => {
+    const owner = await signedUpUser(env, 'agent-notice-owner', 'Nora');
+    const doc = await insertDoc(d1.db, owner, {});
+    const agent = await insertAgent(d1.db, ben);
+    await notifySuggestion(env, { docId: doc, author: agent.id, record: 'a1' });
+    const bell = await send('GET', owner.cookie, '/api/notifications');
+    const notices = ((await bell.json()) as { notifications: { type: string; by: string; suggestionId?: string }[] }).notifications;
+    expect(notices.find((n) => n.suggestionId === 'a1')).toMatchObject({ type: 'suggestion', by: 'Scribe' });
+  });
+
   it('reaches an editor whose access comes from a folder or the vault, and not a folder viewer', async () => {
     const owner = await signedUpUser(env, 'suggest-owner', 'Olga');
     const folderEditor = await signedUpUser(env, 'suggest-folder-ed', 'Fred');

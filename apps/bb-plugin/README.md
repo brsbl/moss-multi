@@ -14,8 +14,9 @@ bb plugin install path:<that folder>
 bb plugin config moss-next set siteUrl https://<your Moss site>
 ```
 
-The build refuses a working tree with uncommitted changes. `--allow-dirty` builds one anyway, marked as dirty, and the
-plugin refuses to serve it. The site's address is the plugin's only setting and lives in bb, never in the repository;
+The build refuses a working tree with uncommitted changes, and a package whose checkout changed while it was built.
+`--allow-dirty` builds one anyway, marked as dirty, and the plugin refuses to serve it. The web app's own build in
+`apps/web/dist` is set aside while the plugin's is made, and put back. The site's address is the plugin's only setting and lives in bb, never in the repository;
 changing it signs Moss Next out.
 
 ## How it works
@@ -32,7 +33,9 @@ in a loop.
 ## Known gaps
 
 - A comment, reply or suggestion typed while offline is lost when she switches from Moss Next to a bb thread: bb
-  removes the page's frame, with no warning. Note text is kept on the device; drafts will be too, next.
+  removes the page's frame, with no warning. Note text is kept: each edit is also copied, sealed, to the device's
+  storage as it is typed, so the next open sends it even when storing it had not finished. Drafts will be kept too,
+  next.
 - Google and GitHub sign-in wait for Moss's device sign-in; email sign-in works.
 
 ## Security
@@ -47,7 +50,8 @@ Every request but the pinned build's files must come from bb's owner. What else 
   or frame (never for a script's fetch), and every API call and socket ticket must carry it. A note's pictures, which
   load as elements and can't carry a header, are admitted without it only when the browser says they are a same-origin
   image, video or audio load (`guard.ts`).
-- **Signing out ends every page's key**, so each open page must load again. A page whose key has ended is told so,
+- **Signing out ends every page's key**, so each open page must load again. So does changing the site address,
+  which also closes every open socket, before any call of an old page reaches the new site. A page whose key has ended is told so,
   and loads again once its unsent words are stored on the device (or asks first, as Reload does), showing her
   signed out, or signed in if she has signed back in.
 - **Bounded work for the site**: auth answers are capped at 1 MB, a socket holds at most 8 MB waiting for the other

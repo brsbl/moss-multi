@@ -12,6 +12,11 @@ class Socket {
   send = vi.fn();
 }
 afterEach(() => vi.useRealTimers());
+/** The socket opens, and the server answers the probe it sends: it is connected. */
+const opened = (socket: Socket) => {
+  socket.onopen?.();
+  socket.onmessage?.({ data: 'pong' });
+};
 
 it('stops synchronously before sign-out awaits confirmation or HTTP, ignores queued events and resumes a cancelled gesture', async () => {
   vi.useFakeTimers();
@@ -26,7 +31,7 @@ it('stops synchronously before sign-out awaits confirmation or HTTP, ignores que
   const receive = vi.fn();
   const off = subscribeWorkspace({ auth, socket: () => { const s = new Socket(); sockets.push(s); return s as unknown as WebSocket; },
     visible: () => true, onVisible: () => () => undefined }, receive);
-  sockets[0].onopen?.();
+  opened(sockets[0]);
   const queued = sockets[0].onmessage!;
   receive.mockClear();
   const signingOut = auth.signOut();
@@ -35,11 +40,11 @@ it('stops synchronously before sign-out awaits confirmation or HTTP, ignores que
   await vi.advanceTimersByTimeAsync(60_000);
   expect(receive).not.toHaveBeenCalled();
   expect(sockets).toHaveLength(1);
-  expect(sockets[0].send).not.toHaveBeenCalled();
+  expect(sockets[0].send, 'only the probe it sent as it opened').toHaveBeenCalledTimes(1);
   answer(false);
   await signingOut;
   expect(sockets).toHaveLength(2);
-  sockets[1].onopen?.();
+  opened(sockets[1]);
   expect(receive).toHaveBeenCalledWith({ type: 'vaults' });
   off();
 });
@@ -54,16 +59,16 @@ it('pings only while visible and refreshes missed metadata on reconnect; termina
   const receive = vi.fn();
   const off = subscribeWorkspace({ auth, socket: () => { const s = new Socket(); sockets.push(s); return s as unknown as WebSocket; },
     visible: () => visible, onVisible: () => () => undefined }, receive);
-  sockets[0].onopen?.();
+  opened(sockets[0]);
   await vi.advanceTimersByTimeAsync(25_000);
-  expect(sockets[0].send).toHaveBeenCalledWith('ping');
+  expect(sockets[0].send).toHaveBeenCalledTimes(2);
   sockets[0].onmessage?.({ data: 'pong' });
   visible = false;
   await vi.advanceTimersByTimeAsync(25_000);
-  expect(sockets[0].send).toHaveBeenCalledTimes(1);
+  expect(sockets[0].send).toHaveBeenCalledTimes(2);
   sockets[0].onclose?.({ code: 1006 });
   await vi.advanceTimersByTimeAsync(1000);
-  sockets[1].onopen?.();
+  opened(sockets[1]);
   expect(receive).toHaveBeenCalledTimes(2);
   sockets[1].onclose?.({ code: 4402 });
   await vi.advanceTimersByTimeAsync(60_000);
@@ -81,14 +86,14 @@ it.each([4401, 4402])('keeps refusal %i terminal across visibility, online and a
   const off = subscribeWorkspace({ auth, socket: () => { const s = new Socket(); sockets.push(s); return s as unknown as WebSocket; },
     visible: () => true, onVisible: (cb) => { visible = cb; return () => undefined; } }, vi.fn());
   try {
-    sockets[0].onopen?.();
+    opened(sockets[0]);
     sockets[0].onclose?.({ code });
     visible();
     visible();
     await auth.resolve();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sockets).toHaveLength(1);
-    expect(sockets[0].send).not.toHaveBeenCalled();
+    expect(sockets[0].send, 'only the probe it sent as it opened').toHaveBeenCalledTimes(1);
   } finally { off(); }
 });
 
@@ -146,7 +151,7 @@ it('reconciles a healthy channel in full on a bounded period, so one lost notifi
   const off = subscribeWorkspace({ auth, socket: () => { const s = new Socket(); s.send = vi.fn(() => queueMicrotask(() => s.onmessage?.({ data: 'pong' }))); sockets.push(s); return s as unknown as WebSocket; },
     visible: () => true, onVisible: () => () => undefined }, receive);
   try {
-    sockets[0].onopen?.();
+    opened(sockets[0]);
     expect(receive).toHaveBeenCalledWith({ type: 'vaults' });
     receive.mockClear();
     // A meta publication was dropped; pongs keep arriving, so the socket is healthy and never reconnects.
@@ -169,7 +174,7 @@ it('says when a socket is opening, until it opened and asked its reconcile or fa
   const off = subscribeWorkspace(deps as Parameters<typeof subscribeWorkspace>[0], receive);
   try {
     expect(said).toEqual(['connecting true']);
-    sockets[0].onopen?.();
+    opened(sockets[0]);
     expect(said, 'the reconcile is asked before the opening ends').toEqual(['connecting true', 'reconcile', 'connecting false']);
     sockets[0].onclose?.({ code: 1006 });
     await vi.advanceTimersByTimeAsync(1000);
@@ -193,7 +198,7 @@ it('waits for a socket a host answers asynchronously, and closes one that arrive
   const first = new Socket();
   answers[0](first);
   await vi.advanceTimersByTimeAsync(0);
-  first.onopen?.();
+  opened(first);
   expect(receive).toHaveBeenCalledWith({ type: 'vaults' });
   first.onclose?.({ code: 1006 });
   await vi.advanceTimersByTimeAsync(1000);
@@ -204,4 +209,29 @@ it('waits for a socket a host answers asynchronously, and closes one that arrive
   await vi.advanceTimersByTimeAsync(0);
   expect(late.close).toHaveBeenCalledOnce();
   expect(late.onopen).toBeNull();
+});
+
+it('backs off while the server never answers an open, and refreshes once when it does', async () => {
+  vi.useFakeTimers();
+  const auth = await signedIn();
+  const sockets: Socket[] = [];
+  const opens: number[] = [];
+  const closes: number[] = [];
+  const receive = vi.fn();
+  const off = subscribeWorkspace({ auth, socket: () => { const s = new Socket(); sockets.push(s); opens.push(Date.now()); return s as unknown as WebSocket; },
+    visible: () => true, onVisible: () => () => undefined }, receive);
+  try {
+    // Through bb the page's socket opens, then closes as the site behind it stays down.
+    for (let failed = 0; failed < 5; failed += 1) {
+      const socket = sockets.at(-1)!;
+      socket.onopen?.();
+      closes.push(Date.now());
+      socket.onclose?.({ code: 4408 });
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    expect(opens.slice(1).map((at, index) => at - closes[index]), 'each wait longer than the last').toEqual([1000, 2000, 4000, 8000, 15_000]);
+    expect(receive, 'no refresh while nothing answered').not.toHaveBeenCalled();
+    opened(sockets.at(-1)!);
+    expect(receive).toHaveBeenCalledTimes(1);
+  } finally { off(); }
 });
