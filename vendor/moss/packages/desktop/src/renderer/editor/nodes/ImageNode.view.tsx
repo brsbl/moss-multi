@@ -180,7 +180,9 @@ function ImageComponent({
   // absolute or nested local path) is never requested through Electron's protocol, and says why it is missing.
   const desktopAsset = displaySrc.startsWith('moss-asset:');
   // moss-multi seam: picture-arrival
-  if (arrival.waiting && !hasError && !desktopAsset) return <PictureLoading nodeKey={nodeKey} onClick={handleContainerClick} />;
+  if (arrival.waiting && !hasError && !desktopAsset) {
+    return <PictureLoading arrival={arrival} src={versionedDisplaySrc} nodeKey={nodeKey} selected={isSelected} onClick={handleContainerClick} onGapClick={handleGapClick} />;
+  }
   if (hasError || desktopAsset) {
     const missingLabel = (obsidianRef || src).trim();
     return (
@@ -228,7 +230,6 @@ function ImageComponent({
       onClick={handleContainerClick}
       // moss-multi seam: picture-touch
       {...pictureTouch.handlers}
-      data-picture-touch={pictureTouch.touch ? '' : undefined}
     >
       <div className="mx-auto w-full max-w-canvas-prose">
         <BlockNodeShell

@@ -150,6 +150,8 @@ test('j10-phone-pictures: a picture uploaded after its note opens shows a loadin
   });
   expect(created.status()).toBe(201);
   const { doc: { id } } = await created.json() as { doc: { id: string } };
+  // The picture's file is not there yet: its load and the asks after it answer 404 until the upload.
+  ada.expectHttp(404, /\/assets\/late\.png/);
   await ada.goto(`/d/${id}`);
   await ui.waitLive(ada, id);
   const body = ui.body(ada, id);

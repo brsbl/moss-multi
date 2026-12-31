@@ -9,6 +9,18 @@ declare module '@moss-desktop/renderer/App' {
   export default App;
 }
 
+declare module '@moss-desktop/renderer/editor/components/block-node-primitives' {
+  import type { JSX, MouseEvent, ReactNode } from 'react';
+  export function BlockNodeShell(props: {
+    selected: boolean;
+    beforeLabel: string;
+    afterLabel: string;
+    onGapClick?: (position: 'before' | 'after') => (event: MouseEvent) => void;
+    children: ReactNode;
+    className?: string;
+  }): JSX.Element;
+}
+
 declare module '@moss-desktop/renderer/editor/components/ImageLightbox' {
   import type { PrimitiveAtom } from 'jotai';
   export type LightboxScope = 'global' | `canvas:${string}`;

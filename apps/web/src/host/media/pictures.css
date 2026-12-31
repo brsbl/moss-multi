@@ -4,7 +4,9 @@
    picture, in a layer picture-touch.ts places, with buttons a finger can press, Delete last and apart. A long press does
    not start a text selection or the iOS callout. Under a finger the full view keeps a row under the picture for its
    actions (host/media/lightbox-actions.tsx). */
-[data-picture-touch] [data-media-node-header] {
+/* After a finger (picture-touch.tsx's FINGER_ATTR on the root), the bars in the note; the long press's own bar is in its
+   layer on the body, outside any block. */
+[data-picture-finger] [data-block-decorator-key] [data-media-node-header] {
   opacity: 0 !important;
   pointer-events: none !important;
   /* Out of reach of a keyboard and a screen reader too while hidden. */

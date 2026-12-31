@@ -4,7 +4,7 @@
 // there is no room, never over it, until a press elsewhere, a scroll or one of its buttons. A mouse or a
 // pen keeps moss's own click. An editor with no canvas lightbox (the embedded editor and viewer) keeps moss's own
 // full view of the one picture.
-import { useSetAtom } from 'jotai';
+import { getDefaultStore, useSetAtom } from 'jotai';
 import {
   useCallback, useEffect, useLayoutEffect, useRef, useState,
   type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject,
@@ -31,9 +31,49 @@ export function notePictures(image: HTMLImageElement): { sources: string[]; inde
   return { sources: images.map((img) => img.currentSrc || img.src), index };
 }
 
+/**
+ * Whether a finger made the page's last press: every picture's bar then shows only on a long press (pictures.css reads
+ * the root's attribute). One set of listeners for the page: a mouse moving or a key brings hover back, and a finger's
+ * long press on a picture opens neither the phone's own menu nor the image menu a right-click opens (ImageContextMenu
+ * listens on the document; this listens on the window, before it).
+ */
+export const FINGER_ATTR = 'data-picture-finger';
+let finger = false;
+let listening = false;
+
+function setFinger(next: boolean): void {
+  if (next === finger) return;
+  finger = next;
+  document.documentElement.toggleAttribute(FINGER_ATTR, next);
+}
+
+function listen(): void {
+  if (listening || typeof window === 'undefined') return;
+  listening = true;
+  document.addEventListener('pointerdown', (event) => setFinger(event.pointerType === 'touch'), true);
+  document.addEventListener('pointermove', (event) => { if (event.pointerType !== 'touch') setFinger(false); }, true);
+  document.addEventListener('keydown', () => setFinger(false), true);
+  window.addEventListener('contextmenu', (event) => {
+    if (!finger || !(event.target instanceof Element) || !event.target.closest('img[data-note-picture]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
+/** The full view open on a note's pictures takes in one that arrived since, staying on the picture it shows. */
+export function refreshCarousel(): void {
+  const store = getDefaultStore();
+  const open = store.get(lightboxSrcAtom);
+  if (open?.kind !== 'carousel') return;
+  const scope = [...document.querySelectorAll(`[${CANVAS_LIGHTBOX_SCOPE_ATTR}]`)].find((element) => element.getAttribute(CANVAS_LIGHTBOX_SCOPE_ATTR) === open.scope);
+  if (!scope) return;
+  const sources = [...scope.querySelectorAll<HTMLImageElement>('img[data-note-picture]')].map((img) => img.currentSrc || img.src);
+  const index = sources.indexOf(open.sources[open.index] ?? '');
+  if (index < 0 || sources.join('\n') === open.sources.join('\n')) return;
+  store.set(lightboxSrcAtom, { ...open, sources, index });
+}
+
 export interface PictureTouch {
-  /** Whether a finger last pressed the picture: the bar then shows only on a long press (styles.css). */
-  touch: boolean;
   /**
    * Where the picture's bar renders: in place, or after a long press in a layer on the page's body beside the picture
    * (a table's sideways scroller clips what is inside it), until a press elsewhere, a scroll or one of its buttons.
@@ -54,18 +94,19 @@ export interface PictureTouch {
 export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block: RefObject<HTMLElement | null>): PictureTouch {
   const setLightbox = useSetAtom(lightboxSrcAtom);
   const [bar, setBar] = useState(false);
-  const [touch, setTouch] = useState(false);
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   const layer = useRef<HTMLDivElement | null>(null);
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> | null; long: boolean } | null>(null);
-  const touched = useRef(false);
 
   const clearTimer = () => {
     if (press.current?.timer) clearTimeout(press.current.timer);
     if (press.current) press.current.timer = null;
   };
 
-  useEffect(() => () => clearTimer(), []);
+  useEffect(() => {
+    listen();
+    return clearTimer;
+  }, []);
 
   // A press anywhere outside the block, a scroll, or the screen turning or resizing puts the bar away.
   useEffect(() => {
@@ -85,27 +126,19 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
     };
   }, [bar, block]);
 
-  // After a finger, a key brings the bar's buttons back (a mouse does, in onPointerMove). A finger's long press on the
-  // picture opens neither the phone's own menu nor the image menu a right-click opens (ImageContextMenu, which listens
-  // on the document: this listens on the window, before it).
+  // The page moving under the bar (a picture above it arriving, a row growing) puts it away, so Delete never stands
+  // beside another picture.
   useEffect(() => {
-    if (!touch) return;
-    const keyed = () => {
-      touched.current = false;
-      setTouch(false);
-    };
-    const menu = (event: MouseEvent) => {
-      if (!touched.current || !(event.target instanceof Node) || !image.current?.contains(event.target)) return;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    document.addEventListener('keydown', keyed, true);
-    window.addEventListener('contextmenu', menu, true);
-    return () => {
-      document.removeEventListener('keydown', keyed, true);
-      window.removeEventListener('contextmenu', menu, true);
-    };
-  }, [touch, image]);
+    const img = image.current;
+    if (!bar || !img) return;
+    const at = img.getBoundingClientRect();
+    let frame = requestAnimationFrame(function watch() {
+      const now = img.getBoundingClientRect();
+      if (Math.abs(now.top - at.top) > 1 || Math.abs(now.left - at.left) > 1) setBar(false);
+      else frame = requestAnimationFrame(watch);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [bar, image]);
 
   // The bar stands clear of the picture, whole on the screen: below the picture, or above it when the screen has no
   // room below, from the picture's left edge.
@@ -140,11 +173,9 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
   }, [bar, place]);
 
   const onPointerDown = useCallback((event: ReactPointerEvent) => {
-    touched.current = event.pointerType === 'touch';
-    setTouch(touched.current);
     clearTimer();
     press.current = null;
-    if (!touched.current || !event.isPrimary || !image.current?.contains(event.target as Node)) return;
+    if (event.pointerType !== 'touch' || !event.isPrimary || !image.current?.contains(event.target as Node)) return;
     const state = { x: event.clientX, y: event.clientY, timer: null as ReturnType<typeof setTimeout> | null, long: false };
     state.timer = setTimeout(() => {
       state.timer = null;
@@ -163,17 +194,12 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
   }, []);
 
   const onPointerMove = useCallback((event: ReactPointerEvent) => {
-    // A mouse or a pen after a finger: the bar shows on hover again.
-    if (touched.current && event.pointerType !== 'touch') {
-      touched.current = false;
-      setTouch(false);
-    }
     const state = press.current;
     if (state?.timer && Math.hypot(event.clientX - state.x, event.clientY - state.y) > TOUCH_SLOP) clearTimer();
   }, []);
 
   const tapped = useCallback((event: ReactMouseEvent) => {
-    if (!touched.current) return false;
+    if (!finger) return false;
     clearTimer();
     press.current = null;
     event.preventDefault();
@@ -192,7 +218,6 @@ export function usePictureTouch(image: RefObject<HTMLImageElement | null>, block
   }, [bar]);
 
   return {
-    touch,
     barHost,
     tapped,
     handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: clearTimer, onClickCapture },

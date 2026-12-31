@@ -98,7 +98,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
    // Reset error state when src changes (e.g., after remote image gets localized)
    useEffect(() => {
-@@ -186,7 +175,12 @@ function ImageComponent({
+@@ -186,7 +175,14 @@ function ImageComponent({
  
    // Render error state — still selectable and removable: a missing asset must
    // not leave an undeletable block in the note.
@@ -107,12 +107,14 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +  // absolute or nested local path) is never requested through Electron's protocol, and says why it is missing.
 +  const desktopAsset = displaySrc.startsWith('moss-asset:');
 +  // moss-multi seam: picture-arrival
-+  if (arrival.waiting && !hasError && !desktopAsset) return <PictureLoading nodeKey={nodeKey} onClick={handleContainerClick} />;
++  if (arrival.waiting && !hasError && !desktopAsset) {
++    return <PictureLoading arrival={arrival} src={versionedDisplaySrc} nodeKey={nodeKey} selected={isSelected} onClick={handleContainerClick} onGapClick={handleGapClick} />;
++  }
 +  if (hasError || desktopAsset) {
      const missingLabel = (obsidianRef || src).trim();
      return (
        <div
-@@ -194,9 +188,10 @@ function ImageComponent({
+@@ -194,9 +190,10 @@ function ImageComponent({
          data-block-decorator-key={nodeKey}
          onClick={handleContainerClick}
        >
@@ -125,7 +127,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -206,8 +201,8 @@ function ImageComponent({
+@@ -206,8 +203,8 @@ function ImageComponent({
              }}
            >
              Retry
@@ -136,7 +138,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -216,7 +211,7 @@ function ImageComponent({
+@@ -216,7 +213,7 @@ function ImageComponent({
              }}
            >
              Remove
@@ -145,7 +147,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
          </span>
        </div>
      );
-@@ -226,9 +221,13 @@ function ImageComponent({
+@@ -226,9 +223,12 @@ function ImageComponent({
  
    return (
      <div
@@ -155,11 +157,10 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
        onClick={handleContainerClick}
 +      // moss-multi seam: picture-touch
 +      {...pictureTouch.handlers}
-+      data-picture-touch={pictureTouch.touch ? '' : undefined}
      >
        <div className="mx-auto w-full max-w-canvas-prose">
          <BlockNodeShell
-@@ -239,33 +238,37 @@ function ImageComponent({
+@@ -239,33 +239,37 @@ function ImageComponent({
            className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
          >
            <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
@@ -200,7 +201,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              {isAltTextEditing ? (
                <div
-@@ -319,148 +322,8 @@ function ImageComponent({
+@@ -319,148 +323,8 @@ function ImageComponent({
    );
  }
  
@@ -351,7 +352,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      return (
        <ImageComponent
          src={this.__src}
-@@ -470,29 +333,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
+@@ -470,29 +334,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
          commentIds={this.__commentIds}
        />
      );

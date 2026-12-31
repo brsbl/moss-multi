@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-// A picture under a finger (deviation 48): which pictures the full view goes between, what brings the bar back for a
-// mouse or a key, what puts it away, the menus a long press keeps away, and the one observer the table rows share.
+// A picture under a finger (deviation 48): which pictures the full view goes between and takes in when one arrives,
+// what brings the bar back for a mouse or a key, what puts it away, the menus a long press keeps away, the one set of
+// listeners the page's pictures share, and the one observer the table rows share.
+import { getDefaultStore } from 'jotai';
 import { act, createElement, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { notePictures, usePictureTouch, watchRow } from './picture-touch.tsx';
+import { CANVAS_LIGHTBOX_SCOPE_ATTR, lightboxSrcAtom } from '@moss-desktop/renderer/editor/components/ImageLightbox';
+import { FINGER_ATTR, notePictures, refreshCarousel, usePictureTouch, watchRow } from './picture-touch.tsx';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,9 +15,9 @@ function Picture() {
   const image = useRef<HTMLImageElement>(null);
   const block = useRef<HTMLDivElement>(null);
   const touch = usePictureTouch(image, block);
-  return createElement('div', { ref: block, ...touch.handlers, 'data-block': '', 'data-picture-touch': touch.touch ? '' : undefined },
+  return createElement('div', { ref: block, ...touch.handlers, 'data-block': '' },
     touch.barHost(createElement('div', { 'data-media-node-header': '' }, createElement('button', null, 'Delete'))),
-    createElement('img', { ref: image, alt: 'picture' }));
+    createElement('img', { ref: image, alt: 'picture', 'data-note-picture': '' }));
 }
 
 const pointer = (type: string, pointerType: string, target: Element) => {
@@ -23,7 +26,7 @@ const pointer = (type: string, pointerType: string, target: Element) => {
   act(() => { target.dispatchEvent(event); });
 };
 const img = () => document.querySelector('img')!;
-const touched = () => document.querySelector('[data-block]')!.hasAttribute('data-picture-touch');
+const touched = () => document.documentElement.hasAttribute(FINGER_ATTR);
 const bar = () => document.querySelector('[data-picture-bar-layer]');
 
 let root: Root;
@@ -34,6 +37,8 @@ beforeEach(() => {
   act(() => root.render(createElement(Picture)));
 });
 afterEach(() => {
+  pointer('pointermove', 'mouse', document.body);
+  vi.restoreAllMocks();
   act(() => root.unmount());
   container.remove();
   vi.useRealTimers();
@@ -62,6 +67,30 @@ describe('usePictureTouch', () => {
     expect(bar()).toBeNull();
   });
 
+  it('puts the bar away when the page moves under it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    let top = 100;
+    vi.spyOn(img(), 'getBoundingClientRect').mockImplementation(() => ({ top, left: 0, bottom: top + 50, right: 50, width: 50, height: 50 }) as DOMRect);
+    pointer('pointerdown', 'touch', img());
+    act(() => { vi.advanceTimersByTime(500); });
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(bar(), 'the bar stays while its picture stays').not.toBeNull();
+    top = 340;
+    act(() => { vi.advanceTimersByTime(50); });
+    expect(bar()).toBeNull();
+  });
+
+  it('shares one set of listeners however many pictures a finger presses', () => {
+    const added = [vi.spyOn(document, 'addEventListener'), vi.spyOn(window, 'addEventListener')];
+    for (let i = 0; i < 5; i += 1) {
+      pointer('pointerdown', 'touch', img());
+      pointer('pointerup', 'touch', img());
+      act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true })); });
+    }
+    const kinds = added.flatMap((spy) => spy.mock.calls.map(([type]) => type));
+    expect(kinds.filter((type) => type === 'keydown' || type === 'contextmenu' || type === 'pointermove')).toEqual([]);
+  });
+
   it("keeps the phone's menu and the image menu away from a finger's long press", () => {
     const imageMenu = vi.fn();
     document.addEventListener('contextmenu', imageMenu, true);
@@ -86,6 +115,20 @@ describe('notePictures', () => {
     ].join('');
     const second = note.querySelectorAll('img')[3]!;
     expect(notePictures(second)).toEqual({ sources: ['https://example.com/a.png', 'https://example.com/b.png'], index: 1 });
+  });
+});
+
+describe('refreshCarousel', () => {
+  it('takes in a picture that arrived while the full view is open, staying on the one shown', () => {
+    const note = document.body.appendChild(document.createElement('div'));
+    note.setAttribute(CANVAS_LIGHTBOX_SCOPE_ATTR, 'canvas:note');
+    note.innerHTML = '<img data-note-picture="" src="https://example.com/a.png"><img data-note-picture="" src="https://example.com/b.png">';
+    const store = getDefaultStore();
+    store.set(lightboxSrcAtom, { kind: 'carousel', sources: ['https://example.com/b.png'], index: 0, scope: 'canvas:note' });
+    refreshCarousel();
+    expect(store.get(lightboxSrcAtom)).toEqual({ kind: 'carousel', sources: ['https://example.com/a.png', 'https://example.com/b.png'], index: 1, scope: 'canvas:note' });
+    store.set(lightboxSrcAtom, null);
+    note.remove();
   });
 });
 
