@@ -5,8 +5,8 @@
 // workspace. Every read and write of a note stays inside the folder: a link is never followed, and a file replaced
 // while the sync writes is kept and read again as a save.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { homedir, uptime } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { MARKDOWN_MAX_BYTES } from '@moss-multi/protocol/limits';
 import { CliError } from '../errors.ts';
@@ -15,14 +15,19 @@ import { confined, readConfined, STATE_DIR, writeConfined } from '../workspace.t
 /** Whether rel is a moss note: Name/Name.md. */
 export const isMossRel = (rel: string): boolean => basename(dirname(rel)) === basename(rel, extname(rel)) && extname(rel) === '.md';
 
-/** Every .md under root, dot folders and the sync's own files aside, sorted. */
-export function walkNotes(root: string): string[] {
+/**
+ * Every .md under root, dot folders and the sync's own files aside, sorted; complete is false when a folder could not
+ * be read, so a note missing from the list may only be out of sight for a moment.
+ */
+export function walkNotes(root: string): { rels: string[]; complete: boolean } {
   const out: string[] = [];
+  let complete = true;
   const go = (dir: string) => {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
+      complete = false;
       return;
     }
     for (const entry of entries) {
@@ -33,19 +38,36 @@ export function walkNotes(root: string): string[] {
     }
   };
   go(root);
-  return out.sort();
+  return { rels: out.sort(), complete };
+}
+
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The note's id from its meta.json: null when there is none or it names none; 'unreadable' when it could not be read now. */
+export function readId(root: string, rel: string): string | null | 'unreadable' {
+  if (!isMossRel(rel)) return null;
+  const metaRel = join(dirname(rel), 'meta.json');
+  let bytes: Buffer;
+  try {
+    if (!lstatOf(join(root, confined(root, metaRel)))) return null;
+    // A meta.json that is a link, or under one, is not read.
+    bytes = readConfined(root, metaRel);
+  } catch {
+    return 'unreadable';
+  }
+  try {
+    const meta = JSON.parse(bytes.toString('utf8')) as { id?: unknown };
+    return typeof meta.id === 'string' && ID.test(meta.id) ? meta.id : null;
+  } catch {
+    // Moss writing it in place, for a moment.
+    return 'unreadable';
+  }
 }
 
 /** The note's id from its meta.json, or null. */
 export function metaId(root: string, rel: string): string | null {
-  if (!isMossRel(rel)) return null;
-  try {
-    // A meta.json that is a link, or under one, is not read.
-    const meta = JSON.parse(readConfined(root, join(dirname(rel), 'meta.json')).toString('utf8')) as { id?: unknown };
-    return typeof meta.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(meta.id) ? meta.id : null;
-  } catch {
-    return null;
-  }
+  const id = readId(root, rel);
+  return id === 'unreadable' ? null : id;
 }
 
 /**
@@ -83,6 +105,8 @@ export function admitFile(root: string, rel: string, maxBytes: number): Buffer {
   const before = lstatSync(path, { throwIfNoEntry: false });
   if (!before?.isFile()) throw new CliError(1, 'no such file: ' + rel);
   if (before.size > maxBytes) throw new CliError(1, rel + ' is larger than ' + maxBytes + ' bytes, so it is not read', 413);
+  // A second name for the file may be outside the folder: such a file is not read, so never sent.
+  if (before.nlink > 1) throw new CliError(1, rel + ' has another name (a hard link), perhaps outside the folder, so it is not read');
   const bytes = readConfined(root, rel);
   if (bytes.byteLength > maxBytes) throw new CliError(1, rel + ' is larger than ' + maxBytes + ' bytes, so it is not read', 413);
   return bytes;
@@ -91,71 +115,127 @@ export function admitFile(root: string, rel: string, maxBytes: number): Buffer {
 export const readRaw = (root: string, rel: string): string => admitFile(root, rel, NOTE_MAX_BYTES).toString('utf8');
 export const readText = (root: string, rel: string): string => readRaw(root, rel).replace(/\r\n?/g, '\n');
 export const mtimeOf = (root: string, rel: string): number => statSync(join(root, confined(root, rel))).mtimeMs;
+const norm = (text: string) => text.replace(/\r\n?/g, '\n');
 export const hashOf = (text: string | Uint8Array): string => createHash('sha256').update(text).digest('hex');
 /** Line endings as the file had them: a file with CRLF keeps CRLF. */
 export const withEndings = (text: string, like: string): string => (like.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text);
 
-/** What a write found: whether its bytes stand, and the file it displaced when that was not the one expected. */
+/** One step of a swap, where a test may save the file or stop the process. */
+export type SwapStep = 'temp-written' | 'aside' | 'linked';
+
+/**
+ * What a swap found. written: ours stands, and aside holds what stood there. changed: the file was not the expected
+ * one, and nothing was written. raced: a file appeared in the moment the place was empty; it stands, ours was not
+ * placed, and aside holds what stood there before. displaced: the aside when it is not what was read, a save that
+ * came in between.
+ */
 export interface Swapped {
-  written: boolean;
-  /** The file that stood there instead of the expected one (an agent's save in between), kept so no word is lost. */
-  displaced: string | null;
+  result: 'written' | 'changed' | 'raced';
+  aside?: string;
+  displaced?: string;
+}
+
+/** The aside a swap leaves beside the note: dot-named, so neither moss nor a scan reads it as a note. */
+export const asideOf = (target: string, tag: string): string => join(dirname(target), '.' + basename(target) + '.' + tag + '.aside');
+const ASIDE = /^\..+\.[0-9a-f]{12}\.(aside|tmp)$/;
+
+/** Writes all of bytes to a new file at path, flushed to disk when durable; a short or failed write leaves no file. */
+export function writeNew(path: string, bytes: string | Uint8Array, durable = true): void {
+  const data = typeof bytes === 'string' ? Buffer.from(bytes) : bytes;
+  const fd = openSync(path, 'wx');
+  try {
+    for (let at = 0; at < data.byteLength;) at += writeSync(fd, data, at, data.byteLength - at);
+    if (durable) fsyncSync(fd);
+  } catch (error) {
+    closeSync(fd);
+    rmSync(path, { force: true });
+    throw error;
+  }
+  closeSync(fd);
 }
 
 /**
- * Replaces the note file rel with bytes when it still holds expected (compared with line endings aside), so a reader
- * never sees half a note and a save in between is never lost: the file that stands there is moved aside in the same
- * step the new one could take its place, and when it is not the expected one it is put back (or, if another save took
- * the place meanwhile, answered as displaced). Never follows a link; the temporary file has a fresh name.
- * between: called after the new file is made and before the swap (tests put a save there).
+ * Replaces the file rel with next when it holds expected (line endings aside). The new file is written and flushed
+ * first; the file there is renamed aside, which takes whatever stands there now; the new one is linked into place,
+ * which never replaces a file that appeared in the moment the place was empty. A reader sees the old file, the new one,
+ * or for a moment none, never half of one. journal is told the aside before the rename, so a stop in the gap is put
+ * right at the next start. The aside stays for the caller: a program still writing to the old file writes into it.
  */
-export function swapFile(root: string, rel: string, bytes: string, expected: string, between?: () => void): Swapped {
-  const safe = confined(root, rel);
-  const target = join(root, safe);
+export function swapFile(root: string, rel: string, next: string, expected: string, journal: (aside: string) => void, step?: (at: SwapStep) => void): Swapped {
+  const target = join(root, confined(root, rel));
+  let raw: string;
+  try {
+    raw = readRaw(root, rel);
+  } catch {
+    return { result: 'changed' };
+  }
+  if (norm(raw) !== expected) return { result: 'changed' };
   const tag = randomBytes(6).toString('hex');
   const temp = join(dirname(target), '.' + basename(target) + '.' + tag + '.tmp');
-  const aside = join(dirname(target), '.' + basename(target) + '.' + tag + '.was');
-  const fd = openSync(temp, 'wx');
-  let ino: number;
+  const aside = asideOf(target, tag);
+  writeNew(temp, withEndings(next, raw));
   try {
-    writeSync(fd, bytes);
-    ino = fstatSync(fd).ino;
+    step?.('temp-written');
+    journal(aside);
+    confined(root, rel);
+    try {
+      renameSync(target, aside);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { result: 'changed' };
+      throw error;
+    }
+    step?.('aside');
+    try {
+      linkSync(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { result: 'raced', aside, ...displacedOf(aside, expected) };
+      // A volume without hard links: an exclusive copy, which also never replaces a file that appeared.
+      try {
+        copyFileSync(temp, target, constants.COPYFILE_EXCL);
+      } catch (copyError) {
+        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') return { result: 'raced', aside, ...displacedOf(aside, expected) };
+        throw copyError;
+      }
+    }
+    step?.('linked');
   } finally {
-    closeSync(fd);
-  }
-  try {
-    between?.();
-    confined(root, safe);
-    renameSync(target, aside);
-  } catch (error) {
     rmSync(temp, { force: true });
-    throw error;
   }
-  let placed = true;
+  return { result: 'written', aside, ...displacedOf(aside, expected) };
+}
+
+/** The aside's text when it is not what was expected: a save between the read and the swap. */
+export function displacedOf(aside: string, expected: string): { displaced?: string } {
+  const text = asideText(aside);
+  return text !== null && norm(text) !== expected ? { displaced: text } : {};
+}
+
+export function asideText(aside: string): string | null {
   try {
-    // A link, unlike a rename, never replaces a file that appeared in the moment the place was empty.
-    linkSync(temp, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') placed = false;
-    else if (!lstatOf(target)) renameSync(temp, target);
-    else placed = false;
+    return lstatSync(aside).isFile() ? readFileSync(aside, 'utf8') : null;
+  } catch {
+    return null;
   }
-  rmSync(temp, { force: true });
-  const was = lstatOf(aside);
-  const before = was?.isFile() ? readFileSync(aside, 'utf8') : null;
-  const same = before !== null && before.replace(/\r\n?/g, '\n') === expected;
-  if (placed && same) {
-    rmSync(aside, { force: true });
-    return { written: true, displaced: null };
+}
+
+/** Temporary files a stop left in the folder's note folders: removed at the start. Asides are the journal's. */
+export function cleanTemps(root: string, rels: readonly string[]): number {
+  let n = 0;
+  for (const dir of new Set(rels.map((rel) => join(root, dirname(rel))))) {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (ASIDE.test(name) && name.endsWith('.tmp')) {
+        rmSync(join(dir, name), { force: true });
+        n++;
+      }
+    }
   }
-  if (placed && was?.isFile() && lstatOf(target)?.ino === ino) {
-    // Ours stands over a save that came in between: that save is put back, and read as a save.
-    renameSync(aside, target);
-    return { written: false, displaced: before };
-  }
-  rmSync(aside, { force: true });
-  return { written: false, displaced: same ? null : before };
+  return n;
 }
 
 /** Where the service keeps state for its folders: MOSS_MULTI_NOTES_STATE, else the platform's own place. */
@@ -293,33 +373,71 @@ export function checkFolder(folder: string, stateDir: string): string {
 }
 
 export interface FolderLock {
+  /** Whether the lock is still this process's: checked each pass, so a writer whose lock was taken stops. */
+  held(): boolean;
   release(): void;
 }
 
-/** The one writer for a folder: a lock file in its state dir, broken only when its process on this machine is gone. */
+/** This boot of the machine: the kernel's boot id, or the boot time to the minute where there is none. */
+export function bootId(): string {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  } catch {
+    return 'up-' + Math.round((Date.now() - uptime() * 1000) / 60_000);
+  }
+}
+
+/**
+ * The one writer for a folder: a lock file in its state dir naming this process and this boot. A lock left by a
+ * process that is gone, or by an earlier boot, is broken: renamed away under a name of its own, and put back when what
+ * was renamed is not the lock that was read, so two processes breaking it at once never both hold it.
+ */
 export function lockFolder(stateDir: string, root: string): FolderLock {
   mkdirSync(stateDir, { recursive: true });
   const path = join(stateDir, 'lock');
-  const body = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now() });
-  for (let i = 0; i < 2; i++) {
+  const body = JSON.stringify({ pid: process.pid, boot: bootId(), at: Date.now(), tag: randomBytes(6).toString('hex') });
+  const read = (p: string) => {
     try {
-      writeFileSync(path, body, { flag: 'wx' });
+      return readFileSync(p, 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  for (let i = 0; i < 3; i++) {
+    try {
+      writeNew(path, body);
       writeFileSync(join(stateDir, 'folder.json'), JSON.stringify({ root }, null, 2));
-      return { release: () => (readFileSync(path, 'utf8') === body ? rmSync(path, { force: true }) : undefined) };
+      return { held: () => read(path) === body, release: () => void (read(path) === body && rmSync(path, { force: true })) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    let held: { pid?: number; host?: string } = {};
+    const raw = read(path);
+    if (raw === null) continue;
+    let held: { pid?: unknown; boot?: unknown } = {};
     try {
-      held = JSON.parse(readFileSync(path, 'utf8')) as typeof held;
+      held = JSON.parse(raw) as typeof held;
     } catch {
-      // Unreadable: treated as held.
+      // Half written by a process stopped at that moment: no process to wait for.
     }
-    if (held.host === hostname() && typeof held.pid === 'number' && !alive(held.pid)) {
-      rmSync(path, { force: true });
+    const stale = typeof held.pid !== 'number' || held.boot !== bootId() || !alive(held.pid);
+    if (!stale) throw new CliError(1, 'another notes sync (pid ' + String(held.pid) + ') is running on ' + root);
+    const moved = path + '.' + randomBytes(6).toString('hex');
+    try {
+      renameSync(path, moved);
+    } catch {
       continue;
     }
-    throw new CliError(1, 'another notes sync' + (held.pid ? ' (pid ' + held.pid + ')' : '') + ' is running on ' + root);
+    if (read(moved) !== raw) {
+      // Another process took the lock meanwhile: it is put back, and it stands.
+      try {
+        linkSync(moved, path);
+      } catch {
+        // Taken again already.
+      }
+      rmSync(moved, { force: true });
+      throw new CliError(1, 'another notes sync is running on ' + root);
+    }
+    rmSync(moved, { force: true });
   }
   throw new CliError(1, 'could not take the lock for ' + root);
 }
@@ -333,8 +451,13 @@ function alive(pid: number): boolean {
   }
 }
 
-/** The earlier versions of a note's file, kept in the state dir before every write. */
+/** How long an earlier version is kept. */
+export const KEEP_VERSIONS_MS = 30 * 24 * 60 * 60_000;
+
+/** The earlier versions of a note's file, kept in the state dir for 30 days. */
 export class Versions {
+  readonly #last = new Map<string, number>();
+
   constructor(private readonly dir: string) {}
 
   #dir(key: string) {
@@ -357,31 +480,80 @@ export class Versions {
     }
   }
 
+  #next(key: string): { n: number; path: string } {
+    let last = this.#last.get(key);
+    if (last === undefined) last = this.list(key).at(-1) ?? 0;
+    mkdirSync(this.#dir(key), { recursive: true });
+    this.#last.set(key, last + 1);
+    return { n: last + 1, path: join(this.#dir(key), String(last + 1) + '.md') };
+  }
+
   /**
-   * Keeps the file at path as the next version by a hard link, so a program still writing to it after it is replaced
-   * writes into the kept copy, where the sync finds it; a copy where a link cannot be made. Answers the kept path.
+   * Moves a swap's aside into the versions: a rename, so a program still writing to the old file goes on writing into
+   * the kept one; across volumes a copy, kept only once it reads back the same. Answers the kept path, or null when the
+   * copy did not read back the same (the aside then stays where it is).
+   */
+  keep(key: string, aside: string): string | null {
+    const { path } = this.#next(key);
+    try {
+      renameSync(aside, path);
+      return path;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      const bytes = readFileSync(aside);
+      writeNew(path, bytes);
+      if (!readFileSync(path).equals(bytes)) return null;
+      rmSync(aside, { force: true });
+      return path;
+    }
+  }
+
+  /**
+   * Keeps the file at path as the next version by a hard link, so a program still writing to it after it was replaced
+   * writes into the kept copy too; a copy where a link cannot be made. Answers the kept path.
    */
   link(key: string, path: string): string {
-    const all = this.list(key);
-    const n = (all[all.length - 1] ?? 0) + 1;
-    mkdirSync(this.#dir(key), { recursive: true });
-    const kept = join(this.#dir(key), String(n) + '.md');
+    const next = this.#next(key);
     try {
-      linkSync(path, kept);
+      linkSync(path, next.path);
     } catch {
-      writeFileSync(kept, readFileSync(path));
+      writeNew(next.path, readFileSync(path), false);
     }
-    return kept;
+    return next.path;
   }
 
   /** Keeps text as the next version, unless it is the latest already; answers its number. */
   save(key: string, text: string): number {
-    const all = this.list(key);
-    const last = all[all.length - 1];
+    const last = this.#last.get(key) ?? this.list(key).at(-1);
     if (last !== undefined && this.read(key, last) === text) return last;
-    const n = (last ?? 0) + 1;
-    mkdirSync(this.#dir(key), { recursive: true });
-    writeFileSync(join(this.#dir(key), String(n) + '.md'), text);
+    const { n, path } = this.#next(key);
+    writeNew(path, text, false);
+    return n;
+  }
+
+  /** Removes versions older than KEEP_VERSIONS_MS; answers how many. */
+  prune(now: number): number {
+    let n = 0;
+    let keys: string[];
+    try {
+      keys = readdirSync(join(this.dir, 'versions'));
+    } catch {
+      return 0;
+    }
+    for (const key of keys) {
+      for (const v of this.list(key)) {
+        const path = join(this.#dir(key), String(v) + '.md');
+        try {
+          // Its change time: when it was kept (a link or a rename sets it), not when the file was last written.
+          if (statSync(path).ctimeMs < now - KEEP_VERSIONS_MS) {
+            rmSync(path, { force: true });
+            n++;
+          }
+        } catch {
+          // Gone already.
+        }
+      }
+    }
     return n;
   }
 }

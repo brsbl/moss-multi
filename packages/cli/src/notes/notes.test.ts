@@ -8,7 +8,7 @@ import { parseMoss } from '../moss-format.ts';
 import { createApi } from '../api.ts';
 import { runCli } from '../program.ts';
 import { checkFolder, ensureId, lockFolder, notesOwner, stateDirFor, Versions } from './folder.ts';
-import { type Known, merge3, putBacks } from './lines.ts';
+import { type Forced, type Known, merge3, putBacks } from './lines.ts';
 import { NotesService } from './service-loop.ts';
 import type { NoteState, NotesSync } from './service.ts';
 import { writeBack } from './write-back.ts';
@@ -100,7 +100,7 @@ describe('the rule', () => {
     // The old save: the text before both, with a word of the agent's on the next line. The diff pairs her line with it.
     const X = S0.replace('copper.', 'copper. agttwo');
     const history: Known[] = [{ file: S0, server: S0, from: 'adopt' }, { file: S1, server: S1, from: 'file' }, { file: S2, server: S2, from: 'server' }];
-    const forced = putBacks(history, S2, X);
+    const forced = putBacks(history, S2, X) as Forced[];
     const { M } = merge3(S2, S2, X, forced);
     expect(M).toContain('saffron. herword');
     expect(M).toContain('Plover agtone');
@@ -111,7 +111,7 @@ describe('the rule', () => {
 
   it('a save that drops her new line puts it back: her line stays, the drop is decided by her; the rest goes through', () => {
     const X = ['Alpha one, edited.', '', 'Bravo two.', '', 'Charlie three.'].join('\n');
-    const forced = putBacks(known(P, Q), Q, X);
+    const forced = putBacks(known(P, Q), Q, X) as Forced[];
     expect(forced.length).toBeGreaterThan(0);
     const { M, groups } = merge3(Q, Q, X, forced);
     expect(M).toContain('Her new line.');

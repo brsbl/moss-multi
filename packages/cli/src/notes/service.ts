@@ -8,17 +8,22 @@
 // When the sync is unsure of a note (a refused push, a suggestion kept only in part, a title or property both sides
 // changed, a note deleted on either side, a file it cannot read), it stops that note: nothing is written, sent or
 // deleted for it, both versions stay as they are, and her list says what happened. A passing failure (a rate limit,
-// the network) is not unsure: the same step runs again later. Every push, suggestion and create carries an op id kept
-// before it is sent, so a step cut short is sent again as the same request and answered as it was.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, openSync, writeSync, fsyncSync, closeSync } from 'node:fs';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { basename, dirname, extname, join } from 'node:path';
+// the network) is not unsure: the same step runs again later.
+//
+// The journal. Every push, suggestion and create carries an op id, and every file write names the aside it leaves;
+// both are in the note's journal before the step, so a step cut short is sent again as the same request, or its
+// file put right, before anything else at the next start. A step's journal entry goes once its answer is applied and
+// the note's state saved. The agreed texts move on only once what was written reads back as written.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { basename, extname, join } from 'node:path';
+import { parseFrontmatter } from '@moss-multi/core/frontmatter';
 import type { MossFiles, PushResponse } from '@moss-multi/protocol/push';
-import { parseMoss, renderMoss } from '../moss-format.ts';
-import { checkRoot, confined } from '../workspace.ts';
+import { frontmatterOf, parseMoss, renderMoss } from '../moss-format.ts';
+import { checkRoot, confined, type MediaState } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
-import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, withTail } from './lines.ts';
-import { ensureId, hashOf, isMossRel, metaId, mtimeOf, readRaw, readText, Versions, walkNotes, withEndings } from './folder.ts';
+import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, TooManyLines, withTail } from './lines.ts';
+import { asideText, cleanTemps, ensureId, hashOf, isMossRel, mtimeOf, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
 import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
 import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
@@ -27,6 +32,8 @@ import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
 export const RECENT = 30;
 /** How long the file's earlier copy is watched for a late save into it, after the sync replaced the file. */
 export const LATE_SAVE_MS = 2_000;
+/** The most refusals kept for the log. */
+const REFUSALS = 200;
 
 /** A request sent and not yet answered: sent again as the same request, under the same op id, after a crash. */
 export interface Pending {
@@ -39,6 +46,8 @@ export interface Pending {
   X: string;
   /** The text the push started from, for the suggestion after it. */
   B: string;
+  /** The server copy it is for: a request is never sent to a copy made since under the same id. */
+  epoch: number;
   /**
    * A push's comments (key-sorted JSON): the file's comments.json and the agreed one, sent again as they were; the
    * sidecar as it was read, so the answer is written only over that; deferNew for a put-back's clean text, whose new
@@ -48,6 +57,22 @@ export interface Pending {
   baseComments?: string;
   sidecar?: Sidecar;
   deferNew?: boolean;
+}
+
+/**
+ * A file write under way, or the earlier file it left: the aside beside the note, watched for a late save into it, with
+ * the agreed texts before the write and those it agrees on once the new file stands.
+ */
+export interface Watch {
+  aside: string;
+  /** The aside's hash when the write read it. */
+  hash: string;
+  until: number;
+  wrote: string;
+  prior: { file: string; server: string };
+  next: { file: string; server: string };
+  /** Until the swap is done: a stop before then is put right at the next start. */
+  placed?: boolean;
 }
 
 export interface NoteState {
@@ -67,17 +92,27 @@ export interface NoteState {
   agreedIno?: number;
   known: Known[];
   seenUpdatedAt: number;
-  /** Why the sync stopped this note, and its entry in the app; cleared once file and server hold the same text. */
-  stopped?: { why: string; comment?: string | null };
+  /**
+   * Why the sync stopped this note, and its entry in the app. A plain stop clears once file and server hold the same
+   * text and title; 'twice' once a complete scan finds one file with the note's id.
+   */
+  stopped?: { why: string; comment?: string | null; kind?: 'twice' };
   gone?: string;
   goneComment?: string | null;
+  /** In the journal, not the state file. */
   pending?: Pending;
-  /** The file's earlier copy a write left, watched for a late save into it, with the agreed texts before the write. */
-  watch?: { path: string; hash: string; until: number; wrote: string; prior: { file: string; server: string } };
+  watch?: Watch;
+  /**
+   * A save found in an aside, older than the file now there: it goes up first, then the file. after: the agreed texts
+   * once it is in, when the file holds the sync's own write. In the journal.
+   */
+  earlier?: { text: string; after?: { file: string; server: string } };
   /** New pictures of a file save still waiting for the upload limit: the lines that use them wait with them. */
   heldPictures?: string[];
   mediaRetry?: string[];
   mediaRefused?: { name: string; why: string }[];
+  /** Each picture the note uses as last synced: its hash, size and time, so an unchanged one costs no read or request. */
+  media?: Record<string, MediaState>;
   /** comments.json as both sides last agreed on it (key-sorted JSON); absent before the first, which drops nothing. */
   agreedComments?: string;
   /** comments.json's size, time and identity when last agreed. */
@@ -99,7 +134,7 @@ export interface KnownIds {
 }
 
 /** Points inside a pass where a test may change either side, or stop the process. */
-export type HookPoint = 'file-read' | 'before-write' | 'after-write';
+export type HookPoint = 'file-read' | 'before-write' | 'swap-aside' | 'after-write';
 
 export interface Notice {
   docId: string;
@@ -130,11 +165,11 @@ export interface NotesSyncOptions {
   listInApp?: boolean;
   onWrite?: (rel: string) => void;
   known?: KnownIds;
-  /** Before the first copy is complete: the notes and pictures she confirmed may go up; anything else stops the sync. */
-  confirmed?: Set<string> | null;
+  /** Before the first copy is complete: the notes and pictures she confirmed, by path with their hash; anything else stops the sync. */
+  confirmed?: Map<string, string> | null;
   /** Test only: called at each point inside a pass. */
   hook?: (point: HookPoint, rel: string) => void;
-  /** Test only: the clock for late-save watches. */
+  /** Test only: the clock for late-save watches; a monotonic one when absent. */
   now?: () => number;
 }
 
@@ -142,20 +177,17 @@ const norm = (text: string) => text.replace(/\r\n?/g, '\n');
 /** The agreed file when only its server form is known: any file differs from it, so the file goes up as a save. */
 const UNKNOWN_FILE = '\u0000';
 const opId = () => 'ns-' + randomUUID();
+const STEP: Record<SwapStep, HookPoint> = { 'temp-written': 'before-write', aside: 'swap-aside', linked: 'after-write' };
 
-/** A note's properties as top-level YAML keys with their lines, from a text's leading frontmatter. */
+/** A note's properties, parsed as moss parses them, by key: each value as key-sorted JSON. */
 export function propertiesOf(text: string): Map<string, string> {
+  const head = frontmatterOf(text);
   const out = new Map<string, string>();
-  const m = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text);
-  if (!m) return out;
-  let key: string | null = null;
-  for (const line of m[1]!.split('\n')) {
-    const k = /^([^\s#][^:]*):/.exec(line);
-    if (k) {
-      key = k[1]!.trim();
-      out.set(key, line);
-    } else if (key !== null) out.set(key, out.get(key)! + '\n' + line);
-  }
+  if (!head) return out;
+  const data = parseFrontmatter(head);
+  // Frontmatter moss cannot read is one property: any change to it is a change to all of it.
+  if (!data) return new Map([['(frontmatter)', head]]);
+  for (const [key, value] of Object.entries(data)) out.set(key, stable(value));
   return out;
 }
 
@@ -171,6 +203,51 @@ export function propertyClash(B: string, S: string, X: string): string | null {
   return null;
 }
 
+/** F with its title line (after any frontmatter) naming title; null when F has none. */
+export function withTitle(F: string, title: string): string | null {
+  const head = frontmatterOf(F);
+  const rest = F.slice(head.length);
+  const lead = /^(?:[^\S\n]*\n)*/.exec(rest)![0].length;
+  const end = rest.indexOf('\n', lead);
+  const line = end < 0 ? rest.slice(lead) : rest.slice(lead, end);
+  if (!/^# \S/.test(line) || parseMoss(F).title !== line.slice(2).trim()) return null;
+  return head + rest.slice(0, lead) + '# ' + title + (end < 0 ? '' : rest.slice(end));
+}
+
+/** A text as kept on disk: its previous text as the change from the next one, only the newest whole. */
+type Delta = [number, number, string];
+const delta = (from: string, to: string): Delta => {
+  let p = 0;
+  while (p < from.length && p < to.length && from[p] === to[p]) p++;
+  let s = 0;
+  while (s < from.length - p && s < to.length - p && from[from.length - 1 - s] === to[to.length - 1 - s]) s++;
+  return [p, s, to.slice(p, to.length - s)];
+};
+const undelta = (from: string, [p, s, m]: Delta): string => from.slice(0, p) + m + from.slice(from.length - s);
+
+interface Stored { from: Known['from']; file: string | Delta; server: string | Delta }
+
+export function packKnown(known: Known[]): Stored[] {
+  return known.map((k, i) => {
+    const newer = known[i + 1];
+    return newer ? { from: k.from, file: delta(newer.file, k.file), server: delta(newer.server, k.server) } : { ...k };
+  });
+}
+
+export function unpackKnown(stored: Stored[]): Known[] {
+  const out: Known[] = new Array(stored.length);
+  for (let i = stored.length - 1; i >= 0; i--) {
+    const s = stored[i]!;
+    const newer = out[i + 1];
+    out[i] = {
+      from: s.from,
+      file: typeof s.file === 'string' ? s.file : undelta(newer!.file, s.file),
+      server: typeof s.server === 'string' ? s.server : undelta(newer!.server, s.server),
+    };
+  }
+  return out;
+}
+
 export class NotesSync {
   readonly root: string;
   readonly stateDir: string;
@@ -181,17 +258,19 @@ export class NotesSync {
   readonly versions: Versions;
   notes = new Map<string, NoteState>();
   notices: Notice[] = [];
-  /** Changes the server refused, each with its reason (no note text). */
+  /** Changes the server refused, each with its reason (no note text); the latest REFUSALS. */
   refusals: string[] = [];
   writes = 0;
   made = 0;
   onWrite?: (rel: string) => void;
   readonly known: KnownIds;
-  readonly confirmed: Set<string> | null;
+  readonly confirmed: Map<string, string> | null;
   readonly hook?: (point: HookPoint, rel: string) => void;
   readonly now: () => number;
   /** New notes that could not be copied up, by path, with why: listed, and tried again each pass. */
   unsynced = new Map<string, string>();
+  /** Of those, the ones that failed for a passing reason (the network, say): the first copy is not complete while any is. */
+  retrying = new Set<string>();
   /** Creates sent and not yet answered, by note id: sent again under the same op id. */
   creating = new Map<string, string>();
   picturesFirst?: (st: NoteState, newNames: Set<string>) => Promise<Set<string>>;
@@ -200,6 +279,9 @@ export class NotesSync {
   #readNow = new Map<string, string>();
   /** A comments push's answer, until the save it carried is agreed. */
   #answers = new Map<string, { moss?: MossFiles; held?: { id: string }[] }>();
+  /** What each note's state and journal files hold now, so an unchanged state is not written again. */
+  #saved = new Map<string, string>();
+  #journaled = new Map<string, string>();
   readonly convert: Convert;
 
   constructor(options: NotesSyncOptions) {
@@ -212,23 +294,51 @@ export class NotesSync {
     this.onWrite = options.onWrite;
     this.confirmed = options.confirmed ?? null;
     this.hook = options.hook;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
     this.known = options.known ?? fileIds(join(this.stateDir, 'ids.json'));
     this.convert = (file, moss) => this.remote.convert(file, moss);
     this.versions = new Versions(this.stateDir);
     mkdirSync(join(this.stateDir, 'notes'), { recursive: true });
+    mkdirSync(join(this.stateDir, 'journal'), { recursive: true });
     this.unsynced = new Map(readJson<[string, string][]>(join(this.stateDir, 'unsynced.json')) ?? []);
     this.creating = new Map(readJson<[string, string][]>(join(this.stateDir, 'creating.json')) ?? []);
     for (const name of readdirSync(join(this.stateDir, 'notes'))) {
       if (!name.endsWith('.json')) continue;
-      const st = readJson<NoteState>(join(this.stateDir, 'notes', name));
-      if (st) this.notes.set(st.docId, st);
+      const path = join(this.stateDir, 'notes', name);
+      const raw = readOr(path);
+      const stored = raw === null ? null : parseOr<NoteState & { stored?: Stored[] }>(raw);
+      if (!stored) continue;
+      const { stored: history, ...st } = stored;
+      if (history) st.known = unpackKnown(history);
+      const journal = readOr(join(this.stateDir, 'journal', st.docId + '.json'));
+      if (journal !== null) {
+        Object.assign(st, parseOr<object>(journal) ?? {});
+        this.#journaled.set(st.docId, journal);
+      }
+      this.#saved.set(st.docId, raw!);
+      this.notes.set(st.docId, st);
     }
   }
 
+  /**
+   * Saves the note: its state when it changed, then its journal (what is under way) when that changed. A journal is
+   * written before the step it names, and goes only after the state that step left is saved.
+   */
   save(st: NoteState): void {
     st.known = st.known.slice(-(RECENT + 1));
-    writeAtomic(join(this.stateDir, 'notes', st.docId + '.json'), JSON.stringify(st));
+    const { pending, watch, earlier, known, ...rest } = st;
+    const body = JSON.stringify({ ...rest, known: [], stored: packKnown(known) });
+    if (this.#saved.get(st.docId) !== body) {
+      writeAtomic(join(this.stateDir, 'notes', st.docId + '.json'), body, false);
+      this.#saved.set(st.docId, body);
+    }
+    const journal = JSON.stringify({ ...(pending ? { pending } : {}), ...(watch ? { watch } : {}), ...(earlier !== undefined ? { earlier } : {}) });
+    if ((this.#journaled.get(st.docId) ?? '{}') !== journal) {
+      const path = join(this.stateDir, 'journal', st.docId + '.json');
+      if (journal === '{}') rmSync(path, { force: true });
+      else writeAtomic(path, journal);
+      this.#journaled.set(st.docId, journal);
+    }
   }
 
   notice(st: { docId: string; rel: string }, kind: Notice['kind'], message: string): void {
@@ -246,10 +356,12 @@ export class NotesSync {
     return existsSync(join(this.stateDir, 'first-copy.json'));
   }
 
-  checkConfirmed(rel: string): void {
-    if (this.confirmed && !this.copied && !this.confirmed.has(rel)) {
-      throw new Stop(rel + ' is not in the list you confirmed, so the first copy stopped before sending it. Run moss-multi notes dry-run and confirm the new list to go on');
-    }
+  /** Before the first copy is complete, only what she confirmed goes up, as it was when she confirmed it. */
+  checkConfirmed(rel: string, bytes?: string | Uint8Array): void {
+    if (!this.confirmed || this.copied) return;
+    const hash = this.confirmed.get(rel);
+    if (hash === undefined) throw new Stop(rel + ' is not in the list you confirmed, so the first copy stopped before sending it. Run moss-multi notes dry-run and confirm the new list to go on');
+    if (bytes !== undefined && hash !== '' && hashOf(bytes) !== hash) throw new Stop(rel + ' changed since you confirmed the list, so the first copy stopped before sending it. Run moss-multi notes dry-run and confirm the new list to go on');
   }
 
   async docs(fresh = false): Promise<Map<string, RemoteDoc>> {
@@ -257,17 +369,27 @@ export class NotesSync {
     return this.#docs;
   }
 
-  /** Every moss note in the folder by id, and the ids two files claim. A note without meta.json gets one. */
-  scan(): { files: Map<string, string>; twice: Map<string, string[]> } {
+  /**
+   * Every moss note in the folder by id, and the ids two files claim. A note without meta.json gets one. complete is
+   * false when a folder or a meta.json could not be read: a note missing from it may be out of sight for a moment.
+   */
+  scan(): { files: Map<string, string>; twice: Map<string, string[]>; complete: boolean } {
     this.sameRoot();
     const files = new Map<string, string>();
     const twice = new Map<string, string[]>();
-    for (const rel of walkNotes(this.root)) {
+    const walked = walkNotes(this.root);
+    let complete = walked.complete;
+    for (const rel of walked.rels) {
       if (!isMossRel(rel) || !this.include(rel)) continue;
-      let id: string | null;
+      let id: string | null | 'unreadable';
       try {
-        id = metaId(this.root, rel) ?? ensureId(this.root, rel, (metaRel) => this.known.created(metaRel));
+        id = readId(this.root, rel);
+        if (id === null) id = ensureId(this.root, rel, (metaRel) => this.known.created(metaRel));
       } catch {
+        id = 'unreadable';
+      }
+      if (id === 'unreadable') {
+        complete = false;
         continue;
       }
       if (!id) continue;
@@ -275,7 +397,7 @@ export class NotesSync {
       else files.set(id, rel);
     }
     this.sameRoot();
-    return { files, twice };
+    return { files, twice, complete };
   }
 
   sameRoot(): void {
@@ -287,17 +409,73 @@ export class NotesSync {
   }
 
   fresh(docId: string, rel: string, F: string, S: string, doc: RemoteDoc | undefined): NoteState {
+    const s = lstatOf(join(this.root, rel));
     return {
       docId, rel, title: parseMoss(F).title, seenTitle: doc?.title, epoch: doc?.createdAt ?? 0, agreedFile: F, agreedServer: S,
-      agreedMtime: mtimeOf(this.root, rel), agreedSize: lstatOf(join(this.root, rel))?.size, agreedIno: lstatOf(join(this.root, rel))?.ino, known: [{ file: F, server: S, from: 'adopt' }], seenUpdatedAt: doc?.updatedAt ?? 0,
+      agreedMtime: mtimeOf(this.root, rel), agreedSize: s?.size, agreedIno: s?.ino, known: [{ file: F, server: S, from: 'adopt' }], seenUpdatedAt: doc?.updatedAt ?? 0,
     };
+  }
+
+  #started = false;
+
+  /** Once per process, before the first pass: what a stop left is put right, temporary files go, old versions too. */
+  start(): void {
+    this.#started = true;
+    this.sameRoot();
+    cleanTemps(this.root, [...this.notes.values()].map((st) => st.rel));
+    this.recover();
+    this.versions.prune(Date.now());
+  }
+
+  /**
+   * Puts right what a stop left at the last start: a file write cut short is finished or undone, its aside kept with
+   * the saved versions, and a save found in it taken as a save. Requests under way are sent again by their sync.
+   */
+  recover(): void {
+    for (const st of this.notes.values()) {
+      const w = st.watch;
+      if (!w) continue;
+      st.watch = undefined;
+      const target = join(this.root, st.rel);
+      let now: string | null = null;
+      try {
+        now = norm(readRaw(this.root, st.rel));
+      } catch {
+        // Missing, or not one the gate reads.
+      }
+      const aside = asideText(w.aside);
+      if (now === null && aside !== null && !lstatOf(target)) {
+        // Stopped in the moment the place was empty: the file that stood there goes back.
+        try {
+          renameSync(w.aside, target);
+        } catch {
+          // Something took the place: the aside stays, and is read below as a save.
+        }
+      }
+      const placed = now !== null && now === w.wrote;
+      Object.assign(st, placed ? { agreedFile: w.next.file, agreedServer: w.next.server } : { agreedFile: w.prior.file, agreedServer: w.prior.server });
+      if (placed) st.known.push({ file: w.next.file, server: w.next.server, from: 'server' });
+      const left = asideText(w.aside);
+      if (left !== null) {
+        if (hashOf(left) !== w.hash && norm(left) !== now) {
+          st.earlier = { text: norm(left), ...(placed ? { after: w.next } : {}) };
+          this.notice(st, 'late save', 'a save into the earlier file was found at the start; it is the next save');
+        }
+        this.versions.keep(st.docId, w.aside);
+      }
+      this.#stamp(st);
+      this.save(st);
+    }
   }
 
   /** The first copy: the note is created on the server under its meta.json id, with its comments.json. */
   async adopt(rel: string, docId: string): Promise<NoteState | null> {
-    const F = this.read(rel);
+    const st0 = { docId, rel } as NoteState;
+    const read = this.#readOwn(st0);
+    if (!read) return null;
+    const { F, side } = read;
+    this.checkConfirmed(rel, readRaw(this.root, rel));
     // A sidecar that does not parse, or a link, brings no comments.
-    const side = readComments(this.root, rel);
     const comments = side.state === 'read' ? side.value : undefined;
     let op = this.creating.get(docId);
     if (!op) {
@@ -306,9 +484,9 @@ export class NotesSync {
       this.#saveCreating();
     }
     const made = await this.remote.create(docId, { markdown: F, ...(comments ? { comments } : {}) }, op);
-    this.creating.delete(docId);
-    this.#saveCreating();
     if (made === 'taken') {
+      this.creating.delete(docId);
+      this.#saveCreating();
       this.unsynced.set(rel, 'its meta.json names a note in the app this sync did not make, so it is not tied to it');
       return null;
     }
@@ -318,30 +496,40 @@ export class NotesSync {
     const st = this.fresh(docId, rel, F, made.content, doc);
     st.agreedComments = stable(side.value);
     st.commentsSig = commentsSig(this.root, rel);
-    this.notes.set(docId, st);
+    // The entries the server could not take (a picture, too long) stay in the file: the server's copy says which.
+    if (comments && Object.keys(comments).length) {
+      const moss = await this.remote.moss(docId);
+      const held = Object.keys(comments).filter((id) => !moss || !Object.hasOwn(moss.comments, id));
+      if (held.length) st.heldComments = held;
+    }
     // A create sent again answers with the content it first made: a file saved since then is not that, and goes up as
     // a save against it.
-    if ((await this.convert(F, true)) !== made.content) st.agreedFile = UNKNOWN_FILE;
+    if (withTail(await this.convert(F, true), made.content) !== made.content) st.agreedFile = UNKNOWN_FILE;
+    this.notes.set(docId, st);
     this.save(st);
+    // The op is dropped only once the note's state is saved: a stop before then sends the same create again.
+    this.creating.delete(docId);
+    this.#saveCreating();
     return st;
   }
 
   /**
    * One pass over the folder: new notes are copied up, moved notes follow their id, notes deleted on either side
-   * stop. Answers the notes it synced.
+   * stop. A scan that could not read everything takes no note as moved or deleted. Answers the notes it synced.
    */
   async round(quick = false): Promise<NoteState[]> {
     const synced: NoteState[] = [];
-    const { files, twice } = this.scan();
+    if (!this.#started) this.start();
+    const { files, twice, complete } = this.scan();
     const docs = await this.docs(true);
     for (const st of [...this.notes.values()]) {
       if (twice.has(st.docId)) {
-        await this.stop(st, 'two files in the folder hold this note\'s id (' + twice.get(st.docId)!.join(', ') + '); nothing syncs it until one of them has another id');
+        await this.stop(st, 'two files in the folder hold this note\'s id (' + twice.get(st.docId)!.join(', ') + '); nothing syncs it until one of them has another id', 'twice');
         continue;
       }
       const rel = files.get(st.docId);
       if (!rel) {
-        if (!st.gone) {
+        if (!st.gone && complete) {
           st.gone = 'gone from the Mac';
           this.notice(st, 'deleted', 'deleted or moved out of the folder on the Mac; the copy in the app is kept and nothing syncs it any more');
           st.goneComment = await this.listNote(st, 'This note was deleted or moved out of the synced folder on the Mac. This copy is kept, and nothing syncs it any more.');
@@ -349,6 +537,8 @@ export class NotesSync {
         }
         continue;
       }
+      // One file holds the id again, and the scan saw everything: the note is an ordinary stopped one.
+      if (st.stopped?.kind === 'twice' && complete) st.stopped = { why: st.stopped.why, comment: st.stopped.comment };
       const moved = rel !== st.rel;
       if (moved) st.rel = rel;
       if (quick && !moved && this.unchanged(st, docs.get(st.docId))) continue;
@@ -361,6 +551,7 @@ export class NotesSync {
       }
     }
     this.unsynced.clear();
+    this.retrying.clear();
     for (const [docId, rel] of files) {
       if (this.notes.has(docId)) continue;
       if (twice.has(docId)) {
@@ -378,6 +569,7 @@ export class NotesSync {
       } catch (error) {
         if (error instanceof Stop || error instanceof RateLimited) throw error;
         this.unsynced.set(rel, 'it could not be copied to the app (' + (error instanceof Error ? error.message : String(error)) + '); it is tried again each pass');
+        this.retrying.add(rel);
       }
     }
     writeAtomic(join(this.stateDir, 'unsynced.json'), JSON.stringify([...this.unsynced]));
@@ -385,36 +577,63 @@ export class NotesSync {
   }
 
   /** Stops the note: nothing is written, sent or deleted for it until file and server hold the same text again. */
-  async stop(st: NoteState, why: string): Promise<void> {
+  async stop(st: NoteState, why: string, kind?: 'twice'): Promise<void> {
     st.pending = undefined;
     // The file as the sync last read it is kept with the saved versions: a save over it while the note is stopped
-    // loses nothing.
+    // loses nothing; so is a save found in an aside.
     const read = this.#readNow.get(st.docId);
     if (read !== undefined) this.versions.save(st.docId, read);
+    if (st.earlier) this.versions.save(st.docId, st.earlier.text);
+    st.earlier = undefined;
     if (st.stopped?.why === why) {
+      if (kind) st.stopped.kind = kind;
       this.save(st);
       return;
     }
     if (st.stopped?.comment) await this.remote.resolveComment(st.docId, st.stopped.comment).catch(() => undefined);
     this.notice(st, 'stopped', why);
-    st.stopped = { why, comment: await this.listNote(st, 'This note stopped syncing: ' + why + '. The file on the Mac and this note are both kept as they are. Make them the same, by copying one over the other, and the sync goes on.') };
+    st.stopped = { why, comment: await this.listNote(st, 'This note stopped syncing: ' + why + '. The file on the Mac and this note are both kept as they are. Make them the same, by copying one over the other, and the sync goes on.'), ...(kind ? { kind } : {}) };
     this.refusals.push(why);
+    if (this.refusals.length > REFUSALS) this.refusals.splice(0, this.refusals.length - REFUSALS);
     this.save(st);
   }
 
   /** The file at this path still holds this note: its meta.json names its id. */
-  ownsPath(st: NoteState): boolean {
+  ownsPath(st: { docId: string; rel: string }): boolean {
     try {
-      return metaId(this.root, st.rel) === st.docId;
+      return readId(this.root, st.rel) === st.docId;
     } catch {
       return false;
     }
   }
 
+  /** The note's file and comments.json, read only while its meta.json names it before and after: never another note's. */
+  #readOwn(st: { docId: string; rel: string }): { F: string; side: Sidecar } | null {
+    if (!this.ownsPath(st)) return null;
+    const F = this.read(st.rel);
+    const side = readComments(this.root, st.rel);
+    return this.ownsPath(st) ? { F, side } : null;
+  }
+
+  /** One note, both ways. A note with more distinct lines than the sync can compare stops. */
   async syncNote(st: NoteState, doc?: RemoteDoc | null): Promise<void> {
+    try {
+      await this.#syncNote(st, doc);
+      // A save found in an aside went up first: the file now goes up after it.
+      if (!st.earlier && this.#tookEarlier.delete(st.docId) && !st.stopped && !st.gone) await this.#syncNote(st, undefined);
+    } catch (error) {
+      if (!(error instanceof TooManyLines)) throw error;
+      await this.stop(st, error.message);
+    }
+  }
+
+  #tookEarlier = new Set<string>();
+
+  async #syncNote(st: NoteState, doc?: RemoteDoc | null): Promise<void> {
     if (st.gone) return;
     if (!this.ownsPath(st)) {
-      const rel = this.scan().files.get(st.docId);
+      const found = this.scan();
+      const rel = found.files.get(st.docId);
       if (!rel) return;
       st.rel = rel;
     }
@@ -423,18 +642,18 @@ export class NotesSync {
       await this.goneFromApp(st);
       return;
     }
+    if (doc.createdAt && st.epoch && doc.createdAt !== st.epoch) {
+      await this.stop(st, 'the copy in the app was replaced by another note under the same id');
+      return;
+    }
     if (st.watch && !(await this.lateSave(st))) return;
     if (st.pending) {
-      await this.resend(st);
-      if (st.stopped) return;
+      await this.send(st);
+      if (st.stopped || st.pending) return;
     }
     const S = await this.remote.export(st.docId);
     if (S === null) {
       await this.goneFromApp(st);
-      return;
-    }
-    if (doc.createdAt && st.epoch && doc.createdAt !== st.epoch) {
-      await this.stop(st, 'the copy in the app was replaced by another note under the same id');
       return;
     }
     st.epoch ||= doc.createdAt;
@@ -442,30 +661,41 @@ export class NotesSync {
     // A comment made in the app moves only this time, not updatedAt.
     const commented = (doc.commentsAt ?? 0) !== (st.seenCommentsAt ?? 0);
     st.seenCommentsAt = doc.commentsAt;
-    let F: string;
+    if (/[\r\n]/.test(doc.title)) {
+      await this.stop(st, 'the note\'s title in the app holds a line break, which a file\'s title line cannot');
+      return;
+    }
+    let read: { F: string; side: Sidecar } | null;
     try {
-      F = this.read(st.rel);
+      read = this.#readOwn(st);
     } catch (error) {
       if (error instanceof Stop) throw error;
       await this.stop(st, 'the file could not be read');
       return;
     }
-    this.#readNow.set(st.docId, F);
-    // Read after the request: the path must still hold this note, or the read is of another note.
-    if (!this.ownsPath(st)) return;
+    // The path holds another note now: the next pass finds where this one went.
+    if (!read) return;
+    const early = st.earlier?.text;
+    const F = early ?? read.F;
+    // An earlier save goes up with the comments as agreed: comments.json now is the file's, and goes up after it.
+    const side: Sidecar = early === undefined ? read.side : { state: 'read', value: this.#agreed(st) ?? {}, hash: '\u0000' };
+    this.#readNow.set(st.docId, read.F);
+    const fileTitle = parseMoss(F).title;
     if (st.stopped) {
-      if ((await this.convert(F, true)) !== S) return;
+      if (st.stopped.kind === 'twice' || (await this.convert(F, true)) !== S || (fileTitle !== undefined && doc.title !== '' && fileTitle !== doc.title)) {
+        this.save(st);
+        return;
+      }
       this.notice(st, 'resumed', 'the file and the app hold the same text again; the note syncs again');
       if (st.stopped.comment) await this.remote.resolveComment(st.docId, st.stopped.comment).catch(() => undefined);
       st.stopped = undefined;
       st.known.push({ file: F, server: S, from: 'file' });
-      Object.assign(st, { agreedFile: F, agreedServer: S, title: parseMoss(F).title, seenTitle: doc.title });
+      Object.assign(st, { agreedFile: F, agreedServer: S, title: fileTitle, seenTitle: doc.title });
       this.#stamp(st);
       this.save(st);
       return;
     }
     // A title both sides changed, each its own way, stops the note; one side's goes to the other.
-    const fileTitle = parseMoss(F).title;
     // An old save that puts back an earlier title: the recent title stays, on both sides.
     const earlier = new Set(st.known.slice(0, -1).map((k) => parseMoss(k.file).title).filter((t) => t !== st.title));
     const titleBack = fileTitle !== undefined && fileTitle !== st.title && earlier.has(fileTitle);
@@ -475,12 +705,11 @@ export class NotesSync {
       await this.stop(st, 'the note was renamed on both sides, "' + fileTitle + '" on the Mac and "' + doc.title + '" in the app; pick one and give both the same name');
       return;
     }
-    const side = readComments(this.root, st.rel);
     if (this.#agreed(st) === null) {
       await this.stop(st, 'the comments both sides last agreed on could not be read from the sync\'s own records');
       return;
     }
-    const pushes = F !== st.agreedFile || this.#commentsChanged(st, side);
+    const pushes = F !== st.agreedFile || (early === undefined && this.#commentsChanged(st, side));
     const served = S !== st.agreedServer;
     if (pushes) {
       if (fileRenamed && fileTitle) {
@@ -489,14 +718,24 @@ export class NotesSync {
         st.seenTitle = fileTitle;
       }
       await this.fileToServer(st, F, S, side);
-    } else if (served) await this.serverToFile(st, S);
+    } else if (served && early === undefined) await this.serverToFile(st, S);
+    if (early !== undefined) {
+      // The earlier save is in, or was the agreed text already: the file goes up next.
+      if (st.earlier && !st.pending && !st.stopped) {
+        if (st.earlier.after) Object.assign(st, { agreedFile: st.earlier.after.file, agreedServer: st.earlier.after.server });
+        st.earlier = undefined;
+        this.#tookEarlier.add(st.docId);
+      }
+      this.save(st);
+      return;
+    }
     if (!pushes && (served || commented) && !st.stopped) await this.takeComments(st, side);
     if (!st.stopped && !st.pending && !this.#commentsChanged(st, readComments(this.root, st.rel))) st.commentsSig = commentsSig(this.root, st.rel);
     if (!st.stopped && titleBack && st.title !== undefined) {
       this.notice(st, 'stopped', 'the file put back an earlier title; the note keeps "' + st.title + '"');
-      this.titleToFile(st, st.title, fileTitle);
+      await this.titleToFile(st, st.title);
     }
-    if (!st.stopped && appRenamed && !fileRenamed) this.titleToFile(st, doc.title);
+    if (!st.stopped && appRenamed && !fileRenamed) await this.titleToFile(st, doc.title);
     else if (!st.stopped && appRenamed) st.seenTitle = doc.title;
     this.save(st);
   }
@@ -509,9 +748,9 @@ export class NotesSync {
 
   /**
    * A file save goes up. B: the last agreed text; X: the file's server form. Put-backs keep her text and, with any
-   * clash, become one suggestion of the file's version.
+   * clash, become one suggestion of the file's version; so does a save the put-back check runs out of time on.
    */
-  async fileToServer(st: NoteState, F: string, S: string, side = readComments(this.root, st.rel)): Promise<void> {
+  async fileToServer(st: NoteState, F: string, S: string, side: Sidecar): Promise<void> {
     this.versions.save(st.docId, withEndings(st.agreedFile, this.raw(st.rel)));
     const B = st.agreedServer;
     // The newlines after the last block are the app's (empty paragraphs it keeps there): a file cannot hold them.
@@ -530,29 +769,34 @@ export class NotesSync {
     }
     // A file older than the last version both agreed on (a backup): every change in it is hers to decide.
     const restored = mtimeOf(this.root, st.rel) < st.agreedMtime - 1000;
+    const all = () => lineDiff(B.split('\n'), X.split('\n')).hunks.map((h) => ({ a0: h.a0, a1: h.a1, kind: 'putback' as const }));
     let forced: Forced[];
-    if (restored) forced = lineDiff(B.split('\n'), X.split('\n')).hunks.map((h) => ({ a0: h.a0, a1: h.a1, kind: 'putback' as const }));
+    if (restored) forced = all();
     else if (this.fault === 'no-put-back-guard') forced = [];
-    else forced = putBacks(st.known, B, X, RECENT);
+    else {
+      const found = putBacks(st.known, B, X, RECENT);
+      forced = found === 'over' ? all() : found;
+    }
     // Her words go up where the file puts a passage back, as clean text: the new threads' markers go up with the next
     // save. Otherwise the file's text goes up with its markers, beside its comments.json and the agreed one.
     const putBack = forced.length > 0;
     const next = putBack ? merge3(B, B, X, forced).M : markedText(F, side.value);
     st.pending = {
-      op: opId(), kind: 'push', base: B, next, file: F, X, B, comments: stable(side.value), baseComments: st.agreedComments ?? '{}',
+      op: opId(), kind: 'push', base: B, next, file: F, X, B, epoch: st.epoch, comments: stable(side.value), baseComments: st.agreedComments ?? '{}',
       sidecar: { ...side, value: {} }, ...(putBack ? { deferNew: true } : {}),
     };
     this.save(st);
     await this.send(st);
   }
 
-  /** Sends the pending request (again, after a crash: the same request under the same op id) and goes on from its answer. */
-  async resend(st: NoteState): Promise<void> {
-    await this.send(st);
-  }
-
+  /** Sends the pending request (again, after a stop: the same request under the same op id) and goes on from its answer. */
   async send(st: NoteState): Promise<void> {
     const p = st.pending!;
+    // Never to another copy made under the same id since the request was made.
+    if (p.epoch && st.epoch && p.epoch !== st.epoch) {
+      await this.stop(st, 'the copy in the app was replaced by another note under the same id');
+      return;
+    }
     if (p.kind === 'push') {
       const v = p.comments === undefined
         ? await this.remote.push(st.docId, p.base, p.next, p.op)
@@ -612,6 +856,16 @@ export class NotesSync {
     st.agreedFile = p.file;
     st.agreedServer = p.X;
     this.#stamp(st);
+    // A save from an aside, older than the file our own write left there: the agreed texts are that write's again, and
+    // the server's changes since go into the file over it.
+    const after = st.earlier?.after;
+    if (st.earlier && p.file === st.earlier.text) {
+      if (after) Object.assign(st, { agreedFile: after.file, agreedServer: after.server });
+      st.earlier = undefined;
+      this.#tookEarlier.add(st.docId);
+      this.save(st);
+      return;
+    }
     this.save(st);
     if (S2 !== p.X) await this.serverToFile(st, S2);
     const answer = this.#answers.get(st.docId);
@@ -622,8 +876,9 @@ export class NotesSync {
   /**
    * The server's comments go to the file: comments.json is written over the copy that was read (never over one changed
    * since, nor one that could not be read), and the server's markers are moved onto the file's own text when both still
-   * hold the agreed text; a held comment's markers stay where the file has them. The comments are agreed as the server holds them either way. answer: the
-   * push's; without its files (a pull, or a push sent again after the note moved on) they are read from the server.
+   * hold the agreed text; a held comment's markers stay where the file has them. The comments are agreed only once
+   * comments.json holds them. answer: the push's; without its files (a pull, or a push sent again after the note moved
+   * on) they are read from the server.
    */
   async takeComments(st: NoteState, read: Sidecar, answer?: { moss?: MossFiles; held?: { id: string }[] }): Promise<void> {
     const moss = answer?.moss ?? (await this.remote.moss(st.docId));
@@ -633,21 +888,25 @@ export class NotesSync {
     // A pushed answer already keeps the held entries as the file has them; a read copy does not hold them.
     const value = answer?.moss ? moss.comments : withHeld(moss.comments, now.value, st.heldComments);
     const next = stable(value);
-    if (stable(now.value) !== next && !(read.state === 'missing' && next === '{}')) writeComments(this.root, st.rel, read, value);
+    let written = stable(now.value) === next || (read.state === 'missing' && next === '{}');
+    if (!written && this.ownsPath(st)) written = writeComments(this.root, st.rel, read, value) && this.ownsPath(st);
+    if (!written) {
+      // comments.json changed meanwhile, or the folder holds another note now: what both sides agreed on stays, and
+      // the file's comments go up with the next save.
+      this.save(st);
+      return;
+    }
     st.agreedComments = next;
     if (moss.base === st.agreedServer) {
       let F: string | null = null;
       try {
-        F = this.read(st.rel);
+        F = this.#readOwn(st)?.F ?? null;
       } catch (error) {
         if (error instanceof Stop) throw error;
       }
       // A pushed answer places the held comments' markers where the file has them; a read copy knows nothing of them.
       const G = F === st.agreedFile ? withServerMarkers(F, moss, answer?.moss ? new Set() : new Set(st.heldComments)) : null;
-      if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), st.agreedServer) === st.agreedServer && this.writeFile(st, F, G) === 'written') {
-        st.known.push({ file: G, server: st.agreedServer, from: 'server' });
-        st.agreedFile = G;
-      }
+      if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), st.agreedServer) === st.agreedServer) await this.#write(st, F, G, st.agreedServer);
     }
     this.save(st);
   }
@@ -680,27 +939,37 @@ export class NotesSync {
     }
   }
 
-  /** Whether a note needs no look this pass: its file's time, size and identity, and its listing, are as agreed. */
+  /**
+   * Whether a note needs no look: its file's and comments.json's time, size and identity, its pictures' and its
+   * listing are as agreed. Only stats; no read, no request.
+   */
   unchanged(st: NoteState, doc: RemoteDoc | undefined): boolean {
-    if (!doc || st.pending || st.watch || st.mediaRetry?.length || st.heldPictures?.length) return false;
+    if (!doc || st.pending || st.watch || st.earlier || st.mediaRetry?.length || st.heldPictures?.length) return false;
     if (doc.updatedAt !== st.seenUpdatedAt || (doc.commentsAt ?? 0) !== (st.seenCommentsAt ?? 0) || doc.title !== st.seenTitle || (st.epoch && doc.createdAt !== st.epoch)) return false;
     const s = lstatOf(join(this.root, st.rel));
-    return !!s && s.mtimeMs === st.agreedMtime && s.size === st.agreedSize && s.ino === st.agreedIno && commentsSig(this.root, st.rel) === (st.commentsSig ?? '');
+    if (!s || s.mtimeMs !== st.agreedMtime || s.size !== st.agreedSize || s.ino !== st.agreedIno || commentsSig(this.root, st.rel) !== (st.commentsSig ?? '')) return false;
+    const dir = join(this.root, st.rel, '..', 'assets');
+    for (const [name, m] of Object.entries(st.media ?? {})) {
+      const p = lstatOf(join(dir, name));
+      if (!p || p.size !== m.size || p.mtimeMs !== m.mtimeMs) return false;
+    }
+    return true;
   }
 
-  /** Writes title into the file's title line, which reads `from` (the agreed title when absent). */
-  titleToFile(st: NoteState, title: string, from = st.title): void {
-    const F = st.agreedFile;
-    const L = F.split('\n');
-    const i = L.indexOf('# ' + from);
+  /** Writes title into the file's title line: only the title line, never a heading in the body. */
+  async titleToFile(st: NoteState, title: string): Promise<void> {
     st.seenTitle = title;
-    if (i < 0 || L.indexOf('# ' + from, i + 1) >= 0) return;
-    L[i] = '# ' + title;
-    const F2 = L.join('\n');
-    if (this.writeFile(st, F, F2) !== 'written') return;
-    st.title = title;
-    st.known.push({ file: F2, server: st.agreedServer, from: 'server' });
-    st.agreedFile = F2;
+    const F = st.agreedFile;
+    const F2 = withTitle(F, title);
+    if (F2 === null || F2 === F) {
+      if (F2 === F) st.title = title;
+      return;
+    }
+    if (withTail(await this.convert(F2, true), st.agreedServer) !== st.agreedServer) {
+      await this.stop(st, 'the title "' + title + '" would change the note\'s text when written into the file');
+      return;
+    }
+    if (await this.#write(st, F, F2, st.agreedServer)) st.title = title;
   }
 
   /** Writes the server's changes into the file, passage by passage, only over the text last agreed. */
@@ -709,107 +978,116 @@ export class NotesSync {
     const wb = await writeBack(st.agreedFile, st.agreedServer, V, true, this.convert, fault);
     let file: string | null = wb.ok ? wb.file : null;
     if (!file) {
-      // The whole note in the file's form, its title line kept: used only when it converts back exactly.
+      // The whole note in the file's form, its title line kept: used only when it converts back exactly, and when the
+      // file holds no comment's markers, which it would drop.
       const whole = renderMoss(V, st.title ?? parseMoss(st.agreedFile).title ?? '', []);
-      if (withTail(await this.convert(whole, true), V) === V) file = whole;
+      if (!parseMoss(st.agreedFile).markers.length && withTail(await this.convert(whole, true), V) === V) file = whole;
     }
     if (file === null) {
       await this.stop(st, 'the app\'s changes could not be written into the file exactly (' + (wb.ok ? '' : wb.reason) + ')');
       return;
     }
-    if (this.writeFile(st, st.agreedFile, file) !== 'written') return;
-    st.known.push({ file, server: V, from: 'server' });
-    st.agreedFile = file;
-    st.agreedServer = V;
+    await this.#write(st, st.agreedFile, file, V);
   }
 
   /**
-   * Writes a note's file when it still holds expected: a new file is made beside it, the file there now is linked into
-   * the saved versions and checked, and the new one is renamed into place. A save into the old file after that (a
-   * program still writing to it) is found in the linked copy, now and again a little later, and is the next save.
+   * Writes file over the note's file when it still holds expected, and agrees on it with server once it reads back as
+   * written; answers whether it did. A write that would drop a held comment's markers stops the note. The swap leaves the
+   * earlier file aside, watched for a late save into it; a save that came in between is taken as the next save.
    */
-  writeFile(st: NoteState, expected: string, next: string): 'written' | 'changed' | 'late' {
-    if (!this.ownsPath(st)) return 'changed';
-    const target = join(this.root, confined(this.root, st.rel));
+  async #write(st: NoteState, expected: string, file: string, server: string): Promise<boolean> {
+    const lost = heldLost(expected, file, st.heldComments ?? []);
+    if (lost) {
+      await this.stop(st, 'writing the app\'s changes into the file would drop the place of a comment the app does not hold (' + lost + ')');
+      return false;
+    }
+    if (!this.ownsPath(st)) return false;
     let raw: string;
     try {
       raw = this.raw(st.rel);
     } catch {
-      return 'changed';
+      return false;
     }
-    if (norm(raw) !== expected) return 'changed';
-    const bytes = withEndings(next, raw);
-    const temp = join(dirname(target), '.' + basename(target) + '.' + randomBytes(6).toString('hex') + '.tmp');
-    const fd = openSync(temp, 'wx');
-    try {
-      writeSync(fd, bytes);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    const kept = this.versions.link(st.docId, target);
-    const linked = () => (existsSync(kept) ? readFileSync(kept, 'utf8') : null);
-    if (linked() !== raw) {
-      rmSync(temp, { force: true });
-      return 'changed';
-    }
-    this.hook?.('before-write', st.rel);
-    const keptIno = lstatSync(kept).ino;
-    if (lstatOf(target)?.ino !== keptIno) {
-      // The file was replaced since it was linked: that one stands, and is read as a save.
-      rmSync(temp, { force: true });
-      return 'changed';
-    }
-    renameSync(temp, target);
-    this.writes++;
-    this.onWrite?.(st.rel);
-    this.hook?.('after-write', st.rel);
-    this.#stamp(st);
     const prior = { file: st.agreedFile, server: st.agreedServer };
-    st.watch = { path: kept, hash: hashOf(raw), until: this.now() + LATE_SAVE_MS, wrote: next, prior };
-    if (this.fault !== 'no-late-check' && linked() !== raw) {
-      this.#takeLate(st, linked()!);
-      return 'late';
+    st.watch = { aside: '', hash: hashOf(raw), until: 0, wrote: file, prior, next: { file, server } };
+    const done = swapFile(this.root, st.rel, file, expected, (aside) => {
+      st.watch!.aside = aside;
+      this.save(st);
+    }, (step) => this.hook?.(STEP[step], st.rel));
+    if (done.result === 'changed') {
+      st.watch = undefined;
+      this.save(st);
+      return false;
     }
-    return 'written';
+    let back: string | null = null;
+    try {
+      back = done.result === 'written' ? norm(readRaw(this.root, st.rel)) : null;
+    } catch {
+      // Replaced again already.
+    }
+    if (done.result === 'written') {
+      this.writes++;
+      this.onWrite?.(st.rel);
+    }
+    const stands = back === file && this.ownsPath(st);
+    if (!stands || done.displaced !== undefined) {
+      // Ours does not stand, or stands over a save that came in between: that save is the next one, and when ours
+      // stands the server's changes go into the file over ours afterwards.
+      st.watch = undefined;
+      if (done.displaced !== undefined) this.#takeEarlier(st, done.displaced, stands ? { file, server } : undefined);
+      if (done.aside) this.versions.keep(st.docId, done.aside);
+      this.save(st);
+      return false;
+    }
+    st.agreedFile = file;
+    st.agreedServer = server;
+    st.known.push({ file, server, from: 'server' });
+    this.#stamp(st);
+    st.watch = { ...st.watch, aside: done.aside!, placed: true, until: this.now() + LATE_SAVE_MS };
+    this.versions.link(st.docId, done.aside!);
+    this.save(st);
+    if (this.fault !== 'no-late-check') await this.lateSave(st);
+    return st.agreedFile === file;
+  }
+
+  /** A save the sync found aside: it goes up next, against what was agreed before; after, when given, is agreed then. */
+  #takeEarlier(st: NoteState, text: string, after?: { file: string; server: string }): void {
+    const w = st.watch;
+    if (w) Object.assign(st, { agreedFile: w.prior.file, agreedServer: w.prior.server });
+    st.earlier = { text: norm(text), ...(after ? { after } : {}) };
+    this.versions.save(st.docId, text);
+    this.notice(st, 'late save', 'a save into the earlier file came in as the sync replaced it; it is the next save');
   }
 
   /**
-   * A watched earlier copy: a late save into it is the next save (put in place while the file still holds what the
-   * sync wrote, the agreed texts back to before that write); answers false when the note stopped.
+   * The watched earlier file: a late save into it is the next save, taken while the file still holds what the sync
+   * wrote; once the watch is over it goes to the saved versions. Answers false when the note stopped.
    */
   async lateSave(st: NoteState): Promise<boolean> {
     const w = st.watch!;
-    const now = existsSync(w.path) ? readFileSync(w.path, 'utf8') : null;
+    const now = asideText(w.aside);
     if (now !== null && hashOf(now) !== w.hash) {
       let file: string | null = null;
       try {
-        file = this.raw(st.rel);
+        file = norm(this.raw(st.rel));
       } catch {
         // Gone: handled below as a changed file.
       }
-      if (file !== null && norm(file) === w.wrote) this.#takeLate(st, now);
-      else {
-        st.watch = undefined;
+      const after = { file: w.wrote, server: w.next.server };
+      if (file === w.wrote) this.#takeEarlier(st, now, after);
+      st.watch = undefined;
+      rmSync(w.aside, { force: true });
+      if (file !== w.wrote) {
         await this.stop(st, 'a program wrote into the earlier file after the sync replaced it, and the file changed since; the earlier one is kept in the saved versions');
         return false;
       }
-    } else if (this.now() >= w.until) st.watch = undefined;
+    } else if (this.now() >= w.until) {
+      // The saved versions hold it already, by a link.
+      st.watch = undefined;
+      rmSync(w.aside, { force: true });
+    }
     this.save(st);
     return true;
-  }
-
-  #takeLate(st: NoteState, late: string): void {
-    const w = st.watch!;
-    const target = join(this.root, confined(this.root, st.rel));
-    const temp = join(dirname(target), '.' + basename(target) + '.' + randomBytes(6).toString('hex') + '.tmp');
-    writeFileSync(temp, late, { flag: 'wx' });
-    renameSync(temp, target);
-    this.versions.save(st.docId, withEndings(w.wrote, late));
-    st.agreedFile = w.prior.file;
-    st.agreedServer = w.prior.server;
-    st.watch = undefined;
-    this.notice(st, 'late save', 'a save into the earlier file came in after the sync replaced it; it is the next save');
   }
 
   raw(rel: string): string {
@@ -838,12 +1116,24 @@ export class NotesSync {
   }
 
   noteOf(rel: string): NoteState | undefined {
-    return [...this.notes.values()].find((n) => n.rel === rel && !n.gone);
+    for (const n of this.notes.values()) if (n.rel === rel && !n.gone) return n;
+    return undefined;
   }
 
   #saveCreating(): void {
     writeAtomic(join(this.stateDir, 'creating.json'), JSON.stringify([...this.creating]));
   }
+}
+
+/** The first held comment whose markers the file has and next would not; null when none. */
+function heldLost(file: string, next: string, held: readonly string[]): string | null {
+  if (!held.length) return null;
+  const tokens = new Set(parseMoss(next).markers.map((m) => m.token));
+  for (const marker of parseMoss(file).markers) {
+    const id = held.find((h) => marker.token.includes(h));
+    if (id !== undefined && !tokens.has(marker.token)) return id;
+  }
+  return null;
 }
 
 function refusalOf(w: PushResponse): string {
@@ -859,18 +1149,31 @@ const lstatOf = (path: string) => {
   }
 };
 
-function readJson<T>(path: string): T | null {
+const readOr = (path: string): string | null => {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+function parseOr<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
   } catch {
     return null;
   }
 }
 
-/** Writes a state file whole: a reader never sees half of it. */
-function writeAtomic(path: string, text: string): void {
-  const temp = path + '.' + randomBytes(4).toString('hex') + '.tmp';
-  writeFileSync(temp, text);
+const readJson = <T>(path: string): T | null => {
+  const text = readOr(path);
+  return text === null ? null : parseOr<T>(text);
+};
+
+/** Writes a state file whole: a reader never sees half of it; durable, flushed first, so a stop after it loses none of it. */
+function writeAtomic(path: string, text: string, durable = true): void {
+  const temp = path + '.' + randomUUID().slice(0, 8) + '.tmp';
+  writeNew(temp, text, durable);
   renameSync(temp, path);
 }
 
@@ -895,4 +1198,3 @@ export function fileIds(path: string): KnownIds {
     },
   };
 }
-

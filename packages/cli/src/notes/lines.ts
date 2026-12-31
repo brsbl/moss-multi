@@ -9,6 +9,16 @@ export interface Hunk {
   b1: number;
 }
 
+/** More distinct lines than the line diff has codes for: the note stops rather than be diffed wrong. */
+export class TooManyLines extends Error {
+  constructor() {
+    super('the note has more distinct lines than the sync can compare (' + MAX_DISTINCT + ')');
+  }
+}
+
+/** One code per distinct line, surrogates aside: 1 to 0xd7ff and 0xe000 to 0xffff. */
+export const MAX_DISTINCT = 0xd7ff + 0x2000;
+
 /** Lines of a against lines of b: each line of a mapped to its line in b (-1 where changed), and the hunks. */
 export function lineDiff(a: string[], b: string[]): { a2b: Int32Array; hunks: Hunk[] } {
   const ids = new Map<string, string>();
@@ -17,6 +27,7 @@ export function lineDiff(a: string[], b: string[]): { a2b: Int32Array; hunks: Hu
     let c = ids.get(line);
     if (c === undefined) {
       if (code === 0xd800) code = 0xe000;
+      if (code > 0xffff) throw new TooManyLines();
       c = String.fromCharCode(code++);
       ids.set(line, c);
     }
@@ -258,6 +269,9 @@ export interface Known {
   from: 'adopt' | 'file' | 'server';
 }
 
+/** How long the put-back check may take on one save; past it the save is a suggestion. */
+export const PUT_BACK_BUDGET_MS = 2_000;
+
 const tokens = (s: string) => s.split(/(\s+)/).filter((x) => x !== '');
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 const WORD = /[\p{L}\p{N}]+/gu;
@@ -267,9 +281,11 @@ const WORD = /[\p{L}\p{N}]+/gu;
  * was before one of the recent edits (hers, written in from the server, or an agent's, read from the file), or drops
  * lines she just added that no new line rewords. A passage the file still has elsewhere was moved, not removed.
  */
-export function putBacks(known: Known[], B: string, X: string, recent = 30): Forced[] {
+export function putBacks(known: Known[], B: string, X: string, recent = 30, budgetMs = PUT_BACK_BUDGET_MS, clock: () => number = () => performance.now()): Forced[] | 'over' {
+  const until = clock() + budgetMs;
   const Bl = B.split('\n');
   const Xl = X.split('\n');
+  const Xset = new Set(Xl);
   const bx = lineDiff(Bl, Xl);
   const out: Forced[] = [];
   const xOf = (c0: number, c1: number): [number, number] | null => {
@@ -292,10 +308,15 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30): For
   const from = Math.max(1, known.length - recent);
   for (let i = from; i < known.length; i++) {
     if (known[i]!.from === 'adopt' || known[i - 1]!.server === known[i]!.server) continue;
+    if (clock() > until) return 'over';
     // The text just before an edit came in, compared with the file over everything changed since then that touches
     // the edit, so neighbouring edits are judged together.
     const P = known[i - 1]!.server.split('\n');
     const Q = known[i]!.server.split('\n');
+    // An edit the file cannot put back: its new lines all still in the file, and none of the lines it replaced.
+    const Pset = new Set(P);
+    const Qset = new Set(Q);
+    if (Q.every((l) => Pset.has(l) || Xset.has(l)) && P.every((l) => Qset.has(l) || !Xset.has(l))) continue;
     const edit = lineDiff(P, Q).hunks;
     for (const h of lineDiff(P, Bl).hunks) {
       // A blank line either side: the diff may place an inserted block one blank line off.

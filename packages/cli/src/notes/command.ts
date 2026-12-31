@@ -5,7 +5,7 @@ import { ASSET_DIR } from '@moss-multi/protocol/media';
 import type { Api, ApiOptions } from '../api.ts';
 import { CliError } from '../errors.ts';
 import { mediaRefs } from '../workspace.ts';
-import { checkFolder, hashOf, isMossRel, lockFolder, readRegistered, readText, registerFolder, stateDirFor, unregisterFolder, updateRegistered, walkNotes } from './folder.ts';
+import { checkFolder, hashOf, isMossRel, lockFolder, readRaw, readRegistered, registerFolder, stateDirFor, unregisterFolder, updateRegistered, walkNotes } from './folder.ts';
 import { restRemote } from './remote.ts';
 import { type KnownIds, NotesSync, Stop } from './service.ts';
 import { firstCopyLine, NotesService, readFirstCopy } from './service-loop.ts';
@@ -68,7 +68,7 @@ export async function notesCommand(args: string[], deps: NotesDeps): Promise<num
   const stateDir = stateDirFor(deps.env, folder);
   const root = checkFolder(folder, stateDir);
   const known = registerIds(deps.env, root, stateDir);
-  const open = (client: Api, confirmed: Set<string> | null = null) => new NotesSync({ root, stateDir, remote: restRemote(client), known, confirmed });
+  const open = (client: Api, confirmed: Map<string, string> | null = null) => new NotesSync({ root, stateDir, remote: restRemote(client), known, confirmed });
 
   if (sub === 'dry-run') {
     const plan = planOf(root);
@@ -80,7 +80,7 @@ export async function notesCommand(args: string[], deps: NotesDeps): Promise<num
   if (sub === 'confirm') {
     const plan = planOf(root);
     if (!noteArg || noteArg !== plan.code) throw new CliError(1, 'the folder no longer matches that list; run moss-multi notes dry-run again and confirm the new code');
-    writeFileSync(join(ensured(stateDir), CONFIRMED), JSON.stringify({ root, code: plan.code, entries: plan.entries.map((e) => e.rel), at: Date.now() }));
+    writeFileSync(join(ensured(stateDir), CONFIRMED), JSON.stringify({ root, code: plan.code, entries: plan.entries.map((e) => [e.rel, e.hash]), at: Date.now() }));
     deps.line('confirmed: the first copy sends these ' + plan.notes + ' notes and ' + plan.pictures + ' pictures, and stops if anything else appears before it is complete');
     return 0;
   }
@@ -127,7 +127,7 @@ export async function notesCommand(args: string[], deps: NotesDeps): Promise<num
     signal = controller.signal;
   }
   // The first copy sends only the list she confirmed for this folder.
-  let confirmed: Set<string> | null = null;
+  let confirmed: Map<string, string> | null = null;
   if (!readFirstCopy(stateDir)) {
     confirmed = readConfirmed(stateDir, root);
     if (!confirmed) throw new CliError(1, 'nothing is sent before you confirm what the first copy sends: run moss-multi notes dry-run ' + folderArg + ', then moss-multi notes confirm ' + folderArg + ' <code>');
@@ -178,43 +178,46 @@ interface PlanEntry {
   kind: 'note' | 'picture';
   rel: string;
   bytes: number;
+  hash: string;
 }
 
-/** Every note and picture the first copy would send, sorted, with sizes; its code is a hash of the list. Writes nothing. */
+/** Every note and picture the first copy would send, sorted, with sizes and hashes; its code is a hash of the list. Writes nothing. */
 export function planOf(root: string): { entries: PlanEntry[]; notes: number; pictures: number; bytes: number; code: string } {
   const entries: PlanEntry[] = [];
   const seen = new Set<string>();
-  for (const rel of walkNotes(root)) {
+  for (const rel of walkNotes(root).rels) {
     if (!isMossRel(rel)) continue;
-    let text: string;
+    let raw: string;
     try {
-      text = readText(root, rel);
+      raw = readRaw(root, rel);
     } catch {
       continue;
     }
-    entries.push({ kind: 'note', rel, bytes: Buffer.byteLength(text) });
+    const text = raw.replace(/\r\n?/g, '\n');
+    entries.push({ kind: 'note', rel, bytes: Buffer.byteLength(raw), hash: hashOf(raw) });
     for (const ref of mediaRefs(text)) {
       const pic = join(dirname(rel), ASSET_DIR, ref.name);
       if (seen.has(pic)) continue;
       seen.add(pic);
       try {
         const s = lstatSync(join(root, pic));
-        if (s.isFile()) entries.push({ kind: 'picture', rel: pic, bytes: s.size });
+        if (s.isFile()) entries.push({ kind: 'picture', rel: pic, bytes: s.size, hash: hashOf(readFileSync(join(root, pic))) });
       } catch {
         // Named but not here: nothing to send.
       }
     }
   }
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  const code = hashOf(root + '\n' + entries.map((e) => e.kind + '\t' + e.bytes + '\t' + e.rel).join('\n')).slice(0, 12);
+  const code = hashOf(root + '\n' + entries.map((e) => e.kind + '\t' + e.bytes + '\t' + e.hash + '\t' + e.rel).join('\n')).slice(0, 12);
   return { entries, notes: entries.filter((e) => e.kind === 'note').length, pictures: entries.filter((e) => e.kind === 'picture').length, bytes: entries.reduce((n, e) => n + e.bytes, 0), code };
 }
 
-/** The list confirmed for this exact folder, or null. */
-export function readConfirmed(stateDir: string, root: string): Set<string> | null {
+/** The list confirmed for this exact folder, by path with each one's hash, or null. */
+export function readConfirmed(stateDir: string, root: string): Map<string, string> | null {
   try {
     const c = JSON.parse(readFileSync(join(stateDir, CONFIRMED), 'utf8')) as { root?: unknown; entries?: unknown };
-    return c.root === root && Array.isArray(c.entries) ? new Set(c.entries as string[]) : null;
+    if (c.root !== root || !Array.isArray(c.entries)) return null;
+    return new Map((c.entries as unknown[]).map((e) => (Array.isArray(e) ? [String(e[0]), String(e[1])] : [String(e), ''])));
   } catch {
     return null;
   }

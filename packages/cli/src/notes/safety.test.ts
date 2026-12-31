@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApi } from '../api.ts';
 import { runCli } from '../program.ts';
 import { admitFile, metaId, readRegistered, registerDir, registerFolder, Versions } from './folder.ts';
-import { merge3, putBacks, type Known } from './lines.ts';
+import { type Forced, merge3, putBacks, type Known } from './lines.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, Stop, type NoteState } from './service.ts';
 import { NotesService } from './service-loop.ts';
@@ -128,7 +128,7 @@ describe('words kept inside one pass', () => {
     await b.sync.syncNote(st);
     expect(b.file('Diary')).toContain('herwren');
     // A program still holding the old file writes to it.
-    writeFileSync(st.watch!.path, old.replace('two.', 'two agentlate.'));
+    writeFileSync(st.watch!.aside, old.replace('two.', 'two agentlate.'));
     now += 500;
     for (let i = 0; i < 3; i++) await b.sync.syncNote(st);
     expect(b.server.docs.get(st.docId)!.text).toContain('agentlate');
@@ -143,7 +143,7 @@ describe('words kept inside one pass', () => {
     const P = ['## North', '', 'Status: Pending', '', '## South', '', 'Status: Approved'].join('\n');
     const Q = P.replace('Status: Pending', 'Status: Approved');
     const known: Known[] = [{ file: P, server: P, from: 'adopt' }, { file: Q, server: Q, from: 'server' }];
-    const forced = putBacks(known, Q, P);
+    const forced = putBacks(known, Q, P) as Forced[];
     expect(forced.length).toBeGreaterThan(0);
     const { M } = merge3(Q, Q, P, forced);
     expect(M.split('\n').filter((l) => l === 'Status: Approved')).toHaveLength(2);
@@ -453,7 +453,7 @@ describe('the folder is safe', () => {
       writeFileSync(join(root, t, t + '.md'), '# ' + t + '\n\nAlpha.\n');
     }
     const server = new MemoryServer();
-    const sync = new NotesSync({ root, stateDir: join(dir, 'state'), remote: server.remote(), confirmed: new Set([join('Kept', 'Kept.md')]) });
+    const sync = new NotesSync({ root, stateDir: join(dir, 'state'), remote: server.remote(), confirmed: new Map([[join('Kept', 'Kept.md'), '']]) });
     await expect(sync.round()).rejects.toThrow(/not in the list you confirmed/);
     expect([...server.docs.values()].map((d) => d.title)).not.toContain('Extra');
   });
