@@ -360,7 +360,8 @@ for (const kind of ['reply', 'words'] as const) {
       const stored = async () => (await rows(back, id)).filter((row) => row.text === text).length;
       await expect.poll(stored, { message: 'sent again by itself, and stored once', timeout: RESTORE_TIMEOUT }).toBe(1);
       await expect.poll(async () => (await keptRows(back, text)).rows, { message: 'confirmed, the device lets it go', timeout: PEER_TIMEOUT }).toBe(0);
-      if (kind === 'reply') await expect(replyBox(back), 'its box does not come back with the words').not.toHaveText(text);
+      // The thread may be closed, and then there is no reply box at all: no box holds the words.
+      if (kind === 'reply') await expect(replyBox(back).filter({ hasText: text }), 'its box does not come back with the words').toHaveCount(0);
       else await expect(composer(back), 'its box does not come back').toHaveCount(0);
       // Another open sends nothing more.
       await back.page.close();
