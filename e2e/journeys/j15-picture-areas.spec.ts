@@ -482,14 +482,16 @@ test('j15-picture-areas: with the switch off a part shows as a comment on the wh
 /** The picture whose alt text is `alt`. */
 const named = (actor: Actor, id: string, alt: string): Locator => ui.body(actor, id).locator(`[data-block-decorator-key]:has(img[alt="${alt}"])`);
 
-/** Selects the pictures named `alts` as one range, from the first to the last, in the editor itself. */
+/** Selects the pictures named `alts` (the first of each name in the note) as one range, from the first to the last, in the editor itself. */
 async function selectPictures(actor: Actor, id: string, ...alts: string[]): Promise<void> {
   await ui.body(actor, id).evaluate((element, alts) => {
-    type Node = { getType(): string; exportJSON(): { altText?: string }; getParent(): Node & { select(a: number, b: number): void }; getIndexWithinParent(): number };
+    type Node = { getKey(): string; getType(): string; exportJSON(): { altText?: string }; getParent(): Node & { select(a: number, b: number): void }; getIndexWithinParent(): number };
     const editor = (element as HTMLElement & { __lexicalEditor: { update(fn: () => void, options: object): void; getEditorState(): { _nodeMap: Map<string, Node> } } }).__lexicalEditor;
     (element as HTMLElement).focus();
+    const order = [...element.querySelectorAll('[data-block-decorator-key]')].map((block) => block.getAttribute('data-block-decorator-key'));
     editor.update(() => {
-      const nodes = [...editor.getEditorState()._nodeMap.values()].filter((node) => node.getType() === 'image' && alts.includes(node.exportJSON().altText ?? ''));
+      const images = [...editor.getEditorState()._nodeMap.values()].filter((node) => node.getType() === 'image');
+      const nodes = alts.flatMap((alt) => images.filter((node) => node.exportJSON().altText === alt).sort((a, b) => order.indexOf(a.getKey()) - order.indexOf(b.getKey())).slice(0, 1));
       if (nodes.length !== alts.length) throw new Error('not every picture is in the note');
       nodes[0]!.getParent().select(nodes[0]!.getIndexWithinParent(), nodes[nodes.length - 1]!.getIndexWithinParent() + 1);
     }, { discrete: true });
