@@ -13,10 +13,8 @@ import { coldAndWarm, collect, loadNotes, meta, report, warmMarks, type LoadNote
 
 const ENTRY_GZIP_BUDGET = 350 * 1024;
 /** The whole static critical path: the entry plus every chunk it imports statically (editor.json `preload`). */
-// 650 KB plus two allowances: 5 KB until the editor bundle leaves out the shared-note comment code it never runs, and
-// 6 KB for the keep rule (docs/ARCHITECTURE.md §10.12), whose code in the patched Yjs and @lexical/yjs loads with
-// every note. Time to editable is held by EDITABLE_BUDGET_MS below, unchanged.
-const CRITICAL_GZIP_BUDGET = 661 * 1024;
+// 655, not 650, until the editor bundle leaves out the shared-note comment code it never runs; then back to 650.
+const CRITICAL_GZIP_BUDGET = 655 * 1024;
 /** What both engines log for moss's static HTML preview, a sandboxed srcdoc frame that runs no script until Run. */
 const INERT_FRAME = /Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed/;
 const EDITABLE_BUDGET_MS = 1_000;
@@ -120,7 +118,6 @@ test('the entry script is at most 350 KB gzip, the static critical path at most 
   for (const file of built.preload ?? []) expect(built.chunks).toContain(file);
   expect(sizes[built.entry].gzip, `the entry ${built.entry} is ${kb(sizes[built.entry].gzip)} gzip`).toBeLessThanOrEqual(ENTRY_GZIP_BUDGET);
   const critical = [built.entry, ...(built.preload ?? [])].reduce((total, file) => total + sizes[file].gzip, 0);
-  console.log('editor critical path: ' + kb(critical) + ' gzip (entry ' + kb(sizes[built.entry].gzip) + ')');
   expect(critical, `the static critical path is ${kb(critical)} gzip`).toBeLessThanOrEqual(CRITICAL_GZIP_BUDGET);
 });
 
