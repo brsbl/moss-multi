@@ -229,10 +229,11 @@ const undelta = (from: string, [p, s, m]: Delta): string => from.slice(0, p) + m
 
 interface Stored { from: Known['from']; file: string | Delta; server: string | Delta }
 
+/** The newest text whole, its server form as the change from it; each older one as the change from the one after it. */
 export function packKnown(known: Known[]): Stored[] {
   return known.map((k, i) => {
     const newer = known[i + 1];
-    return newer ? { from: k.from, file: delta(newer.file, k.file), server: delta(newer.server, k.server) } : { ...k };
+    return newer ? { from: k.from, file: delta(newer.file, k.file), server: delta(newer.server, k.server) } : { from: k.from, file: k.file, server: delta(k.file, k.server) };
   });
 }
 
@@ -241,11 +242,8 @@ export function unpackKnown(stored: Stored[]): Known[] {
   for (let i = stored.length - 1; i >= 0; i--) {
     const s = stored[i]!;
     const newer = out[i + 1];
-    out[i] = {
-      from: s.from,
-      file: typeof s.file === 'string' ? s.file : undelta(newer!.file, s.file),
-      server: typeof s.server === 'string' ? s.server : undelta(newer!.server, s.server),
-    };
+    const file = typeof s.file === 'string' ? s.file : undelta(newer!.file, s.file);
+    out[i] = { from: s.from, file, server: typeof s.server === 'string' ? s.server : undelta(newer ? newer.server : file, s.server) };
   }
   return out;
 }
@@ -314,6 +312,9 @@ export class NotesSync {
       if (!stored) continue;
       const { stored: history, ...st } = stored;
       if (history) st.known = unpackKnown(history);
+      const top = st.known.at(-1);
+      if (st.agreedFile === null && top) st.agreedFile = top.file;
+      if (st.agreedServer === null && top) st.agreedServer = top.server;
       const journal = readOr(join(this.stateDir, 'journal', st.docId + '.json'));
       if (journal !== null) {
         Object.assign(st, parseOr<object>(journal) ?? {});
@@ -331,7 +332,12 @@ export class NotesSync {
   save(st: NoteState): void {
     st.known = st.known.slice(-(RECENT + 1));
     const { pending, watch, earlier, known, ...rest } = st;
-    const body = JSON.stringify({ ...rest, known: [], stored: packKnown(known) });
+    // The agreed texts are most often the newest known ones: kept once.
+    const top = known.at(-1);
+    const body = JSON.stringify({
+      ...rest, known: [], stored: packKnown(known),
+      ...(top && rest.agreedFile === top.file ? { agreedFile: null } : {}), ...(top && rest.agreedServer === top.server ? { agreedServer: null } : {}),
+    });
     if (this.#saved.get(st.docId) !== body) {
       writeAtomic(join(this.stateDir, 'notes', st.docId + '.json'), body, false);
       this.#saved.set(st.docId, body);

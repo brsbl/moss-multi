@@ -139,12 +139,18 @@ export interface Swapped {
 export const asideOf = (target: string, tag: string): string => join(dirname(target), '.' + basename(target) + '.' + tag + '.aside');
 const ASIDE = /^\..+\.[0-9a-f]{12}\.(aside|tmp)$/;
 
+/** For tests: called before each write of writeNew, to make the disk run out there. */
+export const writeFaults: { before?: (path: string, at: number) => void } = {};
+
 /** Writes all of bytes to a new file at path, flushed to disk when durable; a short or failed write leaves no file. */
 export function writeNew(path: string, bytes: string | Uint8Array, durable = true): void {
   const data = typeof bytes === 'string' ? Buffer.from(bytes) : bytes;
   const fd = openSync(path, 'wx');
   try {
-    for (let at = 0; at < data.byteLength;) at += writeSync(fd, data, at, data.byteLength - at);
+    for (let at = 0; at < data.byteLength;) {
+      writeFaults.before?.(path, at);
+      at += writeSync(fd, data, at, Math.min(data.byteLength - at, 1 << 20));
+    }
     if (durable) fsyncSync(fd);
   } catch (error) {
     closeSync(fd);
