@@ -14,7 +14,8 @@ export function ExperimentsSection({ registry = EXPERIMENTS, experiments = store
   async function toggle(entry: Experiment): Promise<void> {
     setError(null);
     const outcome = await experiments.set(entry.id, !experiments.on(entry.id));
-    if (!outcome.ok) setError(outcome.message);
+    // The last answer speaks: a later switch that went through clears an earlier one's error.
+    setError(outcome.ok ? null : outcome.message);
   }
 
   return (

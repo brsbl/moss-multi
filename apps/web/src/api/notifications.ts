@@ -8,7 +8,7 @@ import { inArray, sql } from 'drizzle-orm';
 import type { Principal } from '../auth/principal.ts';
 import { resolvePrincipal } from '../auth/principal.ts';
 import { createDb } from '../db/client.ts';
-import { user } from '../db/schema.ts';
+import { agents, user } from '../db/schema.ts';
 import { json } from '../worker/route.ts';
 import { membershipAccess } from './access.ts';
 import { notify, type InvitesEnv } from './invites.ts';
@@ -89,8 +89,15 @@ async function listNotices(d1: D1Database, reader: Reader): Promise<Notice[]> {
     return target ? [{ ...n, target }] : [];
   });
   const people = [...new Set(live.map((n) => n.payload.by))];
-  const userRows = people.length ? await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, people)) : [];
+  const [userRows, agentRows] = people.length
+    ? await Promise.all([
+      db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, people)),
+      // An agent's suggestion is signed with its own id: named as the agent, never as its owner.
+      db.select({ id: agents.id, name: agents.name }).from(agents).where(inArray(agents.id, people)),
+    ])
+    : [[], []];
   const names = new Map(userRows.map((u) => [u.id, u]));
+  const agentNames = new Map(agentRows.map((a) => [a.id, a.name]));
   return live.map(({ row, payload, target }) => {
     const actor = names.get(payload.by);
     const notice: Notice = {
@@ -98,7 +105,7 @@ async function listNotices(d1: D1Database, reader: Reader): Promise<Notice[]> {
       type: row.type as Notice['type'],
       read: row.readAt !== null,
       createdAt: row.createdAt,
-      by: actor?.name ?? 'Someone',
+      by: actor?.name ?? agentNames.get(payload.by) ?? 'Someone',
       target: payload.targetType === 'doc'
         ? { type: 'doc', id: payload.targetId, title: target.name.trim() || 'Untitled', kind: 'doc' }
         : { type: 'folder', id: payload.targetId, title: target.name, kind: target.kind },

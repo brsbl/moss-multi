@@ -66,6 +66,7 @@ describe('/api/experiments', () => {
     const user = await signedUpUser(env, 'experiments-bad');
     expect((await call(as(user), 'PUT', '/api/experiments/from-a-newer-build', { on: true })).status).toBe(200);
     expect((await call(as(user), 'PUT', '/api/experiments/Not%20One', { on: true })).status).toBe(400);
+    expect((await call(as(user), 'PUT', '/api/experiments/%E0%A4', { on: true })).status, 'a badly encoded id').toBe(400);
     expect((await call(as(user), 'PUT', `/api/experiments/${'a'.repeat(41)}`, { on: true })).status).toBe(400);
     expect((await call(as(user), 'PUT', '/api/experiments/sheet-page', { on: 'yes' })).status).toBe(400);
     expect((await call(as(user), 'PUT', '/api/experiments/sheet-page', {})).status).toBe(400);

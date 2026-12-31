@@ -4,24 +4,25 @@
 // comment waits for a pick, it takes a click (the whole picture, as today) or a drag (an area), by mouse, pen or
 // touch, or the keyboard. The open comment's author can drag its edges to change it. Nothing here writes the doc.
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
+import type { LexicalEditor } from 'lexical';
 import { useStore } from 'jotai';
 import { coerceArea, sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
 import {
-  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useCallback, useEffect, useRef, useState, useSyncExternalStore,
   type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
 import { reshapeArea } from './api.ts';
-import { cancelPick, draftOn, finishPick, pickBegins, pickingOn, setAsidePart, shownPicture, subscribeAreas } from './areas.ts';
-import { areasOn, painterOf, repaintAll, type AreaView } from './paint.ts';
+import { areasVersion, cancelPick, draftOn, finishPick, partWithWords, pickBegins, pickingOn, shownPicture, subscribeAreas } from './areas.ts';
+import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
+import { areasOn, painterOf, pictureResized, repaintAll, type AreaView } from './paint.ts';
 import { myPrincipalId } from './people.ts';
+import { swallowNextClick } from '../media/release-click.ts';
 
 /** moss's block gap line (block-node-primitives.tsx BLOCK_GAP_CURSOR_LINE_CLASSNAME), without its gap hover. */
 const LINE = 'editor-block-gap-cursor-line moss-picture-area-line rounded-full opacity-0 transition-opacity';
 /** A pointer that moves less than this is a click: the whole picture. */
 const DRAG_SLOP = { mouse: 4, pen: 6, touch: 10 } as Record<string, number>;
 /** Arrow keys move or size an area by a twentieth of the picture, Alt for a hundredth. */
-/** How soon after a press's pointerup its own click comes, at most. */
-const CLICK_AFTER_UP = 100;
 /** How far a finger may move and still tap an edge to choose it. */
 const TAP_SLOP = 10;
 const STEP = 0.05;
@@ -55,6 +56,10 @@ function withEdge(area: PictureArea, edge: Edge, to: number): PictureArea {
   return { ...area, h: clamp(to, area.y + min, 1) - area.y };
 }
 
+/** Where an edge of area is, from 0 to 1. */
+const edgeAt = (area: PictureArea, edge: Edge): number =>
+  edge === 'left' ? area.x : edge === 'right' ? area.x + area.w : edge === 'top' ? area.y : area.y + area.h;
+
 /** An arrow key's move of the keyboard area: Shift sizes it from its far edges, otherwise it moves whole. */
 function stepped(area: PictureArea, key: string, shift: boolean, step: number): PictureArea {
   const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
@@ -63,12 +68,16 @@ function stepped(area: PictureArea, key: string, shift: boolean, step: number): 
   return { ...area, x: clamp(area.x + dx, 0, 1 - area.w), y: clamp(area.y + dy, 0, 1 - area.h) };
 }
 
-function useLayerSize(image: RefObject<HTMLImageElement | null>): number | null {
+/** The picture's height, kept as it loads or resizes; each change moves its comments' hit boxes and gutter icons. */
+function useLayerSize(editor: LexicalEditor, image: RefObject<HTMLImageElement | null>): number | null {
   const [height, setHeight] = useState<number | null>(null);
   useEffect(() => {
     const element = image.current;
     if (!element) return;
-    const measure = () => setHeight(element.offsetHeight || null);
+    const measure = () => {
+      setHeight(element.offsetHeight || null);
+      pictureResized(editor);
+    };
     measure();
     element.addEventListener('load', measure);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
@@ -77,7 +86,7 @@ function useLayerSize(image: RefObject<HTMLImageElement | null>): number | null 
       element.removeEventListener('load', measure);
       observer?.disconnect();
     };
-  }, [image]);
+  }, [editor, image]);
   return height;
 }
 
@@ -91,16 +100,31 @@ interface Snapshot {
  * The comment layer of the picture `nodeKey`, laid over `image` (ImageNode's seam). An editor with no shared doc
  * has nothing to draw, and the layer stays empty.
  */
-export function PictureAreas({ nodeKey, image }: { nodeKey: string; image: RefObject<HTMLImageElement | null> }): JSX.Element {
+export function PictureAreas({ nodeKey, image }: { nodeKey: string; image: RefObject<HTMLImageElement | null> }): JSX.Element | null {
+  // Off, the picture has no layer: nothing subscribes, measures or observes (areas-switch.ts).
+  const on = useSyncExternalStore(subscribePictureAreas, pictureAreasOn, () => false);
+  return on ? <Layer nodeKey={nodeKey} image={image} /> : null;
+}
+
+const EMPTY: Snapshot = { areas: [], picking: false, draft: null };
+
+function Layer({ nodeKey, image }: { nodeKey: string; image: RefObject<HTMLImageElement | null> }): JSX.Element {
   const [editor] = useLexicalComposerContext();
-  const read = useCallback(() => JSON.stringify({
-    areas: areasOn(editor, nodeKey),
-    picking: pickingOn(editor) === nodeKey,
-    draft: draftOn(editor, nodeKey),
-  } satisfies Snapshot), [editor, nodeKey]);
-  const json = useSyncExternalStore(subscribeAreas, read, () => '');
-  const state = useMemo<Snapshot>(() => (json ? (JSON.parse(json) as Snapshot) : { areas: [], picking: false, draft: null }), [json]);
-  const height = useLayerSize(image);
+  // The picture's snapshot is read again only after an area change (areasVersion), and stays the same object while
+  // what it shows is the same, so the layer renders only when its own areas, pick or draft change.
+  const cache = useRef<{ version: number; editor: LexicalEditor; nodeKey: string; json: string; snapshot: Snapshot } | null>(null);
+  const read = useCallback((): Snapshot => {
+    const version = areasVersion();
+    const held = cache.current;
+    if (held && held.version === version && held.editor === editor && held.nodeKey === nodeKey) return held.snapshot;
+    const snapshot: Snapshot = { areas: areasOn(editor, nodeKey), picking: pickingOn(editor) === nodeKey, draft: draftOn(editor, nodeKey) };
+    const json = JSON.stringify(snapshot);
+    const same = held && held.editor === editor && held.nodeKey === nodeKey && held.json === json;
+    cache.current = { version, editor, nodeKey, json, snapshot: same ? held.snapshot : snapshot };
+    return cache.current.snapshot;
+  }, [editor, nodeKey]);
+  const state = useSyncExternalStore(subscribeAreas, read, () => EMPTY);
+  const height = useLayerSize(editor, image);
   const layer = useRef<HTMLDivElement>(null);
   const me = myPrincipalId();
 
@@ -207,14 +231,21 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
       target.addEventListener('pointercancel', up);
       return;
     }
+    // A nudge still waiting to save is saved now: the drag starts from it, and its timer cannot fire mid-drag.
+    if (commitTimer.current) commit(latest.current);
     begin();
     event.preventDefault();
     event.stopPropagation();
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
+    // The edge moves by as much as the pointer does, wherever on the edge it was grabbed.
+    const horizontal = edge === 'left' || edge === 'right';
+    const from = latest.current;
+    const fromEdge = edgeAt(from, edge);
+    const grab = horizontal ? event.clientX : event.clientY;
+    const size = horizontal ? box.width : box.height;
     const move = (moved: PointerEvent) => {
-      const to = edge === 'left' || edge === 'right' ? (moved.clientX - box.left) / box.width : (moved.clientY - box.top) / box.height;
-      setShape(withEdge(latest.current, edge, to));
+      setShape(withEdge(from, edge, fromEdge + ((horizontal ? moved.clientX : moved.clientY) - grab) / size));
     };
     const up = (ended: PointerEvent) => {
       target.removeEventListener('pointermove', move);
@@ -237,8 +268,7 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
     event.stopPropagation();
     const step = (event.shiftKey ? STEP : FINE_STEP) * (event.key === keys[0] ? -1 : 1);
     const current = latest.current;
-    const at = edge === 'left' ? current.x : edge === 'right' ? current.x + current.w : edge === 'top' ? current.y : current.y + current.h;
-    const next = withEdge(current, edge, at + step);
+    const next = withEdge(current, edge, edgeAt(current, edge) + step);
     begin();
     setShape(next);
     latest.current = next;
@@ -264,7 +294,7 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
             aria-orientation={edge === 'left' || edge === 'right' ? 'horizontal' : 'vertical'}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round((edge === 'left' ? area.x : edge === 'right' ? area.x + area.w : edge === 'top' ? area.y : area.y + area.h) * 100)}
+            aria-valuenow={Math.round(edgeAt(area, edge) * 100)}
             className="moss-picture-area-edge"
             data-area-edge={edge}
             data-area-edge-armed={armed === edge ? '' : undefined}
@@ -279,24 +309,6 @@ function AreaBox({ view, nodeKey, layer, editable }: { view: AreaView; nodeKey: 
   );
 }
 
-/** Stops the click that follows a press, if one comes soon, before any listener of the page sees it. */
-function swallowNextClick(): void {
-  // Only the press's own click, which the browser sends right after its pointerup: a later click is someone's next.
-  const at = performance.now();
-  const stop = (event: MouseEvent) => {
-    done();
-    if (event.timeStamp - at > CLICK_AFTER_UP) return;
-    event.stopPropagation();
-    event.preventDefault();
-  };
-  const done = () => {
-    window.removeEventListener('click', stop, true);
-    clearTimeout(timer);
-  };
-  window.addEventListener('click', stop, true);
-  const timer = setTimeout(done, CLICK_AFTER_UP);
-}
-
 /** Waits on the picture after Add comment: a click is the whole picture, a drag an area; Escape or a press elsewhere stops. */
 function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLDivElement | null> }): JSX.Element {
   const [editor] = useLexicalComposerContext();
@@ -307,8 +319,23 @@ function PickLayer({ nodeKey, layer }: { nodeKey: string; layer: RefObject<HTMLD
     return noteId ? { store, noteId } : undefined;
   };
   const [drawn, setDrawn] = useState<PictureArea | null>(null);
-  // Unsent words set aside on a part: the keyboard pick starts there, so Enter reopens them on their own part.
-  const [keyboard, setKeyboard] = useState<PictureArea | null>(() => setAsidePart(nodeKey));
+  // Unsent words on a part of the picture shown: the keyboard pick starts there, so Enter reopens them on their part.
+  const [keyboard, setKeyboard] = useState<PictureArea | null>(() => {
+    const noteId = painterOf(editor)?.docId;
+    return noteId ? partWithWords(store, noteId, nodeKey, shownPicture(editor, nodeKey)) : null;
+  });
+  // A pick whose picture goes (the note closed, the switch turned off) ends, keeping nothing. Checked a task later, so
+  // a remount (StrictMode's) keeps it.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      queueMicrotask(() => {
+        if (!alive.current) cancelPick(editor, nodeKey);
+      });
+    };
+  }, [editor, nodeKey]);
 
   useEffect(() => {
     pad.current?.focus({ preventScroll: true });

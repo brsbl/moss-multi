@@ -9,7 +9,7 @@ import { RESUME_MAX, SUGGEST_LIMITS, type IdSpan, type LeaseGrant, type SuggestR
 import { base64ToBytes, type DocLimit } from '@moss-multi/protocol/sync';
 import {
   BODY_DOC, channelAllows, checkStructs, contentKind, ownValue, PAYLOAD_ID, placementOf, type DeletePart, type DocKind, type Placement, type RecordMeta,
-  type RecordOp,
+  type RecordOp, type Spot,
 } from '@moss-multi/core/suggest/apply';
 import { payloadDocsFor } from '../payload-docs.ts';
 import {
@@ -319,6 +319,14 @@ const refused = (reason: SuggestRefusal): { ok: false; reason: SuggestRefusal } 
 const CREATE_STRUCTS = SUGGEST_LIMITS.structs.create;
 const WRITE_STRUCTS = SUGGEST_LIMITS.structs.write;
 
+/** Two records' guards as one, by doc; undefined when neither has any. */
+function mergeSpots(a: RecordMeta['spots'], b: RecordMeta['spots']): RecordMeta['spots'] {
+  if (!a && !b) return undefined;
+  const merged = new Map<string, Spot[]>(Object.entries(a ?? {}));
+  for (const [doc, list] of Object.entries(b ?? {})) merged.set(doc, [...(merged.get(doc) ?? []), ...list]);
+  return Object.fromEntries(merged);
+}
+
 /** The characters of text an op's new structs insert, in the body or a payload doc. O(frame). */
 function insertedChars(decoded: ReturnType<typeof Y.decodeUpdate>): number {
   let chars = 0;
@@ -393,6 +401,11 @@ export class SuggestIngest {
       this.#retained += update.byteLength;
       this.#drifted = true;
     });
+  }
+
+  /** Whether suggestion state may grow by `bytes` (a push's ops and guards, charged before any is recorded). */
+  fits(bytes: number): boolean {
+    return !this.#overState(bytes);
   }
 
   /** Retained suggestion state, in bytes, as the share counts it. */
@@ -630,8 +643,10 @@ export class SuggestIngest {
       opsOf(this.doc, a.id).push(source.ops);
       partsOf(this.doc, a.id).push(source.parts);
       const current = readMeta(this.doc, a.id)!;
-      patchMeta(this.doc, a.id, { updatedAt: now, clients: [...new Set([...current.clients, ...source.meta.clients])] });
-      patchMeta(this.doc, b.id, { status: 'withdrawn', mergedInto: a.id, resolvedBy: who.id, resolvedAt: now });
+      // The moved ops keep their guards (G5 d): a CLI suggestion continued in Suggest mode stays guarded.
+      const spots = mergeSpots(current.spots, source.meta.spots);
+      patchMeta(this.doc, a.id, { updatedAt: now, clients: [...new Set([...current.clients, ...source.meta.clients])], ...(spots ? { spots } : {}) });
+      patchMeta(this.doc, b.id, { status: 'withdrawn', mergedInto: a.id, resolvedBy: who.id, resolvedAt: now, spots: undefined });
       const ops = opsOf(this.doc, b.id);
       const parts = partsOf(this.doc, b.id);
       ops.delete(0, ops.length);

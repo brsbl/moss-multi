@@ -839,20 +839,24 @@ export class AnchorEngine {
         if (src && lost.has(src)) made.set(src, [...(made.get(src) ?? []), struct]);
       }
     }
-    for (const [src, ids] of lost) {
-      const fresh = made.get(src);
-      if (gone.get(src) !== 1 || fresh?.length !== 1) continue;
-      // Once after the frame: no other live picture has the file.
-      let all = 0;
-      const visit = (type: Y.AbstractType<unknown>): void => {
-        for (let at = type._start; at && all < 2; at = at.right) {
-          if (at.deleted || !(at.content instanceof Y.ContentType)) continue;
-          if (livePicture(at.content.type) === src) all += 1;
-          visit(at.content.type);
-        }
-      };
-      visit(this.doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
-      if (all !== 1) continue;
+    const follow = [...lost.keys()].filter((src) => gone.get(src) === 1 && made.get(src)?.length === 1);
+    if (!follow.length) return;
+    // Once after the frame: no other live picture has the file. One walk counts them all.
+    const all = new Map(follow.map((src) => [src, 0]));
+    const visit = (type: Y.AbstractType<unknown>): void => {
+      for (let at = type._start; at; at = at.right) {
+        this.stats.structs += 1;
+        if (at.deleted || !(at.content instanceof Y.ContentType)) continue;
+        const src = livePicture(at.content.type);
+        if (src !== null && all.has(src)) all.set(src, all.get(src)! + 1);
+        visit(at.content.type);
+      }
+    };
+    visit(this.doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
+    for (const src of follow) {
+      const ids = lost.get(src)!;
+      const fresh = made.get(src)!;
+      if (all.get(src) !== 1) continue;
       const at = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: fresh[0]!.id.client, clock: fresh[0]!.id.clock }, assoc: 0 })));
       for (const id of ids) out.set(id, { kind: 'block', start: at, end: at, status: 'anchored', quote: this.get(id)!.quote });
     }
@@ -864,6 +868,9 @@ export class AnchorEngine {
     const e = unitAt(this.doc, positionOf(anchor.end));
     if (!s || !e) return detached(anchor);
     if (!s.item.deleted && !e.item.deleted) return null;
+    // A picture this frame deleted: its comments follow its file or detach (#followPictures), never mapped by place
+    // onto a picture made beside it, which may be another copy or another file.
+    if (anchor.kind === 'block' && removedPicture(s.item)) return detached(anchor);
     let quote = anchor.quote;
     try {
       const walk = new Walk(RANGE_BUDGET, this.stats);

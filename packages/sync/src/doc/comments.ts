@@ -478,7 +478,9 @@ export class DocComments {
       // A picture comment's part comes with it, on the picture it was drawn on when the sidecar says, else this one.
       const picture = span.block ? pictureOn(this.doc, anchor) : null;
       if (entry.area && picture) record.area = { ...coerceArea(entry.area)!, picture: entry.area.picture ?? pictureKey(picture.src) };
-      if (picture) record.pictureLabel = pictureLabel(picture);
+      // The name it was given, kept: it may be the name of a picture since renamed. Else the picture's name now.
+      const label = entry.pictureLabel ?? (picture ? pictureLabel(picture) : undefined);
+      if (label) record.pictureLabel = label;
       const bytes = entryBytes(`c:${id}`, record) + entryBytes(`a:${id}`, anchor);
       if (bytes > left) continue;
       left -= bytes;
@@ -721,6 +723,8 @@ interface SidecarEntry {
   quote?: string;
   /** A picture comment's part (comments.md §15), with the picture key when the sidecar has one. */
   area?: PictureArea & { picture?: string };
+  /** The name of the picture it was on, as the sidecar was given it. */
+  pictureLabel?: string;
 }
 
 /** Moss's comments.json, kept only where each field has its type (moss's `coerceCommentMetadataMap`). */
@@ -743,6 +747,7 @@ export function coerceSidecar(value: unknown): [string, SidecarEntry][] {
       ...(isSource(entry.resolvedBy) ? { resolvedBy: entry.resolvedBy } : {}),
       ...(typeof entry.quote === 'string' && entry.quote.length <= MAX_QUOTE ? { quote: entry.quote } : {}),
       ...sidecarArea(entry.area),
+      ...(typeof entry.pictureLabel === 'string' && entry.pictureLabel.trim() ? { pictureLabel: entry.pictureLabel.slice(0, PICTURE_LABEL_MAX) } : {}),
     }]);
   }
   return out;
@@ -810,7 +815,9 @@ export function listComments(doc: Y.Doc): CommentListing[] {
     const anchor = root ? (map.get(`a:${id}`) as Partial<Anchor> | undefined) : undefined;
     const on = anchor?.status === 'anchored' && typeof anchor.start === 'string' ? pictureOn(doc, anchor as Anchor) : null;
     const copy = on ? pictureCopy(doc, anchor as Anchor, copies) : null;
-    const picture = on && copy ? { ...on, ...copy } : on;
+    // A source can be long (an inline picture): the listing names it by its first characters only.
+    const named = on ? { ...on, src: on.src.slice(0, MAX_QUOTE) } : null;
+    const picture = named && copy ? { ...named, ...copy } : named;
     const area = root ? coerceStoredArea(record.area) : null;
     return {
       id,
