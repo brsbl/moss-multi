@@ -41,9 +41,9 @@ describe('frame ancestors', () => {
       expect(frameAncestorsProblem(none)).toBeNull();
       expect(frameAncestors({ MOSS_FRAME_ANCESTORS: none })).toEqual([]);
     }
-    const list = 'https://notes.example.com, https://b.example.com:8443\nhttp://localhost:47180 http://127.0.0.1:9000';
+    const list = 'https://notes.example.com, https://b.example.com:8443\nhttp://localhost:17180 http://127.0.0.1:9000';
     expect(frameAncestorsProblem(list)).toBeNull();
-    expect(frameAncestors({ MOSS_FRAME_ANCESTORS: list })).toEqual(['https://notes.example.com', 'https://b.example.com:8443', 'http://localhost:47180', 'http://127.0.0.1:9000']);
+    expect(frameAncestors({ MOSS_FRAME_ANCESTORS: list })).toEqual(['https://notes.example.com', 'https://b.example.com:8443', 'http://localhost:17180', 'http://127.0.0.1:9000']);
     expect(configProblem({ ...GOOD, MOSS_FRAME_ANCESTORS: list })).toBeNull();
   });
 
