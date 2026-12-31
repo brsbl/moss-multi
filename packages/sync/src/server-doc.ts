@@ -11,7 +11,7 @@ import {
 } from 'lexical';
 import * as Y from 'yjs';
 import { readField } from '@moss-multi/core/doc-fields';
-import { regRefs, type Spot } from '@moss-multi/core/suggest/apply';
+import { hashDoc, regRefs, type Spot } from '@moss-multi/core/suggest/apply';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
 import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
 import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
@@ -136,9 +136,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
   const source = payloadSourceOf(live);
   const payloads = new PayloadDocs((id) => (base ? base.payload(id) : source.read(id)), (id) => source.has(id));
   const writes = new Map<string, Uint8Array[]>();
-  const docs = new Map<string, Y.Doc>();
   payloads.onHold((id, held) => {
-    docs.set(id, held);
     if (client !== undefined) held.clientID = client;
     held.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === PAYLOAD_LOADED) return;
@@ -169,7 +167,7 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
     editor,
     binding,
     written: () => [...writes].map(([id, updates]) => [id, Y.mergeUpdates(updates)]),
-    payload: (id) => docs.get(id),
+    payload: (id) => payloads.get(id),
     dispose: () => {
       stopRegisters();
       stopUpdates();
@@ -226,32 +224,42 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
  * accept would read as outdated). The note's removals are split into one op per unbroken run, and the places it
  * changes go into `spots` (fork-ops.ts). `live` is not written.
  */
-export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Record<string, Spot[]>): { doc: string; update: Uint8Array }[] {
+export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Map<string, Spot[]>): { doc: string; update: Uint8Array }[] {
   const mirror = mirrorOf(live, undefined, client);
   try {
     const updates: Uint8Array[] = [];
     mirror.doc.on('update', (update: Uint8Array) => updates.push(update));
     runMutation(mirror, mutate);
     const ops: { doc: string; update: Uint8Array }[] = [];
-    const add = (id: string, doc: Y.Doc | undefined, before: Y.Doc | undefined, update: Uint8Array) => {
-      const split = doc && before ? forkBodyOps(doc, before, client, update) : { updates: [update], spots: [] };
+    const add = (id: string, doc: Y.Doc | undefined, before: Y.Doc | null, update: Uint8Array) => {
+      const split = doc ? forkBodyOps(doc, before, client, update) : { updates: [update], spots: [] };
       for (const one of split.updates) ops.push({ doc: id, update: one });
-      if (spots && split.spots.length) spots[id] = split.spots;
+      if (spots && split.spots.length) spots.set(id, split.spots);
     };
-    if (updates.length) add('body', mirror.doc, live, Y.mergeUpdates(updates));
-    // A payload's removed blocks are not read in a live copy: its contents are text runs, never nested blocks.
-    for (const [id, update] of mirror.written()) add(id, mirror.payload(id), mirror.payload(id), update);
-    if (spots) {
-      // A payload dropped with its block (a code block removed): a line typed into it since would go with it. An empty
-      // block may have no stored payload yet: its state is empty.
-      const kept = regRefs(mirror.doc);
-      const source = payloadSourceOf(live);
-      for (const id of regRefs(live).keys()) {
-        if (kept.has(id) || spots[id]) continue;
+    // The note's payloads as stored, held in memory or not, read as accept reads them (review.ts Payloads).
+    const source = spots ? payloadSourceOf(live) : null;
+    const read = new Map<string, Y.Doc | null>();
+    const stored = (id: string): Y.Doc | null => {
+      if (!source) return null;
+      if (!read.has(id)) {
         const state = source.read(id);
-        const clocks = state ? [...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))].map(([c, k]) => `${c}:${k}`) : [];
-        spots[id] = [[`=${clocks.join(' ')}`]];
+        const doc = state ? new Y.Doc({ gc: false, guid: id }) : null;
+        if (doc && state) Y.applyUpdate(doc, state);
+        read.set(id, doc);
       }
+      return read.get(id)!;
+    };
+    try {
+      if (updates.length) add('body', mirror.doc, live, Y.mergeUpdates(updates));
+      for (const [id, update] of mirror.written()) add(id, mirror.payload(id), stored(id), update);
+      if (spots) {
+        // A payload dropped with its block (a code block removed): a line typed into it, or deleted from it, since would
+        // go with it. An empty block may have no stored payload yet: it hashes as an empty doc.
+        const kept = regRefs(mirror.doc);
+        for (const id of regRefs(live).keys()) if (!kept.has(id) && !spots.has(id)) spots.set(id, [['*', hashDoc(stored(id))]]);
+      }
+    } finally {
+      for (const doc of read.values()) doc?.destroy();
     }
     verify?.(mirror);
     return ops;

@@ -31,6 +31,8 @@ export class Projections {
   /** When the last edit that touched came in; the trailing touch stamps it. */
   #editedAt = 0;
   #touchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A stamp waiting behind the write in flight: later touches raise it rather than queue their own. */
+  #waiting: number | null = null;
 
   /** `projected`: the title D1 last took, as the DO recorded it; `onProjected` records each one that lands. */
   constructor(
@@ -61,8 +63,11 @@ export class Projections {
     const now = Date.now();
     this.#editedAt = now;
     if (now - this.#touchedAt >= TOUCH_INTERVAL_MS) {
+      // An overdue trailing timer is this touch.
+      if (this.#touchTimer !== null) clearTimeout(this.#touchTimer);
+      this.#touchTimer = null;
       this.#touchedAt = now;
-      this.#run(() => this.target.touch(this.docId, now));
+      this.#stamp(now);
       return;
     }
     this.#touchTimer ??= setTimeout(() => this.#trail(), TOUCH_INTERVAL_MS - (now - this.#touchedAt));
@@ -77,9 +82,22 @@ export class Projections {
     if (this.#touchTimer !== null) clearTimeout(this.#touchTimer);
     this.#touchTimer = null;
     // The trailing write carries the last edit's time, not the time it runs.
-    const at = this.#editedAt;
     this.#touchedAt = Date.now();
-    this.#run(() => this.target.touch(this.docId, at));
+    this.#stamp(this.#editedAt);
+  }
+
+  /** One stamp on the chain; while one waits there, it takes the later time instead. */
+  #stamp(at: number): void {
+    if (this.#waiting !== null) {
+      this.#waiting = Math.max(this.#waiting, at);
+      return;
+    }
+    this.#waiting = at;
+    this.#run(() => {
+      const stamp = this.#waiting!;
+      this.#waiting = null;
+      return this.target.touch(this.docId, stamp);
+    });
   }
 
   /** Runs anything pending now, and resolves once every write so far has landed; throws when the title's failed. */
@@ -142,10 +160,10 @@ export class Projections {
 const FILENAME_ATTEMPTS = 5;
 
 /** The projections as D1 writes. */
-export function d1Projections(db: D1Database, publish: (docId: string) => Promise<void> = async () => undefined): ProjectionTarget {
-  const notify = async (docId: string) => {
+export function d1Projections(db: D1Database, publish: (docId: string, touch?: true) => Promise<void> = async () => undefined): ProjectionTarget {
+  const notify = async (docId: string, touch?: true) => {
     // A notification failure must not turn a committed write into a failed mutation.
-    try { await publish(docId); }
+    try { await publish(docId, touch); }
     catch (error) { console.error(`workspace notification for ${docId} failed`, error); }
   };
   return {
@@ -174,7 +192,8 @@ export function d1Projections(db: D1Database, publish: (docId: string) => Promis
     },
     async touch(docId, at) {
       await db.prepare('UPDATE docs SET updated_at = MAX(updated_at, ?) WHERE id = ?').bind(at, docId).run();
-      await notify(docId);
+      // Only its time changed: readers refresh the listing, not the bell or backlinks.
+      await notify(docId, true);
     },
   };
 }

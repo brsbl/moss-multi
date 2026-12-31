@@ -5,13 +5,13 @@
 // merged target byte for byte (so every region the push did not edit equals the live export), except that a block the
 // push wrote itself may be stored as moss writes it, every word kept; otherwise nothing lands and ReconcileRefused
 // (409) names the block. `admit` checks the simulated result against the state cap and throws to refuse.
-import type { SerializedEditorState } from 'lexical';
+import type { LexicalEditor, SerializedEditorState } from 'lexical';
 import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { importFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
 import { align, fullOf, type SerializedNode } from '@moss-multi/core/reconcile';
-import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
+import { $importNoteBody, createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
 
@@ -243,7 +243,7 @@ function textBlocks(text: string): string[] {
  * `text` without ASCII spaces and punctuation, where Markdown's own marks live: its words, and every other character
  * (a no-break space, an emoji) kept in order.
  */
-const wordsOf = (text: string): string => text.replace(/[\t\n\r !-/:-@[-`{-~]+/g, ' ').trim();
+const wordsOf = (text: string): string => text.replace(/[\t\n\r !-/:-@[-`{-~]+/g, ' ').replace(/^ | $/g, '');
 
 /**
  * Whether `actual` is `expected` with only blocks the push wrote itself stored as moss writes them (a table's cell
@@ -256,11 +256,20 @@ function storedAsMossWrites(expected: string, actual: string, current: string): 
   const got = textBlocks(actual);
   if (want.length !== got.length) return false;
   const held = new Set(textBlocks(current));
+  // One converter editor reads every block: an import replaces its root.
+  let editor: LexicalEditor | null = null;
+  const asMossWrites = (text: string): string => {
+    const reader = (editor ??= createConverterEditor());
+    reader.update(() => $importNoteBody(text), { discrete: true });
+    return withoutFinalEol(exportMarkdown(reader));
+  };
   for (let i = 0; i < want.length; i++) {
     const block = want[i]!;
-    if (block === got[i]) continue;
-    if (held.has(block) || wordsOf(block) !== wordsOf(got[i]!)) return false;
-    if (withoutFinalEol(stateToMarkdown(markdownToState(block))) !== got[i]) return false;
+    const stored = got[i]!;
+    if (block === stored) continue;
+    if (held.has(block) || wordsOf(block) !== wordsOf(stored)) return false;
+    // And moss reads what it wrote back as the same block: a four-backtick fence written with three is not.
+    if (asMossWrites(block) !== stored || asMossWrites(stored) !== stored) return false;
   }
   return true;
 }

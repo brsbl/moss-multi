@@ -15,6 +15,8 @@ let writes: Write[] = [];
 let failTitles = 0;
 let failedAt: number[] = [];
 let emptyGate: Promise<void> | null = null;
+/** A gate every updated_at write waits on: D1 or the fanout running slow. */
+let touchGate: Promise<void> | null = null;
 const target: ProjectionTarget = {
   title: async (docId, title) => {
     if (failTitles > 0) {
@@ -26,6 +28,7 @@ const target: ProjectionTarget = {
     writes.push({ kind: 'title', docId, value: title, at: Date.now() });
   },
   touch: async (docId, at) => {
+    if (touchGate) await touchGate;
     writes.push({ kind: 'touch', docId, value: at, at: Date.now() });
   },
 };
@@ -43,6 +46,7 @@ beforeEach(() => {
   failTitles = 0;
   failedAt = [];
   emptyGate = null;
+  touchGate = null;
 });
 afterEach(() => {
   vi.clearAllTimers();
@@ -221,6 +225,70 @@ describe('updated_at', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(touches().length, `${leave}: and no trailing touch follows`).toBe(2);
     }
+  });
+
+  it('while a write is slow, the touches behind it wait as one, stamped with the latest edit', async () => {
+    const opened = await open();
+    const client = await editor(opened);
+    const body = bindLexical(client.doc);
+    await client.hello();
+    let release = () => {};
+    touchGate = new Promise((resolve) => { release = resolve; });
+    let edited = 0;
+    for (let i = 0; i < 5; i += 1) {
+      body.type(`word ${i} `);
+      await client.flush();
+      edited = Date.now();
+      await vi.advanceTimersByTimeAsync(1_100);
+    }
+    release();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const stamps = touches().map((w) => w.value);
+    expect(stamps.length, 'the write in flight, then one for everything behind it').toBe(2);
+    expect(stamps.at(-1)).toBe(edited);
+  });
+
+  it('a touch due at once takes the place of a trailing timer that ran late', async () => {
+    const opened = await open();
+    const client = await editor(opened);
+    const body = bindLexical(client.doc);
+    await client.hello();
+    body.type('first ');
+    await client.flush();
+    await vi.advanceTimersByTimeAsync(100);
+    body.type('second ');
+    await client.flush();
+    // The isolate was busy: the clock moved on, the timer has not run.
+    vi.setSystemTime(Date.now() + 2_000);
+    body.type('third ');
+    await client.flush();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(touches().length, 'the first edit, then the third, which covers the second').toBe(2);
+  });
+
+  it('only a socket that typed since it last left hurries the touch', async () => {
+    const opened = await open();
+    const typist = await editor(opened);
+    const reader = await editor(opened);
+    const body = bindLexical(typist.doc);
+    await typist.hello();
+    body.type('first ');
+    await typist.flush();
+    await vi.advanceTimersByTimeAsync(100);
+    body.type('second ');
+    await typist.flush();
+    await reader.deliver(`${CUSTOM_PREFIX}${LEFT_FRAME}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(touches().length, 'a socket that wrote nothing leaving changes nothing').toBe(1);
+    await typist.deliver(`${CUSTOM_PREFIX}${LEFT_FRAME}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(touches().length).toBe(2);
+    body.type('third ');
+    await typist.flush();
+    await typist.deliver(`${CUSTOM_PREFIX}${LEFT_FRAME}`);
+    await typist.deliver(`${CUSTOM_PREFIX}${LEFT_FRAME}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(touches().length, 'its next edit is due in a second; one leave lands it, a repeated one adds nothing').toBe(3);
   });
 
   it('the seed and a server import touch nothing', async () => {

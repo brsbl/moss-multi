@@ -44,9 +44,9 @@ function open(server: ReturnType<typeof fakeServer>, leaving?: Parameters<typeof
   const changed = vi.fn();
   onTestFinished(bridge.notes.onDiskChange(changed));
   const listings = () => server.calls.filter((call) => call.path === '/api/workspace').length;
-  const event = async (docIds: string[]) => {
+  const event = async (docIds: string[], touch?: true) => {
     const before = listings();
-    receive({ type: 'meta', docIds, folderIds: [] });
+    receive({ type: 'meta', docIds, folderIds: [], ...(touch ? { touch } : {}) });
     await vi.waitFor(() => expect(listings()).toBe(before + 1));
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
@@ -72,6 +72,18 @@ it('carries backlinks for a note opened by its URL outside the listing, refreshe
   await bridge.system.setFocusedNoteId('x').catch(() => undefined);
   expect(server.reads('x'), 'denied: no longer watched').toBe(before + 1);
   expect((await bridge.notes.getById('x'))?.incomingLinks, 'and its backlinks are dropped').toBeUndefined();
+});
+
+it('reads no backlinks again when the only change is a linking note’s updated time, and does once its content changes', async () => {
+  const server = fakeServer();
+  const { bridge, event } = open(server);
+  await bridge.notes.getAll();
+  await bridge.notes.getById('x');
+  await vi.waitFor(() => expect(server.reads('x')).toBe(1));
+  await event(['d2'], true);
+  expect(server.reads('x'), 'a touch refreshes the listing only').toBe(1);
+  await event(['d2']);
+  await vi.waitFor(() => expect(server.reads('x')).toBe(2));
 });
 
 it('sends no held backlinks read once the note’s session ended as deleted, from a stay or a workspace event', async () => {

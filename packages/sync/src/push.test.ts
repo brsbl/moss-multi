@@ -476,6 +476,17 @@ describe('a push never silently changes content it did not edit @p:agt-1 @p:tech
     }
   });
 
+  it('refuses a block the push wrote that moss would not read back as the same, or that loses a no-break space at its edge', () => {
+    for (const pushed of ['````markdown\n```js\nconst a = 1;\n```\n````', '|\u00a0Day | Plan |\n| --- | --- |\n| Mon | Lisbon |']) {
+      const live = docOf('Lead paragraph.\n\nTail paragraph.');
+      const base = exported(live);
+      const before = exported(live);
+      expect(() => landPush(live, NOTE, { base, newText: base.replace('Lead paragraph.', `Lead paragraph.\n\n${pushed}`), force: false }, PUSH), pushed)
+        .toThrow(ReconcileRefused);
+      expect(exported(live)).toBe(before);
+    }
+  });
+
   it('a refused block the push wrote itself is named as stored differently, never as one the pull wrote', () => {
     const live = docOf('Lead paragraph.\n\nTail paragraph.');
     const base = exported(live);

@@ -1,14 +1,16 @@
 // A `push --suggest` fork as record ops (docs/design/suggestions.md §5, finding 42). Accept's G5 reads each op as one
 // authoring step that removes one unbroken run per parent, as a live suggester's keystrokes do; a push's merge removes
-// several runs of one paragraph at once, so its removals are split into one op per run. The record also names the old
-// characters on either side of each place it changes (its spots), so text someone types there later makes it outdated
-// instead of landing mixed with its words: a spot covers the whole words a change touches, and a block removed whole.
+// several runs of one paragraph at once, so its removals are split into one op per run. The record also names each
+// place it changes (its spots, core spots.ts): the whole words a change is inside of, a block it removes, an empty one
+// it writes into. Text someone types there later makes it outdated instead of landing mixed with its words.
 import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
-import { UNSPACED } from '@moss-multi/core/reconcile';
-import { deleteUpdate, type IdSpan, type Spot } from '@moss-multi/core/suggest/apply';
+import { joinsWord } from '@moss-multi/core/reconcile';
+import { charAt, deleteUpdate, hashBetween, hashWithin, type IdSpan, type Spot } from '@moss-multi/core/suggest/apply';
 
 const idOf = (client: number, clock: number): string => `${client}:${clock}`;
+/** What a unit that is not text reads as: a block, an embed or a format mark, never part of a word. */
+const OBJECT = '\uFFFC';
 
 /** `update` with its structs and no delete set; null when it holds a gap, which a fork's own update never does. */
 function structsOnly(update: Uint8Array): Uint8Array | null {
@@ -41,60 +43,104 @@ function removedIn(doc: Y.Doc, item: Y.Item): boolean {
   return structs[Y.findIndexSS(structs as never, item.id.clock)]!.deleted;
 }
 
-interface Unit { item: Y.Item; off: number; changed: boolean }
+/** A stretch of one parent as the fork leaves it: old text still live, text it removes, or text it writes. */
+interface Seg { item: Y.Item; from: number; to: number; kind: 'old' | 'removed' | 'own' }
 
-/** A word character as reconcile reads one: a character of a script written without spaces is a word of its own. */
-const WORD = new RegExp(`(?![${UNSPACED}])[\\p{L}\\p{N}\\p{M}]`, 'u');
-const isWord = (unit: Unit): boolean => unit.item.content instanceof Y.ContentString && WORD.test(unit.item.content.str[unit.off] ?? '');
-
-/** Old characters as `client:clock:len` runs, one space between: what a spot holds between its sides. */
-export function heldOf(units: readonly { client: number; clock: number }[]): string {
-  const runs: [number, number, number][] = [];
-  for (const { client, clock } of units) {
-    const last = runs.at(-1);
-    if (last && last[0] === client && last[1] + last[2] === clock) last[2] += 1;
-    else runs.push([client, clock, 1]);
+/** `len` units of `store` from `client:clock` as text, a placeholder for each unit that is not a string. */
+function textOf(store: Y.Doc['store'], client: number, clock: number, len: number): string {
+  let out = '';
+  for (let at = clock; at < clock + len;) {
+    const struct = Y.getItem(store, Y.createID(client, at)) as Y.AbstractStruct;
+    const off = at - struct.id.clock;
+    const n = Math.min(struct.length - off, clock + len - at);
+    out += struct instanceof Y.Item && struct.content instanceof Y.ContentString ? struct.content.str.slice(off, off + n) : OBJECT.repeat(n);
+    at += n;
   }
-  return runs.map((run) => run.join(':')).join(' ');
+  return out;
 }
 
+const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+/** The character (code point) before `i`, and at `i`. */
+const before = (text: string, i: number): string => (i >= 2 && isLow(text.charCodeAt(i - 1)) && !isLow(text.charCodeAt(i - 2)) ? text.slice(i - 2, i) : text.slice(i - 1, i));
+const at = (text: string, i: number): string => String.fromCodePoint(text.codePointAt(i)!);
+
 /**
- * The spots of one parent: each changed place (a removed run, or where the fork's text goes) widened to the whole words
- * it touches, places that meet merged, and named by the old characters on either side and the old text between.
+ * Each change of one parent (a run of removed and written text between old text), widened to the whole word it is
+ * inside of: a word character inside the change that meets one outside pulls in that word's old characters. Changes
+ * that meet are one place. Linear: each widening stops at the place before it and the change after it.
  */
-function spotsOf(units: readonly Unit[], inserts: ReadonlySet<number>): Spot[] {
+function placesOf(text: string, changes: readonly [number, number][]): [number, number][] {
   const places: [number, number][] = [];
-  const add = (from: number, to: number) => {
-    while (from > 0 && isWord(units[from - 1]!)) from--;
-    while (to < units.length && isWord(units[to]!)) to++;
+  for (let c = 0; c < changes.length; c++) {
+    let [a, b] = changes[c]!;
+    const floor = places.at(-1)?.[1] ?? 0;
+    const ceiling = changes[c + 1]?.[0] ?? text.length;
+    if (joinsWord(at(text, a))) while (a > floor && joinsWord(before(text, a))) a -= before(text, a).length;
+    if (joinsWord(before(text, b))) while (b < ceiling && joinsWord(at(text, b))) b += at(text, b).length;
     const last = places.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else places.push([from, to]);
-  };
-  for (let i = 0; i <= units.length; i++) {
-    if (inserts.has(i)) add(i, i);
-    if (i < units.length && units[i]!.changed) {
-      let j = i;
-      while (j < units.length && units[j]!.changed) j++;
-      add(i, j);
-      i = j - 1;
-    }
+    if (last && a <= last[1]) last[1] = b;
+    else places.push([a, b]);
   }
-  const id = (unit: Unit | undefined) => (unit ? idOf(unit.item.id.client, unit.item.id.clock + unit.off) : null);
-  return places.flatMap(([from, to]): Spot[] => {
-    const held = heldOf(units.slice(from, to).map((unit) => ({ client: unit.item.id.client, clock: unit.item.id.clock + unit.off })));
-    const left = id(units[from - 1]);
-    const right = id(units[to]);
-    return left === null && right === null && held === '' ? [] : [[left, right, held]];
-  });
+  return places;
+}
+
+/** The spots of one parent of `live`, from its segments as the fork left them. */
+function spotsOf(segs: readonly Seg[], live: Y.Doc, holder: string): Spot[] {
+  const starts: number[] = [];
+  let text = '';
+  for (const seg of segs) {
+    starts.push(text.length);
+    const { item, from, to } = seg;
+    if (seg.kind === 'removed') text += textOf(live.store, item.id.client, item.id.clock + from, to - from);
+    else text += item.content instanceof Y.ContentString ? item.content.str.slice(from, to) : OBJECT.repeat(to - from);
+  }
+  starts.push(text.length);
+  const changes: [number, number][] = [];
+  for (let k = 0; k < segs.length; k++) {
+    if (segs[k]!.kind === 'old') continue;
+    let e = k;
+    while (e < segs.length && segs[e]!.kind !== 'old') e++;
+    changes.push([starts[k]!, starts[e]!]);
+    k = e - 1;
+  }
+  /** The id of the old character at text index `i`. */
+  const idAt = (i: number): string => {
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= i) lo = mid;
+      else hi = mid - 1;
+    }
+    const seg = segs[lo]!;
+    return idOf(seg.item.id.client, seg.item.id.clock + seg.from + i - starts[lo]!);
+  };
+  const spots: Spot[] = [];
+  for (const [a, b] of placesOf(text, changes)) {
+    const l = a > 0 ? idAt(a - 1) : null;
+    const r = b < text.length ? idAt(b) : null;
+    if (l === null && r === null) {
+      // The whole parent: an empty one written into, or one rewritten end to end.
+      const type = holder.startsWith('#') ? live.share.get(holder.slice(1)) : charAt(live.store, holder)?.item.content;
+      const parent = type instanceof Y.ContentType ? type.type : type instanceof Y.AbstractType ? type : null;
+      if (parent) spots.push([holder, hashWithin(parent as Y.AbstractType<unknown>)]);
+      continue;
+    }
+    const left = charAt(live.store, l);
+    const right = charAt(live.store, r);
+    const anchor = left ?? right;
+    const hash = anchor && left !== undefined && right !== undefined ? hashBetween(left, right, anchor.item.parent as Y.AbstractType<unknown>) : null;
+    if (hash !== null) spots.push([l, r, hash]);
+  }
+  return spots;
 }
 
 /**
- * The ops for a fork written under `client` into `doc` (its mirror of `live`, after the write) as `update`, and its spots.
- * A run of removed items is broken only by an item that is still live and is not the fork's own: one the fork did not
- * remove, which stays live when the record is checked against the note.
+ * The ops for a fork written under `client` into `doc` (its mirror of `live`, after the write) as `update`, and its
+ * spots, read in `live` (null: a doc the fork creates, with nothing to guard). A run of removed items is broken only by
+ * an item that is still live and is not the fork's own.
  */
-export function forkBodyOps(doc: Y.Doc, live: Y.Doc, client: number, update: Uint8Array): { updates: Uint8Array[]; spots: Spot[] } {
+export function forkBodyOps(doc: Y.Doc, live: Y.Doc | null, client: number, update: Uint8Array): { updates: Uint8Array[]; spots: Spot[] } {
   const { ds } = Y.decodeUpdate(update);
   // The parts of each removed struct the update names, and the parents to walk.
   const removed = new Map<Y.Item, IdSpan[]>();
@@ -131,9 +177,7 @@ export function forkBodyOps(doc: Y.Doc, live: Y.Doc, client: number, update: Uin
   for (const parent of parents) {
     let run = -1;
     let open = false;
-    // The parent's old characters (live, or removed by the fork), and where the fork's own text goes between them.
-    const units: Unit[] = [];
-    const inserts = new Set<number>();
+    const segs: Seg[] = [];
     for (let item = parent._start; item; item = item.right) {
       const parts = removed.get(item);
       if (parts) {
@@ -144,30 +188,30 @@ export function forkBodyOps(doc: Y.Doc, live: Y.Doc, client: number, update: Uin
         (runs[run] ??= []).push(...parts);
       }
       if (item.id.client === client) {
-        if (!item.deleted) inserts.add(units.length);
+        if (!item.deleted) segs.push({ item, from: 0, to: item.length, kind: 'own' });
         continue;
       }
       if (!item.deleted) {
         open = false;
-        for (let off = 0; off < item.length; off++) units.push({ item, off, changed: false });
+        segs.push({ item, from: 0, to: item.length, kind: 'old' });
       } else if (parts) {
         // Yjs merges adjacent tombstones: only the parts this fork removed were live.
-        for (const part of parts) for (let off = part.clock - item.id.clock; off < part.clock - item.id.clock + part.len; off++) units.push({ item, off, changed: true });
+        for (const part of parts) segs.push({ item, from: part.clock - item.id.clock, to: part.clock - item.id.clock + part.len, kind: 'removed' });
       }
     }
     // Inside a block the fork made or removed, only the block itself is a change.
     const holder = parent._item;
-    if (holder !== null && (holder.id.client === client || holder.deleted)) continue;
-    // Text written into an empty block or doc: it must still be empty.
-    if (units.length === 0 && inserts.size > 0) spots.push([holder ? idOf(holder.id.client, holder.id.clock) : `#${Y.findRootTypeKey(parent)}`]);
-    else spots.push(...spotsOf(units, inserts));
+    if (!live || (holder !== null && (holder.id.client === client || holder.deleted))) continue;
+    spots.push(...spotsOf(segs, live, holder ? idOf(holder.id.client, holder.id.clock) : `#${Y.findRootTypeKey(parent)}`));
   }
   // A block the fork removes whole: text typed into it since would go with it. The mirror has collected its contents,
   // so it is read in `live`, and only the outermost one is named.
-  for (const item of removed.keys()) {
-    const block = Y.getItem(live.store, item.id);
+  for (const item of live ? removed.keys() : []) {
+    const block = Y.getItem(live!.store, item.id);
     const holder = (block.parent as Y.AbstractType<unknown>)._item;
-    if (block.content instanceof Y.ContentType && !(holder && !holder.deleted && removedIn(doc, holder))) spots.push([idOf(item.id.client, item.id.clock)]);
+    if (block.content instanceof Y.ContentType && !(holder && removedIn(doc, holder))) {
+      spots.push([idOf(item.id.client, item.id.clock), hashWithin(block.content.type)]);
+    }
   }
   if (runs.length <= 1) return { updates: [update], spots };
   const structs = structsOnly(update);

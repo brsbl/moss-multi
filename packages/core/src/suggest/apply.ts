@@ -5,6 +5,7 @@ import * as encoding from 'lib0/encoding';
 import { digest } from 'lib0/hash/sha256';
 import { encodeUtf8 } from 'lib0/string';
 import * as Y from 'yjs';
+import { spotHolds, type Spot } from './spots.ts';
 
 export interface IdSpan {
   client: number;
@@ -22,14 +23,7 @@ export interface DeletePart {
 
 export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
 
-/**
- * One place a push record changes, ids as `client:clock`. `[left, right, held]`: the old characters on either side
- * (null at a parent's edge) and the old text between them as `client:clock:len` runs, the changed words whole.
- * `[block]`: a block the record removes whole, or an empty one it writes into (`#name` for a doc's root): what is
- * live in it is only what the record removes. `[=state]`: a payload the record drops with its block holds nothing
- * newer than this state vector (`client:clock` pairs).
- */
-export type Spot = [left: string | null, right: string | null, held: string] | [block: string];
+export { charAt, hashBetween, hashDoc, hashWithin, type CharRef, type Spot } from './spots.ts';
 
 export type GateReason =
   | 'not-open'
@@ -63,9 +57,8 @@ export interface RecordMeta {
   outdated?: GateReason[];
   broken?: GateReason;
   /**
-   * A push's spots, by doc: G5 (d) holds that the text at each is still exactly what it was when the record was made,
-   * and that a block it removes holds nothing new, so text typed into its words since makes it outdated rather than
-   * landing mixed with them.
+   * A push's spots, by doc (spots.ts): G5 (d) holds that each place it changes is as it was when the record was made,
+   * so text typed into its words since makes it outdated rather than landing mixed with them. Cleared on close.
    */
   spots?: Record<string, Spot[]>;
   /**
@@ -507,7 +500,7 @@ export function applyRecord(mirror: Y.Doc, record: SuggestionRecord, options: Ap
 
   // G5 (a) and (b) read each doc as it was before the record, so they run first and report after G1–G4.
   const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state))
-    || (record.meta.spots !== undefined && !spotsUntouched(targets, record.meta.spots, options.payloads));
+    || (record.meta.spots !== undefined && !spotsHold(targets, record.meta.spots, options.payloads));
 
   // Applied as a remote update, as accept lands it on the live doc, so Yjs's follow-on transactions (a Y.Text's
   // formatting cleanup) run here too; every transaction's deletes are collected, the follow-ons' included.
@@ -843,93 +836,14 @@ function removesLiveRuns(store: Y.Doc['store'], groups: readonly { spans: IdSpan
   return true;
 }
 
-/** The struct holding the character `key` names and its offset; null for no key; undefined when it is not there. */
-function charAt(store: Y.Doc['store'], key: string | null): { item: Y.Item; offset: number } | null | undefined {
-  if (key === null) return null;
-  const match = /^(\d+):(\d+)$/.exec(typeof key === 'string' ? key : '');
-  if (!match) return undefined;
-  const client = Number(match[1]);
-  const clock = Number(match[2]);
-  const structs = store.clients.get(client);
-  if (!structs || clock >= Y.getState(store, client)) return undefined;
-  const struct = structs[Y.findIndexSS(structs as never, clock)];
-  return struct instanceof Y.Item && struct.parentSub === null ? { item: struct, offset: clock - struct.id.clock } : undefined;
-}
-
-/** Whether `store` holds a struct past `state`, `client:clock` pairs. */
-function newerThan(store: Y.Doc['store'], state: string): boolean {
-  const before = new Map(state.split(' ').filter(Boolean).map((pair) => pair.split(':').map(Number) as [number, number]));
-  for (const client of store.clients.keys()) if (Y.getState(store, client) > (before.get(client) ?? 0)) return true;
-  return false;
-}
-
-/** Whether every live item inside `type`, at any depth, is one `removed` covers. */
-function allRemoved(type: Y.AbstractType<unknown>, removed: SpanIndex): boolean {
-  for (let item = type._start; item; item = item.right) {
-    if (item.deleted) continue;
-    if (!removed.covers(item.id.client, item.id.clock, item.id.clock + item.length)) return false;
-    if (item.content instanceof Y.ContentType && !allRemoved(item.content.type, removed)) return false;
-  }
-  return true;
-}
-
-/** The live text between `left` and `right` in their parent, as `client:clock:len` runs; null when they do not frame one. */
-function heldBetween(left: { item: Y.Item; offset: number } | null, right: { item: Y.Item; offset: number } | null, parent: Y.AbstractType<unknown>): string | null {
-  const runs: [number, number, number][] = [];
-  let item: Y.Item | null = left ? left.item : parent._start;
-  let from = left ? left.offset + 1 : 0;
-  for (; item; item = item.right, from = 0) {
-    const to = right && item === right.item ? right.offset : item.length;
-    if (!item.deleted && from < to) {
-      const last = runs.at(-1);
-      const clock = item.id.clock + from;
-      if (last && last[0] === item.id.client && last[1] + last[2] === clock) last[2] += to - from;
-      else runs.push([item.id.client, clock, to - from]);
-    }
-    if (right && item === right.item) return runs.map((run) => run.join(':')).join(' ');
-  }
-  return right ? null : runs.map((run) => run.join(':')).join(' ');
-}
-
-/**
- * G5 (d): the text at each spot is still the old text it held, so nothing was typed into, deleted from or replaced in
- * the words a push changes, and a block it removes whole holds nothing new.
- */
-function spotsUntouched(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>, payloads?: PayloadMirrors): boolean {
+/** G5 (d): every place a push names still hashes as it did when the record was made (spots.ts). */
+function spotsHold(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>, payloads?: PayloadMirrors): boolean {
   if (!spots || typeof spots !== 'object') return false;
   for (const [doc, list] of Object.entries(spots)) {
-    const t = targets.get(doc);
     if (!Array.isArray(list)) return false;
-    if (!t) {
-      // A payload the record does not write: only a dropped one's state is named.
-      const only = list.length === 1 && Array.isArray(list[0]) && list[0].length === 1 ? list[0][0] : null;
-      if (typeof only !== 'string' || !only.startsWith('=') || !PAYLOAD_ID.test(doc) || !payloads) return false;
-      if (payloads.known(doc) && newerThan(payloads.doc(doc).store, only.slice(1))) return false;
-      continue;
-    }
-    const store = t.doc.store;
-    for (const spot of list) {
-      if (!Array.isArray(spot)) return false;
-      if (spot.length === 1) {
-        const key = spot[0];
-        const root = typeof key === 'string' && key.startsWith('#') ? t.doc.share.get(key.slice(1)) : undefined;
-        const block = root ? null : charAt(store, key);
-        const type = (root ?? (block?.item.content instanceof Y.ContentType ? block.item.content.type : null)) as Y.AbstractType<unknown> | null;
-        if (!type || !allRemoved(type, new SpanIndex(t.groups.flatMap((group) => group.spans)))) return false;
-        continue;
-      }
-      const [l, r, held] = spot;
-      if (spot.length !== 3 || typeof held !== 'string') return false;
-      const left = charAt(store, l);
-      const right = charAt(store, r);
-      // With no side, the parent is the first old character's.
-      const first = left || right ? null : charAt(store, held.split(':').slice(0, 2).join(':'));
-      if (left === undefined || right === undefined || first === undefined) return false;
-      const anchor = left ?? right ?? first;
-      if (!anchor) continue;
-      if (left && right && left.item.parent !== right.item.parent) return false;
-      if (heldBetween(left, right, anchor.item.parent as Y.AbstractType<unknown>) !== held) return false;
-    }
+    // A payload the record does not write is one it drops with its block: read as it is, or as empty when gone.
+    const target = targets.get(doc)?.doc ?? (PAYLOAD_ID.test(doc) && payloads ? (payloads.known(doc) ? payloads.doc(doc) : null) : undefined);
+    if (target === undefined || !list.every((spot) => spotHolds(target, spot))) return false;
   }
   return true;
 }

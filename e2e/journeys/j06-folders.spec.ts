@@ -746,14 +746,24 @@ test('j06-folders: a window with no note chosen keeps the note it shows while a 
   await ui.typeTitle(ben, second, 'Second plan');
   const doc = async () => (await api.listing()).docs.find((d) => d.id === second);
   await expect.poll(async () => (await doc())?.title, { message: 'the title projects', timeout: PEER_SIDEBAR_MS }).toBe('Second plan');
-  // The trailing touch may land before the title is seen, so it has landed once two reads well past it agree.
-  let trailing = 0;
+  // The title's touches have settled once two reads well apart agree.
+  let settled = 0;
   await expect.poll(async () => {
     const before = (await doc())?.updatedAt ?? 0;
     await ben.page.waitForTimeout(1_500);
-    trailing = (await doc())?.updatedAt ?? 0;
-    return trailing > 0 && trailing === before;
-  }, { message: 'the trailing touch lands', timeout: TRAILING_TOUCH_MS }).toBe(true);
+    settled = (await doc())?.updatedAt ?? 0;
+    return settled > 0 && settled === before;
+  }, { message: 'the title settles', timeout: TRAILING_TOUCH_MS }).toBe(true);
+  // Two keystrokes 300 ms apart: the first is stamped at once, the second only by the trailing touch after it.
+  await ben.page.keyboard.type('!?', { delay: 300 });
+  const stamps = new Set<number>();
+  await expect.poll(async () => {
+    const at = (await doc())?.updatedAt ?? 0;
+    if (at > settled) stamps.add(at);
+    return stamps.size;
+  }, { message: 'the first keystroke is stamped, then the trailing touch stamps the second', intervals: [100], timeout: TRAILING_TOUCH_MS })
+    .toBeGreaterThanOrEqual(2);
+  const trailing = Math.max(...stamps);
   await expect(noteRow(ada, second), "Ada's sidebar shows Ben's note").toContainText('Second plan', { timeout: PEER_SIDEBAR_MS });
   await expect.poll(() => listed.get(second) ?? 0, { message: "Ada's window receives the trailing touch", timeout: PEER_SIDEBAR_MS })
     .toBeGreaterThanOrEqual(trailing);

@@ -431,8 +431,6 @@ const COMMENT_STRUCTS = 2;
 const WRITE_PAUSE_MS = 2_000;
 /** A suggester's new records notify the bell at most once per this long. */
 const NOTICE_COALESCE_MS = 10 * 60_000;
-/** The most places one push suggestion names for G5 (d); a larger rewrite is recorded without them. */
-const MAX_SPOTS = 200;
 /** The heavy steps the reset test hook can arm (A§19): a reset there comes after everything written so far is stored. */
 const RESET_STEPS = ['idle-preview'] as const;
 type ResetStep = (typeof RESET_STEPS)[number];
@@ -463,7 +461,7 @@ export class DocDO extends YServer<SyncEnv> {
     repairsPerFrame: 10_000,
   };
   /** Where the title, filename and updated_at projections land (A§5.1). */
-  static projectionTarget: (env: SyncEnv) => ProjectionTarget | null = (env) => (env?.DB ? d1Projections(env.DB, (id) => publishMeta(env, [id])) : null);
+  static projectionTarget: (env: SyncEnv) => ProjectionTarget | null = (env) => (env?.DB ? d1Projections(env.DB, (id, touch) => publishMeta(env, [id], touch)) : null);
   /** Where a settle reads whether the doc is in Trash: D1, the one source of truth (A§8). */
   static liveness: (env: SyncEnv) => TrashedInD1 | null = (env) => (env?.DB
     ? async (docId) => {
@@ -535,6 +533,8 @@ export class DocDO extends YServer<SyncEnv> {
   /** The working view (§4.7), dropped with #exported by every note, record and payload update. */
   #working: string | null = null;
   #projections: Projections | null = null;
+  /** Sockets that wrote since they last said they left: only their leaving hurries the trailing touch. */
+  readonly #typed = new Set<string>();
   /** The title and body this instance last fed to search. */
   #fed: string | null = null;
   /** Doc edits since load; a feed marks the doc fed only if none landed while it ran. */
@@ -629,7 +629,10 @@ export class DocDO extends YServer<SyncEnv> {
         this.#working = null;
         this.#edited(store);
         this.#versionTouched(store, origin);
-        if (isConnection(origin)) this.#projections?.touch();
+        if (isConnection(origin)) {
+          this.#typed.add(origin.id);
+          this.#projections?.touch();
+        }
         // A payload write, a client's or a server's (a push or restore that changes only a payload), reaches no onSave.
         if (origin !== JANITOR && !this.#payloadFeed) this.#payloadFeed = setTimeout(() => {
           this.#payloadFeed = null;
@@ -1161,9 +1164,9 @@ export class DocDO extends YServer<SyncEnv> {
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
     // The person left the note: their edits, already in, are announced now. It writes only a touch still due, and only
-    // for someone who can edit, so a reader coming and going never hurries the touch.
+    // once per socket that typed since, so neither a reader nor a repeated frame hurries the touch.
     if (message === LEFT_FRAME) {
-      if (roleAtLeast(attachment.role, 'editor')) this.#projections?.settle();
+      if (this.#typed.delete(connection.id)) this.#projections?.settle();
       return;
     }
     // A socket its fork has left: what arrives late on it was replayed on the new one. O(1), no reply, not counted.
@@ -1263,7 +1266,7 @@ export class DocDO extends YServer<SyncEnv> {
     }
     leavePresence(this.document.awareness, connection, this.getConnections());
     // A closed note, tab or app announces what was typed now (LEFT_FRAME covers a socket that stays open).
-    if (leaving && roleAtLeast(leaving.role, 'editor')) this.#projections?.settle();
+    if (this.#typed.delete(connection.id)) this.#projections?.settle();
     this.#dropWaiting(connection);
     this.#rate.forget(connection);
     this.#acks.cancel(connection);
@@ -2146,28 +2149,36 @@ export class DocDO extends YServer<SyncEnv> {
     const held: { record: string; author: string }[] = [];
     this.#heldNotices.set(who.connection, held);
     try {
-      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: {} as Record<string, Spot[]> };
+      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: new Map<string, Spot[]>() };
       const outcome = landPush(this.document, this.name, { ...push, fork }, CLI_PUSH);
       if (!outcome.ok) {
         if (outcome.reason === 'degenerate') return { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio };
         return { ok: false, status: 409, reason: 'suggest-refused', message: 'a suggestion can change only the note\'s text, not its properties; nothing was suggested' };
       }
       if (fork.ops.length === 0) return { ok: true, applied: 0, failedHunks: outcome.failedHunks };
+      // The ops and their guards are charged before anything is recorded: a push that does not fit is refused whole.
+      const spots = fork.spots.size ? { spots: Object.fromEntries(fork.spots) } : {};
+      const bytes = fork.ops.reduce((sum, op) => sum + op.update.byteLength, 0) + (fork.spots.size ? JSON.stringify(spots.spots).length * 2 : 0);
+      if (!ingest.fits(bytes)) return refused('doc-cap');
       let record = lease.record;
-      let created = false;
-      for (const op of fork.ops) {
-        const result = ingest.ops(who, record, op);
-        if (!result.ok) {
-          if (created) ingest.withdraw(who, record);
-          return refused(result.reason, result.limit);
+      let refusal: { reason: string; limit?: DocLimit } | null = null;
+      // One push is one stored change and one announcement: its ops and meta land in one transaction.
+      writeSuggestions(this.document, () => {
+        let created = false;
+        for (const op of fork.ops) {
+          const result = ingest.ops(who, record, op);
+          if (!result.ok) {
+            if (created) ingest.withdraw(who, record);
+            refusal = { reason: result.reason, ...(result.limit ? { limit: result.limit } : {}) };
+            return;
+          }
+          record = result.record;
+          created = true;
         }
-        record = result.record;
-        created = true;
-      }
-      // Past MAX_SPOTS (a rewrite of the whole note) the record goes without them, as a live suggester's does.
-      const count = Object.values(fork.spots).reduce((sum, list) => sum + list.length, 0);
-      const spots = count > 0 && count <= MAX_SPOTS ? { spots: fork.spots } : {};
-      writeSuggestions(this.document, () => patchMeta(this.document, record, { source: 'cli', ...spots }));
+        patchMeta(this.document, record, { source: 'cli', ...spots });
+      });
+      const failed = refusal as { reason: string; limit?: DocLimit } | null;
+      if (failed) return refused(failed.reason, failed.limit);
       this.#heldNotices.delete(who.connection);
       for (const notice of held) this.#noticeSuggestion(notice.record, notice.author);
       return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks, suggestionId: record };
@@ -2869,6 +2880,7 @@ export class DocDO extends YServer<SyncEnv> {
     if (isConnection(origin)) {
       this.#lastWriteAt = Date.now();
       this.#acks.schedule(origin, this.#frameDeletes);
+      this.#typed.add(origin.id);
       this.#projections?.touch();
     } else if (origin !== LEAN_KEYS) {
       // Server writes run with nothing parked: every client frame's leftovers were purged when it applied. A lean-key
