@@ -104,7 +104,7 @@ export function createImagesApi({ request, chooseFiles, share = shareToken, wait
     return search ? `?${search}` : '';
   };
   const saved = async (noteId: string, response: Response): Promise<SavedMedia> => {
-    if (!response.ok) throw announceRefusal(await sentenceOf(response));
+    if (!response.ok) throw Object.assign(announceRefusal(await sentenceOf(response)), { status: response.status });
     let body: { relativePath: string; filename: string };
     try {
       body = (await response.json()) as typeof body;
@@ -159,7 +159,7 @@ export function createImagesApi({ request, chooseFiles, share = shareToken, wait
         } catch (error) {
           if (signal?.aborted) break;
           if (!(error instanceof AnnouncedRefusal)) throw error;
-          picked?.(null);
+          picked?.(null, error);
         }
       }
       return results;

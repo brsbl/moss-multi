@@ -3,15 +3,15 @@
 // get the landed files together at the end. A listener is for one pick: the next pick to start takes it, so a second
 // pick made while the first still uploads has its own, and each file reaches the pick it was chosen in. Its signal,
 // once aborted (she left the note), stops the pick's uploads.
-type Listener = ((result: object | null) => void) & { signal?: AbortSignal; keep?: (files: readonly File[]) => Promise<void> };
+type Listener = ((result: object | null, error?: unknown) => void) & { signal?: AbortSignal; keep?: (files: readonly File[]) => Promise<void> };
 let next: Listener | null = null;
 
 /** `listen` hears each result of the next pick to start, which stops uploading once `signal` aborts, and is told the
  * files chosen first (`keep`). Returns a release that drops it if no pick took it. */
 export const onPicked = <T extends object>(
-  listen: (result: T | null) => void, signal?: AbortSignal, keep?: (files: readonly File[]) => Promise<void>,
+  listen: (result: T | null, error?: unknown) => void, signal?: AbortSignal, keep?: (files: readonly File[]) => Promise<void>,
 ): (() => void) => {
-  const mine: Listener = Object.assign((result: object | null) => listen(result as T | null), signal ? { signal } : {}, keep ? { keep } : {});
+  const mine: Listener = Object.assign((result: object | null, error?: unknown) => listen(result as T | null, error), signal ? { signal } : {}, keep ? { keep } : {});
   next = mine;
   return () => {
     if (next === mine) next = null;

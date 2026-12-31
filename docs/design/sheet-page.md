@@ -48,25 +48,33 @@ a pane). Moss's upload code is unchanged.
 ### Kept photos
 
 Until each lands, the files dropped, pasted or picked on a Sheet's table are kept on the device
-(`host/sheet/kept-photos.ts`): in IndexedDB, sealed with the account's device key as unsent words are, with the note,
-the batch and where it was held (the table among the note's Sheet tables, the cell among its body cells). They are
-kept before the first upload starts; each row keeps its upload's path before the picture lands, and goes once the whole
-batch has. The tab filling a batch holds its Web Lock for the batch's life, so a batch still going in a live tab is
-never offered. A device with no store or no room, or signed out, uploads as before.
+(`host/sheet/kept-photos.ts`), in IndexedDB, sealed with the account's device key as unsent words are. Each photo is a
+small record (its note and batch, the board's Yjs id and the body cell the batch was held at, its name, type and
+upload path, whether it landed) with its bytes stored apart, so listing a note's photos reads no photo. One photo is
+read, sealed and saved at a time, and the first upload starts once the first is saved; a file over the upload limit,
+or one after the store ran out of room, only uploads, as before, and leaving says today's words. A photo's path is
+saved before it goes into the note, and its bytes go once it lands. It leaves the store only when it landed, she
+dismissed it, the server refused it for good (its type or size), or she signed out; after any other failure, an
+upload offline among them, it stays for the card. Kept photos go after 30 days, when Moss opens.
 
-When the page goes away mid-batch (a bb thread opened, the tab closed, a crash), the next open of that note on that
-device shows a card in the note's notice stack: "6 photos didn’t finish uploading.", with Add them and Dismiss
-(`KeptPhotosCard.tsx`). Nothing uploads by itself. Add them (`kept-resume.ts`) takes the note's batches under one
-lock, holding each batch's own, so two tabs can't both add them; a photo whose path the note already names landed and
-is not offered or added again. The rest go by the fill's rules, from the next empty cell after the last one that
-landed, or from the cell the batch held if none did, or at the note's end with its table gone; a row uploaded before
-the page went is placed without uploading again. Leaving anyway in a pane keeps them too, and its question says so:
-"Pictures are still uploading to this note. Leave it anyway? They’ll be offered when you come back to this note on
-this device." Sign-out asks first and clears them, in every tab.
+One tab at a time owns a note's photos, by a Web Lock per account and note: the tab filling a batch, or adding or
+dismissing them. A drop on a note another tab owns only uploads.
 
-While photos are on their way, each open cell that will take one shows the gray loading shape of a picture still
+When the page goes away mid-batch (a bb thread opened, the tab closed, a crash), the note shows a card in its notice
+stack once it is live, synced and editable, after any unsent words are back: "6 photos didn’t finish uploading.", with
+Add them and Dismiss (`KeptPhotosCard.tsx`). Nothing uploads by itself. A photo whose path the note already names is
+saved as landed first, and never offered again, even after she removes it. Add them (`kept-resume.ts`) goes on batch
+by batch, by the fill's rules: from the next empty cell after the last one that landed, if it is still on its board;
+else from the cell the batch held; with its board gone, at the note's end, never in another table. A photo uploaded
+before the page went is placed without uploading again. A failure that isn't a refusal for good, or leaving the note,
+stops them all, and the rest stay offered. Dismiss lets go of the photos the card showed. Leaving anyway in a pane
+keeps them too, and its question says so: "Pictures are still uploading to this note. Leave it anyway? They’ll be
+offered when you come back to this note on this device." Sign-out asks first, naming photos when there are any, waits
+for a save under way, and clears them in every tab, without the device key.
+
+While photos are on their way, each empty cell that will take one shows the gray loading shape of a picture still
 loading (`data-sheet-coming`, sheet.css), on her screen only and never in the note; a row the fill adds gets them as
-it appears.
+it appears, and two batches on one board each keep theirs.
 
 An agent's push keeps every cell it did not change as it is in the live note, so it never removes a paragraph someone
 is typing in beside a picture: it reuses the untouched nodes around a run of edited ones (`packages/sync/src/push.ts`),
