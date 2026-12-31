@@ -5,8 +5,8 @@
 // peer, an undo or a redo, or this viewer's own saved layout. With none shared, a table's widths are cleared and its
 // columns are equal. Elsewhere this does nothing.
 import type { Binding } from '@lexical/yjs';
-import { COLLABORATION_TAG, type EditorState, type LexicalEditor } from 'lexical';
-import { $columnIds, $sharedWidthsOf, $sheetTables, sheetWidthsMap, writeWidths } from '@moss-multi/sync/sheet-widths';
+import { COLLABORATION_TAG, type EditorState, type ElementNode, type LexicalEditor } from 'lexical';
+import { $columnIds, $pruneSheetWidths, $sharedWidthsOf, $sheetTables, sheetWidthsMap, writeWidths } from '@moss-multi/sync/sheet-widths';
 import { readIn, rendered } from './table.ts';
 
 /** moss's column resize, which measures the columns when a drag begins and writes every column's width at its end. */
@@ -19,6 +19,10 @@ export const SHEET_REFRESH_TAG = 'moss-sheet-refresh';
 
 const same = (a: readonly number[] | null | undefined, b: readonly number[] | null | undefined): boolean =>
   (a ?? null) === (b ?? null) || (!!a && !!b && a.length === b.length && a.every((width, index) => width === b[index]));
+
+/** Each table's column titles, by their cells' keys: what a column added or removed, or a table, changes. */
+const columnsIn = (state: EditorState, editor: LexicalEditor): string => state.read(() =>
+  $sheetTables().map((table) => table.getFirstChild<ElementNode>()?.getChildrenKeys().join(',') ?? '').join('|'), { editor });
 
 /** Shares a Sheet's widths; `refresh` makes its tables take them now, as when the note becomes a Sheet. */
 export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isSheet: () => boolean): { refresh: () => void; stop: () => void } {
@@ -97,6 +101,8 @@ export function registerSheetWidths(editor: LexicalEditor, binding: Binding, isS
         // A drag measures within a pixel: a column it left within one is not written.
         binding.doc.transact(() => writeWidths(map, plan.ids, shown, own && own.length === plan.ids.length ? own : null, 1), binding);
       }
+      // A column or a table she removed takes its widths with it, in the same undo step.
+      if (columnsIn(prevEditorState, editor) !== columnsIn(editorState, editor)) editorState.read(() => $pruneSheetWidths(binding, binding), { editor });
     }
     refresh();
   });

@@ -199,6 +199,35 @@ describe('a Sheet\'s column widths are shared, an ordinary note\'s stay each per
     } finally { dispose(); }
   });
 
+  it('columns and tables deleted take their widths with them, and an undo still brings a column back', async () => {
+    const { ada, ben, dispose } = await pair([['A', 'B', 'C', 'D', 'E'], ['a', 'b', 'c', 'd', 'e']]);
+    const undo = createBindingUndoManager(ada.binding);
+    const live = () => ada.read(() => $columnIds(ada.binding, $table()));
+    const stored = () => [...sheetWidthsMap(ada.doc).keys()].sort();
+    const deleteColumn = (column: number) => ada.edit(() => {
+      for (const row of $table().getChildren()) if ($isElementNode(row)) row.getChildAtIndex(column)?.remove();
+    });
+    try {
+      for (let cycle = 0; cycle < 3; cycle++) {
+        drag(ada, 0, 40, live().map(() => 300));
+        drag(ada, 1, -40);
+        deleteColumn(0);
+        await exchange(ada, ben);
+        expect(stored().every((id) => live().includes(id)), `cycle ${cycle}: only live columns keep widths`).toBe(true);
+      }
+      undo.stopCapturing();
+      deleteColumn(0);
+      expect(ada.read($rows)[0], 'one column left').toEqual(['E']);
+      undo.undo();
+      await exchange(ada, ben);
+      expect(ada.read($rows)[0], 'the undo brings the column back').toEqual(['D', 'E']);
+      expect(ben.read($rows)[0]).toEqual(['D', 'E']);
+      ada.edit(() => $table().remove());
+      await exchange(ada, ben);
+      expect(stored(), 'a deleted table takes every width with it').toEqual([]);
+    } finally { undo.destroy(); dispose(); }
+  });
+
   it('an ordinary note keeps each person\'s own widths', async () => {
     const { ada, ben, dispose } = await pair([TITLES, ['a', 'b', 'c']], false);
     try {

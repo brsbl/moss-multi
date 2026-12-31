@@ -60,6 +60,16 @@ describe('Sheet page round trip @p:col-1 @p:agt-1', () => {
     expect([...sheetWidthsMap(live).keys()]).toEqual([]);
   });
 
+  it('a push that removes a Sheet\'s only table takes its widths with it', () => {
+    // Enough words stay that the push is no wholesale deletion.
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}\n\n${'Words that stay after the table. '.repeat(20).trim()}`);
+    const base = exported(live);
+    const next = base.replace(`${WIDTHS}\n${TABLE}\n\n`, () => '');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live)).toBe(next);
+    expect([...sheetWidthsMap(live).keys()]).toEqual([]);
+  });
+
   it('keeps the widths beside the body, one per column', () => {
     const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
     expect([...sheetWidthsMap(live).values()].sort()).toEqual([200, 300, 400]);

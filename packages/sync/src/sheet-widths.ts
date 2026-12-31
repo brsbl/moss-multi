@@ -6,6 +6,7 @@
 // never part of a block a push or a restore compares, so a server that does not know it leaves the table alone.
 import type { Binding } from '@lexical/yjs';
 import { $getRoot, $isElementNode, type ElementNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { getState } from 'yjs';
 import type * as Y from 'yjs';
 import { isSheetPage, readFrontmatter } from '@moss-multi/core/frontmatter';
 
@@ -110,6 +111,23 @@ export function writeWidths(
   }
 }
 
+/**
+ * Clears the widths of columns no table has any more: an entry whose title cell the doc already holds (Yjs never
+ * revives an item) but that is no column of a table now. One the doc has not received yet, a peer's new column, stays.
+ * Written under `origin`, so it is undone with the edit that removed the column.
+ */
+export function $pruneSheetWidths(binding: Binding, origin: unknown): void {
+  const map = sheetWidthsMap(binding.doc);
+  if (!map.size) return;
+  const live = new Set($sheetTables().flatMap((table) => $columnIds(binding, table)));
+  const gone = [...map.keys()].filter((id) => {
+    if (live.has(id)) return false;
+    const [client, clock] = id.split(':').map(Number);
+    return Number.isInteger(client) && Number.isInteger(clock) && clock! < getState(binding.doc.store, client!);
+  });
+  if (gone.length) binding.doc.transact(() => { for (const id of gone) map.delete(id); }, origin);
+}
+
 /** The shared widths a server editor took when it read the doc, by column of any table; null when it took none. */
 const taken = new WeakMap<LexicalEditor, ReadonlyMap<string, number> | null>();
 
@@ -137,8 +155,9 @@ export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
   if (!isSheetPage(readFrontmatter(binding.doc))) return;
   const plans = editor.getEditorState().read(() =>
     $sheetTables().map((table) => ({ ids: $columnIds(binding, table), after: table.getColWidths() ?? null })));
-  if (!plans.length) return;
   const before = taken.get(editor) ?? null;
+  // A write that removed every table still takes their widths with them.
+  if (!plans.length && !before?.size) return;
   const map = sheetWidthsMap(binding.doc);
   binding.doc.transact(() => {
     for (const plan of plans) {
