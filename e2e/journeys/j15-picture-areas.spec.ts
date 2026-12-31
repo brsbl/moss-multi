@@ -22,7 +22,7 @@ const SEED = ['A mood board.', '![The pattern](assets/pattern.png)', 'Words unde
 const LONG = [SEED, ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} under the board.`)].join('\n\n');
 
 interface Row {
-  id: string; text: string; status?: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string };
+  id: string; text: string; status?: string; area?: { x: number; y: number; w: number; h: number }; picture?: { src: string; alt: string; copy?: number };
   pictureChanged?: boolean; pictureLabel?: string;
 }
 
@@ -75,38 +75,40 @@ async function tap(actor: Actor, target: Locator): Promise<void> {
   await actor.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
 }
 
-/**
- * A long press on the picture, which shows its bar in a layer beside it (picture-touch.tsx). Chromium holds a real touch
- * through its DevTools protocol; WebKit, which Playwright cannot hold a touch in, gets the touch's pointer events.
- */
-async function longPress(actor: Actor, target: Locator, browserName: string): Promise<void> {
+/** A long press through Chromium's DevTools protocol: Playwright's touchscreen only taps. */
+async function longPress(actor: Actor, target: Locator): Promise<void> {
   const box = (await target.boundingBox())!;
   const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  if (browserName === 'chromium') {
-    const cdp = await actor.context.newCDPSession(actor.page);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
-    await actor.page.waitForTimeout(800);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await cdp.detach();
-    return;
-  }
-  const init = { pointerType: 'touch', isPrimary: true, pointerId: 1, bubbles: true, clientX: at.x, clientY: at.y };
-  await target.dispatchEvent('pointerdown', init);
-  await actor.page.waitForTimeout(800);
-  await target.dispatchEvent('pointerup', init);
+  const cdp = await actor.context.newCDPSession(actor.page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
 }
 
-/** Add comment on the picture's bar: the picture then waits for a click or a drag. */
-async function addComment(actor: Actor, id: string, touch?: { browserName: string }): Promise<Locator> {
+/**
+ * Add comment: the picture then waits for a click or a drag. By touch, `from` says where: the full view a tap opens
+ * (its Comment), or the bar a long press shows (Chromium only).
+ */
+async function addComment(actor: Actor, id: string, touch = false, from: 'full view' | 'long press' = 'full view'): Promise<Locator> {
   const block = picture(actor, id);
   await block.scrollIntoViewIfNeeded();
   const button = block.locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])');
-  if (touch) {
-    // A phone has no hover, and a tap opens the full view: a long press shows the bar, beside the picture.
-    await longPress(actor, block.locator('img').first(), touch.browserName);
-    const shown = actor.page.locator('[data-picture-bar-layer] [data-media-node-header] button:has([class*="lucide-sticky-note"])');
-    await expect(shown, `${actor.label}: a long press shows the bar`).toBeVisible();
-    await tap(actor, shown);
+  if (touch && from === 'full view') {
+    // A phone has no hover: a tap on the picture opens moss's full view, whose Comment marks it in the note.
+    await tap(actor, block);
+    const lightbox = actor.page.locator('[data-moss-media-lightbox]');
+    await expect(lightbox, `${actor.label}: a tap opens the full view`).toBeVisible();
+    const comment = lightbox.locator('[data-lightbox-comment]');
+    await expect(comment, `${actor.label}: the full view offers Comment`).toBeVisible();
+    await tap(actor, comment);
+    await expect(lightbox, `${actor.label}: Comment closes the full view`).toHaveCount(0);
+  } else if (touch) {
+    // A long press shows the picture's bar in a layer on the page, beside the picture.
+    await longPress(actor, block.locator('img').first());
+    const bar = actor.page.locator('[data-picture-bar-layer] [data-media-node-header]');
+    await expect(bar, `${actor.label}: a long press shows the bar`).toBeVisible();
+    await tap(actor, bar.locator('button:has([class*="lucide-sticky-note"])'));
   } else {
     await block.hover();
     // A commenter's read-only body is aria-disabled, so the click is forced, as a person's click lands regardless.
@@ -260,12 +262,12 @@ test("j15-picture-areas: the author reshapes the part by an edge and someone els
   await expect(composerOf(ben)).toHaveCount(0);
 });
 
-test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on all of it, and a swipe over the picture scrolls @p:mean-1', async ({ actors, stack, browserName }) => {
+test('j15-picture-areas: on a phone the full view\'s Comment or a long press starts a comment, a touch drag picks a part, a tap comments on all of it, and a swipe over the picture scrolls @p:mean-1', async ({ actors, stack, browserName }) => {
   actors.solo('one person on a phone picks parts of a picture; two people are covered by the legs above');
   const { id, ada } = await board(actors, stack.baseUrl, { width: 390, height: 844, mobile: true }, LONG);
 
   // A tap after Add comment: the whole picture.
-  const tapped = await addComment(ada, id, { browserName });
+  const tapped = await addComment(ada, id, true);
   const box = (await tapped.boundingBox())!;
   await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await send(ada, 'Tapped.');
@@ -279,7 +281,7 @@ test('j15-picture-areas: on a phone a touch drag picks a part, a tap comments on
     for (const [x, y] of points.slice(1)) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
-  const pick = await addComment(ada, id, { browserName });
+  const pick = await addComment(ada, id, true, 'long press');
   const at = (await pick.boundingBox())!;
   const path: [number, number][] = Array.from({ length: 9 }, (_, i) => [at.x + at.width * (0.2 + i * 0.05), at.y + at.height * (0.2 + i * 0.05)]);
   await touch(path);
@@ -328,6 +330,134 @@ async function push(actor: Actor, id: string, baseUrl: string, edit: (text: stri
   });
   expect(pushed.status(), await pushed.text()).toBe(200);
 }
+
+test("j15-picture-areas: on a phone the full view's Comment aims at the picture it shows: a second copy, after a swipe, zoomed, a part marked after it, never once an agent replaced it, never for a reader @p:mean-1", async ({ actors, stack, browserName }) => {
+  const PHONE = { width: 390, height: 844, mobile: true };
+  const markdown = ['A mood board.', '![The pattern](assets/pattern.png)', '![The tiles](assets/tiles.jpg)', '![The pattern](assets/pattern.png)', ...Array.from({ length: 20 }, (_, i) => 'Line ' + (i + 1) + '.')].join('\n\n');
+  const { id, ada } = await board(actors, stack.baseUrl, PHONE, markdown);
+  // The note opens before its second picture is uploaded: that picture's first load is a 404, and the reload a remount.
+  ada.expectHttp(404, '/api/docs/' + id + '/assets/tiles.jpg');
+  for (const [name, file, type] of [['tiles.jpg', 'pattern.jpg', 'image/jpeg'], ['tiles-new.webp', 'pattern.webp', 'image/webp']] as const) {
+    const uploaded = await ada.context.request.post('/api/docs/' + id + '/assets?filename=' + name, {
+      headers: { origin: stack.baseUrl, 'content-type': type }, data: readFileSync(new URL('../fixtures/media/' + file, import.meta.url)),
+    });
+    expect(uploaded.status(), name + ' is uploaded').toBe(201);
+  }
+  await ada.page.reload();
+  await ui.waitLive(ada, id);
+  await ada.declareRemount(id);
+  const pictures = (actor: Actor) => ui.body(actor, id).locator('[data-block-decorator-key]:has(img[data-note-picture])');
+  const lightbox = (actor: Actor) => actor.page.locator('[data-moss-media-lightbox]');
+  const comment = (actor: Actor) => lightbox(actor).locator('[data-lightbox-comment]');
+  const shows = (actor: Actor, file: string) => expect.poll(() => lightbox(actor).locator('img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0 ? img.currentSrc : ''), { timeout: PEER_TIMEOUT }).toContain(file);
+  const fullView = async (actor: Actor, index: number) => {
+    const block = pictures(actor).nth(index);
+    await block.scrollIntoViewIfNeeded();
+    await tap(actor, block.locator('img[data-note-picture]'));
+    await expect(lightbox(actor), actor.label + ': a tap opens the full view').toBeVisible();
+  };
+  /** Comment in the full view: it closes, and the picture \`index\` in the note waits for a part or a tap. */
+  const commentOn = async (index: number) => {
+    // Tapped once it takes a tap: it shows only once the picture it is for has loaded.
+    await comment(ada).tap();
+    await expect(lightbox(ada), 'Comment closes the full view').toHaveCount(0);
+    const pick = pictures(ada).nth(index).locator('[data-picture-area-pick]');
+    await expect(pick, 'the picture it showed waits for a part').toBeVisible();
+    return pick;
+  };
+  const whole = async (pick: Locator, text: string) => {
+    const box = (await pick.boundingBox())!;
+    await ada.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await send(ada, text);
+  };
+  // A finger's moves come a frame or more apart. Sent at once they are a flick so fast that Chromium flings on, and
+  // takes the next tap, wherever it lands, as the one that stops the fling: no click.
+  const fingerPace = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const saved = async (text: string) => {
+    await expect.poll(async () => (await rows(ada, id)).some((row) => row.text === text), { timeout: PEER_TIMEOUT }).toBe(true);
+    return (await rows(ada, id)).find((row) => row.text === text)!;
+  };
+
+  // The second copy of a picture the note holds twice.
+  await fullView(ada, 2);
+  await shows(ada, 'pattern.png');
+  await whole(await commentOn(2), 'On the second copy.');
+  expect((await saved('On the second copy.')).picture, 'saved on the second copy').toMatchObject({ alt: 'The pattern', copy: 2 });
+
+  // After a swipe to the next picture, once it shows.
+  await fullView(ada, 0);
+  if (browserName === 'chromium') {
+    const at = (await lightbox(ada).locator('img').first().boundingBox())!;
+    const cdp = await ada.context.newCDPSession(ada.page);
+    const y = at.y + at.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + at.width * 0.8, y }] });
+    for (let step = 1; step <= 6; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + at.width * (0.8 - step * 0.1), y }] });
+      await fingerPace();
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+  } else {
+    await tap(ada, lightbox(ada).getByRole('button', { name: 'Next image' }));
+  }
+  await shows(ada, 'tiles.jpg');
+  await whole(await commentOn(1), 'After a swipe.');
+  expect((await saved('After a swipe.')).picture, 'saved on the picture swiped to').toMatchObject({ alt: 'The tiles' });
+
+  if (browserName === 'chromium') {
+    // Zoomed in, Comment stays on top and takes the tap; then a part marked by touch after the full view.
+    await fullView(ada, 0);
+    await shows(ada, 'pattern.png');
+    const at = (await lightbox(ada).locator('img').first().boundingBox())!;
+    const [cx, cy] = [at.x + at.width / 2, at.y + at.height / 2];
+    const cdp = await ada.context.newCDPSession(ada.page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx - 20, y: cy, id: 1 }, { x: cx + 20, y: cy, id: 2 }] });
+    for (let step = 1; step <= 8; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: cx - 20 - step * 20, y: cy - step * 20, id: 1 }, { x: cx + 20 + step * 20, y: cy + step * 20, id: 2 }] });
+      await fingerPace();
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const pick = await commentOn(0);
+    const box = (await pick.boundingBox())!;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width * 0.2, y: box.y + box.height * 0.2 }] });
+    for (let step = 1; step <= 8; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * (0.2 + step * 0.05), y: box.y + box.height * (0.2 + step * 0.05) }] });
+      await fingerPace();
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    await send(ada, 'A part, from the full view.');
+    const part = await saved('A part, from the full view.');
+    expect(part.picture, 'on the first copy').toMatchObject({ alt: 'The pattern', copy: 1 });
+    expect(part.area?.w ?? 0, 'with the part marked').toBeGreaterThan(0.3);
+  }
+
+  // An agent replaces the picture shown while the full view is open: Comment goes, and the view stays.
+  await fullView(ada, 1);
+  await shows(ada, 'tiles.jpg');
+  await expect(comment(ada)).toBeVisible();
+  const before = (await rows(ada, id)).length;
+  await push(ada, id, stack.baseUrl, (text) => text.replace('assets/tiles.jpg', 'assets/tiles-new.webp'));
+  await expect(comment(ada), 'Comment goes once the picture is replaced').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  await expect(lightbox(ada), 'and the full view stays open').toBeVisible();
+  await expect(composerOf(ada), 'no comment box opens on anything else').toHaveCount(0);
+  await lightbox(ada).getByRole('button', { name: 'Close lightbox' }).tap();
+  await expect(lightbox(ada)).toHaveCount(0);
+  expect((await rows(ada, id)).length).toBe(before);
+
+  // A reader opens the full view and gets no Comment.
+  const reader = await actors.principal('vera');
+  await grantDoc(ada, id, reader, 'viewer');
+  const vera = await actors.session(reader, { viewport: PHONE });
+  await vera.goto('/d/' + id);
+  await expect(ui.body(vera, id)).toHaveAttribute(BODY_BINDING_ATTR, 'readonly', { timeout: BIND_TIMEOUT });
+  // The second copy: its comment is on all of it, so a tap opens the full view, not a part's comment.
+  await fullView(vera, 2);
+  await shows(vera, 'pattern.png');
+  await expect(comment(vera), 'a reader has no Comment').toHaveCount(0);
+  await lightbox(vera).getByRole('button', { name: 'Close lightbox' }).tap();
+  await expect(lightbox(vera)).toHaveCount(0);
+});
 
 test('j15-picture-areas: a commenter Tabs to Add comment and picks a part by keyboard; unsent words stay with their part @p:mean-1 @p:ppl-2', async ({ actors, stack }) => {
   const { id, ada } = await board(actors, stack.baseUrl);
