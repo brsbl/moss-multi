@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { stable } from './comments.ts';
+import { stable, withServerMarkers } from './comments.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, type NoteState } from './service.ts';
 import { NotesService } from './service-loop.ts';
@@ -116,6 +116,37 @@ describe('comments ride the push', () => {
     expect(b.file()).toContain('Peas in May.');
   });
 
+  it('held comments on words, on a photo and over another comment keep their places through a push and a pull that change nothing', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n\n![shot](assets/a.png)\n');
+    const pic = (text: string) => entry(text, { imageUrl: 'assets/b.png' });
+    const comments = { c1: entry('Too early?'), w1: pic('See this'), ph: pic('Better light'), ov: pic('Both of these') };
+    const text = '# Plot\n\nBeans %%m:ov:start%%in %%m:ov:end%%%%m:ov,c1:start%%April%%m:ov,c1:end%%.\n\n'
+      + '%%m:w1:start%%Peas%%m:w1:end%% in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n';
+    b.save(text, comments);
+    const side = readFileSync(b.side);
+    await b.pass(b.st);
+    expect(b.doc().comments).toEqual({ c1: entry('Too early?') });
+    expect([...(b.st.heldComments ?? [])].sort()).toEqual(['ov', 'ph', 'w1']);
+    expect(b.file(), 'the push wrote the file back as it was').toBe(text);
+    expect(readFileSync(b.side)).toEqual(side);
+    // A pull that changes nothing: the server's comments time moves, its files do not.
+    b.doc().commentsAt = (b.doc().commentsAt ?? 0) + 100;
+    await b.pass(b.st);
+    expect(b.file(), 'the pull wrote the file back as it was').toBe(text);
+    expect(b.sidecar()).toEqual(comments);
+  });
+
+  it('while a comment is held, her comment from the app still reaches the file, and the held one stays', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n\n![shot](assets/a.png)\n');
+    const pic = (text: string) => entry(text, { imageUrl: 'assets/b.png' });
+    b.save('# Plot\n\nBeans in %%m:w1:start%%April%%m:w1:end%%.\n\nPeas in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n', { w1: pic('See this'), ph: pic('Better light') });
+    await b.pass(b.st);
+    b.server.herComment(b.st.docId, 'h1', 'Plant more', 'Peas');
+    await b.pass(b.st);
+    expect(Object.keys(b.sidecar()).sort()).toEqual(['h1', 'ph', 'w1']);
+    expect(b.file()).toBe('# Plot\n\nBeans in %%m:w1:start%%April%%m:w1:end%%.\n\n%%m:h1:start%%Peas%%m:h1:end%% in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n');
+  });
+
   it('a quick pass sees a change to comments.json alone, and an unchanged pass sends nothing', async () => {
     const b = await box('Beans in %%m:c1:start%%April%%m:c1:end%%.\n', { c1: entry('Too early?') });
     await b.sync.round(true);
@@ -185,5 +216,61 @@ describe('comments ride the push', () => {
     expect(b.sidecar()).toHaveProperty('c2');
     expect(b.doc().markers?.map((mk) => mk.token)).toEqual(['%%m:c2:start%%', '%%m:c2:end%%']);
     expect(existsSync(b.side)).toBe(true);
+  });
+});
+
+// The server's files after comments made in the app: one on a photo in its own paragraph, one on a photo in a table
+// cell, and two on words beside them, as the server answers them (block markers on lines of their own).
+const BOARD = 'A mood board.\n\n![The site](assets/site.png)\n\nSome words to comment on.\n\n| Room | Look |\n| --- | --- |\n| Hall | ![The tiles](assets/tiles.png) |\n\nLast words.';
+const her = (text: string) => ({ text, createdAt: 1798708964, updatedAt: 1798708964, source: 'user' });
+const SERVED = {
+  text: "A %%m:h3:start%%mood board%%m:h3:end%%.\n\n%%m:h1:start%%\n![The site](assets/site.png)\n%%m:h1:end%%\n\nSome %%m:h2:start%%words to comment%%m:h2:end%% on.\n\n| Room | Look |\n| --- | --- |\n| Hall | ![The tiles](assets/tiles.png) |\n\nLast words.",
+  comments: { h1: her('Better light'), h2: her('Which words?'), h3: her('Mood!'), h4: her('Too blue') },
+  base: BOARD,
+  contentHash: "f5ed37362ace5236943d569057391a54e2732917aa76d63854701d834ddc5874",
+};
+
+describe('a comment on a photo made in the app', () => {
+  it('reads the server\'s block markers, so the photo\'s comment gets its place in the file beside the others', () => {
+    const file = '# Board\n\n' + BOARD + '\n';
+    const next = withServerMarkers(file, SERVED);
+    expect(next).toBe('# Board\n\nA %%m:h3:start%%mood board%%m:h3:end%%.\n\n%%m:h1:start%%\n![The site](assets/site.png)\n%%m:h1:end%%\n\n'
+      + 'Some %%m:h2:start%%words to comment%%m:h2:end%% on.\n\n| Room | Look |\n| --- | --- |\n| Hall | ![The tiles](assets/tiles.png) |\n\nLast words.\n');
+    expect(withServerMarkers(next!, SERVED), 'read again, nothing changes').toBe(next);
+  });
+
+  it('keeps the file\'s own spacing and a held comment beside the photo\'s', () => {
+    const file = '# Board\n\nA mood   board.\n\n![The site](assets/site.png)\n\n%%m:w1:start%%Some%%m:w1:end%% words to comment on.\n\n| Room | Look |\n| --- | --- |\n| Hall | ![The tiles](assets/tiles.png) |\n\nLast words.\n';
+    const next = withServerMarkers(file, { ...SERVED, text: SERVED.text.replace('A %%m:h3:start%%mood board%%m:h3:end%%', 'A mood board') }, new Set(['w1']));
+    expect(next).toBe('# Board\n\nA mood   board.\n\n%%m:h1:start%%\n![The site](assets/site.png)\n%%m:h1:end%%\n\n%%m:w1:start%%Some%%m:w1:end%% %%m:h2:start%%words to comment%%m:h2:end%% on.\n\n| Room | Look |\n| --- | --- |\n| Hall | ![The tiles](assets/tiles.png) |\n\nLast words.\n');
+  });
+
+  it('through the sync: the file gets the markers, comments.json every comment, the one in a table cell with no markers', async () => {
+    const root = join(dir, 'notes');
+    mkdirSync(join(root, 'Board'), { recursive: true });
+    const path = join(root, 'Board', 'Board.md');
+    writeFileSync(path, '# Board\n\n' + BOARD + '\n');
+    const server = new MemoryServer();
+    const remote = server.remote();
+    let served: typeof SERVED | null = null;
+    const sync = new NotesSync({ root, stateDir: join(dir, 'state'), remote: { ...remote, moss: async (id) => served ?? remote.moss(id) } });
+    await sync.round();
+    const st = sync.noteOf(join('Board', 'Board.md'))!;
+    // The server holds the note as it exports it, with no line break at the end.
+    server.her(st.docId, (text) => text.trimEnd());
+    await sync.syncNote(st);
+    expect(st.agreedServer).toBe(BOARD);
+    const end = readFileSync(path, 'utf8').endsWith('\n') ? '\n' : '';
+    served = SERVED;
+    server.docs.get(st.docId)!.commentsAt = 99;
+    await sync.syncNote(st);
+    await sync.syncNote(st);
+    const file = readFileSync(path, 'utf8');
+    expect(file).toBe('# Board\n\n' + SERVED.text + end);
+    expect(JSON.parse(readFileSync(join(root, 'Board', 'comments.json'), 'utf8'))).toEqual(SERVED.comments);
+    expect(st.stopped).toBeUndefined();
+    server.docs.get(st.docId)!.commentsAt = 100;
+    await sync.syncNote(st);
+    expect(readFileSync(path, 'utf8'), 'read again, nothing changes').toBe(file);
   });
 });

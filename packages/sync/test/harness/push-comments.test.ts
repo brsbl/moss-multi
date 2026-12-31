@@ -5,6 +5,7 @@ import { sha256Hex } from '../../src/doc/bases.ts';
 import { $createCodeNode } from '@lexical/code-core';
 import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
+import { renderMarkers, splitMarkers } from '../../src/moss-markers.ts';
 import { serverWrite } from '../../src/server-doc.ts';
 import { openDoc, start } from './do-harness.ts';
 
@@ -266,6 +267,52 @@ describe('what a push with comments never loses or misplaces', () => {
     expect(all.map((c) => [c.id, c.text, c.resolved])).toEqual([['c1', 'existing', false], ['n1', 'lands', false]]);
     // Writing the answer back keeps the file's own entries for what was held.
     expect(verdict.moss?.comments).toMatchObject({ c1: long, c2: { text: 'no times' }, pic: { imageUrl: 'assets/shot.png' }, c3: { imageUrls: ['assets/b.png'] }, n1: { text: 'lands' } });
+  });
+
+  it('answers a held comment with its markers, on words, on a picture and over another comment, and the same text when nothing changed', async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    const base = agreed.base;
+    const own = splitMarkers(agreed.text, (id) => id === 'c1');
+    expect(own.clean).toBe(base);
+    const at = (words: string) => ({ from: base.indexOf(words), to: base.indexOf(words) + words.length });
+    // A picture comment on words, one on the photo, one over c1's words: none of them the server can take.
+    const text = renderMarkers(base, [
+      { id: 'w1', ...at('First paragraph'), block: false },
+      { id: 'c1', ...at('marked'), block: false },
+      { id: 'ov', ...at('paragraph marked'), block: false },
+      { id: 'ph', ...at('![pic](assets/a.png)'), block: true },
+    ].sort((a, b) => a.from - b.from || b.to - a.to));
+    expect(text).toContain('%%m:ph:start%%\n![pic](assets/a.png)\n%%m:ph:end%%');
+    const pic = (words: string) => entry(words, { imageUrl: 'assets/shot.png' });
+    const comments = { ...agreed.comments, w1: pic('on words'), ph: pic('on the photo'), ov: pic('over c1') };
+    const verdict = await doc.push(text, comments, { base: agreed });
+    if (!verdict.ok || !verdict.moss) throw new Error('refused');
+    expect(verdict.held?.map((h) => h.id).sort()).toEqual(['ov', 'ph', 'w1']);
+    expect(verdict.moss.text, 'the answer keeps every held comment where the file has it').toBe(text);
+    expect(verdict.moss.comments).toEqual(comments);
+    // Sent again with nothing changed: the same text and files.
+    const again = await doc.push(text, comments, { base: { text: verdict.moss.text, base: verdict.moss.base, comments: verdict.moss.comments } });
+    if (!again.ok || !again.moss) throw new Error('refused');
+    expect(again.moss.text).toBe(text);
+    expect(again.moss.comments).toEqual(comments);
+  });
+
+  it('keeps a held comment whose words the app removed meanwhile, detached with its words', async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    const text = agreed.text.replace('First paragraph', '%%m:w1:start%%First paragraph%%m:w1:end%%')
+      .replace('![pic](assets/a.png)', '%%m:ph:start%%\n![pic](assets/a.png)\n%%m:ph:end%%');
+    expect(await appPush(doc, (t) => t.replace('First paragraph with words.\n\n', ''))).toMatchObject({ ok: true });
+    const pic = (words: string) => entry(words, { imageUrl: 'assets/shot.png' });
+    const verdict = await doc.push(text, { ...agreed.comments, w1: pic('on words'), ph: pic('on the photo') }, { base: agreed });
+    if (!verdict.ok || !verdict.moss) throw new Error('refused');
+    expect(verdict.moss.text).not.toContain('First paragraph');
+    expect(verdict.moss.text).not.toContain('%%m:w1');
+    expect(verdict.moss.text).toContain('%%m:ph:start%%\n![pic](assets/a.png)\n%%m:ph:end%%');
+    expect(verdict.moss.text).toContain('%%m:c1:start%%marked%%m:c1:end%%');
+    expect(verdict.moss.comments.w1).toEqual({ ...pic('on words'), detached: true, quote: 'First paragraph' });
+    expect(verdict.moss.comments.ph).toEqual(pic('on the photo'));
   });
 
   it('takes a second fixed id when the first keeps other words, and adds nothing when sent again', async () => {

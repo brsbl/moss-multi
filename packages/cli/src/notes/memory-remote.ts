@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { markerMatches } from '@moss-multi/protocol/title-line';
 import { CliError } from '../errors.ts';
 import { type Marker, parseMoss, remapMarkers } from '../moss-format.ts';
-import { stable } from './comments.ts';
+import { serverForm, stable } from './comments.ts';
 import { merge3 } from './lines.ts';
 import type { Created, NotesRemote, RemoteDoc, Suggested } from './remote.ts';
 import type { MossFiles, PushResponse } from '@moss-multi/protocol/push';
@@ -40,7 +40,7 @@ function split(text: string): { clean: string; markers: Marker[] } {
     markers.push({ at: clean.length, token: match.token });
     last = match.index + match.token.length;
   }
-  return { clean: clean + text.slice(last), markers };
+  return serverForm(clean + text.slice(last), markers);
 }
 
 /** The doc's files in moss's form. */
@@ -136,7 +136,10 @@ export class MemoryServer {
   }
 
   remote(): NotesRemote {
-    const conv = (file: string) => parseMoss(file.replace(/\r\n?/g, '\n')).clean;
+    const conv = (file: string) => {
+      const note = parseMoss(file.replace(/\r\n?/g, '\n'));
+      return serverForm(note.clean, note.markers).clean;
+    };
     const live = (id: string) => this.docs.get(id) ?? null;
     const rows = (docs: Iterable<MemoryDoc>) => new Map([...docs].map((d): [string, RemoteDoc] => [d.id, { id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, ...(d.commentsAt ? { commentsAt: d.commentsAt } : {}) }]));
     return {
@@ -205,7 +208,7 @@ export class MemoryServer {
         let markers = remapMarkers(doc.markers ?? [], before, doc.text);
         const comments = { ...doc.comments };
         const held: { id: string; reason: 'picture' }[] = [];
-        const ids = (token: string) => token.slice(4, token.lastIndexOf(':')).split(',');
+        const ids = (token: string) => token.trim().slice(4, token.trim().lastIndexOf(':')).split(',');
         for (const [cid, entry] of Object.entries(input.comments)) {
           if (hasPicture(entry)) {
             held.push({ id: cid, reason: 'picture' });
@@ -231,7 +234,11 @@ export class MemoryServer {
         doc.comments = comments;
         doc.markers = markers;
         doc.updatedAt = this.#clock++;
-        const files = filesOf(doc);
+        // The answer places each held comment where the push had it, and any comment its markers cover with it.
+        const heldIds = new Set(held.map((h) => h.id));
+        const withHeldIds = new Set(pushed.markers.flatMap((m) => (ids(m.token).some((cid) => heldIds.has(cid)) ? ids(m.token) : [])));
+        const covers = (m: Marker) => ids(m.token).some((cid) => withHeldIds.has(cid));
+        const files = filesOf({ ...doc, markers: [...markers.filter((m) => !covers(m)), ...remapMarkers(pushed.markers.filter(covers), pushed.clean, doc.text)] });
         for (const h of held) files.comments[h.id] = input.comments[h.id] as Record<string, unknown>;
         const v: PushResponse = { ok: true, mode: 'edit', applied: 1, failedHunks: failed, moss: files, ...(held.length ? { held } : {}) };
         this.ops.set(input.op, { kind: 'push', v: { ...v, moss: { ...files, text: '', comments: {}, base: '' } } });

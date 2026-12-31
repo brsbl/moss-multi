@@ -72,7 +72,11 @@ export interface BesideBody {
  * instead of `live`'s, and its diff merges into `live`. With `fork`, the result is collected as record ops instead.
  * Returns whether the live doc changed (or the fork wrote anything).
  */
-export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin: unknown, admit?: Admit, beside?: BesideBody, base?: MirrorBase, fork?: ForkTarget, moves = false): boolean {
+export function reconcileBody(
+  live: Y.Doc, target: SerializedEditorState, origin: unknown, admit?: Admit, beside?: BesideBody, base?: MirrorBase, fork?: ForkTarget,
+  /** Moved blocks are written anew where they now are, not refused; a function is called once a move is found. */
+  moves: boolean | (() => void) = false,
+): boolean {
   let expected: string;
   try {
     expected = stateToMarkdown(target);
@@ -89,7 +93,7 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
   };
   const mutate = (doc: Y.Doc) => {
     beside?.mutate(doc);
-    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, moves }));
+    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, moves: moves !== false, ...(typeof moves === 'function' ? { onMove: moves } : {}) }));
     return rest && (() => refusing(rest));
   };
   const verify = (mirror: Mirror) => {

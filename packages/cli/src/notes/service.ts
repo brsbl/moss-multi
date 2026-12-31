@@ -619,7 +619,7 @@ export class NotesSync {
   /**
    * The server's comments go to the file: comments.json is written over the copy that was read (never over one changed
    * since, nor one that could not be read), and the server's markers are moved onto the file's own text when both still
-   * hold the agreed text and no entry is held. The comments are agreed as the server holds them either way. answer: the
+   * hold the agreed text; a held comment's markers stay where the file has them. The comments are agreed as the server holds them either way. answer: the
    * push's; without its files (a pull, or a push sent again after the note moved on) they are read from the server.
    */
   async takeComments(st: NoteState, read: Sidecar, answer?: { moss?: MossFiles; held?: { id: string }[] }): Promise<void> {
@@ -632,14 +632,15 @@ export class NotesSync {
     const next = stable(value);
     if (stable(now.value) !== next && !(read.state === 'missing' && next === '{}')) writeComments(this.root, st.rel, read, value);
     st.agreedComments = next;
-    if (!st.heldComments?.length && moss.base === st.agreedServer) {
+    if (moss.base === st.agreedServer) {
       let F: string | null = null;
       try {
         F = this.read(st.rel);
       } catch (error) {
         if (error instanceof Stop) throw error;
       }
-      const G = F === st.agreedFile ? withServerMarkers(F, moss) : null;
+      // A pushed answer places the held comments' markers where the file has them; a read copy knows nothing of them.
+      const G = F === st.agreedFile ? withServerMarkers(F, moss, answer?.moss ? new Set() : new Set(st.heldComments)) : null;
       if (F !== null && G !== null && G !== F && (await this.convert(G, true)) === st.agreedServer && this.writeFile(st, F, G) === 'written') {
         st.known.push({ file: G, server: st.agreedServer, from: 'server' });
         st.agreedFile = G;
