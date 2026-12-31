@@ -353,12 +353,15 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     readAwaiting();
     channelGeneration += 1;
     pendingIds.clear();
+    touchOnly.clear();
     refreshAll = false;
     if (refreshRetry) clearTimeout(refreshRetry);
     refreshRetry = null;
   };
   let refreshAll = false;
   const pendingIds = new Set<string>();
+  /** Pending docs whose pushes said only their updated time changed. */
+  const touchOnly = new Set<string>();
   /** Docs a push named, offered to `reopenDocs` once a refresh has read them. */
   const reopenIds = new Set<string>();
   const load = (vaultId: string | null, docId: string | null = null, folderId: string | null = null): Promise<NoteMetadata[]> => {
@@ -400,10 +403,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     try {
       while (generation === channelGeneration && (refreshAll || pendingIds.size)) {
         const ids = [...pendingIds];
+        const linked = ids.filter((id) => !touchOnly.has(id));
         const pushed = [...reopenIds];
         const full = refreshAll;
         const since = invalidatedAt;
         pendingIds.clear();
+        touchOnly.clear();
         refreshAll = false;
         const version = loadVersion;
         const vault = workspaceSnapshot.vault.id;
@@ -434,7 +439,7 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
         if (changedVaults) workspaceListeners.forEach((listener) => listener());
         diskListeners.forEach((listener) => listener(full ? [] : ids, []));
         const namedAfter = named(data.docs);
-        rereadBacklinks(full ? null : ids, (id) => namedBefore.get(id) !== namedAfter.get(id), since);
+        rereadBacklinks(full ? null : linked, (id) => namedBefore.get(id) !== namedAfter.get(id), since);
         // A pane terminal on a note that is live after all re-asks (A§8). A note this tab saw in Trash is left to the
         // restore, which remounts its pane with a fresh session.
         for (const id of pushed) reopenIds.delete(id);
@@ -625,6 +630,9 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
     if (event.type === 'vaults' || event.folderIds.length) refreshAll = true;
     if (event.type === 'meta') {
       for (const id of event.docIds) {
+        // A note whose only change is its updated time (a touch) gives no other note new backlinks.
+        if (!event.touch) touchOnly.delete(id);
+        else if (!pendingIds.has(id)) touchOnly.add(id);
         pendingIds.add(id);
         reopenIds.add(id);
       }
@@ -899,12 +907,12 @@ export function createBridge({ pathname, share = () => null, fetch: fetcher = fe
           (response.ok ? await response.json() as { headings?: { level: 1 | 2 | 3 | 4; text: string }[] } : null));
         return Array.isArray(answer?.headings) ? answer.headings : [];
       },
-      create: async (title: string, folderPath: string = ROOT_FOLDER) => {
+      create: async (title: string, folderPath: string = ROOT_FOLDER, initial?: { markdown: string; intro?: boolean }) => {
         // moss creates in the active folder; before the first listing the server picks the caller's Home.
         const target = folderPath !== ROOT_FOLDER || workspaceSnapshot ? await folderId(folderPath) : null;
-        // "Untitled" is moss's placeholder name; the doc's title starts empty (A§5.1).
+        // "Untitled" is moss's placeholder name; the doc's title starts empty (A§5.1). A Sheet starts from its markdown.
         const body = { ...(title.trim() && title.trim() !== UNTITLED ? { title: title.trim() } : {}),
-          ...(target ? { folderId: target } : {}) };
+          ...(target ? { folderId: target } : {}), ...(initial ? { markdown: initial.markdown } : {}), ...(initial?.intro ? { intro: true } : {}) };
         const created = await sendOnce('/api/docs', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

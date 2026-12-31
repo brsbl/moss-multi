@@ -85,7 +85,17 @@ let ending = false;
 function pageEnded(): void {
   if (ending) return;
   ending = true;
-  void import('../reload-guard.ts').then(({ reloadUnlessUnacked }) => reloadUnlessUnacked());
+  void import('../reload-guard.ts').then(({ needsReloadConfirmation, reloadUnlessUnacked, subscribeReloadConfirmation }) => {
+    // Cancel on the question keeps the page as it is: the next refused call asks again.
+    const off = subscribeReloadConfirmation(() => {
+      if (needsReloadConfirmation()) return;
+      off();
+      ending = false;
+    });
+    reloadUnlessUnacked();
+  }, () => {
+    ending = false;
+  });
 }
 
 /** The page's own requests: the app's API paths go to the forwarding route, each with the page key. */
@@ -122,21 +132,31 @@ function installLinks(): void {
   });
 }
 
+/** A ticket not given in this long is given up: the socket is refused and retried like any failed connect. */
+const TICKET_WAIT_MS = 10_000;
+
 async function ticket(path: string): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TICKET_WAIT_MS);
   try {
     const response = await fetch(PLUGIN_ROUTES.ticket, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ p: path }),
       cache: 'no-store',
+      signal: controller.signal,
     });
     if (!response.ok) return '';
     const body = (await response.json()) as { t?: unknown };
     return typeof body.t === 'string' ? body.t : '';
   } catch {
     return ''; // the socket is refused and retried like any failed connect
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+const UNOPENED = 'That note couldn’t be opened: it may have been deleted, or it isn’t shared with you.';
 
 /** The note a link on the Moss site names, and the share link it carries, when it names one. */
 function siteNote(url: string): { note: string; share: string | null } | null {
@@ -178,19 +198,24 @@ function installPathReports(): void {
 /** A link to a note on the Moss site opens in place, and one with a share link loads with it; anything else leaves. */
 function openExternal(url: string): void {
   const link = siteNote(url);
+  // A page load leaves as any other does: once this tab's words are sent, and Back comes back here.
+  const leave = (path: string) => void import('../navigation.ts').then(({ departTo }) => departTo(path, { keepBack: true }));
   if (link?.share) {
     // The share link must be the page's own (appShareToken), so the note loads with it.
-    window.location.assign(page(`/d/${encodeURIComponent(link.note)}?share=${encodeURIComponent(link.share)}`));
+    leave(`/d/${encodeURIComponent(link.note)}?share=${encodeURIComponent(link.share)}`);
     return;
   }
   if (link) {
-    void import('../navigation.ts').then(({ openDoc }) => openDoc(link.note));
+    void import('../navigation.ts').then(async ({ openDoc }) => {
+      // One she can't open says so; one she left for another before it opened needs nothing.
+      if ((await openDoc(link.note)) === false) (await import('../refusal.ts')).refuseInput(UNOPENED);
+    });
     return;
   }
   try {
     const target = new URL(url);
     if (target.origin === publicOrigin()) {
-      window.location.assign(page(target.pathname + target.search + target.hash));
+      leave(target.pathname + target.search + target.hash);
       return;
     }
   } catch {

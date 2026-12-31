@@ -1,7 +1,16 @@
 diff --git a/packages/desktop/src/renderer/editor/slash-commands/registry.ts b/packages/desktop/src/renderer/editor/slash-commands/registry.ts
 --- a/packages/desktop/src/renderer/editor/slash-commands/registry.ts
 +++ b/packages/desktop/src/renderer/editor/slash-commands/registry.ts
-@@ -65,6 +65,8 @@ import { OPEN_COLOR_PICKER_COMMAND } from '../plugins/colorPickerCommands';
+@@ -49,6 +49,8 @@ import { $createCodeBlockNode, markCodeBlockForAutoEdit } from '../nodes/CodeBlo
+ import { TabGroupNode, $createTabGroupNode } from '../nodes/TabGroupNode';
+ import { $createTabPanelNode } from '../nodes/TabPanelNode';
+ import { imagesApi, systemApi } from '../../api/electron';
++// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
++import { holdSheetPick } from '@moss-multi/host/sheet/fill';
+ import { openMediaSourceDialog } from '../dialogs/useMediaSourceDialog';
+ import { extractAltFromUrl, preflightRemoteImageUrl } from '../utils/remote-image-url';
+ import { isLocalVideoPath, isYouTubeUrl } from '../utils/video-url';
+@@ -65,6 +67,8 @@ import { OPEN_COLOR_PICKER_COMMAND } from '../plugins/colorPickerCommands';
  import type { SlashCommand, SlashCommandCategory } from './types';
  import { CATEGORY_ORDER } from './types';
  import { runSlashCommandWhenAllowed } from './nested-content';
@@ -10,7 +19,23 @@ diff --git a/packages/desktop/src/renderer/editor/slash-commands/registry.ts b/p
  
  /**
   * Find the ListItemNode containing the given node, if any
-@@ -621,7 +623,8 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
+@@ -483,7 +487,14 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
+ 
+         if (dialogResult.type === 'file') {
+           // User chose to pick from computer
+-          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId });
++          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): on a Sheet's table, where the files go is held now, and
++          // each lands in its own cell as it uploads, a refused one keeping its cell
++          const sheetPick = holdSheetPick(editor, (result: { relativePath: string; filename: string }) =>
++            isLocalVideoPath(result.relativePath)
++              ? $createVideoNode(result.relativePath, result.filename)
++              : $createImageNode(result.relativePath, result.filename));
++          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId }).finally(() => sheetPick?.release());
++          if (sheetPick) return;
+           const validResults = pickerResults.filter(r => r.absolutePath && r.filename);
+           if (validResults.length === 0) return; // User cancelled picker
+ 
+@@ -621,7 +632,8 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
        });
      }
    }

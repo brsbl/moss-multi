@@ -22,6 +22,10 @@ export interface CommentRecord {
   resolvedAt?: number;
   resolvedBy?: CommentSource;
   reactions?: Record<string, string[]>;
+  /** A root on part of a picture (comments.md §15): the part, and a key of the picture it was drawn on. */
+  area?: { x: number; y: number; w: number; h: number; picture: string };
+  /** A root on a picture: its alt text or file name when commented on (comments.md §15). */
+  pictureLabel?: string;
 }
 
 const itemOf = (value: string): Y.ID | null => {

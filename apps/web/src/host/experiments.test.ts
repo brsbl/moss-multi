@@ -157,6 +157,87 @@ describe('createExperiments', () => {
     await first.store.refresh();
     expect(first.store.on('sheet-page')).toBe(false);
   });
+  it('never sends a change waiting in line for the person who signed in after it was made', async () => {
+    let who = 'ada';
+    const sent: string[] = [];
+    let release = () => undefined as void;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') return answer(200, { experiments: {} });
+      sent.push(who + ' ' + String(input));
+      if (sent.length === 1) await new Promise<void>((done) => { release = done; });
+      return answer(200, { experiments: {} });
+    });
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => who, storage: null, registry: REGISTRY });
+    const first = store.set('sheet-page', true);
+    const second = store.set('picture-areas', true);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    who = 'ben';
+    release();
+    await Promise.all([first, second]);
+    expect(sent).toEqual(['ada /api/experiments/sheet-page']);
+    expect(store.on('picture-areas')).toBe(false);
+  });
+
+  it('gives up on a change that hangs, sends the next, and reads the switches again', async () => {
+    const calls: string[] = [];
+    const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push(method + ' ' + String(input));
+      if (method === 'GET') return Promise.resolve(answer(200, { experiments: { 'picture-areas': true } }));
+      if (String(input).endsWith('sheet-page')) {
+        return new Promise<Response>((_, fail) => init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))));
+      }
+      return Promise.resolve(answer(200, { experiments: { 'picture-areas': true } }));
+    });
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => 'ada', storage: null, registry: REGISTRY, writeTimeoutMs: 20 });
+    const stuck = store.set('sheet-page', true);
+    const next = store.set('picture-areas', true);
+    expect(await stuck).toEqual({ ok: false, message: SET_FAILED });
+    expect(await next).toEqual({ ok: true });
+    await vi.waitFor(() => expect(calls.at(-1)).toBe('GET /api/experiments'));
+    expect([store.on('sheet-page'), store.on('picture-areas')]).toEqual([false, true]);
+  });
+
+  it('takes an answer without the switches as a failure, not as every switch off', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'GET' ? answer(200, { experiments: { 'picture-areas': true } }) : answer(200, { ok: true }));
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => 'ada', storage: null, registry: REGISTRY });
+    await store.refresh();
+    expect(await store.set('sheet-page', true)).toEqual({ ok: false, message: SET_FAILED });
+    expect(store.on('picture-areas')).toBe(true);
+    await vi.waitFor(() => expect(fetcher.mock.calls.length).toBe(3));
+    expect(store.on('picture-areas'), 'the read after the failure has it too').toBe(true);
+  });
+
+  it('makes several reads asked for at once into one, and one more after it', async () => {
+    let gets = 0;
+    let release = () => undefined as void;
+    const fetcher = vi.fn(async () => {
+      gets += 1;
+      if (gets === 1) await new Promise<void>((done) => { release = done; });
+      return answer(200, { experiments: {} });
+    });
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => 'ada', storage: null, registry: REGISTRY });
+    const reads = [store.refresh(), store.refresh(), store.refresh(), store.refresh()];
+    await vi.waitFor(() => expect(gets).toBe(1));
+    release();
+    await Promise.all(reads);
+    expect(gets).toBe(2);
+  });
+
+  it('reads and stores nothing in a build with no experiment', async () => {
+    const fetcher = vi.fn(async () => answer(200, { experiments: { 'sheet-page': true } }));
+    const touched: string[] = [];
+    const store = createExperiments({
+      fetch: fetcher as unknown as typeof fetch, user: () => 'ada', registry: [],
+      storage: { getItem: (key) => { touched.push('get ' + key); return null; }, setItem: (key) => void touched.push('set ' + key) },
+    });
+    await store.refresh();
+    store.receive({ type: 'experiments' });
+    await new Promise((done) => setTimeout(done, 5));
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(touched).toEqual([]);
+  });
 });
 
 describe('ExperimentsSection', () => {
@@ -202,5 +283,24 @@ describe('ExperimentsSection', () => {
     await act(async () => { switches()[1]!.click(); });
     await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toBe('You have too many experiments set.'));
     expect(switches()[1]!.getAttribute('aria-checked')).toBe('false');
+  });
+  it('clears an earlier switch’s error once a later one goes through', async () => {
+    const server: Record<string, boolean> = {};
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') return answer(200, { experiments: { ...server } });
+      if (String(input).endsWith('sheet-page')) return answer(409, { error: 'too-many', message: 'You have too many experiments set.' });
+      server['picture-areas'] = true;
+      return answer(200, { experiments: { ...server } });
+    });
+    const store = createExperiments({ fetch: fetcher as unknown as typeof fetch, user: () => 'ada', storage: null, registry: REGISTRY });
+    await store.refresh();
+    await act(async () => root.render(createElement(ExperimentsSection, { registry: REGISTRY, experiments: store })));
+    await act(async () => {
+      switches()[0]!.click();
+      switches()[1]!.click();
+    });
+    await vi.waitFor(() => expect(switches()[1]!.getAttribute('aria-checked')).toBe('true'));
+    await act(async () => { await new Promise((done) => setTimeout(done, 5)); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

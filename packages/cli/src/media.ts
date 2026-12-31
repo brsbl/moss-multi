@@ -283,16 +283,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           results.push({ docId, file: rel, action: 'failed', message: `${rel} changed while it was uploaded; the newer picture goes up on the next sync` });
           continue;
         }
-        // A name the server folds (a space, a bracket) whose folded form another file holds: the note keeps the name it
-        // was written with, reported once; recorded, so the file is not sent again until it is renamed or changes. Only
-        // for an upload under the picture's own name: a replaced picture follows the name it went up under.
-        const folded = mediaFilename(name);
-        if (target === name && folded !== name) {
-          record[name] = state(hash);
-          failed(`${rel} went up as ${stored}: the server stores ${name} as ${folded}, and another file there holds that name. The note still references ${name}; rename the file to upload it under its own name`);
-          continue;
-        }
-        // Another file holds the name on the server: the note follows the name these bytes got, beside the file.
+        // Another file holds the name, or the folded form of a spaced or bracketed name, on the server: the note follows
+        // the name these bytes got, beside the file.
         const copy = join(dir, stored);
         if (ctx.denies?.(copy)) {
           failed(`uploaded as ${stored}, but the scope denies ${copy}, so the note still references ${name}`);

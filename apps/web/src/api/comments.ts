@@ -79,8 +79,9 @@ export async function createComment(request: Request, env: DocsEnv, docId: strin
   const admitted = await admit(request, env, docId);
   if (admitted instanceof Response) return admitted;
   const { principal, actor, body } = admitted;
-  const { id, text, parentId, anchor } = body;
+  const { id, text, parentId, anchor, area } = body;
   if (typeof id !== 'string' || !ID.test(id) || typeof text !== 'string') return bad();
+  if (area !== undefined && (typeof area !== 'object' || area === null || Array.isArray(area))) return bad();
   if (parentId !== undefined && (typeof parentId !== 'string' || !ID.test(parentId))) return bad();
   if (anchor !== undefined && (typeof anchor !== 'object' || anchor === null || Array.isArray(anchor))) return bad();
   const limited = await takeToken(env, principal);
@@ -94,6 +95,7 @@ export async function createComment(request: Request, env: DocsEnv, docId: strin
     text,
     ...(parentId !== undefined ? { parentId: parentId as string } : {}),
     ...(anchor !== undefined ? { anchor: anchor as never } : {}),
+    ...(area !== undefined ? { area } : {}),
   })) as CommentResult;
   if (!result.ok) return refused(result);
   await notifyComment(env, docId, principal, { commentId: id, text, rootAuthor: result.rootAuthor });
@@ -119,17 +121,24 @@ export async function resolveComment(request: Request, env: DocsEnv, docId: stri
   return json({ comment: { id: commentId, resolved } }, 200, NO_STORE);
 }
 
-/** PATCH /api/docs/:id/comments/:commentId `{text, from?}`: the author edits their comment (403 for anyone else); with `from`, the text they last saw, one edited since is refused (409). */
+/**
+ * PATCH /api/docs/:id/comments/:commentId `{text, from?}` or `{area}`: the author edits their comment's text, or the
+ * part of the picture it covers (comments.md §15); 403 for anyone else. With `from`, the text they last saw, one
+ * edited since is refused (409).
+ */
 export async function editComment(request: Request, env: DocsEnv, docId: string, commentId: string): Promise<Response> {
   const admitted = await admit(request, env, docId);
   if (admitted instanceof Response) return admitted;
   const { principal, actor, body } = admitted;
-  const { text, from } = body;
-  if (!ID.test(commentId) || typeof text !== 'string' || (from !== undefined && typeof from !== 'string')) return bad();
+  const { text, area, from } = body;
+  if (!ID.test(commentId) || (typeof text === 'string') === (area !== undefined) || (text !== undefined && typeof text !== 'string')
+    || (from !== undefined && typeof from !== 'string')) return bad();
   const limited = await takeToken(env, principal);
   if (limited) return limited;
   const stub = await getServerByName(env.DocDO, docId);
-  const result = (await stub.editComment({ actor, id: commentId, author: principal.id, text, ...(from === undefined ? {} : { from }) })) as CommentResult;
+  const result = (await stub.editComment({
+    actor, id: commentId, author: principal.id, ...(area !== undefined ? { area } : { text: text as string, ...(from === undefined ? {} : { from }) }),
+  })) as CommentResult;
   if (!result.ok) return refused(result);
   return json({ comment: { id: commentId } }, 200, NO_STORE);
 }

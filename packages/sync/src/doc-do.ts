@@ -15,8 +15,9 @@ import {
 import { LIMIT_WORDS } from '@moss-multi/protocol/push';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
+import type { Spot } from '@moss-multi/core/suggest/apply';
 import {
-  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
+  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
   type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
@@ -48,7 +49,8 @@ import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork }
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
-  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, readMarks, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, readMarks, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, seedSheetIntro,
+  serverLeanDefaults,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -160,6 +162,8 @@ export interface CreateDocInput {
   title?: string;
   /** A body to import through the one converter instead of the seed's empty paragraph. */
   markdown?: string;
+  /** A Sheet's `markdown` that opens with a table gets an empty line above it, for an intro ("+ Note"'s Sheet). */
+  intro?: boolean;
   /** Moss's comments.json for `markdown`'s `%%m:` markers (moss interchange); records are authored by `author`. */
   comments?: Record<string, unknown>;
   author?: string;
@@ -460,7 +464,7 @@ export class DocDO extends YServer<SyncEnv> {
     repairsPerFrame: 10_000,
   };
   /** Where the title, filename and updated_at projections land (A§5.1). */
-  static projectionTarget: (env: SyncEnv) => ProjectionTarget | null = (env) => (env?.DB ? d1Projections(env.DB, (id) => publishMeta(env, [id])) : null);
+  static projectionTarget: (env: SyncEnv) => ProjectionTarget | null = (env) => (env?.DB ? d1Projections(env.DB, (id, touch) => publishMeta(env, [id], touch)) : null);
   /** Where a settle reads whether the doc is in Trash: D1, the one source of truth (A§8). */
   static liveness: (env: SyncEnv) => TrashedInD1 | null = (env) => (env?.DB
     ? async (docId) => {
@@ -532,6 +536,8 @@ export class DocDO extends YServer<SyncEnv> {
   /** The working view (§4.7), dropped with #exported by every note, record and payload update. */
   #working: string | null = null;
   #projections: Projections | null = null;
+  /** Sockets that wrote since they last said they left: only their leaving hurries the trailing touch. */
+  readonly #typed = new Set<string>();
   /** The title and body this instance last fed to search. */
   #fed: string | null = null;
   /** Doc edits since load; a feed marks the doc fed only if none landed while it ran. */
@@ -626,7 +632,10 @@ export class DocDO extends YServer<SyncEnv> {
         this.#working = null;
         this.#edited(store);
         this.#versionTouched(store, origin);
-        if (isConnection(origin)) this.#projections?.touch();
+        if (isConnection(origin)) {
+          this.#typed.add(origin.id);
+          this.#projections?.touch();
+        }
         // A payload write, a client's or a server's (a push or restore that changes only a payload), reaches no onSave.
         if (origin !== JANITOR && !this.#payloadFeed) this.#payloadFeed = setTimeout(() => {
           this.#payloadFeed = null;
@@ -1157,6 +1166,12 @@ export class DocDO extends YServer<SyncEnv> {
     const attachment = attachmentOf(connection);
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
+    // The person left the note: their edits, already in, are announced now. It writes only a touch still due, and only
+    // once per socket that typed since, so neither a reader nor a repeated frame hurries the touch.
+    if (message === LEFT_FRAME) {
+      if (this.#typed.delete(connection.id)) this.#projections?.settle();
+      return;
+    }
     // A socket its fork has left: what arrives late on it was replayed on the new one. O(1), no reply, not counted.
     if (retired(connection)) return;
     if (this.#coolingDown(attachment.principalId)) {
@@ -1253,6 +1268,8 @@ export class DocDO extends YServer<SyncEnv> {
       }
     }
     leavePresence(this.document.awareness, connection, this.getConnections());
+    // A closed note, tab or app announces what was typed now (LEFT_FRAME covers a socket that stays open).
+    if (this.#typed.delete(connection.id)) this.#projections?.settle();
     this.#dropWaiting(connection);
     this.#rate.forget(connection);
     this.#acks.cancel(connection);
@@ -1441,6 +1458,7 @@ export class DocDO extends YServer<SyncEnv> {
           this.document, hasFrontmatter ? parts.body : input.markdown, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes), frontmatter,
           sidecar, this.#limits.structCap - this.#size().structs,
         );
+        if (input.intro) seedSheetIntro(this.document, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes));
       } catch (error) {
         // Markdown of more lines or cells than the converter's work budget or the structure guard holds is refused whole
         // too, as structure; frontmatter past its expansion budget, as bytes.
@@ -1538,10 +1556,15 @@ export class DocDO extends YServer<SyncEnv> {
     return this.#commentWrite(input.actor, (_store, comments) => this.#commentLimit(1, true) ?? comments.resolve(input.id, input.resolved, input.by, input.from));
   }
 
-  /** Edits a comment's text; `author` is the Worker's principal and must be the comment's author (comments.md §12). */
-  editComment(input: { id: string; author: string; text: string; actor?: CommentActor; from?: string }): Promise<CommentResult> {
+  /**
+   * Edits a comment's text, or with `area` the part of the picture it covers (comments.md §12, §15); `author` is the
+   * Worker's principal and must be the comment's author. `from`, with a text, is the text the caller last saw.
+   */
+  editComment(input: { id: string; author: string; text?: string; area?: unknown; actor?: CommentActor; from?: string }): Promise<CommentResult> {
     return this.#commentWrite(input.actor, (store, comments) =>
-      this.#commentLimit(1) ?? comments.edit(input.id, input.author, input.text, this.#commentRoom(store.stateBytes), input.from));
+      this.#commentLimit(1) ?? (input.area !== undefined
+        ? comments.reshape(input.id, input.author, input.area, this.#commentRoom(store.stateBytes))
+        : comments.edit(input.id, input.author, input.text ?? '', this.#commentRoom(store.stateBytes), input.from)));
   }
 
   /**
@@ -2135,25 +2158,36 @@ export class DocDO extends YServer<SyncEnv> {
     const held: { record: string; author: string }[] = [];
     this.#heldNotices.set(who.connection, held);
     try {
-      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[] };
+      const fork = { client: lease.client, ops: [] as { doc: string; update: Uint8Array }[], spots: new Map<string, Spot[]>() };
       const outcome = landPush(this.document, this.name, { ...push, fork }, CLI_PUSH);
       if (!outcome.ok) {
         if (outcome.reason === 'degenerate') return { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio };
         return { ok: false, status: 409, reason: 'suggest-refused', message: 'a suggestion can change only the note\'s text, not its properties; nothing was suggested' };
       }
       if (fork.ops.length === 0) return { ok: true, applied: 0, failedHunks: outcome.failedHunks };
+      // The ops and their guards are charged before anything is recorded: a push that does not fit is refused whole.
+      const spots = fork.spots.size ? { spots: Object.fromEntries(fork.spots) } : {};
+      const bytes = fork.ops.reduce((sum, op) => sum + op.update.byteLength, 0) + (fork.spots.size ? JSON.stringify(spots.spots).length * 2 : 0);
+      if (!ingest.fits(bytes)) return refused('doc-cap');
       let record = lease.record;
-      let created = false;
-      for (const op of fork.ops) {
-        const result = ingest.ops(who, record, op);
-        if (!result.ok) {
-          if (created) ingest.withdraw(who, record);
-          return refused(result.reason, result.limit);
+      let refusal: { reason: string; limit?: DocLimit } | null = null;
+      // One push is one stored change and one announcement: its ops and meta land in one transaction.
+      writeSuggestions(this.document, () => {
+        let created = false;
+        for (const op of fork.ops) {
+          const result = ingest.ops(who, record, op);
+          if (!result.ok) {
+            if (created) ingest.withdraw(who, record);
+            refusal = { reason: result.reason, ...(result.limit ? { limit: result.limit } : {}) };
+            return;
+          }
+          record = result.record;
+          created = true;
         }
-        record = result.record;
-        created = true;
-      }
-      writeSuggestions(this.document, () => patchMeta(this.document, record, { source: 'cli' }));
+        patchMeta(this.document, record, { source: 'cli', ...spots });
+      });
+      const failed = refusal as { reason: string; limit?: DocLimit } | null;
+      if (failed) return refused(failed.reason, failed.limit);
       this.#heldNotices.delete(who.connection);
       for (const notice of held) this.#noticeSuggestion(notice.record, notice.author);
       return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks, suggestionId: record };
@@ -2900,6 +2934,7 @@ export class DocDO extends YServer<SyncEnv> {
     if (isConnection(origin)) {
       this.#lastWriteAt = Date.now();
       this.#acks.schedule(origin, this.#frameDeletes);
+      this.#typed.add(origin.id);
       this.#projections?.touch();
     } else if (origin !== LEAN_KEYS) {
       // Server writes run with nothing parked: every client frame's leftovers were purged when it applied. A lean-key

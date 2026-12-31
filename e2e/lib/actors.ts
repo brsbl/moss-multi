@@ -26,6 +26,8 @@ export interface OpenOptions {
   path?: string;
   /** A Tier A viewport (PRODUCT Viewports): CSS size at 2x, and a touch phone when `mobile`. */
   viewport?: Viewport;
+  /** Experiment switches (packages/protocol/src/experiments.ts) this person sets before the page loads, as declared setup. */
+  experiments?: Record<string, boolean>;
 }
 
 export interface Viewport { width: number; height: number; mobile?: boolean }
@@ -210,6 +212,13 @@ export class Actors {
   /** A signed-in actor in a fresh context with its own session, landed on a ready shell. */
   async open(principal: Principal, options: OpenOptions = {}): Promise<Actor> {
     const actor = await this.session(principal, options);
+    for (const [id, on] of Object.entries(options.experiments ?? {})) {
+      const answer = await actor.context.request.put(new URL(`/api/experiments/${id}`, this.stack.baseUrl).href, {
+        headers: { origin: new URL(this.stack.baseUrl).origin, 'content-type': 'application/json' },
+        data: { on },
+      });
+      if (!answer.ok()) throw new Error(`${actor.label}: experiment ${id} ${answer.status()}`);
+    }
     await actor.goto(options.path ?? '/');
     await actor.page.locator(`html[${APP_STATE_ATTR}="ready"]`).waitFor({ state: 'attached' });
     return actor;

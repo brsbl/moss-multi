@@ -719,7 +719,7 @@ async function expectStill(actor: Actor, docId: string): Promise<void> {
   expect(pageSockets(actor.telemetry.sockets).map((s) => s.docId), `${actor.label}: one doc socket, on that note`).toEqual([docId]);
 }
 
-/** An edit's trailing `updated_at` write lands 5 s after its first (TOUCH_INTERVAL_MS), stamped with the last edit. */
+/** An edit's trailing `updated_at` write lands within 1 s of it (TOUCH_INTERVAL_MS), stamped with the last edit. */
 const TRAILING_TOUCH_MS = 15_000;
 
 test('j06-folders: a window with no note chosen keeps the note it shows while a collaborator creates and edits another @p:note-4', async ({ actors }) => {
@@ -737,8 +737,8 @@ test('j06-folders: a window with no note chosen keeps the note it shows while a 
   await ui.waitLive(ada, first);
   await expect(ada.page, 'the address follows the note on screen').toHaveURL(new RegExp(`/d/${first}$`));
 
-  // Ben creates a second note and types its title: a create, a first touch and, 5 s later, a trailing touch that
-  // stamps his last keystroke, a little later than the first.
+  // Ben creates a second note and types its title: a create, a first touch and, within a second, a trailing touch that
+  // stamps his last keystroke.
   await ui.switchVault(ben.page, 'Home Can edit');
   // Ben chose nothing in Ada's vault either: his window shows its one note before he makes another.
   await ui.waitLive(ben, first);
@@ -746,10 +746,24 @@ test('j06-folders: a window with no note chosen keeps the note it shows while a 
   await ui.typeTitle(ben, second, 'Second plan');
   const doc = async () => (await api.listing()).docs.find((d) => d.id === second);
   await expect.poll(async () => (await doc())?.title, { message: 'the title projects', timeout: PEER_SIDEBAR_MS }).toBe('Second plan');
-  const touched = (await doc())?.updatedAt ?? 0;
-  await expect.poll(async () => (await doc())?.updatedAt ?? 0, { message: 'the trailing touch lands', timeout: TRAILING_TOUCH_MS })
-    .toBeGreaterThan(touched);
-  const trailing = (await doc())?.updatedAt ?? 0;
+  // The title's touches have settled once two reads well apart agree.
+  let settled = 0;
+  await expect.poll(async () => {
+    const before = (await doc())?.updatedAt ?? 0;
+    await ben.page.waitForTimeout(1_500);
+    settled = (await doc())?.updatedAt ?? 0;
+    return settled > 0 && settled === before;
+  }, { message: 'the title settles', timeout: TRAILING_TOUCH_MS }).toBe(true);
+  // Two keystrokes 300 ms apart: the first is stamped at once, the second only by the trailing touch after it.
+  await ben.page.keyboard.type('!?', { delay: 300 });
+  const stamps = new Set<number>();
+  await expect.poll(async () => {
+    const at = (await doc())?.updatedAt ?? 0;
+    if (at > settled) stamps.add(at);
+    return stamps.size;
+  }, { message: 'the first keystroke is stamped, then the trailing touch stamps the second', intervals: [100], timeout: TRAILING_TOUCH_MS })
+    .toBeGreaterThanOrEqual(2);
+  const trailing = Math.max(...stamps);
   await expect(noteRow(ada, second), "Ada's sidebar shows Ben's note").toContainText('Second plan', { timeout: PEER_SIDEBAR_MS });
   await expect.poll(() => listed.get(second) ?? 0, { message: "Ada's window receives the trailing touch", timeout: PEER_SIDEBAR_MS })
     .toBeGreaterThanOrEqual(trailing);

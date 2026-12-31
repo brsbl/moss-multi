@@ -145,7 +145,7 @@ import './MarkdownEditor.css';
 import { $importNoteBody, prepareNoteMarkdown } from './markdown/pipeline';
 import { hidden } from '@moss-multi/host/affordances';
 // moss-multi seam: comments (comments.md §4, §12)
-import { stashCommentBlock, stashCommentSelection } from '@moss-multi/host/comments/adapter';
+import { pickPictureArea, stashCommentBlock, stashCommentSelection } from '@moss-multi/host/comments/adapter';
 import { CommentOnlyTools } from '@moss-multi/host/comments/CommentOnlyTools';
 // moss-multi seam: link-selection (A§10.10)
 import { clearLinkSelection, markLinkSelection } from '@moss-multi/host/link-highlight';
@@ -3049,7 +3049,10 @@ function FloatingSelectionTools({
   useEffect(() => {
     return editor.registerCommand(
       OPEN_BLOCK_COMMENT_COMMAND,
-      ({ nodeKey }) => {
+      (payload) => {
+        const { nodeKey } = payload;
+        // moss-multi seam: picture-areas (comments.md §15): on a picture, Add comment first takes a click or a drag
+        if (pickPictureArea(editor, payload, () => editor.dispatchCommand(OPEN_BLOCK_COMMENT_COMMAND, { nodeKey, picked: true } as { nodeKey: string }))) return true;
         const rootElement = editor.getRootElement();
         if (!rootElement) return false;
         const el = rootElement.querySelector(`[data-block-decorator-key="${nodeKey}"]`);

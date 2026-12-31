@@ -192,21 +192,22 @@ describe('note media provenance and ownership', () => {
     expect(readFileSync(join(dir, 'devlog.md'), 'utf8')).toContain(`](assets/${name})`);
   });
 
-  it('a spaced name whose folded form another file holds is reported, and the note keeps its name', async () => {
+  it('a spaced name whose folded form another file holds goes up under a new name, and the note follows it', async () => {
     server = fakeServer(true, new Set(['board-shot.png']));
     const name = 'board shot.png';
-    const note = `The board.\n\n![shot](assets/${name})\n`;
-    write('board.md', note);
+    write('board.md', `The board.\n\n![shot](assets/${name})\n`);
     write(join('assets', name), png('board'));
     expect((await cli(['init'])).code).toBe(0);
     const first = await syncJson();
-    const failed = first.results.filter((result) => result.action === 'failed');
-    expect(failed.map((result) => result.message), JSON.stringify(first.results)).toEqual([expect.stringContaining('The note still references board shot.png')]);
-    expect(readFileSync(join(dir, 'board.md'), 'utf8')).toBe(note);
-    expect(readdirSync(join(dir, 'assets'))).toEqual([name]);
+    expect(first.results.filter((result) => result.action === 'failed'), JSON.stringify(first.results)).toEqual([]);
+    const board = createdId(first.results, 'board.md')!;
+    const stored = [...server.assets.keys()].find((key) => key.startsWith(`${board}/`))!.slice(board.length + 1);
+    expect(stored).not.toBe('board-shot.png');
+    expect(Buffer.from(server.assets.get(`${board}/${stored}`)!), 'the server holds these bytes under the name the note now references').toEqual(png('board'));
+    expect(readFileSync(join(dir, 'board.md'), 'utf8')).toContain(`](assets/${stored})`);
+    expect(readFileSync(join(dir, 'assets', stored))).toEqual(png('board'));
     const again = await syncJson();
     expect(again.results.filter((result) => result.action === 'failed' || result.action === 'uploaded'), JSON.stringify(again.results)).toEqual([]);
-    expect(readFileSync(join(dir, 'board.md'), 'utf8')).toBe(note);
   });
 
   it('notes sharing one assets/ folder keep separate ownership across add, pull, push and sync, and after a rename', async () => {

@@ -1,8 +1,10 @@
 // This tab's experiment switches (packages/protocol/src/experiments.ts): one set per person, read from the server, the
 // same in every app they sign in to. Off until the server says on; the server's last answer is kept per person on this
 // device so a reload lays a page out the way it was, and its next answer always replaces it. A change shows at once and
-// is sent one at a time, after the ones before it. A switch another tab or app changed arrives over the workspace
-// channel, and a reconnect reads them again.
+// is sent one at a time, after the ones before it, each for the person who made it and within a time limit; a change
+// that fails reads the switches again. A switch another tab or app changed arrives over the workspace channel, and a
+// reconnect reads them again; reads asked for while one is on its way become one more after it. A build with no
+// experiment reads and stores nothing.
 // Only entry points and special presentation call experimentOn or useExperiment, never storage or sync code.
 import { useSyncExternalStore } from 'react';
 import { EXPERIMENTS, parseExperiments, type Experiment } from '@moss-multi/protocol/experiments';
@@ -16,6 +18,8 @@ export interface ExperimentsDeps {
   user: () => string | null;
   storage: Pick<Storage, 'getItem' | 'setItem'> | null;
   registry?: readonly Experiment[];
+  /** How long a change may take before it counts as failed, so one that hangs never holds back the next. */
+  writeTimeoutMs?: number;
 }
 
 export interface ExperimentsState {
@@ -28,9 +32,17 @@ export interface ExperimentsState {
 const CACHE_KEY = (user: string) => `moss-multi:experiments:${user}`;
 export const SET_FAILED = 'Couldn’t change that experiment. Check your connection and try again.';
 const EMPTY: ExperimentsState = { on: {}, user: null };
+const WRITE_TIMEOUT_MS = 15_000;
 
-export function createExperiments({ fetch: fetcher, user, storage, registry = EXPERIMENTS }: ExperimentsDeps) {
+/** The server's switches, only from an answer that has them: a body of any other shape says nothing. */
+const switchesIn = (body: unknown): Record<string, boolean> | null => {
+  const value = (body as { experiments?: unknown } | null)?.experiments;
+  return value && typeof value === 'object' && !Array.isArray(value) ? parseExperiments(value) : null;
+};
+
+export function createExperiments({ fetch: fetcher, user, storage, registry = EXPERIMENTS, writeTimeoutMs = WRITE_TIMEOUT_MS }: ExperimentsDeps) {
   const known = new Set(registry.map((entry) => entry.id));
+  const none = known.size === 0;
   let state: ExperimentsState = EMPTY;
   let owner: string | null = null;
   let generation = 0;
@@ -49,7 +61,7 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
   /** The server's answer: kept on this device, and shown with the changes still on their way. */
   const confirm = (on: Record<string, boolean>) => {
     confirmed = on;
-    if (owner) {
+    if (owner && !none) {
       try { storage?.setItem(CACHE_KEY(owner), JSON.stringify(on)); } catch { /* a full or refused storage keeps the tab's copy */ }
     }
     show();
@@ -63,13 +75,13 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
     if (id === owner) return id !== null;
     owner = id;
     generation += 1;
-    confirmed = id ? cached(id) : {};
+    confirmed = id && !none ? cached(id) : {};
     pending = [];
     show();
     return id !== null;
   };
 
-  async function refresh(): Promise<void> {
+  async function read(): Promise<void> {
     if (!adopt()) return;
     // After every change on its way: a read before its answer would bring the old switches back.
     for (let waited = queue; ; waited = queue) {
@@ -86,13 +98,32 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
         },
         async (response) => {
           if (!response.ok) throw new Error(String(response.status));
-          return (await response.json()) as { experiments?: unknown };
+          const on = switchesIn(await response.json());
+          if (!on) throw new Error('not the switches');
+          return on;
         },
       );
-      if (mine === generation) confirm(parseExperiments(body.experiments));
+      if (mine === generation) confirm(body);
     } catch {
       // Keeps what it showed; the next push or reconnect reads again.
     }
+  }
+
+  let reading: Promise<void> | null = null;
+  let again: Promise<void> | null = null;
+  function refresh(): Promise<void> {
+    if (none) return Promise.resolve();
+    adopt();
+    if (!reading) {
+      reading = read().finally(() => { reading = null; });
+      return reading;
+    }
+    // Asked for while one is on its way: one more read after it answers them all.
+    again ??= reading.then(() => {
+      again = null;
+      return refresh();
+    });
+    return again;
   }
 
   return {
@@ -114,26 +145,38 @@ export function createExperiments({ fetch: fetcher, user, storage, registry = EX
       pending.push(change);
       show();
       const send = async (): Promise<{ ok: true } | { ok: false; message: string }> => {
+        // Someone else signed in while it waited: it is never sent as theirs.
+        adopt();
+        if (owner !== who) return { ok: false, message: SET_FAILED };
         let message = SET_FAILED;
         let answer: Record<string, boolean> | null = null;
+        const timer = new AbortController();
+        const timeout = setTimeout(() => timer.abort(), writeTimeoutMs);
         try {
           const response = await fetcher(`/api/experiments/${encodeURIComponent(id)}`, {
             method: 'PUT',
             credentials: 'same-origin',
             headers: { accept: 'application/json', 'content-type': 'application/json' },
             body: JSON.stringify({ on }),
+            signal: timer.signal,
           });
           const body = (await response.json().catch(() => null)) as { experiments?: unknown; message?: string } | null;
-          if (response.ok) answer = parseExperiments(body?.experiments);
+          if (response.ok) answer = switchesIn(body);
           else if (typeof body?.message === 'string' && body.message) message = body.message;
         } catch {
-          // Unreachable: the sentence above.
+          // Unreachable or too slow: the sentence above.
+        } finally {
+          clearTimeout(timeout);
         }
         // Someone else signed in meanwhile: their switches are not this answer's.
         if (owner !== who) return answer ? { ok: true } : { ok: false, message };
         pending = pending.filter((other) => other !== change);
         if (answer) confirm(answer);
-        else show();
+        else {
+          show();
+          // The server may hold the change or not: what it has is read again, after the changes still on their way.
+          void refresh();
+        }
         return answer ? { ok: true } : { ok: false, message };
       };
       const result = queue.then(send, send);

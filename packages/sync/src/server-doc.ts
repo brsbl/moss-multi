@@ -13,14 +13,17 @@ import {
 import * as Y from 'yjs';
 import { unitText } from '@moss-multi/core/comment-units';
 import { readField } from '@moss-multi/core/doc-fields';
+import { hashDoc, regRefs, type Spot } from '@moss-multi/core/suggest/apply';
 import { BLOCK_CHAR } from '@moss-multi/core/tree-anchor';
-import { composeFrontmatter, importFrontmatter } from '@moss-multi/core/frontmatter';
-import { $importNoteBody, createConverterEditor, exportMarkdown } from './converter/index.ts';
+import { composeFrontmatter, importFrontmatter, isSheetPage, readFrontmatter } from '@moss-multi/core/frontmatter';
+import { $importNoteBody, createConverterEditor, exportMarkdown, withSheetWidths } from './converter/index.ts';
+import { hydrateSheetWidths, landSheetWidths } from './sheet-widths.ts';
 import { $recomputeExportFormulas } from './formula-export.ts';
 import { bindRegisters, clientEditorReads } from './registers.ts';
 import { excludedPropertiesFor } from './excluded-properties.ts';
 import { leanDefaultsOf, type LeanDefaults } from './lean-defaults.ts';
 import { PAYLOAD_LOADED, PayloadDocs, payloadDocsFor } from './payload-docs.ts';
+import { forkBodyOps } from './suggest/fork-ops.ts';
 
 export const SERVER_SEED = 'server-seed';
 export const SERVER_IMPORT = 'server-import';
@@ -115,6 +118,8 @@ export interface Mirror {
   binding: Binding;
   /** Each payload the mutation wrote, as one update. */
   written: () => [string, Uint8Array][];
+  /** A payload's doc as the mirror holds it, once loaded. */
+  payload: (id: string) => Y.Doc | undefined;
   dispose: () => void;
 }
 
@@ -160,11 +165,13 @@ export function mirrorOf(live: Y.Doc, base?: MirrorBase, client?: number): Mirro
   // nests in this discrete one: on its own it would queue its commit in a microtask, which held the whole mirror until
   // the caller returned.
   editor.update(() => Y.applyUpdate(doc, base?.state ?? Y.encodeStateAsUpdate(live), HYDRATE), { discrete: true, skipTransforms: true });
+  hydrateSheetWidths(editor, binding);
   return {
     doc,
     editor,
     binding,
     written: () => [...writes].map(([id, updates]) => [id, Y.mergeUpdates(updates)]),
+    payload: (id) => payloads.get(id),
     dispose: () => {
       stopRegisters();
       stopUpdates();
@@ -193,6 +200,7 @@ function runMutation(mirror: Mirror, mutate: Mutate): void {
       }, { discrete: true, skipTransforms: true });
     }
   }
+  landSheetWidths(mirror.editor, mirror.binding);
 }
 
 /** What `mutate` changes: an update against `live`'s state, and each payload it wrote. */
@@ -218,16 +226,46 @@ function mirrorDiff(live: Y.Doc, mutate: Mutate, verify?: Verify, base?: MirrorB
  * A write made as a fork under the leased Yjs client `client` (a CLI `--suggest`, docs/design/suggestions.md §5): `mutate`
  * runs on a mirror of `live` exactly as in serverWrite, and what it wrote comes back as record ops, one for the note and
  * one per payload it touched, each carrying only its own transactions' deletes (never the doc's whole delete set, which
- * accept would read as outdated). `live` is not written.
+ * accept would read as outdated). The note's removals are split into one op per unbroken run, and the places it
+ * changes go into `spots` (fork-ops.ts). `live` is not written.
  */
-export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify): { doc: string; update: Uint8Array }[] {
+export function forkWrite(live: Y.Doc, client: number, mutate: Mutate, verify?: Verify, spots?: Map<string, Spot[]>): { doc: string; update: Uint8Array }[] {
   const mirror = mirrorOf(live, undefined, client);
   try {
     const updates: Uint8Array[] = [];
     mirror.doc.on('update', (update: Uint8Array) => updates.push(update));
     runMutation(mirror, mutate);
-    const ops = updates.length ? [{ doc: 'body', update: Y.mergeUpdates(updates) }] : [];
-    for (const [id, update] of mirror.written()) ops.push({ doc: id, update });
+    const ops: { doc: string; update: Uint8Array }[] = [];
+    const add = (id: string, doc: Y.Doc | undefined, before: Y.Doc | null, update: Uint8Array) => {
+      const split = doc ? forkBodyOps(doc, before, client, update) : { updates: [update], spots: [] };
+      for (const one of split.updates) ops.push({ doc: id, update: one });
+      if (spots && split.spots.length) spots.set(id, split.spots);
+    };
+    // The note's payloads as stored, held in memory or not, read as accept reads them (review.ts Payloads).
+    const source = spots ? payloadSourceOf(live) : null;
+    const read = new Map<string, Y.Doc | null>();
+    const stored = (id: string): Y.Doc | null => {
+      if (!source) return null;
+      if (!read.has(id)) {
+        const state = source.read(id);
+        const doc = state ? new Y.Doc({ gc: false, guid: id }) : null;
+        if (doc && state) Y.applyUpdate(doc, state);
+        read.set(id, doc);
+      }
+      return read.get(id)!;
+    };
+    try {
+      if (updates.length) add('body', mirror.doc, live, Y.mergeUpdates(updates));
+      for (const [id, update] of mirror.written()) add(id, mirror.payload(id), stored(id), update);
+      if (spots) {
+        // A payload dropped with its block (a code block removed): a line typed into it, or deleted from it, since would
+        // go with it. An empty block may have no stored payload yet: it hashes as an empty doc.
+        const kept = regRefs(mirror.doc);
+        for (const id of regRefs(live).keys()) if (!kept.has(id) && !spots.has(id)) spots.set(id, [['*', hashDoc(stored(id))]]);
+      }
+    } finally {
+      for (const doc of read.values()) doc?.destroy();
+    }
     verify?.(mirror);
     return ops;
   } finally {
@@ -283,6 +321,19 @@ export function seedEmptyParagraph(live: Y.Doc): boolean {
     const root = $getRoot();
     if (root.getChildrenSize() === 0) root.append($createParagraphNode());
   });
+}
+
+/**
+ * A new Sheet's room for an intro (docs/design/sheet-page.md): an empty paragraph above a table that opens its body, so
+ * Enter from the title lands there and not in the first column's title. Markdown cannot hold an empty paragraph, so the
+ * file stays as written.
+ */
+export function seedSheetIntro(live: Y.Doc, admit?: Admit): boolean {
+  if (!isSheetPage(readFrontmatter(live))) return false;
+  return serverWrite(live, SERVER_IMPORT, () => {
+    const first = $getRoot().getFirstChild();
+    if (first?.getType() === 'table') first.insertBefore($createParagraphNode());
+  }, admit);
 }
 
 /** Where one imported comment's markers sat: its first and last unit (text-mode ordinals), and whether a decorator held it. */
@@ -614,6 +665,7 @@ function viewOf(live: Y.Doc): View {
         }, { discrete: true });
       }
     }
+    hydrateSheetWidths(editor, binding);
   } catch (error) {
     dispose();
     throw error;
@@ -648,7 +700,7 @@ function exportFrom(view: View, live: Y.Doc, noteId: string): string {
     // Defense in depth: comments are never in the tree, but a mark a client wrote must not reach a file.
     if (holds(view.editor, MARKS)) view.editor.update(() => void $stripCommentMarks(), { discrete: true });
     if (holds(view.editor, FORMULAS)) view.editor.update(() => $recomputeExportFormulas(noteId), { discrete: true });
-    const markdown = composeFrontmatter(readField(live, 'frontmatter'), exportMarkdown(view.editor));
+    const markdown = composeFrontmatter(readField(live, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(live)), () => exportMarkdown(view.editor)));
     mark('export: exported');
     return markdown;
   } finally {
@@ -663,5 +715,5 @@ export function exportMirror(mirror: Mirror, noteId: string): string {
     $stripCommentMarks();
     $recomputeExportFormulas(noteId);
   }, { discrete: true });
-  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), exportMarkdown(mirror.editor));
+  return composeFrontmatter(readField(mirror.doc, 'frontmatter'), withSheetWidths(isSheetPage(readFrontmatter(mirror.doc)), () => exportMarkdown(mirror.editor)));
 }

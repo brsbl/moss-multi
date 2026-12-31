@@ -85,15 +85,38 @@ function idle(controller: AbortController, ms: number) {
   return { touch, done: () => clearTimeout(timer) };
 }
 
-/** `body` passed on as it is, each chunk counting as movement; `end` runs when it ends or fails. */
-function moving(body: ReadableStream<Uint8Array>, touch: () => void, end: () => void): ReadableStream<Uint8Array> {
-  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, out) {
-      touch();
-      out.enqueue(chunk);
+/** `body` passed on as it is, each chunk counting as movement. `end` runs once however it stops: it ends, fails, or
+ * whoever reads it cancels, which also runs `cancel`. */
+function moving(body: ReadableStream<Uint8Array>, touch: () => void, end: () => void, cancel: () => void = () => undefined): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let ended = false;
+  const finish = () => {
+    if (ended) return;
+    ended = true;
+    end();
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(out) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          finish();
+          out.close();
+          return;
+        }
+        touch();
+        out.enqueue(value);
+      } catch (error) {
+        finish();
+        out.error(error);
+      }
     },
-    flush: end,
-  }));
+    async cancel(reason) {
+      finish();
+      cancel();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
 }
 
 /** The whole of `body` as text, or null past `limit` bytes. */
@@ -129,12 +152,17 @@ export async function forward(request: Request, inner: string, deps: ForwardDeps
   const method = request.method.toUpperCase();
   const pathname = inner.split('?', 1)[0];
   const controller = new AbortController();
+  // The page gave up on it (a read it no longer needs, a download it left): so does the request to the site.
+  const gaveUp = () => controller.abort(new Error('canceled'));
+  if (request.signal.aborted) gaveUp();
+  else request.signal.addEventListener('abort', gaveUp, { once: true });
   const timer = idle(controller, deps.idleMs ?? IDLE_MS);
+  const hold = await deps.session.open(deps.site);
   let upstream: Response;
   try {
     upstream = await (deps.fetch ?? fetch)(deps.site + inner, {
       method,
-      headers: upstreamHeaders(request.headers, deps.site, await deps.session.headers(deps.site)),
+      headers: upstreamHeaders(request.headers, deps.site, hold.headers),
       body: method === 'GET' || method === 'HEAD' || !request.body ? undefined : moving(request.body, timer.touch, () => undefined),
       redirect: 'manual',
       duplex: 'half',
@@ -148,8 +176,8 @@ export async function forward(request: Request, inner: string, deps: ForwardDeps
     return json({ error: 'moss-unreachable' }, 502);
   }
   timer.touch();
-  await deps.session.absorb(deps.site, upstream.headers.getSetCookie?.() ?? []);
-  if (pathname === SIGN_OUT && upstream.ok) await deps.session.clear();
+  await hold.absorb(upstream.headers.getSetCookie?.() ?? []);
+  if (pathname === SIGN_OUT && upstream.ok) await hold.end();
   if (upstream.status >= 500) deps.log(`moss site answered ${upstream.status}: ${method} ${pathname}`);
   const headers = downstreamHeaders(upstream.headers, deps.site, deps.base);
   const hasBody = !NO_BODY.has(upstream.status) && method !== 'HEAD';
@@ -170,7 +198,7 @@ export async function forward(request: Request, inner: string, deps: ForwardDeps
         token = undefined;
       }
       if (typeof token !== 'string') return json({ error: 'device-sign-in-failed' }, 502);
-      await deps.session.setBearer(deps.site, token);
+      await hold.setBearer(token);
       return json({ signedIn: true }, 200);
     }
     let body = text;
@@ -186,5 +214,5 @@ export async function forward(request: Request, inner: string, deps: ForwardDeps
     timer.done();
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers });
   }
-  return new Response(moving(upstream.body, timer.touch, timer.done), { status: upstream.status, statusText: upstream.statusText, headers });
+  return new Response(moving(upstream.body, timer.touch, timer.done, gaveUp), { status: upstream.status, statusText: upstream.statusText, headers });
 }
