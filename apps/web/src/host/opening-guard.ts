@@ -86,6 +86,10 @@ const BLOCKING_DIALOG = '[data-remote-web-surface-blocking-dialog="true"]';
 /** An open menu of Moss's menu primitives (More actions, a row's menu): its portal carries the overlay seam. */
 const OPEN_MENU = `[${OVERLAY_SURFACE_ATTR}] [role="menu"][data-state="open"]`;
 
+/** Moss's picture full view, a blocking dialog whose own handler on the document goes between pictures on these keys. */
+const MEDIA_LIGHTBOX = '[data-moss-media-lightbox]';
+const LIGHTBOX_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
 /** The keys that move the caret; with Shift they widen the selection. */
 const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
@@ -122,7 +126,8 @@ export function coveredField(node: EventTarget | Node | null): Element | null {
  *    follows as a beforeinput and is dropped), except a caret key and select-all, which are cancelled. Escape is the
  *    surface's;
  *  - select-all, and Shift with a caret key, aimed at it by the caret from a control that is no text field, are
- *    cancelled, so nothing in the note is selected unseen.
+ *    cancelled, so nothing in the note is selected unseen;
+ *  - over the picture full view, ArrowLeft and ArrowRight still reach it on the document, aimed there, not at the note.
  * Nothing is said, and with nothing open nothing is touched: a key after the surface has closed does what it did.
  */
 export function installCoveredNoteGuard(): () => void {
@@ -138,6 +143,11 @@ export function installCoveredNoteGuard(): () => void {
       if (event.key === 'Escape') return;
       event.stopImmediatePropagation();
       if (CARET_KEYS.has(event.key) || isSelectAll(event)) event.preventDefault();
+      // The full view still goes between its pictures: its arrow is handed to the document, past the note.
+      const bare = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+      if (bare && LIGHTBOX_KEYS.has(event.key) && document.querySelector(MEDIA_LIGHTBOX)) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: event.key, bubbles: true, cancelable: true }));
+      }
       return;
     }
     if ((isSelectAll(event) || (event.shiftKey && CARET_KEYS.has(event.key))) && byCaret(event)) event.preventDefault();
