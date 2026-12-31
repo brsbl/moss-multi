@@ -17,7 +17,11 @@ import { scopeHighlights } from '../highlight-scope.ts';
 import { areaRect, notifyAreas, onShapeGone, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
 import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
+import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
+import { offerKept } from './held.ts';
+import { kept, landedIn } from './kept.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
+import { myPrincipalId } from './people.ts';
 
 const COLORS = [0, 3, 4] as const;
 
@@ -323,6 +327,7 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
     painter.model.subscribe(painter.schedule),
     getDefaultStore().sub(commentThreadFilterAtom(binding.id), painter.schedule),
     watchLayout(editor, painter.invalidate),
+    offerWhenBound(editor, binding),
   ];
   painter.schedule();
   return () => {
@@ -333,6 +338,43 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
       refreshHighlights();
       notifyPaint(editor);
     }
+  };
+}
+
+/** The note each editor last offered kept words for: a binding again (a reconnect, a role change) is the same opening. */
+const offeredIn = new WeakMap<LexicalEditor, string>();
+
+/**
+ * Once the note's body is bound, and so its comments are here, offers back what the device kept of its comment boxes
+ * (kept.ts): once each time a pane opens the note, not again when its binding is made again, while its boxes stand.
+ */
+function offerWhenBound(editor: LexicalEditor, binding: Binding): () => void {
+  if (offeredIn.get(editor) === binding.id) return () => undefined;
+  // Only what this page's boxes kept before the note opened: what she types after is hers to send.
+  const mark = kept.mark();
+  let done = false;
+  let observer: MutationObserver | null = null;
+  const look = () => {
+    const state = editor.getRootElement()?.getAttribute(BODY_BINDING_ATTR);
+    if (done || (state !== 'live' && state !== 'readonly')) return;
+    done = true;
+    offeredIn.set(editor, binding.id);
+    observer?.disconnect();
+    const model = modelFor(binding.doc);
+    void kept.take(binding.id, mark, (words) => landedIn((id) => model.record(id), myPrincipalId(), words))
+      .then((offers) => offerKept(binding.id, offers), () => undefined);
+  };
+  const unroot = typeof MutationObserver === 'undefined' ? () => undefined : editor.registerRootListener((root) => {
+    observer?.disconnect();
+    if (!root) return;
+    observer = new MutationObserver(look);
+    observer.observe(root, { attributes: true, attributeFilter: [BODY_BINDING_ATTR] });
+    look();
+  });
+  return () => {
+    done = true;
+    observer?.disconnect();
+    unroot();
   };
 }
 

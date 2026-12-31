@@ -34,7 +34,28 @@ diff --git a/packages/desktop/src/renderer/editor/components/media-primitives.ts
  }
  
  // ---------------------------------------------------------------------------
-@@ -383,6 +389,12 @@ export function MediaNodeHeader({
+@@ -349,17 +355,19 @@ export function MediaLightbox({
+       onClick={onClose}
+     >
+       <div
++        data-lightbox-region="" /* moss-multi seam: picture-full-size: under a finger, the whole screen (pictures.css) */
+         className="absolute flex items-center justify-center p-8"
+         style={anchorRegionStyle}
+       >
+         <div
++          data-lightbox-content="" /* moss-multi seam: picture-full-size */
+           className={`relative flex h-fit w-fit items-center justify-center ${
+             constrainContent ? 'max-h-[90vh] max-w-[90vw]' : ''
+           }`}
+           onClick={(e) => e.stopPropagation()}
+         >
+           {showCloseButton ? (
+-            <div className="pointer-events-auto absolute right-2 top-2 z-20">
++            <div data-lightbox-close="" /* moss-multi seam: picture-full-size */ className="pointer-events-auto absolute right-2 top-2 z-20">
+               <MediaHeaderButton
+                 icon={X}
+                 title="Close lightbox"
+@@ -383,6 +391,12 @@ export function MediaNodeHeader({
    children,
  }: MediaNodeHeaderProps): JSX.Element {
    const [editor] = useLexicalComposerContext();
@@ -47,7 +68,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/media-primitives.ts
  
    return (
      <div
-@@ -392,25 +404,27 @@ export function MediaNodeHeader({
+@@ -392,25 +406,27 @@ export function MediaNodeHeader({
      >
        <div className="flex items-center gap-1">
          {children}

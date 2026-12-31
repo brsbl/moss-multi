@@ -49,6 +49,8 @@ export const GROUPS = {
   large: ['j01-large'],
   // Comments on blocks and what a comment composer keeps (large was full).
   commentDrafts: ['j15-comments-drafts'],
+  // Comment words kept on the device and offered back (meaning's WebKit shard was full).
+  commentsKept: ['j15-comments-kept'],
   // Comments on part of a picture: drag, click, keyboard and touch; at rest, open and reshaped.
   pictureAreas: ['j15-picture-areas'],
   // Large markdown pastes, up to 2 MB, each landing whole for a peer.
@@ -97,8 +99,10 @@ export const GROUPS = {
   sheetStacked: ['j23-sheet-stacked'],
   // Comments and agents.
   meaning: ['j15', 'j18'],
-  // The built CLI against the stack, and its pushes into notes being typed in.
-  cli: ['j18-cli', 'j18-agents'],
+  // The built CLI against the stack.
+  cli: ['j18-cli'],
+  // The CLI's pushes into notes being typed in (cli's WebKit shard is full).
+  agents: ['j18-agents'],
   // The folder-watch daemon and sync against the stack.
   sync: ['j18-sync'],
   // The pilot's Mac and Linux replicas, with the Mac offline (T7.P3).

@@ -144,6 +144,7 @@ export function ImageLightbox({
                 goTo(safeIndex - 1);
               }}
               className={NAV_BUTTON_CLASSNAME}
+              data-lightbox-nav="" /* moss-multi seam: picture-full-size: a finger swipes instead (pictures.css) */
               aria-label="Previous image"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -158,7 +159,7 @@ export function ImageLightbox({
               {...gestures /* moss-multi seam: picture-touch */}
             />
             {hasMultiple && (
-              <span className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
+              <span data-lightbox-count="" /* moss-multi seam: picture-full-size */ className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
                 {safeIndex + 1} / {count}
               </span>
             )}
@@ -172,6 +173,7 @@ export function ImageLightbox({
                 goTo(safeIndex + 1);
               }}
               className={NAV_BUTTON_CLASSNAME}
+              data-lightbox-nav="" /* moss-multi seam: picture-full-size */
               aria-label="Next image"
             >
               <ChevronRight className="h-4 w-4" />

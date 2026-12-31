@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { RestoreNoticeBand } from '../history/HistoryView.tsx';
 import { arrangeNotices, classifyConnectionNotice, NOTICE_ACTION, standAboveTrashNotice } from '../notice-stack.ts';
 import { useHeld } from '../comments/held.ts';
+import { KeptPhotosCard } from '../sheet/KeptPhotosCard.tsx';
 import { RefusalAnnouncer, useRefusalMessage } from '../surfaces/RefusalAnnouncer.tsx';
 import { BOTTOM_REGION, keepCaretInNote } from './bottom-row.ts';
 import { NoticeCard, PendingCue, useNotice } from './ConnectionNotice.tsx';
@@ -79,6 +80,7 @@ export function NoticeStack({ docId, trashNotice = false }: { docId: string; tra
       {recover && open.recover ? <UnsavedCard docId={docId} /> : null}
       {arranged.restoreDetails && open.restore ? <RestoreNoticeBand docId={docId} /> : null}
       {lead}
+      {trashNotice ? null : <KeptPhotosCard docId={docId} />}
       {notice === null && cue !== 'hidden' ? <PendingCue docId={docId} cue={cue} /> : null}
     </div>
   );

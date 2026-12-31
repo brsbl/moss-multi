@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./converter": "./src/converter/index.ts",
+    "./convert-note": "./src/convert-note.ts",
     "./excluded-properties": "./src/excluded-properties.ts",
     "./lean-defaults": "./src/lean-defaults.ts",
     "./keep-rule": "./src/keep-rule.ts",
@@ -13,6 +14,7 @@
     "./payload-docs": "./src/payload-docs.ts",
     "./projections": "./src/doc/projections.ts",
     "./fanout": "./src/fanout.ts",
+    "./comment-merge": "./src/doc/comment-merge.ts",
     "./access-epoch": "./src/access-epoch.ts",
     "./registers": "./src/registers.ts",
     "./restore-base": "./src/restore-base.ts",

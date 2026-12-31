@@ -213,6 +213,35 @@ describe('the covered-note guard (T9.58e)', () => {
     }
   });
 
+  it('lets the picture full view over a note go between its pictures on the arrow keys, and nothing else', () => {
+    const uninstall = installCoveredNoteGuard();
+    const field = document.createElement('div');
+    field.setAttribute(BODY_BINDING_ATTR, 'live');
+    field.tabIndex = 0;
+    const lightbox = document.createElement('div');
+    lightbox.setAttribute('data-remote-web-surface-blocking-dialog', 'true');
+    lightbox.setAttribute('data-moss-media-lightbox', '');
+    document.body.appendChild(field);
+    document.body.appendChild(lightbox);
+    const reached: string[] = [];
+    const onDocument = (event: KeyboardEvent): void => { if (event.target === document) reached.push(event.key); };
+    document.addEventListener('keydown', onDocument);
+    try {
+      field.focus();
+      expect(aim(key('ArrowRight'), field), 'the note keeps none of it').toEqual(DROPPED);
+      expect(aim(key('ArrowLeft'), field)).toEqual(DROPPED);
+      expect(aim(key('a'), field), 'a typed key').toEqual(KEPT);
+      expect(aim(key('ArrowRight', { shiftKey: true }), field)).toEqual(DROPPED);
+      expect(aim(key('ArrowDown'), field)).toEqual(DROPPED);
+      expect(reached, 'only the bare arrows reach the full view').toEqual(['ArrowRight', 'ArrowLeft']);
+    } finally {
+      document.removeEventListener('keydown', onDocument);
+      uninstall();
+      field.remove();
+      lightbox.remove();
+    }
+  });
+
   it('exports its own test of an event target, which answers as the guard decides (T9.63)', () => {
     vi.useRealTimers();
     // Looked up by name, so that this file runs before the test is exported.

@@ -6,11 +6,11 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
  import { acquireCommentUiOpenFlag } from '../utils/comment-ui-open-flag';
  import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 +import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
-+import { draftKeyOf, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
++import { draftKeyOf, keepBox, newOpening, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
  
  export interface CommentInputPopoverProps {
    /** Whether the popover is open */
-@@ -62,6 +64,18 @@ export function CommentInputPopover({
+@@ -62,6 +64,19 @@ export function CommentInputPopover({
    const [imageUrls, setImageUrls] = useState<string[]>([]);
    const focusLockReleaseRef = useRef<(() => void) | null>(null);
    const lightboxDismissGuardRef = useRef(false);
@@ -20,6 +20,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
 +  const openDraftKeyRef = useRef<string | null>(null);
 +  const textRef = useRef(text);
 +  textRef.current = text;
++  const opening = useMemo(() => newOpening(), [open]); // moss-multi seam: comments: each open keeps its own words
 +  // moss-multi seam: comments: drafts are kept per note, since a node key or a passage's first 50 characters repeats
 +  // across notes and a draft restored in another note would post there, and on a picture per part (comments.md §15)
 +  const currentDraftKey = useCallback(() => {
@@ -29,7 +30,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
    const resolvedCollisionBoundary = useMemo(
      () => resolveCanvasCollisionBoundary(collisionBoundary, anchorRect),
      [anchorRect, collisionBoundary]
-@@ -114,10 +128,11 @@ export function CommentInputPopover({
+@@ -114,10 +129,11 @@ export function CommentInputPopover({
  
    // Draft save/restore keyed on open state
    useEffect(() => {
@@ -43,7 +44,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
        const drafts = store.get(commentDraftAtom);
        const now = Date.now();
        const expiredKeys: string[] = [];
-@@ -144,8 +159,9 @@ export function CommentInputPopover({
+@@ -144,8 +160,9 @@ export function CommentInputPopover({
        }
      } else {
        // Save draft if text is non-empty, then clear
@@ -55,7 +56,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
        if (key && (text.trim().length > 0 || imageUrls.length > 0)) {
          const drafts = new Map(store.get(commentDraftAtom));
          drafts.set(key, {
-@@ -199,13 +215,12 @@ export function CommentInputPopover({
+@@ -199,13 +216,12 @@ export function CommentInputPopover({
    );
  
    const clearMatchingDraft = useCallback(() => {
@@ -71,7 +72,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
  
    const handleSubmit = (currentText?: string) => {
      const nextText = typeof currentText === 'string' ? currentText : text;
-@@ -214,6 +229,30 @@ export function CommentInputPopover({
+@@ -214,6 +230,30 @@ export function CommentInputPopover({
      const created = onCreate(trimmedText, imageUrls.length > 0 ? imageUrls : undefined);
      if (!created) return;
  
@@ -102,7 +103,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
      // Clear matching draft before closing
      clearMatchingDraft();
  
-@@ -241,6 +280,7 @@ export function CommentInputPopover({
+@@ -241,6 +281,7 @@ export function CommentInputPopover({
    );
  
    return (
@@ -110,7 +111,19 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
      <Popover.Root open={isVisible} onOpenChange={handleRootOpenChange}>
        <Popover.Anchor virtualRef={virtualRef} />
        <Popover.Portal>
-@@ -306,6 +346,7 @@ export function CommentInputPopover({
+@@ -289,7 +330,10 @@ export function CommentInputPopover({
+           <div>
+             <CommentTextInput
+               value={text}
+-              onChange={setText}
++              onChange={(value: string) => { // moss-multi seam: comments (comments.md §16): kept as it is typed
++                setText(value);
++                if (shared) keepBox(noteId, `new:${currentDraftKey() ?? openDraftKeyRef.current ?? ''}`, opening, value);
++              }}
+               onSubmit={handleSubmit}
+               submitDisabled={!hasText && imageUrls.length === 0}
+               autoFocus
+@@ -306,6 +350,7 @@ export function CommentInputPopover({
          </Popover.Content>
        </Popover.Portal>
      </Popover.Root>

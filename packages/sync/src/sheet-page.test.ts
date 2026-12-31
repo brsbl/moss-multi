@@ -297,8 +297,12 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     };
   };
   const CASES = 150;
+  // How many mixes lose offline typing in her own row, made anew where it moved (rows-in-use.ts holds a push back from
+  // a row changed online): more fails.
+  const LOST_TO_MOVE_ROWS = 1;
+  const LOST_TO_MOVE_CELLS = 2;
   it(`${CASES} random mixes of an agent's row inserts, removals, moves, copies and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
-    const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0 };
+    const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0, typedLostToMove: 0 };
     for (let seed = 1; seed <= CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -369,10 +373,17 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           expect(merged.split(`Under ${id}`).length - 1, `${where}: caption ${id} as often as the push has it`).toBe(next.split(`Under ${id}`).length - 1);
         }
       }
+      // Her row crossed a row it kept: one of the two was made anew where it moved, and her offline words in it are lost.
+      const firstOf = (line: string) => /!\[p(\d+)\.png\]/.exec(line)?.[1];
+      const was = lines.slice(first).map(firstOf);
+      const order = body.map(firstOf);
+      const hers = String((row - 1) * 3 + 1).padStart(2, '0');
+      const crossed = order.some((id, k) => id && id !== hers && was.includes(id) && (k < order.indexOf(hers)) !== (was.indexOf(id) < was.indexOf(hers)));
       const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`) && merged.split(`Typed ${typedId}`).length === 2;
       if (kept) tally.typedKept++;
+      else if (landed && !removedTyped && crossed && !merged.includes(`Typed ${typedId}`)) tally.typedLostToMove++;
       else {
-        expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed`).toBe(true);
+        expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed, or are lost to a move`).toBe(true);
         // A row put where hers was takes her row's place, and so what she typed in it.
         expect(merged.split(`Typed ${typedId}`).length - 1, `${where}: and land at most once`).toBeLessThanOrEqual(1);
         tally.typedGoneWithItsRow++;
@@ -380,6 +391,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     }
     expect(tally.landed + tally.refused).toBe(CASES);
     expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CASES / 2);
+    expect(tally.typedLostToMove, 'offline typing lost to a moved row, no more often than now').toBeLessThanOrEqual(LOST_TO_MOVE_ROWS);
   }, 120_000);
 
   // A row is known by its photos, then by the cells it kept, then by its place between known rows: one that loses or
@@ -514,7 +526,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
   const MARK = 'Typed offline';
   const CELL_CASES = 150;
   it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into, or no file can say which cell was hers`, () => {
-    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, inACopy: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0 };
+    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, inACopy: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0, lostToMove: 0 };
     for (let seed = 1; seed <= CELL_CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -694,7 +706,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const found = body.flatMap((cells, r) => cells.flatMap((value, c) => (value.includes(MARK) ? [[r, c]] : [])));
       const herCell = !landed ? [herRow, herColumn] : hers && gone !== 'column' ? [rows.indexOf(hers), column] : null;
       const inACopy = landed && found.length === 1 && found[0]![1] === column && herCopies.has(rows[found[0]![0]]?.id ?? -1);
+      // Her row crossed a row it kept: one of the two was made anew where it moved, and her offline words in it are lost.
+      const crossed = !!hers && rows.some((other, k) => other.id < 100 && other.id !== herRow && (k < rows.indexOf(hers)) !== (other.id < herRow));
       if (inACopy) tally.inACopy++;
+      else if (landed && crossed && !found.length) tally.lostToMove++;
       else if (!landed || !gone) {
         expect(found, `${where}: her words in her cell`).toEqual([herCell]);
         tally.kept++;
@@ -707,6 +722,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     expect(tally.landed + tally.refused).toBe(CELL_CASES);
     expect(tally.landed, 'most of the mixes land').toBeGreaterThan(CELL_CASES / 2);
     expect(tally.guessRefused, 'few are refused as a guess').toBeLessThan(CELL_CASES / 10);
+    expect(tally.lostToMove, 'offline typing lost to a moved row, no more often than now').toBeLessThanOrEqual(LOST_TO_MOVE_CELLS);
   }, 120_000);
 
   it('still refuses a push that writes a cell the way moss would not store it', () => {

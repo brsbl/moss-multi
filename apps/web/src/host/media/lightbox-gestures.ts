@@ -1,6 +1,7 @@
 // Fingers on moss's full view (ImageLightbox): a sideways swipe goes to the next or previous picture, two fingers pinch
 // to zoom (up to 5 times), and one finger moves a zoomed picture. A mouse or a pen keeps moss's own buttons and keys.
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+// The picture's shape, once it loads, is its --picture-ratio: under a finger pictures.css sizes it to the screen.
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from 'react';
 
 const SWIPE = 50;
 const MAX_SCALE = 5;
@@ -26,11 +27,13 @@ export interface LightboxGestures {
   onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
   onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
+  onLoad: (event: SyntheticEvent<HTMLElement>) => void;
 }
 
 /** `step(-1)` and `step(1)` go to the previous and next picture; omitted, a swipe does nothing. `key` names the picture shown. */
 export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): LightboxGestures {
   const [view, setView] = useState<View>(AT_REST);
+  const [ratio, setRatio] = useState<number | null>(null);
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const start = useRef<{ view: View; distance: number; x: number; y: number; pinched: boolean } | null>(null);
   const latest = useRef(view);
@@ -49,9 +52,10 @@ export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): L
     return () => window.removeEventListener('resize', refit);
   }, []);
 
-  // Another picture starts whole.
+  // Another picture starts whole, its shape unknown until it loads.
   useEffect(() => {
     setView(AT_REST);
+    setRatio(null);
     fingers.current.clear();
     start.current = null;
   }, [key]);
@@ -120,6 +124,11 @@ export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): L
     style: {
       touchAction: 'none',
       transform: view === AT_REST ? undefined : `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+      ...(ratio ? { '--picture-ratio': String(ratio) } : {}),
+    } as CSSProperties,
+    onLoad: (event) => {
+      const picture = event.currentTarget as HTMLImageElement;
+      if (picture.naturalWidth > 0 && picture.naturalHeight > 0) setRatio(picture.naturalWidth / picture.naturalHeight);
     },
     onPointerDown,
     onPointerMove,

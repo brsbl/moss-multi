@@ -143,12 +143,12 @@ describe('push --suggest @p:mean-2 @p:agt-1', () => {
     expect(await content(docId, cookieOf(ada))).toBe(next);
   });
 
-  it('a degenerate suggestion is refused like a degenerate push, and one that changes nothing suggests nothing', async () => {
+  it('a suggestion that empties the note is refused like such a push, and one that changes nothing suggests nothing', async () => {
     const ada = await signedUpUser(env, 'suggest-degenerate', 'Ada');
     const docId = await seeded(ada, BODY);
     const agent = await insertAgent(d1.db, ada);
     const base = await content(docId, bearer(agent.key));
-    const wiped = await call('POST', `/api/docs/${docId}/push`, bearer(agent.key), { newText: 'Beans.', baseHash: sha(base), suggest: true });
+    const wiped = await call('POST', `/api/docs/${docId}/push`, bearer(agent.key), { newText: '', baseHash: sha(base), suggest: true });
     expect(wiped.status).toBe(409);
     expect(await wiped.json()).toMatchObject({ ok: false, reason: 'degenerate' });
     const same = await call('POST', `/api/docs/${docId}/push`, bearer(agent.key), { newText: base, baseHash: sha(base), suggest: true });

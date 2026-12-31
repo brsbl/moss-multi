@@ -1,8 +1,9 @@
 // Text typed in a comment thread is handed back, never moved (comments.md §12). The rule compares one record with
 // itself at two moments, and the store keeps each text once, per note, until the person dismisses it.
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { unsavedHere } from '../collab/unacked.ts';
-import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, sameRecord, shownText, stillConfirming, type Stamped } from './held.ts';
+import { dismissHeld, followOpen, handBack, heldNotice, heldOf, lostUnder, offerKept, sameRecord, shownText, stillConfirming, type Stamped } from './held.ts';
+import { kept } from './kept.ts';
 
 const UNWRITTEN = Number.MAX_SAFE_INTEGER;
 const root = (over: Partial<Stamped> = {}): Stamped => ({ id: 'a', author: 'ada', seq: 4, createdAt: 100, ...over });
@@ -126,6 +127,26 @@ it('while a note has a text offered back, a reload or a closed tab asks first; d
   expect(unsavedHere(), 'one left is still kept').toBe('kept');
   dismissHeld('doc-kept', second!.id);
   expect(unsavedHere(), 'the last one dismissed lets go').toBe(null);
+});
+
+it('kept words come back as a card of their own kind and time; the device not keeping them, leaving asks first', () => {
+  const saved = vi.spyOn(kept, 'saved').mockReturnValue(true);
+  offerKept('doc-offered', [
+    { oid: 'o1', box: 'reply:r1', text: 'a reply', at: 1_000 },
+    { oid: 'o2', box: 'edit:c1', text: 'an edit', at: 2_000 },
+    { oid: 'o3', box: 'new:k1', text: 'a comment', at: 3_000 },
+  ]);
+  expect(heldOf('doc-offered').map(({ kind, at, cause }) => [kind, at, cause])).toEqual([['reply', 1_000, 'kept'], ['edit', 2_000, 'kept'], ['comment', 3_000, 'kept']]);
+  expect(unsavedHere(), 'the device keeps them: a reload offers them again').toBe(null);
+  saved.mockReturnValue(false);
+  kept.changed();
+  expect(unsavedHere(), 'storage gave them up').toBe('kept');
+  for (const { id } of heldOf('doc-offered')) dismissHeld('doc-offered', id);
+  expect(unsavedHere()).toBe(null);
+  offerKept('doc-offered', [{ box: 'reply:r1', text: 'never kept', at: 4_000 }]);
+  expect(unsavedHere(), 'one the device could not keep at all').toBe('kept');
+  for (const { id } of heldOf('doc-offered')) dismissHeld('doc-offered', id);
+  saved.mockRestore();
 });
 
 it('a delete confirmation follows the record it was opened on, not its id', () => {

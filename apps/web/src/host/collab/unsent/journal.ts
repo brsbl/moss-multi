@@ -34,6 +34,10 @@ export interface JournalCopy extends JournalEntry {
 }
 
 const PREFIX = 'moss-multi:unsent-journal:';
+/** Words typed in comment boxes (comments/kept.ts): a journal of their own, which a note's adoption never reads. */
+export const COMMENT_PREFIX = 'moss-multi:comment-journal:';
+/** The most one page keeps of comment words, apart from and far under its share for note text. */
+export const COMMENT_BYTES = 64 * 1024;
 /** The most one page keeps in the journal at once: localStorage is the whole origin's, bb's own app included. */
 export const JOURNAL_BYTES = 512 * 1024;
 const STREAM_BYTES = 256 * 1024;
@@ -56,13 +60,13 @@ const isCopy = (value: unknown): value is JournalCopy => {
     && typeof copy.nonce === 'string' && typeof copy.block === 'number' && typeof copy.data === 'string';
 };
 
-/** The account's copies in `storage›, oldest first. */
-function copies(storage: JournalStorage, account: string): { name: string; copy: JournalCopy }[] {
+/** The account's copies in `storage› under `prefix›, oldest first. */
+function copies(storage: JournalStorage, account: string, prefix = PREFIX): { name: string; copy: JournalCopy }[] {
   const found: { name: string; copy: JournalCopy }[] = [];
   try {
     for (let index = 0; index < storage.length; index += 1) {
       const name = storage.key(index);
-      if (!name?.startsWith(PREFIX)) continue;
+      if (!name?.startsWith(prefix)) continue;
       let copy: unknown;
       try {
         copy = JSON.parse(storage.getItem(name) ?? 'null');
@@ -77,9 +81,12 @@ function copies(storage: JournalStorage, account: string): { name: string; copy:
   return found.sort((a, b) => a.copy.at - b.copy.at || a.copy.seq - b.copy.seq);
 }
 
-/** Sign-out: every copy of the account's goes, whoever wrote it. Needs no key. */
+/** Whether `storage› holds comment words of the account's, whoever wrote them. Needs no key. */
+export const commentCopies = (storage: JournalStorage, account: string): boolean => copies(storage, account, COMMENT_PREFIX).length > 0;
+
+/** Sign-out: every copy of the account's goes, note text and comment words, whoever wrote it. Needs no key. */
 export function forgetJournal(storage: JournalStorage, account: string): void {
-  for (const { name } of copies(storage, account)) {
+  for (const { name } of [...copies(storage, account), ...copies(storage, account, COMMENT_PREFIX)]) {
     try {
       storage.removeItem(name);
     } catch {
@@ -96,8 +103,17 @@ export class Journal {
   readonly #mine = new Map<string, number>();
   #bytes = 0;
 
-  constructor(readonly storage: JournalStorage, private readonly key: CryptoKey) {
+  /** Storage refused a copy for want of room: true when this made some, and the copy is tried once more. */
+  onFull: (() => boolean) | null = null;
+
+  /** `byDoc`: names carry the note, so a note's copies are found without reading the others. */
+  constructor(readonly storage: JournalStorage, private readonly key: CryptoKey, private readonly prefix = PREFIX, private readonly limit = JOURNAL_BYTES, private readonly byDoc = false) {
     void this.#make();
+  }
+
+  /** Whether a key stream is ready: a copy refused while none is can be tried again once one is. */
+  get sealing(): boolean {
+    return this.#streams.length > 0;
   }
 
   /** Resolves once a key stream is ready to seal with. */
@@ -121,9 +137,14 @@ export class Journal {
     return this.#making;
   }
 
-  /** Keeps a sealed copy of `data› now; its name, or null when none could be kept (no key stream yet, too large, full). */
+  /**
+   * Keeps a sealed copy of `data› now, in place of the copy under the same owner and seq if there is one; its name, or
+   * null when none could be kept (no key stream yet, too large, full), the earlier copy then staying as it was.
+   */
   write(entry: JournalEntry, data: Uint8Array): string | null {
-    if (this.#bytes + data.byteLength > JOURNAL_BYTES) return null;
+    const name = `${this.prefix}${this.byDoc ? `${entry.doc}:` : ''}${entry.owner}:${entry.seq}`;
+    const before = this.#mine.get(name) ?? 0;
+    if (this.#bytes - before + data.byteLength > this.limit) return null;
     while (this.#streams[0] && this.#streams[0].used + data.byteLength > this.#streams[0].bytes.byteLength) this.#streams.shift();
     const stream = this.#streams[0];
     if (this.#streams.length < 2) void this.#make();
@@ -132,15 +153,19 @@ export class Journal {
     stream.used += Math.ceil(data.byteLength / BLOCK) * BLOCK;
     const sealed = new Uint8Array(data.byteLength);
     for (let index = 0; index < data.byteLength; index += 1) sealed[index] = data[index] ^ stream.bytes[at + index];
-    const name = `${PREFIX}${entry.owner}:${entry.seq}`;
-    const copy: JournalCopy = { ...entry, nonce: bytesToBase64(stream.nonce), block: at / BLOCK, data: bytesToBase64(sealed) };
+    const copy = JSON.stringify({ ...entry, nonce: bytesToBase64(stream.nonce), block: at / BLOCK, data: bytesToBase64(sealed) } satisfies JournalCopy);
     try {
-      this.storage.setItem(name, JSON.stringify(copy));
+      this.storage.setItem(name, copy);
     } catch {
-      return null;
+      try {
+        if (!this.onFull?.()) return null;
+        this.storage.setItem(name, copy);
+      } catch {
+        return null;
+      }
     }
     this.#mine.set(name, data.byteLength);
-    this.#bytes += data.byteLength;
+    this.#bytes += data.byteLength - before;
     return name;
   }
 
@@ -156,9 +181,10 @@ export class Journal {
     this.#bytes -= bytes;
   }
 
-  /** The account's copies, oldest first: this page's and any a gone page left. */
-  list(account: string): { name: string; copy: JournalCopy }[] {
-    return copies(this.storage, account);
+  /** The account's copies, oldest first: this page's and any a gone page left; with `doc›, only that note's. */
+  list(account: string, doc?: string): { name: string; copy: JournalCopy }[] {
+    const found = copies(this.storage, account, this.byDoc && doc !== undefined ? `${this.prefix}${doc}:` : this.prefix);
+    return doc === undefined ? found : found.filter(({ copy }) => copy.doc === doc);
   }
 
   /** A copy's body. One sealed under another key opens as noise, which the claim then drops as unreadable. */

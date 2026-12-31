@@ -271,7 +271,7 @@ describe('pasting several files @p:note-8', () => {
     });
     expect(pasteIntoSheet(editor, paste, files, async (file, signal) => {
       const result = await api.save(pastedFileInput(file, file.name, 'n', signal));
-      return () => medium(result.filename);
+      return { path: result.relativePath, make: () => medium(result.filename) };
     }), 'the Sheet takes the paste').toBe(true);
     await vi.waitFor(() => expect(bodies).toHaveLength(3));
     await vi.waitFor(() => expect(rowsOf(editor)).toEqual([TITLES, ['[pic]/[a.png]', '[b.png]', '[c.png]'], ['', '', '']]));
@@ -288,7 +288,7 @@ describe('pasting several files @p:note-8', () => {
     pasteIntoSheet(editor, paste, files, async (file) => {
       if (unreadable.has(file.name)) throw new DOMException('The file could not be read.', 'NotReadableError');
       if (file.name === 'e.png') throw new AnnouncedRefusal('That file is too large to upload.');
-      return () => medium(file.name);
+      return { path: file.name, make: () => medium(file.name) };
     });
     await vi.waitFor(() => expect(rowsOf(editor)).toEqual([TITLES, ['[a.png]', '', '[c.png]'], ['', '', '']]));
     expect(refusalMessage()).toBe('“b.png”, “d.png” couldn’t be read, so they weren’t added.');

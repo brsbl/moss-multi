@@ -9,7 +9,7 @@ import type { LexicalEditor, SerializedEditorState } from 'lexical';
 import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
-import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
+import { computeMergedTarget, editsOf, isDegenerate, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
 import { align, cellInfo, cellLikeness, cellSummary, fullOf, likeness, pairColumns, type SerializedNode } from '@moss-multi/core/reconcile';
 import { $importNoteBody, createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown, withSheetWidths } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
@@ -23,6 +23,8 @@ export interface PushInput {
   fork?: ForkTarget;
   /** The merge's work; one per push by default. */
   budget?: MergeBudget;
+  /** Called before a push that replaces most of the note or moves blocks lands, so the note as it was is kept first. */
+  keepBefore?: () => void;
 }
 
 export type PushOutcome =
@@ -395,9 +397,20 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
   const base = normalizeEol(input.base);
   const next = normalizeEol(input.newText);
   const current = exportDocMarkdown(live, noteId);
-  const merge = computeMergedTarget(current, base, next, { refuseDegenerate: !input.force, budget });
+  // A push against the doc as it is (nothing changed since its base) lands whole, however much it deletes; the note as
+  // it was is kept first. A push that merges with the doc's own edits keeps the degenerate guard, and so does an empty
+  // file, which is more often a save cut short than a note emptied.
+  const fastForward = withoutFinalEol(current) === withoutFinalEol(base) && next.trim() !== '';
+  const merge = computeMergedTarget(current, base, next, { refuseDegenerate: !input.force && !fastForward, budget });
   if (merge.degenerate) return { ok: false, reason: 'degenerate', deletedRatio: merge.deletedRatio };
   if (merge.target === current) return { ok: true, applied: 0, failedHunks: merge.failedHunks, changed: false };
+  // A table row the push carries unchanged is in the merge as often as in the note now: else half a move landed (a row
+  // lost, or doubled beside someone's change to it or their own move of it). Both halves land, or the push is refused.
+  if (!fastForward) {
+    const rows = (text: string) => text.split('\n').reduce((n, line) => (/^\s*\|/.test(line) && !/^[\s|:-]+$/.test(line) ? n.set(line, (n.get(line) ?? 0) + 1) : n), new Map<string, number>());
+    const [was, pushed, now, merged] = [base, next, current, merge.target].map(rows);
+    if ([...was!].some(([row, n]) => pushed!.get(row) === n && (merged!.get(row) ?? 0) !== (now!.get(row) ?? 0))) throw new ReconcileRefused('unverified', 'a table row this push moves was changed or moved since its base');
+  }
   const target = partsOf(merge.target);
   const expected = withoutFinalEol(target.body);
   const currentParts = partsOf(current);
@@ -422,19 +435,22 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
       admit?.(diff, payloads);
       wrotePayloads = payloads.length > 0;
     };
-    const changedNote = reconcileBody(live, { ...state, root }, origin, admitting, {
-      mutate(doc) {
+    if (fastForward && !input.fork && isDegenerate(base, next, merge.deletedRatio)) input.keepBefore?.();
+    const beside = {
+      mutate(doc: Y.Doc) {
         // Properties are structured, not converted text: they are written only when the push changed the block, and
         // stay as they are when the file's frontmatter block does not parse.
         if (writesProperties) importFrontmatter(doc, target.frontmatter, origin);
       },
-      verify(mirror) {
+      verify(mirror: Parameters<typeof exportMirror>[0]) {
         const body = withoutFinalEol(partsOf(exportMirror(mirror, noteId)).body);
         if (body !== expected && !storedAsMossWrites(expected, body, currentParts.body)) {
           throw new ReconcileRefused('unverified', mismatch(expected, body, currentParts.body));
         }
       },
-    }, undefined, input.fork);
+    };
+    // Blocks moved are written anew where they now are (anchors on them orphan), in one pass: the note is kept first.
+    const changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork, input.fork ? false : () => input.keepBefore?.());
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };
   } catch (error) {
     if (error instanceof ReconcileRefused && error.reason !== 'unverified' && error.reason !== 'moved') {

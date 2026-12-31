@@ -183,7 +183,7 @@ export function UnsavedCard({ docId, extra }: { docId: string; extra?: ReactNode
         return (
           <li key={key} {...{ [COMMENT_HELD_ATTR]: entry.kind }} className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="text-ink-faint">{entry.kind === 'reply' ? 'Reply' : 'Comment edit'} · {timeOf(entry.at)}</span>
+              <span className="text-ink-faint">{entry.kind === 'reply' ? 'Reply' : entry.kind === 'edit' ? 'Comment edit' : 'Comment'} · {timeOf(entry.at)}</span>
               {heldActions(entry, 'Copy')}
             </div>
             {shown[key] ? (

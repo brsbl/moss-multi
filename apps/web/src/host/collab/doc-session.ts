@@ -235,6 +235,9 @@ export function subscribeDocOwners(listener: () => void): () => void {
   return () => ownerListeners.delete(listener);
 }
 
+/** The session this tab holds for `docId`, or null. */
+export const heldSessionOf = (docId: string): DocSession | null => held.get(docId)?.session ?? null;
+
 /** The pane holding `docId` in this tab, or null. */
 export function docOwner(docId: string): object | null {
   return held.get(docId)?.owner ?? null;

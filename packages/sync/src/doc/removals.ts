@@ -628,14 +628,10 @@ function embedText(content: Y.Item['content']): string {
 }
 
 /**
- * What a delete set removes from doc that is still there: words, embeds, their writers and places. Read-only, so no
- * struct is split: safe before the write applies. Null when it removes nothing in the body.
+ * Each live body item a delete set names, with the part of it named. Read-only, so no struct is split: safe before
+ * the write applies.
  */
-export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: RemovalLog, now: number): Scan | null {
-  const root = doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>;
-  const scan = emptyScan(true);
-  const groups = new Map<string, Group & { firstAt: number }>();
-  let any = false;
+export function eachDeleted(doc: Y.Doc, ds: DeleteRanges, visit: (struct: Y.Item, from: number, to: number) => void): void {
   for (const [client, ranges] of ds.clients) {
     const structs = doc.store.clients.get(client);
     if (!structs || structs.length === 0) continue;
@@ -656,57 +652,71 @@ export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: 
         const from = Math.max(0, clock - struct.id.clock);
         const to = Math.min(struct.length, end - struct.id.clock);
         if (to <= from) continue;
-        const content = struct.content;
-        const top = topOf(struct, root);
-        if (!top) continue;
-        let text = '';
-        const embed = isEmbed(content);
-        if (content instanceof Y.ContentString) text = content.str.slice(from, to);
-        else if (!(content instanceof Y.ContentType) && !embed) continue;
-        any = true;
-        const writer = log.writerOf(struct.id.client);
-        if (writer) scan.authors.add(writer);
-        else scan.unknown = true;
-        if (writer && writer !== remover) scan.others = true;
-        const typed = log.typedAt(struct.id.client, struct.id.clock + from);
-        if ((text || embed) && (writer !== remover || typed === null || now - typed > OWN_TYPING_MS)) scan.ownFresh = false;
-        if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && text) scan.typingNow.add(writer);
-        if (embed) {
-          scan.embeds += 1;
-          scan.embedTexts.push((top === struct ? '' : INLINE) + embedText(content));
-        }
-        scan.blocks.add(idOf(top));
-        let left = top.left;
-        while (left && left.deleted) left = left.left;
-        let right = top.right;
-        while (right && right.deleted) right = right.right;
-        if (left) scan.blocks.add(idOf(left));
-        if (right) scan.blocks.add(idOf(right));
-        const key = idOf(top);
-        const whole = top === struct || inRanges(ds, top);
-        const parent = struct.parent as Y.AbstractType<unknown>;
-        const inside = !whole && parent !== root;
-        let group = groups.get(key);
-        if (!group) {
-          const topIndex = indexIn(root, top, 0);
-          group = { key, topIndex, whole, text: '', depth: Infinity, firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) } };
-          groups.set(key, group);
-        }
-        if (inside) {
-          // The shallowest removed point in the block is where its content goes back: a list item's place in its list
-          // (or a table row's in its table), not the words inside it, which go with it. Among those, the earliest.
-          const depth = depthOf(parent, root);
-          const at = indexIn(parent, struct, from);
-          if (depth < group.depth || (depth === group.depth && at < group.firstAt)) {
-            group.depth = depth;
-            group.firstAt = at;
-            group.place = { ...group.place, inline: relJSON(parent, at) };
-          }
-        }
-        if (text) group.text += text;
+        visit(struct, from, to);
       }
     }
   }
+}
+
+/**
+ * What a delete set removes from doc that is still there: words, embeds, their writers and places. Read-only, so no
+ * struct is split: safe before the write applies. Null when it removes nothing in the body.
+ */
+export function scanRemoval(doc: Y.Doc, ds: DeleteRanges, remover: string, log: RemovalLog, now: number): Scan | null {
+  const root = doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>;
+  const scan = emptyScan(true);
+  const groups = new Map<string, Group & { firstAt: number }>();
+  let any = false;
+  eachDeleted(doc, ds, (struct, from, to) => {
+    const content = struct.content;
+    const top = topOf(struct, root);
+    if (!top) return;
+    let text = '';
+    const embed = isEmbed(content);
+    if (content instanceof Y.ContentString) text = content.str.slice(from, to);
+    else if (!(content instanceof Y.ContentType) && !embed) return;
+    any = true;
+    const writer = log.writerOf(struct.id.client);
+    if (writer) scan.authors.add(writer);
+    else scan.unknown = true;
+    if (writer && writer !== remover) scan.others = true;
+    const typed = log.typedAt(struct.id.client, struct.id.clock + from);
+    if ((text || embed) && (writer !== remover || typed === null || now - typed > OWN_TYPING_MS)) scan.ownFresh = false;
+    if (writer && writer !== remover && typed !== null && now - typed <= TYPING_NOW_MS && text) scan.typingNow.add(writer);
+    if (embed) {
+      scan.embeds += 1;
+      scan.embedTexts.push((top === struct ? '' : INLINE) + embedText(content));
+    }
+    scan.blocks.add(idOf(top));
+    let left = top.left;
+    while (left && left.deleted) left = left.left;
+    let right = top.right;
+    while (right && right.deleted) right = right.right;
+    if (left) scan.blocks.add(idOf(left));
+    if (right) scan.blocks.add(idOf(right));
+    const key = idOf(top);
+    const whole = top === struct || inRanges(ds, top);
+    const parent = struct.parent as Y.AbstractType<unknown>;
+    const inside = !whole && parent !== root;
+    let group = groups.get(key);
+    if (!group) {
+      const topIndex = indexIn(root, top, 0);
+      group = { key, topIndex, whole, text: '', depth: Infinity, firstAt: Infinity, place: { inline: null, root: relJSON(root, topIndex) } };
+      groups.set(key, group);
+    }
+    if (inside) {
+      // The shallowest removed point in the block is where its content goes back: a list item's place in its list
+      // (or a table row's in its table), not the words inside it, which go with it. Among those, the earliest.
+      const depth = depthOf(parent, root);
+      const at = indexIn(parent, struct, from);
+      if (depth < group.depth || (depth === group.depth && at < group.firstAt)) {
+        group.depth = depth;
+        group.firstAt = at;
+        group.place = { ...group.place, inline: relJSON(parent, at) };
+      }
+    }
+    if (text) group.text += text;
+  });
   if (!any) return null;
   for (const group of groups.values()) {
     scan.text += group.text;
