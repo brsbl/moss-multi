@@ -572,8 +572,12 @@ export function TableColumnLayoutPlugin(): null {
 
     // moss-multi seam: whole-paste (T3.S6): every write, then every read, then every write.
     for (const table of tables) {
-      balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
-      fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
+      // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table takes its fit alone; moss's column
+      // inference runs only until the table has its columns (and on every other table).
+      if (!fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null)) {
+        balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
+        fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null);
+      }
     }
     const overflowStates = tables.map(measureTableOverflowState);
     for (const state of overflowStates) {

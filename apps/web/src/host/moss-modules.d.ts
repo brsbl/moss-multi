@@ -74,6 +74,8 @@ declare module '@moss-desktop/renderer/editor/AutoArrowPlugin' {
 declare module '@moss-desktop/renderer/editor/plugins/TableColumnLayoutPlugin' {
   /** Moss's narrowest table column. */
   export const TABLE_MIN_COLUMN_WIDTH_PX: number;
+  /** Lays out the editor's tables; a test mounts it inside a composer. */
+  export function TableColumnLayoutPlugin(): null;
 }
 
 declare module '@moss-desktop/renderer/editor/plugins/SafePastePlugin' {

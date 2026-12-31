@@ -67,15 +67,18 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/TableColumnLayoutPlugi
  export const handleTableOverflowKeyDown = (event: KeyboardEvent): boolean => {
    const viewport = event.target;
    if (!(viewport instanceof HTMLElement) ||
-@@ -540,9 +569,18 @@ export function TableColumnLayoutPlugin(): null {
+@@ -540,9 +569,22 @@ export function TableColumnLayoutPlugin(): null {
        { editor }
      );
  
 +    // moss-multi seam: whole-paste (T3.S6): every write, then every read, then every write.
-     for (const table of tables) {
-       balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
--      updateTableOverflowState(table);
-+      fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
++    for (const table of tables) {
++      // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table takes its fit alone; moss's column
++      // inference runs only until the table has its columns (and on every other table).
++      if (!fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null)) {
++        balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
++        fitSheetTable(editor, table, intendedWidthsByTable.get(table) ?? null);
++      }
 +    }
 +    const overflowStates = tables.map(measureTableOverflowState);
 +    for (const state of overflowStates) {
@@ -83,11 +86,13 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/TableColumnLayoutPlugi
 +        applyTableOverflowState(state);
 +      }
 +    }
-+    for (const table of tables) {
+     for (const table of tables) {
+-      balanceTableElement(table, intendedWidthsByTable.get(table) ?? null);
+-      updateTableOverflowState(table);
        const scrollElements = getTableScrollElements(table);
        observeResizeTarget(table);
        if (scrollElements) {
-@@ -625,6 +663,9 @@ export function TableColumnLayoutPlugin(): null {
+@@ -625,6 +667,9 @@ export function TableColumnLayoutPlugin(): null {
        mutationObserver = new MutationObserver((mutations) => {
          let shouldScheduleAll = false;
          let removedNodes = false;
@@ -97,7 +102,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/TableColumnLayoutPlugi
  
          for (const mutation of mutations) {
            if (mutation.type === 'childList' && mutation.removedNodes.length > 0) {
-@@ -654,7 +695,11 @@ export function TableColumnLayoutPlugin(): null {
+@@ -654,7 +699,11 @@ export function TableColumnLayoutPlugin(): null {
              continue;
            }
  
@@ -110,7 +115,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/TableColumnLayoutPlugi
            if (targetTable) {
              scheduleTableLayout(targetTable);
              continue;
-@@ -694,8 +739,13 @@ export function TableColumnLayoutPlugin(): null {
+@@ -694,8 +743,13 @@ export function TableColumnLayoutPlugin(): null {
          attributeFilter: ['data-active']
        });
  

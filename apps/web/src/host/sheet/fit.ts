@@ -7,23 +7,29 @@ import { TABLE_MIN_COLUMN_WIDTH_PX } from '@moss-desktop/renderer/editor/plugins
 import { SHEET_TABLE_ATTR } from '@moss-multi/protocol/dom-contract';
 import { $isSheetTable, isSheetEditor, readIn } from './table.ts';
 
-export function fitSheetTable(editor: LexicalEditor, table: HTMLTableElement, widths: readonly number[] | null): void {
-  if (!isSheetEditor(editor)) return;
-  if (!readIn(editor, () => $isSheetTable($getNearestNodeFromDOMNode(table)))) return;
+/**
+ * Lays a Sheet's table out at its widths' proportions, and says whether it did: a table it laid out takes no other
+ * layout pass (moss's column inference would write widths this then writes back). Writes only what changed.
+ */
+export function fitSheetTable(editor: LexicalEditor, table: HTMLTableElement, widths: readonly number[] | null): boolean {
+  if (!isSheetEditor(editor)) return false;
+  if (!readIn(editor, () => $isSheetTable($getNearestNodeFromDOMNode(table)))) return false;
   const columns = Array.from(table.querySelectorAll(':scope > colgroup > col')).filter(
     (column): column is HTMLTableColElement => column instanceof HTMLTableColElement,
   );
-  if (columns.length === 0) return;
+  if (columns.length === 0) return false;
   // Until someone resizes a column, a Sheet's columns share the page equally.
   const shares = widths && widths.length === columns.length && widths.every((width) => width > 0) ? widths : columns.map(() => 1);
   const total = shares.reduce((sum, width) => sum + width, 0);
-  table.style.width = '100%';
-  table.style.minWidth = `${columns.length * TABLE_MIN_COLUMN_WIDTH_PX}px`;
-  table.style.tableLayout = 'fixed';
+  const minWidth = `${columns.length * TABLE_MIN_COLUMN_WIDTH_PX}px`;
+  if (table.style.width !== '100%') table.style.width = '100%';
+  if (table.style.minWidth !== minWidth) table.style.minWidth = minWidth;
+  if (table.style.tableLayout !== 'fixed') table.style.tableLayout = 'fixed';
   columns.forEach((column, index) => {
     const width = `${((shares[index]! / total) * 100).toFixed(3)}%`;
     if (column.style.width !== width) column.style.width = width;
   });
+  return true;
 }
 
 /**
