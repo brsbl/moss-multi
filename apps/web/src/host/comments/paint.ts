@@ -22,6 +22,7 @@ import { offerKept } from './held.ts';
 import { kept, landedIn } from './kept.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
 import { myPrincipalId } from './people.ts';
+import { watchPictureCuts } from './picture-cut.ts';
 
 const COLORS = [0, 3, 4] as const;
 
@@ -328,6 +329,7 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
     getDefaultStore().sub(commentThreadFilterAtom(binding.id), painter.schedule),
     watchLayout(editor, painter.invalidate),
     offerWhenBound(editor, binding),
+    watchPictureCuts(editor, painter.model),
   ];
   painter.schedule();
   return () => {

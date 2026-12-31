@@ -13,13 +13,14 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/ExternalImagePastePlug
    COMMAND_PRIORITY_NORMAL,
    PASTE_COMMAND,
    type LexicalEditor
-@@ -37,46 +34,19 @@ import {
+@@ -37,46 +34,20 @@ import {
    preflightRemoteImageUrl
  } from '../utils/remote-image-url';
  import { useCurrentNoteId } from '../CurrentNoteIdContext';
 +// moss-multi seam: web-assets (A§16)
 +import { webAssetsInHtml } from '@moss-multi/host/media/web-asset-url';
 +import { $holdInsertionPoint, type HeldInsertionPoint } from '@moss-multi/host/media/held-insertion';
++import { pastesOwnCut } from '@moss-multi/host/comments/picture-cut'; // moss-multi seam: comments (comments.md §15)
  
  const CROSS_NOTE_ASSET_PASTE_CONCURRENCY = 2;
  
@@ -68,7 +69,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/ExternalImagePastePlug
  }
  
  type MossAssetInfo = {
-@@ -127,6 +97,13 @@ function extractAllMossAssetsFromHtml(html: string): MossAssetInfo[] {
+@@ -127,6 +98,13 @@ function extractAllMossAssetsFromHtml(html: string): MossAssetInfo[] {
      seenUrls.add(fullUrl);
      results.push(parsed);
    }
@@ -82,7 +83,16 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/ExternalImagePastePlug
    return results;
  }
  
-@@ -309,6 +286,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
+@@ -245,6 +223,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
+       if (!clipboardData) {
+         return false;
+       }
++      // moss-multi seam: comments (comments.md §15): this tab's own cut pasted back keeps its pictures as they were
++      if (pastesOwnCut(event)) return false;
+ 
+       // Get plain text from clipboard
+       const plainText = clipboardData.getData('text/plain')?.trim() ?? '';
+@@ -309,6 +289,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
              });
            } catch (err) {
              console.warn('[ExternalImagePastePlugin] Cross-note paste failed:', err);
@@ -91,7 +101,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/ExternalImagePastePlug
            }
          })();
  
-@@ -364,6 +343,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
+@@ -364,6 +346,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
              });
            } catch (err) {
              console.warn('[ExternalImagePastePlugin] External image paste failed:', err);
@@ -100,7 +110,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/ExternalImagePastePlug
            }
          })();
  
-@@ -415,7 +396,7 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
+@@ -415,7 +399,7 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
            const imageNode = $createImageNode(saved.relativePath, extractAltFromUrl(pastedUrl));
            selection.insertNodes([imageNode]);
          });

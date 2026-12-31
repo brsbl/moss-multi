@@ -16,7 +16,7 @@ import { createConverterEditor } from '../../src/converter/index.ts';
 import { DocDO } from '../../src/doc-do.ts';
 import { excludedPropertiesFor } from '../../src/excluded-properties.ts';
 import { bindRegisters } from '../../src/registers.ts';
-import { connect, openDoc, start, syncFrame, type Opened, type TestClient } from './do-harness.ts';
+import { connect, openDoc, start, syncFrame, type Opened, type TestClient, type Who } from './do-harness.ts';
 
 const FROM_SERVER = 'from-server';
 const noop = () => {};
@@ -136,6 +136,8 @@ export class Scene {
   readonly peers: Peer[] = [];
   readonly #offline = new Set<Peer>();
   #socket: TestClient | null = null;
+  /** Who the editors' doc socket connects as. */
+  who: Who = { role: 'editor' };
   /** Called after every frame the DocDO receives, refused or not. */
   afterFrame: (() => void) | null = null;
 
@@ -206,7 +208,7 @@ export class Scene {
 
   /** One sync update over an editor's doc socket; a refused frame closes it, and the next frame opens another. */
   async deliver(update: Uint8Array): Promise<FrameVerdict> {
-    if (!this.#socket || this.#socket.closed) this.#socket = await connect(this.opened, { role: 'editor' });
+    if (!this.#socket || this.#socket.closed) this.#socket = await connect(this.opened, this.who);
     const socket = this.#socket;
     const seen = socket.events.length;
     await socket.deliver(syncFrame(2, update));
@@ -217,12 +219,16 @@ export class Scene {
     return { refused: socket.closed ? `closed ${socket.closed.code}` : null };
   }
 
-  /** A message other than a sync frame over the same socket, ahead of the next frame. */
-  async message(bytes: Uint8Array): Promise<void> {
-    if (!this.#socket || this.#socket.closed) {
-      this.#socket = await connect(this.opened, { role: 'editor' });
+  /** A message other than a sync frame over the same socket, ahead of the next frame; with `who`, over a new one. */
+  async message(bytes: Uint8Array, who?: Who): Promise<void> {
+    if (who || !this.#socket || this.#socket.closed) {
+      const socket = await connect(this.opened, who ?? this.who);
       // The reply to the server's step 1 is a sync frame: it goes first, as a provider's does.
-      await this.#socket.pump();
+      await socket.pump();
+      if (!who) this.#socket = socket;
+      await socket.deliver(bytes);
+      await socket.pump();
+      return;
     }
     await this.#socket.deliver(bytes);
     await this.#socket.pump();

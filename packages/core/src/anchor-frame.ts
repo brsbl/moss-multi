@@ -182,6 +182,10 @@ export function positionItem(value: string): Y.ID | null {
   }
 }
 
+/** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
+export const itemPosition = (id: Y.ID): string =>
+  toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: id.client, clock: id.clock }, assoc: 0 })));
+
 export function encodePosition(unit: Unit, assoc: 0 | -1): string {
   const item = { client: unit.item.id.client, clock: unit.item.id.clock + unit.off };
   return toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item, assoc })));
@@ -852,7 +856,7 @@ export class AnchorEngine {
       const ids = lost.get(src)!;
       const fresh = made.get(src)!;
       if (all.get(src) !== 1) continue;
-      const at = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: fresh[0]!.id.client, clock: fresh[0]!.id.clock }, assoc: 0 })));
+      const at = itemPosition(fresh[0]!.id);
       for (const id of ids) out.set(id, { kind: 'block', start: at, end: at, status: 'anchored', quote: this.get(id)!.quote });
     }
   }
@@ -863,15 +867,16 @@ export class AnchorEngine {
     const e = unitAt(this.doc, positionOf(anchor.end));
     if (!s || !e) return detached(anchor);
     if (!s.item.deleted && !e.item.deleted) return null;
-    // A picture this frame deleted: its comments follow its file or detach (#followPictures), never mapped by place
-    // onto a picture made beside it, which may be another copy or another file.
-    if (anchor.kind === 'block' && removedPicture(s.item)) return detached(anchor);
     let quote = anchor.quote;
     try {
       const walk = new Walk(RANGE_BUDGET, this.stats);
       const entries = rangeEntries(s, e, walk);
       const pre = entryTokens(entries, false, view.pre, walk);
       quote = textOf(pre);
+      // A picture this frame deleted: its comments follow its file or detach (#followPictures), never mapped by place
+      // onto a picture made beside it, which may be another copy or another file. Detached with its lost place, so
+      // an undo brings them back.
+      if (anchor.kind === 'block' && removedPicture(s.item)) return this.#lose(view, anchor, s, e, entries, quote, false);
       const mapped = this.#gapMap(view, s, e, pre);
       if (mapped) return anchoredOn(anchor, ...mapped);
       const shrunk = shrink(view, entries, s, e);
@@ -1012,7 +1017,7 @@ export class AnchorEngine {
   }
 
   /** §5.3: orphan with the place the text was lost from, or reattach at once if the frame already restored it. */
-  #lose(view: View, anchor: Anchor, s: Unit, e: Unit, entries: Entry[], quote: string): Anchor {
+  #lose(view: View, anchor: Anchor, s: Unit, e: Unit, entries: Entry[], quote: string, here = true): Anchor {
     const tops: Y.Item[] = [];
     const seen = new Set<Y.Item>();
     for (const { item } of entries) {
@@ -1037,7 +1042,8 @@ export class AnchorEngine {
     if (a < 0 || b <= a) return detached(anchor, quote);
     const lost: LostPlace = { v: 1, segs: place.segs, members: place.members, pre: { ...place.sig, a, b } };
     const orphan: Anchor = { ...detached(anchor, quote), lost };
-    return this.#reattach(orphan, lost) ?? orphan;
+    // `here` false: not matched against this frame's own text, as for a removed picture.
+    return here ? this.#reattach(orphan, lost) ?? orphan : orphan;
   }
 
   /** The segments, members and signature of the place `tops` were deleted from, or null over budget. */
@@ -1418,8 +1424,8 @@ function livePicture(type: Y.AbstractType<unknown>): string | null {
   return typeof src === 'string' ? src : null;
 }
 
-/** The file of a picture decorator deleted in this frame, read before garbage collection, or null. */
-function removedPicture(item: Y.Item): string | null {
+/** The file of a picture decorator, live or deleted in this frame (read before garbage collection), or null. */
+export function removedPicture(item: Y.Item): string | null {
   if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) return null;
   const map = item.content.type._map;
   const read = (key: string): unknown => {

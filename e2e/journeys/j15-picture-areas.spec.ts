@@ -3,7 +3,9 @@
 // highlight; its icon stands in the gutter at the part's height; its author reshapes it by an edge; the keyboard and a
 // phone's touch pick a part too, and a swipe over a picture at rest still scrolls. Unsent words stay with their part,
 // an edge press that changes nothing saves nothing, the card opens clear of the part in a narrow pane, an agent's
-// rename keeps a comment on its picture, and a detached thread names the picture it was on.
+// rename keeps a comment on its picture, and a detached thread names the picture it was on. A cut picture's comments
+// follow it only where that cut is pasted back, from cell to cell too, a hundred at once and the same picture twice
+// each to its own; a copy pasted first, a second paste and an undo move none.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
@@ -606,4 +608,159 @@ test('j15-picture-areas: with the switch off a part shows as a comment on the wh
   // On again: the same part, drawn where it was.
   await areasSwitch(ada, stack.baseUrl, true);
   await expect(area, 'on: the part is back').toHaveCount(1, { timeout: PEER_TIMEOUT });
+});
+
+/** The picture whose alt text is `alt`. */
+const named = (actor: Actor, id: string, alt: string): Locator => ui.body(actor, id).locator(`[data-block-decorator-key]:has(img[alt="${alt}"])`);
+
+/** Selects the pictures named `alts` (the first of each name in the note) as one range, from the first to the last, in the editor itself. */
+async function selectPictures(actor: Actor, id: string, ...alts: string[]): Promise<void> {
+  await ui.body(actor, id).evaluate((element, alts) => {
+    type Node = { getKey(): string; getType(): string; exportJSON(): { altText?: string }; getParent(): Node & { select(a: number, b: number): void }; getIndexWithinParent(): number };
+    const editor = (element as HTMLElement & { __lexicalEditor: { update(fn: () => void, options: object): void; getEditorState(): { _nodeMap: Map<string, Node> } } }).__lexicalEditor;
+    (element as HTMLElement).focus();
+    const order = [...element.querySelectorAll('[data-block-decorator-key]')].map((block) => block.getAttribute('data-block-decorator-key'));
+    editor.update(() => {
+      const images = [...editor.getEditorState()._nodeMap.values()].filter((node) => node.getType() === 'image');
+      const nodes = alts.flatMap((alt) => images.filter((node) => node.exportJSON().altText === alt).sort((a, b) => order.indexOf(a.getKey()) - order.indexOf(b.getKey())).slice(0, 1));
+      if (nodes.length !== alts.length) throw new Error('not every picture is in the note');
+      nodes[0]!.getParent().select(nodes[0]!.getIndexWithinParent(), nodes[nodes.length - 1]!.getIndexWithinParent() + 1);
+    }, { discrete: true });
+  }, alts);
+}
+
+/** A `kind` clipboard event on what is selected in `actor`'s body, as a cut or copy is; returns what it put on the clipboard. */
+async function clip(actor: Actor, id: string, kind: 'cut' | 'copy'): Promise<Record<string, string>> {
+  return ui.body(actor, id).evaluate((element, kind) => {
+    const data = new DataTransfer();
+    element.dispatchEvent(new ClipboardEvent(kind, { bubbles: true, cancelable: true, clipboardData: data }));
+    return Object.fromEntries(data.types.map((type) => [type, data.getData(type)]));
+  }, kind);
+}
+
+/** Pastes `clipboard` on a new line after the line `after` in `actor`'s body, as a paste does. */
+async function pasteAfter(actor: Actor, id: string, after: string, clipboard: Record<string, string>): Promise<void> {
+  // The caret is put at the line's end in the editor itself: a click and End may not have reached it when Enter does.
+  await ui.body(actor, id).evaluate((element, after) => {
+    type Node = { getType(): string; getTextContent(): string; selectEnd(): void };
+    const editor = (element as HTMLElement & { __lexicalEditor: { update(fn: () => void, options: object): void; getEditorState(): { _nodeMap: Map<string, Node> } } }).__lexicalEditor;
+    (element as HTMLElement).focus();
+    editor.update(() => {
+      const line = [...editor.getEditorState()._nodeMap.values()].find((node) => node.getType() === 'paragraph' && node.getTextContent() === after);
+      if (!line) throw new Error('no line ' + after);
+      line.selectEnd();
+    }, { discrete: true });
+  }, after);
+  await actor.page.keyboard.press('Enter');
+  await ui.body(actor, id).evaluate((element, entries) => {
+    const data = new DataTransfer();
+    for (const [type, value] of Object.entries(entries)) data.setData(type, value);
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  }, clipboard);
+}
+
+/** A comment on the whole picture `src`, made as an agent makes one. */
+async function commentOn(actor: Actor, id: string, baseUrl: string, src: string, text: string): Promise<string> {
+  const made = await actor.context.request.post(`/api/docs/${id}/comments`, { headers: { origin: baseUrl }, data: { id: crypto.randomUUID(), text, anchor: { kind: 'block', picture: src } } });
+  expect(made.status(), `a comment on ${src}`).toBe(201);
+  return ((await made.json()) as { comment: { id: string } }).comment.id;
+}
+
+const statusOf = async (actor: Actor, id: string, commentId: string) => (await rows(actor, id)).find((row) => row.id === commentId);
+
+test('j15-picture-areas: a cut picture keeps its comments only where that cut is pasted back: not on a copy pasted first, not on a second paste; an undo puts them back; the emptied line may go first @p:mean-1', async ({ actors, stack }) => {
+  actors.solo('one person moves her own picture; the server checks who removed it');
+  const { id, ada } = await board(actors, stack.baseUrl, undefined, [SEED, 'The last line.'].join('\n\n'));
+  await drag(ada, await addComment(ada, id), [0.1, 0.2, 0.5, 0.6]);
+  await send(ada, 'The collar.');
+  await expect.poll(async () => (await rows(ada, id)).length, { timeout: PEER_TIMEOUT }).toBe(1);
+  const [made] = await rows(ada, id);
+  const areas = ui.body(ada, id).locator(`[data-comment-area="${made!.id}"]`);
+  await expect(areas).toHaveCount(1, { timeout: PEER_TIMEOUT });
+
+  // A copy pasted first is another picture: the comment stays on the original.
+  await selectPictures(ada, id, 'The pattern');
+  await pasteAfter(ada, id, 'Words under the picture.', await clip(ada, id, 'copy'));
+  await expect(named(ada, id, 'The pattern')).toHaveCount(2);
+  await expect(named(ada, id, 'The pattern').first().locator(`[data-comment-area="${made!.id}"]`), 'still on the original').toHaveCount(1, { timeout: PEER_TIMEOUT });
+
+  // Cut and undone: the comment is back on the original, and nothing asks to move it.
+  await selectPictures(ada, id, 'The pattern');
+  await clip(ada, id, 'cut');
+  await expect.poll(async () => (await statusOf(ada, id, made!.id))?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
+  await ada.page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(async () => (await statusOf(ada, id, made!.id))?.status, { timeout: PEER_TIMEOUT, message: 'the undo puts it back' }).toBe('anchored');
+
+  // Cut, the emptied line deleted, and pasted under the last line: the comment follows the pasted picture, with its part.
+  await selectPictures(ada, id, 'The pattern');
+  const clipboard = await clip(ada, id, 'cut');
+  expect(Object.keys(clipboard), 'the cut put the picture on the clipboard').toContain('application/x-lexical-editor');
+  await expect(named(ada, id, 'The pattern'), 'the cut takes the original out').toHaveCount(1);
+  await ada.page.keyboard.press('Backspace');
+  await expect.poll(async () => (await statusOf(ada, id, made!.id))?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
+  await pasteAfter(ada, id, 'The last line.', clipboard);
+  await expect(named(ada, id, 'The pattern')).toHaveCount(2);
+  await expect.poll(async () => statusOf(ada, id, made!.id), { timeout: PEER_TIMEOUT, message: 'the comment follows the pasted picture, with its part' })
+    .toMatchObject({ status: 'anchored', area: made!.area, picture: { src: 'assets/pattern.png' } });
+  await expect(named(ada, id, 'The pattern').last().locator(`[data-comment-area="${made!.id}"]`), 'drawn on the pasted picture, not the copy').toHaveCount(1, { timeout: PEER_TIMEOUT });
+  await expect(areas).toHaveCount(1);
+
+  // A second paste of the same cut is a copy: the comment stays where it is.
+  await pasteAfter(ada, id, 'The last line.', clipboard);
+  await expect(named(ada, id, 'The pattern')).toHaveCount(3);
+  await ada.page.waitForTimeout(1_000);
+  await expect(areas, 'one part, on the first paste').toHaveCount(1);
+  await expect(named(ada, id, 'The pattern').nth(1).locator(`[data-comment-area="${made!.id}"]`)).toHaveCount(0);
+});
+
+test('j15-picture-areas: a picture cut from one table cell and pasted in another keeps its comment @p:mean-1', async ({ actors, stack }) => {
+  actors.solo('one person moves her own picture between cells');
+  const table = ['A mood board.', '| Before | After |', '| --- | --- |', '| ![The pattern](assets/pattern.png) | Here |', '| Left | Right |', 'The last line.'];
+  const { id, ada } = await board(actors, stack.baseUrl, undefined, [table[0], table.slice(1, 5).join('\n'), table[5]].join('\n\n'));
+  const comment = await commentOn(ada, id, stack.baseUrl, 'assets/pattern.png', 'On the cell');
+  await expect.poll(async () => (await statusOf(ada, id, comment))?.status, { timeout: PEER_TIMEOUT }).toBe('anchored');
+  await selectPictures(ada, id, 'The pattern');
+  const clipboard = await clip(ada, id, 'cut');
+  await expect.poll(async () => (await statusOf(ada, id, comment))?.status, { timeout: PEER_TIMEOUT }).toBe('orphaned');
+  await ui.body(ada, id).getByText('Right', { exact: true }).click();
+  await ada.page.keyboard.press('End');
+  await ui.body(ada, id).evaluate((element, entries) => {
+    const data = new DataTransfer();
+    for (const [type, value] of Object.entries(entries)) data.setData(type, value);
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  }, clipboard);
+  await expect.poll(async () => (await statusOf(ada, id, comment))?.status, { timeout: PEER_TIMEOUT, message: 'it follows to the other cell' }).toBe('anchored');
+  await expect(ui.body(ada, id).locator('td, th').filter({ hasText: 'Right' }).locator('img[alt="The pattern"]'), 'the picture is in the other cell').toHaveCount(1);
+});
+
+test('j15-picture-areas: a hundred commented pictures cut and pasted back all keep their comments, the same picture twice each its own @p:mean-1', async ({ actors, stack }) => {
+  const photos = Array.from({ length: 98 }, (_, i) => `![Photo ${i}](assets/photo-${i}.png)`);
+  const { id, ada } = await board(actors, stack.baseUrl, undefined, ['A large board.', '![Twin one](assets/pattern.png)', ...photos, '![Twin two](assets/pattern.png)', 'The last line.'].join('\n\n'));
+  // Comments are made at most 60 a minute a person: Ben, a commenter, makes half of them.
+  const ben = await peer(actors, ada, id, 'ben', 'commenter');
+  // Only the twins' file is uploaded: the photos stand for pictures, and their files are not there.
+  for (const actor of [ada, ben]) actor.expectHttp(404, /\/assets\/photo-\d+\.png$/);
+  for (let i = 0; i < 98; i += 1) await commentOn(i < 48 ? ada : ben, id, stack.baseUrl, `assets/photo-${i}.png`, `On photo ${i}`);
+  // The twins share a file: each gets its comment from its own bar.
+  for (const twin of ['Twin one', 'Twin two']) {
+    const block = named(ada, id, twin);
+    await block.scrollIntoViewIfNeeded();
+    await block.hover();
+    await block.locator('[data-media-node-header] button:has([class*="lucide-sticky-note"])').click({ force: true });
+    await block.locator('[data-picture-area-pick]').click();
+    await send(ada, `On ${twin}`);
+  }
+  await expect.poll(async () => (await rows(ada, id)).filter((row) => row.status === 'anchored').length, { timeout: PEER_TIMEOUT }).toBe(100);
+  await ui.body(ada, id).getByText('A large board.', { exact: true }).click();
+  await ada.page.keyboard.press('ControlOrMeta+a');
+  const clipboard = await clip(ada, id, 'cut');
+  await expect.poll(async () => (await rows(ada, id)).filter((row) => row.status === 'orphaned').length, { timeout: PEER_TIMEOUT }).toBe(100);
+  await ui.body(ada, id).evaluate((element, entries) => {
+    const data = new DataTransfer();
+    for (const [type, value] of Object.entries(entries)) data.setData(type, value);
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  }, clipboard);
+  await expect.poll(async () => (await rows(ada, id)).filter((row) => row.status === 'anchored').length, { timeout: 30_000, message: 'every comment follows, past one frame of follows' }).toBe(100);
+  const twins = (await rows(ada, id)).filter((row) => row.text.startsWith('On Twin'));
+  expect(twins.map((row) => [row.text, row.picture?.alt]).sort(), 'each twin keeps its own').toEqual([['On Twin one', 'Twin one'], ['On Twin two', 'Twin two']]);
 });

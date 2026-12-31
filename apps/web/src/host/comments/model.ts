@@ -3,7 +3,8 @@
 // - the frame engine's overlay: the same pure §5.2 engine the DocDO runs, read-only, on every applied transaction,
 //   so an anchor follows a bold or an Enter in the same frame instead of waiting for the server's re-mint;
 // - pending comments, keyed by the id the composer proposed, shown until the server's record arrives.
-import { AnchorEngine, type Anchor } from '@moss-multi/core/anchor-frame';
+import { AnchorEngine, itemPosition, removedPicture, type Anchor } from '@moss-multi/core/anchor-frame';
+import { pictureOf } from '@moss-multi/core/picture-comment';
 import { fromBase64 } from '@moss-multi/core/tree-anchor';
 import * as Y from 'yjs';
 
@@ -44,7 +45,41 @@ export function liveItem(doc: Y.Doc, value: string): Y.Item | null {
   return item instanceof Y.Item && !item.deleted ? item : null;
 }
 
+const sameItem = (value: string, id: Y.ID): boolean => {
+  const at = itemOf(value);
+  return !!at && at.client === id.client && at.clock === id.clock;
+};
+
 const isLive = (doc: Y.Doc, anchor: Anchor) => liveItem(doc, anchor.start) !== null && liveItem(doc, anchor.end) !== null;
+
+/** The doc session's sender of a model's follows (comments.md §15), told when there are new ones. */
+const followSenders = new WeakMap<Y.Doc, () => void>();
+export function setFollowSender(doc: Y.Doc, send: (() => void) | null): void {
+  if (send) followSenders.set(doc, send);
+  else followSenders.delete(doc);
+}
+
+/**
+ * A cut of this tab's (comments.md §15): the id it put on the clipboard, and the pictures it took, each with its
+ * comments and the place each one's anchor named it at.
+ */
+interface Cut { token: string | null; pictures: { src: string; comments: [id: string, at: string][] }[] | null }
+
+/** The pictures `txn` removed (`placed` false) or put in, in reading order: one walk of the note. */
+function picturesIn(doc: Y.Doc, txn: Y.Transaction, placed: boolean): { item: Y.Item; src: string }[] {
+  const out: { item: Y.Item; src: string }[] = [];
+  const visit = (type: Y.AbstractType<unknown>): void => {
+    for (let at = type._start; at; at = at.right) {
+      if (!(at.content instanceof Y.ContentType)) continue;
+      const src = !placed ? (Y.isDeleted(txn.deleteSet, at.id) ? removedPicture(at) : null)
+        : !at.deleted && at.id.clock >= (txn.beforeState.get(at.id.client) ?? 0) ? pictureOf(at.content.type)?.src : null;
+      if (src) out.push({ item: at, src });
+      visit(at.content.type);
+    }
+  };
+  visit(doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
+  return out;
+}
 
 export class CommentsModel {
   readonly #records = new Map<string, CommentRecord>();
@@ -53,6 +88,14 @@ export class CommentsModel {
   readonly #listeners = new Set<() => void>();
   readonly #engine: AnchorEngine;
   readonly #map: Y.Map<unknown>;
+  /** This tab's last cut, until a paste puts it back; the cut a paste is putting back, until its write. */
+  #cut: Cut | null = null;
+  #pasting: Cut | null = null;
+  /**
+   * Comments to follow the pictures a paste put back, by id: the new picture's position and the removed one's, until
+   * the server moves them.
+   */
+  readonly follows = new Map<string, [position: string, removed: string]>();
 
   constructor(readonly doc: Y.Doc) {
     this.#map = doc.getMap('comments');
@@ -146,13 +189,62 @@ export class CommentsModel {
   }
 
   readonly #onMap = (event: Y.YMapEvent<unknown>): void => {
-    for (const key of event.keysChanged) this.#take(key, this.#map.get(key));
+    for (const key of event.keysChanged) {
+      const value = this.#map.get(key);
+      this.#take(key, value);
+      // Attached anywhere, or deleted: nothing more to ask; a cut so undone is no longer one to paste back.
+      if (!value || (value as Anchor).status === 'anchored') {
+        this.follows.delete(key.slice(2));
+        if (this.#cut?.pictures?.some(({ comments }) => comments.some(([id]) => id === key.slice(2)))) this.#cut = null;
+      }
+    }
     this.#changed();
   };
 
+  /** She is cutting: this tab's next write is the cut. Then the cut put `token`, its own id, on the clipboard. */
+  cutting(token?: string): void {
+    if (token === undefined) this.#cut = { token: null, pictures: null };
+    else if (this.#cut) this.#cut.token = token;
+  }
+
+  /** A paste of the cut `token` names: true when it puts back this tab's last cut, which only the first paste does. */
+  pasting(token: string): boolean {
+    const cut = this.#cut;
+    if (!cut?.pictures?.length || cut.token !== token) return false;
+    this.#cut = null;
+    this.#pasting = cut;
+    return true;
+  }
+
+  /**
+   * A cut's write: the pictures it took and the comments on each. A paste's: when it put back as many pictures with
+   * the same sources in the same order, each one's comments are to follow it (comments.md §15); else nothing moves.
+   */
+  #cutOrPaste(txn: Y.Transaction): void {
+    const pasted = this.#pasting;
+    this.#pasting = null;
+    if (pasted) {
+      const placed = picturesIn(this.doc, txn, true);
+      if (placed.length !== pasted.pictures!.length || placed.some(({ src }, i) => src !== pasted.pictures![i]!.src)) return;
+      placed.forEach(({ item }, i) => { for (const [id, at] of pasted.pictures![i]!.comments) this.follows.set(id, [itemPosition(item.id), at]); });
+      // Once the paste's own write is on its way: the session asks only after the DocDO acknowledges it, so the
+      // pictures it names are there.
+      queueMicrotask(() => followSenders.get(this.doc)?.());
+      return;
+    }
+    const cut = this.#cut!;
+    cut.pictures = picturesIn(this.doc, txn, false).map(({ item, src }) => ({
+      src,
+      comments: [...this.#anchors].filter(([id, anchor]) => anchor.kind === 'block' && anchor.status === 'anchored' && !this.#records.get(id)?.parentId
+        && sameItem(anchor.start, item.id)).map(([id, anchor]) => [id, anchor.start]),
+    }));
+  }
+
   readonly #onTransaction = (txn: Y.Transaction): void => {
     // The first sync builds the whole doc in one transaction; there is nothing to follow yet.
-    if (txn.beforeState.size === 0 || this.#anchors.size === 0) return;
+    if (txn.beforeState.size === 0) return;
+    if (txn.local && (this.#pasting || this.#cut?.pictures === null)) this.#cutOrPaste(txn);
+    if (this.#anchors.size === 0) return;
     let changes: Map<string, Anchor>;
     try {
       changes = this.#engine.frame(txn);

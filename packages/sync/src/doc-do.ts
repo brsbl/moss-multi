@@ -18,7 +18,7 @@ import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-mu
 import type { Spot } from '@moss-multi/core/suggest/apply';
 import {
   bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
-  type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
+  type AnchorMove, type DocLimit, type PictureFollow, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
   attachmentFrom, classifySync, connectCode, deletesCovered, EVERYONE, parseFrame, revocationCode, stateBytesAfter, windowed, WriteRate, type Attachment, type DeleteSet,
@@ -366,6 +366,9 @@ function clientStates(store: Y.Doc['store'], structs: ReturnType<typeof Y.decode
 }
 
 const isOpen = (connection: Connection) => connection.readyState === undefined || connection.readyState === 1;
+
+/** Who a removed picture's comments may follow (comments.md §15): a principal in one sign-in session, else one socket. */
+const followerOf = (attachment: Attachment): string => `${attachment.principalId}:${attachment.sessionId ?? attachment.nonce ?? ''}`;
 
 /** Who a socket's removals are named for: a person, or an agent writing directly. */
 const removerOf = (attachment: Attachment): Remover => ({
@@ -1058,6 +1061,14 @@ export class DocDO extends YServer<SyncEnv> {
       if (roleAtLeast(attachment.role, 'editor')) this.#moves.set(connection, frame.moves);
       return;
     }
+    if (frame.kind === 'follow') {
+      if (!this.#rate.allow(connection)) {
+        connection.close(CLOSE.writeRate, 'write rate');
+        return;
+      }
+      if (roleAtLeast(attachment.role, 'editor') && !this.isReadOnly(connection)) this.#follow(connection, attachment, store, frame.follows);
+      return;
+    }
     if (frame.kind === 'awareness') {
       if (!awarenessTooLarge(frame.bytes, this.#limits.awarenessMaxBytes)) receivePresence(this.document.awareness, connection, message, [...this.getConnections()], (id) => this.#botClient(id));
       return;
@@ -1108,6 +1119,7 @@ export class DocDO extends YServer<SyncEnv> {
       if (changes && !this.isReadOnly(connection)) applying = decoded;
     }
     if (moves && applying) this.#comments?.expectMoves(this.#ownMoves(connection, moves));
+    if (applying) this.#comments?.removing(followerOf(attachment));
     const before = applying ? clientStates(this.document.store, applying.structs) : null;
     // A frame that removes words is read before it applies: once applied, a deleted block forgets its text.
     if (applying && applying.ds.clients.size > 0) {
@@ -1122,6 +1134,7 @@ export class DocDO extends YServer<SyncEnv> {
     } finally {
       this.#frameDeletes = undefined;
       this.#comments?.expectMoves(undefined);
+      this.#comments?.removing(null);
       if (before) this.#noteWritten(connection, before);
     }
     if (frame.kind === 'sync') this.#afterFrame(connection, store, applying ? applying.structs : []);
@@ -1145,6 +1158,18 @@ export class DocDO extends YServer<SyncEnv> {
       if (ranges.length > WRITTEN_RANGES) ranges.shift();
       written.set(client, ranges);
     }
+  }
+
+  /**
+   * Comments a picture's removal detached follow the pictures its remover's paste put back (comments.md §15). The
+   * remover is a principal in one sign-in session, so a reconnect of the tab still counts; DocComments checks the rest.
+   */
+  #follow(connection: Connection, attachment: Attachment, store: DocStore, follows: PictureFollow[]): void {
+    if (!this.#comments || holdsOf(store).size > 0 || store.meta('deleted') === '1') return;
+    const written = this.#written.get(connection);
+    const own = (item: Y.Item) => this.#removals?.log.writerOf(item.id.client) === attachment.principalId
+      || !!written?.get(item.id.client)?.some(([from, to]) => item.id.clock >= from && item.id.clock < to);
+    this.#comments.follow(followerOf(attachment), follows, own);
   }
 
   /**
