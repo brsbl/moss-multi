@@ -302,7 +302,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
   const LOST_TO_MOVE_ROWS = 1;
   const LOST_TO_MOVE_CELLS = 2;
   it(`${CASES} random mixes of an agent's row inserts, removals, moves, copies and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
-    const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0, typedLostToMove: 0 };
+    const tally = { landed: 0, refused: 0, typedKept: 0, typedGoneWithItsRow: 0, typedLostToMove: 0, typedKeptWhereItWas: 0 };
     for (let seed = 1; seed <= CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -382,6 +382,8 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`) && merged.split(`Typed ${typedId}`).length === 2;
       if (kept) tally.typedKept++;
       else if (landed && !removedTyped && crossed && !merged.includes(`Typed ${typedId}`)) tally.typedLostToMove++;
+      // Or the row made anew is hers, and the old one stays where it was, holding only her words (the keep rule, T9.57).
+      else if (landed && !removedTyped && crossed && merged.split(`Typed ${typedId}`).length === 2) tally.typedKeptWhereItWas++;
       else {
         expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed, or are lost to a move`).toBe(true);
         // A row put where hers was takes her row's place, and so what she typed in it.
@@ -526,7 +528,7 @@ describe('an agent edits a table of dropped pictures while someone types beside 
   const MARK = 'Typed offline';
   const CELL_CASES = 150;
   it(`${CELL_CASES} random mixes of what an agent does to cells, rows and columns with her offline typing in any cell: her words stay in their cell unless the agent removed its row or column or cleared the text she typed into, or no file can say which cell was hers`, () => {
-    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, inACopy: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0, lostToMove: 0 };
+    const tally = { landed: 0, refused: 0, guessRefused: 0, kept: 0, inACopy: 0, goneWithItsRowOrColumn: 0, inItsRowsPlace: 0, lostToMove: 0, keptWhereItWas: 0 };
     for (let seed = 1; seed <= CELL_CASES; seed++) {
       const rand = random(seed);
       const below = (n: number) => Math.floor(rand() * n);
@@ -708,8 +710,11 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const inACopy = landed && found.length === 1 && found[0]![1] === column && herCopies.has(rows[found[0]![0]]?.id ?? -1);
       // Her row crossed a row it kept: one of the two was made anew where it moved, and her offline words in it are lost.
       const crossed = !!hers && rows.some((other, k) => other.id < 100 && other.id !== herRow && (k < rows.indexOf(hers)) !== (other.id < herRow));
+      // Or the old row stays where it was, holding only her cell (the keep rule, T9.57).
+      const keptAlone = found.length === 1 && body[found[0]![0]]!.length < width;
       if (inACopy) tally.inACopy++;
       else if (landed && crossed && !found.length) tally.lostToMove++;
+      else if (landed && crossed && keptAlone) tally.keptWhereItWas++;
       else if (!landed || !gone) {
         expect(found, `${where}: her words in her cell`).toEqual([herCell]);
         tally.kept++;
