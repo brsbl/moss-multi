@@ -39,8 +39,6 @@ import { heardRestore } from './restore-notice.ts';
 import { heardHistoryDot } from '../history/history-dot.ts';
 import { heardRemoval } from '../history/removal-notice.ts';
 import { clearUndoOf } from './undo.ts';
-import { parseKeptWords } from '@moss-multi/protocol/kept-words';
-import { heardKeptWords, type KeptBlockId } from './kept-words.ts';
 import { forgetOwnDeaths, newWindowId, Receipts, redoInPlace, releaseHomes, retireWindow, takeRetired } from './kept-receipts.ts';
 import { offerUnsaved } from './suggest/mode.ts';
 import { ACCOUNT_PARAM, type HandBackReason } from '@moss-multi/protocol/unsent';
@@ -523,10 +521,6 @@ export class DocSession {
   readonly #window = newWindowId();
   readonly #retires: string | null;
   readonly #receipts: Receipts;
-  /** The person signed in here, so a kept-words notice knows whose words are this window's. */
-  self: string | null = null;
-  /** Maps a kept block to the Lexical node that shows it; the pane sets it from the editor's binding. */
-  keptNode: ((block: KeptBlockId) => string | null) | null = null;
   /** Unacked edits kept on the device until acked, and what earlier sessions left there (unsent/keeper.ts). */
   readonly #unsent: UnsentKeeper;
   /** The last write refusal's reason, and whether a large paste was cut by it (its rollback owns that text). */
@@ -1450,9 +1444,6 @@ export class DocSession {
       }, 0);
     } else if (event.t === 'handback') {
       offerUnsaved(this.docId, event.blocks.filter((block) => typeof block === 'string'));
-    } else if (event.t === 'kept-words') {
-      const kept = parseKeptWords(event);
-      if (kept) heardKeptWords(this.docId, kept, this.self, this.keptNode?.(kept.block) ?? null);
     } else if (event.t === 'doc-deleted') {
       this.end('deleted');
     } else if (event.t === 'restored') {

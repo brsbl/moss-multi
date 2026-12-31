@@ -30,8 +30,7 @@ import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
 import { Handbacks, textMissing } from './doc/handback.ts';
 import { AgentWrites } from './doc/agent-writes.ts';
-import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn, writersOf } from './keep-rule.ts';
-import type { KeptWordsEvent, KeptWordsPerson } from '@moss-multi/protocol/kept-words';
+import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn } from './keep-rule.ts';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
@@ -76,16 +75,12 @@ export const VERSION_RESTORE = 'version-restore';
 
 /** Writes that are not a person's or an agent's edit, so a note's first one does not switch its form (T9.57). */
 const UNEDITED = new Set<string>([SERVER_SEED, 'frontmatter-migration', JANITOR]);
-/** At most one version for kept words this often (A§14 bounds the rest). */
-const KEPT_VERSION_MS = 10 * 60_000;
 /** Marks for one burst of deaths go out together. */
 const MARK_DELAY_MS = 150;
 /** An outdated bundle answers step 1 at once; one that does not is closed after this long. */
 const HANDBACK_WAIT_MS = 10_000;
 /** A receipt is a few dozen characters. */
 const SEEN_MAX_CHARS = 64;
-
-const personOf = (attachment: Attachment): KeptWordsPerson => ({ principalId: attachment.principalId, name: attachment.name, isAgent: attachment.kind === 'agent' });
 
 /** How each of a note's shared types reads, by name: what copyDiffers compares. */
 export function readsOf(doc: Y.Doc): Map<string, string> {
@@ -120,15 +115,6 @@ export function copyDiffers(live: Y.Doc, copy: Y.Doc): string[] {
     if (read(type) !== read(theirs)) differs.push(name);
   }
   return differs;
-}
-
-function parsePerson(json: string): KeptWordsPerson | null {
-  try {
-    const person = JSON.parse(json) as Partial<KeptWordsPerson>;
-    return typeof person.principalId === 'string' && typeof person.name === 'string' ? { principalId: person.principalId, name: person.name, isAgent: person.isAgent === true } : null;
-  } catch {
-    return null;
-  }
 }
 
 /** A CLI push's server write (A§17). */
@@ -594,15 +580,12 @@ export class DocDO extends YServer<SyncEnv> {
   /** Agent writes a person's concurrent words may still clash with (doc/agent-writes.ts). */
   #agentWrites: AgentWrites | null = null;
   #markTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Whom a server write acts for, for the kept-words event: a push's agent, a restorer, an accepting reviewer. */
-  #actor: KeptWordsPerson | null = null;
+  /** The agent a running push acts for (doc/agent-writes.ts). */
+  #actor: { principalId: string; isAgent: boolean } | null = null;
   /** Blocks a transaction of this turn changed, to look for bare text in (bare-text.ts). */
   readonly #bareCheck = new Set<Y.XmlText>();
   /** The base text the running push was made from, for its clash check (doc/agent-writes.ts). */
   #pushBase: string | null = null;
-  /** The last version saved because words were kept, and the one waiting for its turn (A§14 bounds). */
-  #keptVersionAt = 0;
-  #keptVersionTimer: ReturnType<typeof setTimeout> | undefined;
   #comments: DocComments | null = null;
   /** Where a socket's finished paste moved commented text, for its next sync frame (T4.W). */
   readonly #moves = new WeakMap<Connection, AnchorMove[]>();
@@ -2124,17 +2107,10 @@ export class DocDO extends YServer<SyncEnv> {
    */
   acceptSuggestion(input: { id: string; reviewer: Reviewer; actor?: CommentActor; previewHash: string; digest: string; retried?: boolean }): Promise<ReviewResult | ReviewRefusal> {
     return this.#review(input, 'editor', (reviewer) => {
-      // The reviewer is who removed what the accepted record takes out (T9.57 kept-words events).
-      this.#actor = this.#reviewerPerson(input.reviewer, input.actor);
-      let result: ReturnType<typeof acceptRecord>;
-      try {
-        result = acceptRecord(this.document, input.id, { previewHash: input.previewHash, digest: input.digest }, reviewer, {
-          stateCap: this.#limits.stateCapBytes,
-          limit: (update, payloads) => this.#acceptLimit(update, payloads),
-        });
-      } finally {
-        this.#actor = null;
-      }
+      const result = acceptRecord(this.document, input.id, { previewHash: input.previewHash, digest: input.digest }, reviewer, {
+        stateCap: this.#limits.stateCapBytes,
+        limit: (update, payloads) => this.#acceptLimit(update, payloads),
+      });
       if (result.ok) {
         this.#comments?.flush();
         this.#projections?.touch();
@@ -2302,7 +2278,7 @@ export class DocDO extends YServer<SyncEnv> {
           return suggested;
         }
         // The push acts for its agent: what it deletes is held for concurrent words, and a clash is told back (T9.57).
-        this.#actor = { principalId: reviewer.id, name: input.presence?.name ?? input.authorName ?? '', isAgent: true };
+        this.#actor = { principalId: reviewer.id, isAgent: true };
         this.#pushBase = base;
         const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
           (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
@@ -2687,8 +2663,6 @@ export class DocDO extends YServer<SyncEnv> {
         const authorIds = [...this.#versionAuthors];
         const stored: { point: VersionMeta | null } = { point: null };
         let restored: RestoredSpans;
-        // The restorer is who removed what the restore takes out (T9.57 kept-words events).
-        this.#actor = this.#reviewerPerson(input.reviewer, input.actor);
         try {
           restored = restoreContent(this.document, VERSION_RESTORE, target, (diff, payloads) => {
             this.#admitServerWrite(store, diff, payloads);
@@ -2697,9 +2671,7 @@ export class DocDO extends YServer<SyncEnv> {
             if (prepared.staged) store.setMeta(VERSIONS_DIRTY, '1');
             this.#versionTaken(store, Date.now());
           }, base);
-          this.#actor = null;
         } catch (error) {
-          this.#actor = null;
           if (error instanceof StaleBase) return stale;
           if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'restore-unverified' };
           if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'doc-cap', ...(error.limit === 'state' ? {} : { limit: error.limit }) };
@@ -3139,8 +3111,7 @@ export class DocDO extends YServer<SyncEnv> {
 
   /**
    * After the turn's transactions (T9.57): blocks that died while another window could still type into them are
-   * kept until every such window has confirmed it saw them die; alone, they are collected at once. Blocks kept for
-   * words their deleter never saw are told to every socket, and a version that holds them as ordinary text is due.
+   * kept until every such window has confirmed it saw them die; alone, they are collected at once.
    */
   #settleKeep(): void {
     const keep = this.#keep;
@@ -3149,14 +3120,9 @@ export class DocDO extends YServer<SyncEnv> {
     if (!keep || !store || work.length === 0) return;
     const now = Date.now();
     let marks = false;
-    const events: KeptWordsEvent[] = [];
     const clashes: [Parameters<AgentWrites['rollBack']>[0], Y.XmlText][] = [];
     for (const { txn, origin, seq } of work) {
       const writer = isConnection(origin) ? attachmentOf(origin) : null;
-      const deleter = writer ? personOf(writer) : this.#actor;
-      // The words this write brought are its writer's, whatever presence says yet.
-      const own = new Map<number, KeptWordsPerson>();
-      if (writer) for (const [client, after] of txn.afterState) if (after > (txn.beforeState.get(client) ?? 0)) own.set(client, personOf(writer));
       if (origin === CLI_PUSH && this.#actor?.isAgent && this.#agentWrites) {
         this.#agentWrites.recorded(txn, this.#actor.principalId, seq, now);
         marks = true;
@@ -3171,73 +3137,20 @@ export class DocDO extends YServer<SyncEnv> {
           for (const block of blocks) clashes.push([row, block]);
         }
       }
-      for (const home of keptIn(txn)) {
-        // Words arrived for a block that had died: it leaves the list, and the one who removed it is named from it.
-        const listed = keep.deleterOf(home);
-        keep.revived(home);
-        const by = listed ? parsePerson(listed) : deleter;
-        const writers = this.#writersOf(home, own);
-        if (writers.length) events.push({ t: 'kept-words', block: { client: home.id.client, clock: home.id.clock }, writers, deletedBy: by, at: now });
-      }
+      // Words arrived for a block that had died: it leaves the list.
+      for (const home of keptIn(txn)) keep.revived(home);
       const died = diedIn(txn).filter((home) => isHome(home));
-      if (died.length && keep.died(died, seq, now, deleter ? JSON.stringify(deleter) : null, writer?.window ?? null)) marks = true;
+      if (died.length && keep.died(died, seq, now, writer?.window ?? null)) marks = true;
     }
     for (const [row, block] of clashes) this.#agentWrites?.rollBack(row, block, now);
     if (marks) this.#markSoon();
-    if (events.length) {
-      for (const event of events) for (const connection of this.getConnections()) this.sendCustomMessage(connection, JSON.stringify(event));
-      this.#keptVersion(store);
-    }
   }
 
-  /** Who wrote the live text a kept block holds: each writing client's person, as the note's presence names them. */
   /** Every text block at and under `type`, for the bare-text check. */
   #blocksUnder(type: unknown): void {
     if (!(type instanceof Y.XmlText)) return;
     this.#bareCheck.add(type);
     for (let child = type._start; child; child = child.right) if (!child.deleted && child.content instanceof Y.ContentType) this.#blocksUnder(child.content.type);
-  }
-
-  /** A reviewer acting through a request, as a kept-words event names them. */
-  #reviewerPerson(reviewer: Reviewer, actor?: CommentActor): KeptWordsPerson {
-    const isAgent = (actor as { kind?: string } | undefined)?.kind === 'agent';
-    return { principalId: reviewer.id, name: (reviewer as { name?: string }).name ?? '', isAgent };
-  }
-
-  #writersOf(home: Y.Item, own: ReadonlyMap<number, KeptWordsPerson> = new Map()): KeptWordsPerson[] {
-    const people = new Map<string, KeptWordsPerson>();
-    const states = this.document.awareness.getStates() as Map<number, { user?: { principalId?: unknown; name?: unknown; isAgent?: unknown } }>;
-    for (const client of writersOf(home)) {
-      const user = states.get(client)?.user;
-      let person: KeptWordsPerson | null = own.get(client) ?? null;
-      if (!person && user && typeof user.principalId === 'string') person = { principalId: user.principalId, name: typeof user.name === 'string' ? user.name : '', isAgent: user.isAgent === true };
-      if (!person) {
-        for (const connection of this.getConnections()) {
-          if (this.#written.get(connection)?.has(client)) {
-            const attachment = attachmentOf(connection);
-            if (attachment) person = personOf(attachment);
-            break;
-          }
-        }
-      }
-      person ??= { principalId: '', name: '', isAgent: false };
-      people.set(person.principalId || `client:${client}`, person);
-    }
-    return [...people.values()];
-  }
-
-  /**
-   * Words were kept: a normal version that holds them as ordinary text, which the earlier build restores (T9.57).
-   * At most one each KEPT_VERSION_MS, the next one at the end of that time, within the note's version bounds (A§14).
-   */
-  #keptVersion(store: DocStore): void {
-    if (this.#keptVersionTimer !== undefined) return;
-    const wait = Math.max(0, this.#keptVersionAt + KEPT_VERSION_MS - Date.now());
-    this.#keptVersionTimer = setTimeout(() => {
-      this.#keptVersionTimer = undefined;
-      this.#keptVersionAt = Date.now();
-      void this.#autoVersion(store).catch((error: unknown) => console.error('DocDO could not store the version of kept words', error));
-    }, wait);
   }
 
   /**

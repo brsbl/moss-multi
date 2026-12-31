@@ -9,7 +9,6 @@
     "./dom-contract": "./src/dom-contract.ts",
     "./experiments": "./src/experiments.ts",
     "./html-frame": "./src/html-frame.ts",
-    "./kept-words": "./src/kept-words.ts",
     "./limits": "./src/limits.ts",
     "./media": "./src/media.ts",
     "./picture-area": "./src/picture-area.ts",

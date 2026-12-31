@@ -120,20 +120,6 @@ export function lostOnArrival(doc: Y.Doc, structs: readonly (Y.Item | Y.GC | Y.S
   return false;
 }
 
-/** The client ids whose live text `home` holds: whose words were kept in it. */
-export function writersOf(home: Y.Item): number[] {
-  const clients = new Set<number>();
-  const walk = (type: Y.AbstractType<unknown>) => {
-    for (let child = type._start; child; child = child.right) {
-      if (child.deleted) continue;
-      if (child.countable && !(child.content instanceof Y.ContentType)) clients.add(child.id.client);
-      if (child.content instanceof Y.ContentType) walk(child.content.type as Y.AbstractType<unknown>);
-    }
-  };
-  if (home.content instanceof Y.ContentType) walk(home.content.type as Y.AbstractType<unknown>);
-  return [...clients];
-}
-
 // The window's side of the deleter's holds (T9.57, doc/keep-room.ts): the patched yjs redoes a block this copy
 // removed in place, by putting its insides back, only while these allow it.
 

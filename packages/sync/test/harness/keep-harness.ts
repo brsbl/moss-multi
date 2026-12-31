@@ -197,12 +197,11 @@ export interface SkeletonRow {
   clock: number;
   died: number;
   at: number;
-  deleter: string | null;
   window: string | null;
 }
 
 export function skeletonRows(backing: Backing): SkeletonRow[] {
-  return tableExists(backing, 'keep_skeletons') ? backing.query<SkeletonRow>('SELECT client, clock, died, at, deleter, window FROM keep_skeletons ORDER BY at') : [];
+  return tableExists(backing, 'keep_skeletons') ? backing.query<SkeletonRow>('SELECT client, clock, died, at, window FROM keep_skeletons ORDER BY at') : [];
 }
 
 export interface WindowRow {
@@ -231,10 +230,6 @@ export function blocksHolding(doc: Y.Doc, needle: string): Y.Item[] {
   walk(doc.get('root', Y.XmlText));
   return out;
 }
-
-export type KeptEvent = Extract<ServerEvent, { t: 'kept-words' }>;
-
-export const keptEvents = (client: TestClient): KeptEvent[] => client.events.filter((event): event is KeptEvent => event.t === 'kept-words');
 
 export const refusals = (client: TestClient): ServerEvent[] => client.events.filter((event) => event.t === 'write-refused');
 

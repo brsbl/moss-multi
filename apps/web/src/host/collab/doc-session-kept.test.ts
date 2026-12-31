@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The doc session's side of the keep rule (T9.57, A§10.12): it names its window on the socket, answers the server's
-// marks, offers back what the server hands back or refuses for a block it already let go, and records kept words.
+// marks, offers back what the server hands back or refuses for a block it already let go.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
@@ -25,9 +25,6 @@ const { DocSession } = await import('./doc-session.ts');
 const { clearTerminal } = await import('./terminal.ts');
 const { unsavedOf } = await import('./suggest/mode.ts');
 const { UnsentKeeper } = await import('./unsent/keeper.ts');
-// keep-api:start
-const { keptWordsOf } = await import('./kept-words.ts');
-// keep-api:end
 
 let docs = 0;
 let docId = '';
@@ -169,25 +166,6 @@ describe('text handed back or refused', () => {
     expect(param(latest(), 'retires')).toBeNull();
   });
 });
-
-// keep-api:start
-describe('kept words', () => {
-  const me = { principalId: 'p_me', name: 'Me', isAgent: false };
-  const agent = { principalId: 'p_agent', name: 'Agent', isAgent: true };
-
-  it('records a kept-words event with the block the pane shows', () => {
-    session.self = 'p_me';
-    session.keptNode = (block) => 'node-' + block.client + '-' + block.clock;
-    serverEvent(latest(), { t: 'kept-words', block: { client: 5, clock: 9 }, writers: [me], deletedBy: agent, at: Date.now() });
-    expect(keptWordsOf(docId)).toMatchObject([{ docId, block: { client: 5, clock: 9 }, nodeKey: 'node-5-9', mine: true, byMe: false, deletedBy: agent }]);
-  });
-
-  it('ignores a malformed one', () => {
-    serverEvent(latest(), { t: 'kept-words', block: { client: 5, clock: 9 }, writers: [], deletedBy: null, at: Date.now() });
-    expect(keptWordsOf(docId)).toEqual([]);
-  });
-});
-// keep-api:end
 
 
 describe('Back/Forward with unsent edits', () => {

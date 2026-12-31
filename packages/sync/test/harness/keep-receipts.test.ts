@@ -63,7 +63,6 @@ describe('receipts', () => {
     const [row] = skeletonRows(opened.backing);
     expect(skeletonRows(opened.backing), 'one dead block is listed').toHaveLength(1);
     expect(row!.window).toBe('ada-window-01');
-    expect(JSON.parse(row!.deleter ?? 'null')).toMatchObject({ principalId: 'ada' });
     expect(skeletons(opened), 'its insides are still held').toBe(held + 1);
     vi.advanceTimersByTime(1_000);
     await ben.down();

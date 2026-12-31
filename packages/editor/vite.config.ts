@@ -43,8 +43,6 @@ const SUBSTITUTES: Record<string, string> = {
   [`${repoRoot}apps/web/src/host/comments/PictureAreas.tsx`]: `${here}src/substitutes/picture-areas.tsx`,
   [`${repoRoot}apps/web/src/host/platform/bb-plugin.ts`]: `${here}src/substitutes/bb-plugin-platform.ts`,
   [`${repoRoot}apps/web/src/host/collab/kept-receipts.ts`]: `${here}src/substitutes/kept-receipts.ts`,
-  [`${repoRoot}apps/web/src/host/collab/kept-words.ts`]: `${here}src/substitutes/kept-words.ts`,
-  [`${repoRoot}packages/protocol/src/kept-words.ts`]: `${here}src/substitutes/kept-words.ts`,
 };
 
 /** The frame's CSP requirements (docs/design/editor-embed.md §9); CI's e2e runs the editor under exactly this. */

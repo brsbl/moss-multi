@@ -1,8 +1,7 @@
 // T9.57 (docs/ARCHITECTURE.md §10.12): a delete removes what its author's copy held and nothing else. When someone
 // deletes a line, a list item or a table row, converts a line to a heading, undoes, restores, accepts a suggestion or
 // pushes over a block while another person's words for that block are still in flight, those words stay, on both
-// copies, and the server and every client read the same note. Then the kept-words event: every socket is told whose
-// words were kept and who removed the block.
+// copies, and the server and every client read the same note.
 import { type ElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../src/doc/bases.ts';
@@ -11,7 +10,7 @@ import { exportDocMarkdown } from '../../src/server-doc.ts';
 import { type Opened } from './do-harness.ts';
 import { type LiveClient } from './live-client.ts';
 import {
-  $textWith, ADA_REVIEWER, AGENT, agentPush, blocksHolding, edit, editorText, keptEvents, refusals, removeHolding, room, settle, suggestAndAccept, typeAfter,
+  $textWith, ADA_REVIEWER, edit, editorText, refusals, removeHolding, room, settle, suggestAndAccept, typeAfter,
   without, type Room, type Unit,
 } from './keep-harness.ts';
 
@@ -177,91 +176,3 @@ describe('the loss table: the words another person typed into a removed block st
   }
 });
 
-describe('the kept-words event', () => {
-  const ben = { principalId: 'ben', name: 'Ben', isAgent: false };
-  const ada = { principalId: 'ada', name: 'Ada', isAgent: false };
-
-  /** Every socket's kept-words events for the block that now holds Ben's words. */
-  function told(opened: Opened, clients: LiveClient[]) {
-    const block = blocksHolding(opened.dobj.document, KEPT).at(-1);
-    expect(block, 'a block holds the kept words').toBeDefined();
-    const id = { client: block!.id.client, clock: block!.id.clock };
-    return { id, events: clients.map((client) => keptEvents(client.socket)) };
-  }
-
-  it('reaches every socket, a viewer\'s too, naming Ben as the writer and Ada as the deleter (words late)', async () => {
-    const { opened, ada: a, ben: b, others: [cy] } = await room(LINES, { id: 'cy', name: 'Cy', role: 'viewer' });
-    typeAfter(b.editor, 'Two is here.', WORDS);
-    await b.settle();
-    removeHolding(a.editor, 'Two is here.');
-    await a.up();
-    await b.up();
-    await settle(a, b, cy!);
-    const { id, events } = told(opened, [a, b, cy!]);
-    for (const list of events) {
-      expect(list.filter((event) => event.block.client === id.client && event.block.clock === id.clock)).toEqual([
-        { t: 'kept-words', block: id, writers: [ben], deletedBy: ada, at: expect.any(Number) },
-      ]);
-    }
-  });
-
-  it('reaches every socket when Ada\'s delete arrives after Ben\'s words (spared at merge)', async () => {
-    const { opened, ada: a, ben: b, others: [cy] } = await room(LINES, { id: 'cy', name: 'Cy', role: 'viewer' });
-    typeAfter(b.editor, 'Two is here.', WORDS);
-    removeHolding(a.editor, 'Two is here.');
-    await b.up();
-    await a.up();
-    await settle(a, b, cy!);
-    const { id, events } = told(opened, [a, b, cy!]);
-    for (const list of events) {
-      expect(list.filter((event) => event.block.client === id.client && event.block.clock === id.clock)).toEqual([
-        { t: 'kept-words', block: id, writers: [ben], deletedBy: ada, at: expect.any(Number) },
-      ]);
-    }
-  });
-
-  it('names the agent whose push removed the block', async () => {
-    const { opened, ada: a, ben: b } = await room(LINES);
-    typeAfter(b.editor, 'Two is here.', WORDS);
-    await b.settle();
-    expect(await agentPush(opened, (pulled) => without(pulled, 'Two is here.'))).toMatchObject({ ok: true });
-    await b.up();
-    await settle(a, b);
-    const { events } = told(opened, [a, b]);
-    for (const list of events) {
-      expect(list).toContainEqual({ t: 'kept-words', block: expect.any(Object), writers: [ben], deletedBy: { principalId: AGENT.id, name: AGENT.name, isAgent: true }, at: expect.any(Number) });
-    }
-  });
-
-  it('names the person who restored the version that removed the block', async () => {
-    const at = await room('One.\n\nThree.\n');
-    const test = CASES['restores a version without the line']!;
-    await test.prepare!(at);
-    typeAfter(at.ben.editor, 'Two is here.', WORDS);
-    await at.ben.settle();
-    await test.remove(at);
-    await at.ben.up();
-    await settle(at.ada, at.ben);
-    const { events } = told(at.opened, [at.ada, at.ben]);
-    for (const list of events) {
-      expect(list.length, 'the event is sent').toBeGreaterThan(0);
-      expect.soft(list.at(-1)!.writers, 'Ben is named as the writer').toEqual([ben]);
-      expect.soft(list.at(-1)!.deletedBy, 'the restorer is named').toMatchObject({ principalId: 'ada', isAgent: false });
-    }
-  });
-
-  it('names the person who accepted the suggestion that removed the block', async () => {
-    const at = await room(LINES);
-    typeAfter(at.ben.editor, 'Two is here.', WORDS);
-    await at.ben.settle();
-    await CASES['accepts a suggestion that removes the line']!.remove(at);
-    await at.ben.up();
-    await settle(at.ada, at.ben);
-    const { events } = told(at.opened, [at.ada, at.ben]);
-    for (const list of events) {
-      expect(list.length, 'the event is sent').toBeGreaterThan(0);
-      expect.soft(list.at(-1)!.writers, 'Ben is named as the writer').toEqual([ben]);
-      expect.soft(list.at(-1)!.deletedBy, 'the accepting reviewer is named').toMatchObject({ principalId: 'ada', isAgent: false });
-    }
-  });
-});

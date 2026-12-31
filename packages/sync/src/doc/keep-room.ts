@@ -47,7 +47,6 @@ type SkeletonRow = {
   clock: number;
   died: number;
   at: number;
-  deleter: string | null;
   window: string | null;
   /** The position of the release sent to its deleter's window, or null before one. */
   released: number | null;
@@ -63,7 +62,7 @@ export class KeepRoom {
   constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
     this.#sql = sql;
     sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, open INTEGER NOT NULL, dropped_at INTEGER)');
-    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, deleter TEXT, window TEXT, released INTEGER, asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client, clock))');
+    sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, window TEXT, released INTEGER, asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client, clock))');
   }
 
   #windows(): WindowRow[] {
@@ -71,7 +70,7 @@ export class KeepRoom {
   }
 
   #skeletons(): SkeletonRow[] {
-    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, deleter, window, released, asked FROM keep_skeletons ORDER BY at').toArray();
+    return this.#sql.exec<SkeletonRow>('SELECT client, clock, died, at, window, released, asked FROM keep_skeletons ORDER BY at').toArray();
   }
 
   /** The structs inside listed blocks, which published Yjs would have collected; recounted after any change. */
@@ -180,7 +179,7 @@ export class KeepRoom {
    * still type, they are kept, listed with their position; otherwise collected at once, as today. Returns whether any
    * is kept (a mark is then due).
    */
-  died(homes: Y.Item[], n: number, now: number, deleter: string | null, window: string | null): boolean {
+  died(homes: Y.Item[], n: number, now: number, window: string | null): boolean {
     if (homes.length === 0) return false;
     const own = window !== null && this.#windows().some((row) => row.id === window && row.open);
     if (!own && !this.company(window, now)) {
@@ -190,16 +189,11 @@ export class KeepRoom {
     this.#held = null;
     for (const home of homes) {
       this.#sql.exec(
-        'INSERT INTO keep_skeletons (client, clock, died, at, deleter, window, released, asked) VALUES (?, ?, ?, ?, ?, ?, NULL, 0) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, deleter = excluded.deleter, window = excluded.window, released = NULL, asked = 0',
-        home.id.client, home.id.clock, n, now, deleter, window,
+        'INSERT INTO keep_skeletons (client, clock, died, at, window, released, asked) VALUES (?, ?, ?, ?, ?, NULL, 0) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, window = excluded.window, released = NULL, asked = 0',
+        home.id.client, home.id.clock, n, now, window,
       );
     }
     return true;
-  }
-
-  /** Who removed a listed block (a principal id), for the kept-words event of words arriving after it died. */
-  deleterOf(home: Y.Item): string | null {
-    return this.#sql.exec<{ deleter: string | null }>('SELECT deleter FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock).toArray()[0]?.deleter ?? null;
   }
 
   /** A listed block came back (words arrived for it): it leaves the list. */
