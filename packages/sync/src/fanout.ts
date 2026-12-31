@@ -83,14 +83,14 @@ export async function publishTo(env: FanoutEnv, principalId: string, event: Work
 }
 
 /** One `meta` event per recipient, naming only the ids that recipient can discover. */
-export async function publishRecipients(env: FanoutEnv, recipients: Recipients): Promise<void> {
+export async function publishRecipients(env: FanoutEnv, recipients: Recipients, touch?: true): Promise<void> {
   await Promise.all([...recipients].map(([id, ids]) =>
-    publishTo(env, id, { type: 'meta', docIds: [...ids.docIds], folderIds: [...ids.folderIds] })));
+    publishTo(env, id, { type: 'meta', docIds: [...ids.docIds], folderIds: [...ids.folderIds], ...(touch ? { touch } : {}) })));
 }
 
-/** Each recipient receives only the changed ids they can discover, never a vault-wide batch. */
-export async function publishMeta(env: FanoutEnv, docIds: string[]): Promise<void> {
-  await publishRecipients(env, await collectRecipients(env.DB, { docIds }));
+/** Each recipient receives only the changed ids they can discover, never a vault-wide batch; `touch`: only their time. */
+export async function publishMeta(env: FanoutEnv, docIds: string[], touch?: true): Promise<void> {
+  await publishRecipients(env, await collectRecipients(env.DB, { docIds }), touch);
 }
 
 /** A signed-in socket a trash's hold closed: who, and the share link it came through, if any. */

@@ -31,3 +31,25 @@ export function panelAddressOf(path: unknown): { subPath: string; search: string
   return { subPath, search: share ? `?share=${encodeURIComponent(share)}` : '' };
 }
 
+/**
+ * Keeps the frame on the note bb's address names. The frame also moves by itself (she opens another note in it) and
+ * says where it is, and bb's address follows; so bb's address can come to name a note the frame has since left, and
+ * `load` must then move the frame even to the address it first loaded.
+ */
+export function frameSteer(first: string, load: (path: string) => void) {
+  let shown = first;
+  return {
+    /** bb's address names `path`: Back, Forward, or a link into the panel. */
+    wanted(path: string): void {
+      if (path === shown) return;
+      shown = path;
+      load(path);
+    },
+    /** The frame shows `path`: true when bb's address should follow it. */
+    reported(path: string): boolean {
+      if (path === shown) return false;
+      shown = path;
+      return true;
+    },
+  };
+}

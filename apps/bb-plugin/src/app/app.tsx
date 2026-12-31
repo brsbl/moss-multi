@@ -3,7 +3,7 @@
 // follows the note the frame shows (/plugins/moss-next/notes/d/<id>), so a reload, or another bb tab, reopens that note.
 import { definePluginApp, useBbNavigate } from '@get-bb/plugin-sdk/app';
 import { useEffect, useRef, useState } from 'react';
-import { appPathOf, panelAddressOf } from './address.ts';
+import { appPathOf, frameSteer, panelAddressOf } from './address.ts';
 
 const PAGE = '/api/v1/plugins/moss-next/http/m';
 const PANEL = 'notes';
@@ -13,16 +13,16 @@ function MossNextPage({ subPath, experimental_search: search = '' }: { subPath: 
   const navigate = useBbNavigate();
   const frame = useRef<HTMLIFrameElement>(null);
   const wanted = appPathOf(subPath, search);
-  // The frame loads once; bb's address changing because the frame reported it must not load it again.
-  const shown = useRef(wanted);
-  const [src, setSrc] = useState(() => `${PAGE}?p=${encodeURIComponent(wanted)}`);
+  const pageOf = (path: string) => `${PAGE}?p=${encodeURIComponent(path)}`;
+  // React renders the first address only: a later one is set on the frame itself, since React would skip an address
+  // equal to the one it rendered though the frame has moved on. bb's address changing because the frame reported it
+  // never loads it again.
+  const [src] = useState(() => pageOf(wanted));
+  const [steer] = useState(() => frameSteer(wanted, (path) => {
+    if (frame.current) frame.current.src = pageOf(path);
+  }));
 
-  useEffect(() => {
-    // bb's Back or Forward, or a link into the panel, names another note than the frame shows.
-    if (wanted === shown.current) return;
-    shown.current = wanted;
-    setSrc(`${PAGE}?p=${encodeURIComponent(wanted)}`);
-  }, [wanted]);
+  useEffect(() => steer.wanted(wanted), [steer, wanted]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -31,14 +31,12 @@ function MossNextPage({ subPath, experimental_search: search = '' }: { subPath: 
       if (data?.type !== PATH_MESSAGE) return;
       const address = panelAddressOf(data.path);
       if (!address) return;
-      const path = appPathOf(address.subPath, address.search);
-      if (path === shown.current) return;
-      shown.current = path;
+      if (!steer.reported(appPathOf(address.subPath, address.search))) return;
       navigate.toPluginPanel(PANEL, { subPath: address.subPath, replace: true, experimental_search: address.search || undefined });
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [navigate]);
+  }, [navigate, steer]);
 
   return (
     <iframe

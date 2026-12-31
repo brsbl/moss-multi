@@ -75,13 +75,21 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
   function attach(current: WebSocket) {
     socket = current;
     setConnecting(true);
-    current.onopen = () => {
-      if (!allowed() || socket !== current) return;
+    // Connected once the server answers, not once the socket opens: through bb, the page's socket opens before the
+    // site's (apps/bb-plugin), so an open alone resets nothing, and a site that is down is retried with backoff.
+    let answered = false;
+    const answer = () => {
+      if (answered) return;
+      answered = true;
       attempts = 0;
-      lastPong = Date.now();
       // Includes the initial connection, covering changes between the boot read and this handshake.
       reconcile();
       setConnecting(false);
+    };
+    current.onopen = () => {
+      if (!allowed() || socket !== current) return;
+      lastPong = Date.now();
+      current.send('ping');
       heartbeat = setInterval(() => {
         if (!deps.visible()) return;
         if (Date.now() - lastPong > 60_000) { reconnect(); return; }
@@ -91,6 +99,7 @@ export function subscribeWorkspace(deps: WorkspaceChannelDeps, receive: (event: 
     };
     current.onmessage = (message) => {
       if (!allowed() || socket !== current) return;
+      answer();
       if (message.data === 'pong') { lastPong = Date.now(); return; }
       try {
         const event = parseWorkspaceEvent(JSON.parse(String(message.data)));

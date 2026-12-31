@@ -65,6 +65,18 @@ it('reads the notices again on a metadata push, coalesced, so a notice for a not
   } finally { vi.useRealTimers(); }
 });
 
+it('does not read the notices again when only a note’s updated time changed', async () => {
+  vi.useFakeTimers();
+  try {
+    const { store, calls } = harness([[notice('a')], []]);
+    await store.refresh();
+    for (let i = 0; i < 5; i += 1) store.receive({ type: 'meta', docIds: ['doc-a'], folderIds: [], touch: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls.filter((c) => c.url === '/api/notifications')).toHaveLength(1);
+    expect(store.unread()).toBe(1);
+  } finally { vi.useRealTimers(); }
+});
+
 it('drops a read that was in flight when the session ended, and asks nothing afterwards', async () => {
   vi.useFakeTimers();
   try {
