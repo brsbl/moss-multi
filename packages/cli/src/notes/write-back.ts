@@ -57,6 +57,76 @@ function spans(text: string): Map<string, string> {
   return out;
 }
 
+/**
+ * What a server text says, as the server's own converter writes it: two texts that differ only in layout (an escape
+ * the export drops, a blank line before a table, a final newline, a bullet's mark) mean the same. A fixed title line
+ * goes in after any properties, so a heading at the top of the body stays a heading.
+ */
+export async function meaning(text: string, convert: Convert): Promise<string> {
+  const lines = text.split('\n');
+  const end = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+  const at = end > 0 ? end + 1 : 0;
+  const titled = [...lines.slice(0, at), '# m', '', ...lines.slice(at)].join('\n');
+  return withTail(await convert(titled, true), '');
+}
+
+/** Whether two server texts say the same, layout aside. */
+export async function sameMeaning(a: string, b: string, convert: Convert): Promise<boolean> {
+  return withTail(a, '') === withTail(b, '') || (await meaning(a, convert)) === (await meaning(b, convert));
+}
+
+/**
+ * B with only the hunks of B to X that change what it says: a hunk that is only layout keeps B's spelling. Answers B
+ * itself when X differs from it in layout alone.
+ */
+export async function meaningful(B: string, X: string, convert: Convert): Promise<string> {
+  if (B === X) return X;
+  if (await sameMeaning(B, X, convert)) return B;
+  const Bl = B.split('\n');
+  const Xl = X.split('\n');
+  const { hunks } = lineDiff(Bl, Xl);
+  const base = await meaning(B, convert);
+  const keep: Hunk[] = [];
+  for (const h of hunks) {
+    const one = [...Bl.slice(0, h.a0), ...Xl.slice(h.b0, h.b1), ...Bl.slice(h.a1)].join('\n');
+    if ((await meaning(one, convert)) !== base) keep.push(h);
+  }
+  // Hunks that only together change something (a line split across two) go up together: all of them.
+  if (keep.length === 0) return X;
+  const out: string[] = [];
+  let a = 0;
+  for (const h of keep) {
+    out.push(...Bl.slice(a, h.a0), ...Xl.slice(h.b0, h.b1));
+    a = h.a1;
+  }
+  out.push(...Bl.slice(a));
+  return out.join('\n');
+}
+
+/** to, with the comment markers of marked (a text that says the same as to, in its own layout) carried onto it. */
+export function carryMarkers(marked: string, to: string): string {
+  const markers: { at: number; token: string }[] = [];
+  let clean = '';
+  let last = 0;
+  for (const m of marked.matchAll(MODERN)) {
+    clean += marked.slice(last, m.index);
+    markers.push({ at: clean.length, token: m[0] });
+    last = m.index + m[0].length;
+  }
+  clean += marked.slice(last);
+  // Already in the server's spelling, lines holding only markers aside: as it is.
+  const own = marked.split('\n').filter((l) => l === '' || stripMarkers(l) !== '').map(stripMarkers).join('\n');
+  if (withTail(own, '') === withTail(to, '')) return marked;
+  if (!markers.length) return to;
+  let t = '';
+  let at = 0;
+  for (const m of [...remapMarkers(markers, clean, to)].sort((p, q) => p.at - q.at)) {
+    t += to.slice(at, m.at) + m.token;
+    at = m.at;
+  }
+  return t + to.slice(at);
+}
+
 /** Faults a test plants in the write-back, to see that the checks catch them. */
 export type WriteBackFault = '' | 'cut-neighbours' | 'extra-line';
 
@@ -69,6 +139,9 @@ export type WriteBack = { ok: true; file: string } | { ok: false; reason: string
 export async function writeBack(Fwhole: string, S0: string, S1: string, moss: boolean, convert: Convert, fault: WriteBackFault = ''): Promise<WriteBack> {
   // Only the newlines after the last block changed (an empty paragraph the app keeps there): nothing for the file.
   if (withTail(S0, S1) === S1) return { ok: true, file: Fwhole };
+  // The server's text says what the agreed one says, in its own layout (its export re-spells lines nobody touched):
+  // nothing for the file, which keeps its own spelling.
+  if (fault === '' && (await sameMeaning(S0, S1, convert))) return { ok: true, file: Fwhole };
   const first = await attempt(Fwhole, S0, S1, moss, convert, fault, false);
   if (first.ok || !first.retry) return first;
   // A passage the file lays out its own way (two bold words where the server holds one bold span, say) cannot always
@@ -116,6 +189,16 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     if (last && p + 1 <= last.a1) last.a1 = Math.max(last.a1, q);
     else regions.push({ a0: p + 1, a1: q });
   }
+  // A passage whose change is only layout stays as the file has it.
+  const base = fault === '' ? await meaning(S0, convert) : '';
+  const real: typeof regions = [];
+  for (const r of regions) {
+    const b0 = r.a0 === 0 ? 0 : a2b[r.a0 - 1]! + 1;
+    const b1 = r.a1 >= A.length ? B.length : a2b[r.a1]!;
+    const one = [...A.slice(0, r.a0), ...B.slice(b0, b1), ...A.slice(r.a1)].join('\n');
+    if (fault !== '' || (await meaning(one, convert)) !== base) real.push(r);
+  }
+  regions.splice(0, regions.length, ...real);
   const fmEnd = Fl[0] === '---' ? Fl.indexOf('---', 1) : -1;
   const out = [...Fl];
   const touched: [number, number][] = [];
@@ -189,7 +272,8 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     }
     const rep = replaced === '' ? (newS.length === 0 ? [] : ['']) : replaced.split('\n');
     // The file's passage must change by as many lines as the server's did.
-    if (checked && size(lineDiff(oldF.map(stripMarkers), rep.map(stripMarkers)).hunks) !== size(lineDiff(oldS, newS).hunks)) {
+    // Written as the server has it (plain), the passage may differ in layout too: the read-back below decides.
+    if (checked && !(plain && replaced === Nr) && size(lineDiff(oldF.map(stripMarkers), rep.map(stripMarkers)).hunks) !== size(lineDiff(oldS, newS).hunks)) {
       return { ok: false, reason: 'the passage is laid out differently in the file', retry: laidOut };
     }
     out.splice(f0, f1 - f0, ...rep);
@@ -208,8 +292,8 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     }
     out.splice(Math.min(at, out.length), 0, ...span);
   }
-  // Keep the file's own ending.
-  if (!moved.some(([, b]) => b >= Fl.length)) {
+  // Keep the file's own ending: the server's text has none of its own (its trailing empty paragraphs aside).
+  {
     const want = trailing(Fwhole.split('\n'));
     while (trailing(out) > want && out.length > 1) out.pop();
     while (trailing(out) < want) out.push('');
@@ -221,8 +305,9 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     const after = spans(file);
     for (const [id, words] of before) if (words && after.has(id) && !after.get(id)) return { ok: false, reason: 'a comment would lose its words' };
     // A converter that cannot be reached is a passing failure: it is thrown, and the step runs again later.
+    // What the file says must be what the server's text says; the layout of passages nobody touched is the file's.
     const back = await convert(file, moss);
-    if (withTail(back, S1) !== S1) return { ok: false, reason: 'the passage would not come back the same', retry: laidOut };
+    if (withTail(back, S1) !== S1 && !(await sameMeaning(back, S1, convert))) return { ok: false, reason: 'the passage would not come back the same', retry: laidOut };
   }
   return { ok: true, file };
 }

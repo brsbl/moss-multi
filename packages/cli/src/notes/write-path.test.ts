@@ -969,3 +969,115 @@ describe('the first review', () => {
     expect(readdirSync(join(b.root, 'Journal')).filter((n) => n.endsWith('.aside'))).toEqual([]);
   });
 });
+
+describe('layout', () => {
+  // A converter that writes Markdown its own way, as the server's does: an escaped underscore, a blank line before a
+  // table, - for bullets, one blank line between blocks, no newline at the end.
+  const canon = (t: string) => t.replace(/(?<!\\)_/g, '\\_').replace(/^([^|\n].*)\n(\| )/m, '$1\n\n$2').replace(/^\* /gm, '- ').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+  // The app's editor exports the same note another way: no escape, no blank line before a table, no final newline.
+  const respell = (t: string) => t.replace(/\\_/g, '_').replace(/\n\n\| a/, '\n| a').replace(/\n+$/, '');
+  const NOTE = '# Field\n\nThe snake\\_case name.\nA table:\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\n* first\n* second\n\nLast line';
+  const layoutBox = () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Field'));
+    writeFileSync(b.path('Field'), NOTE);
+    const sync = b.make();
+    const remote = sync.remote;
+    sync.remote = { ...remote, convert: async (f, m) => canon(await remote.convert(f, m)) };
+    return { b, sync };
+  };
+
+  it('an app edit whose export re-spells lines nobody touched writes only the changed line, in the file\'s own spelling', async () => {
+    const { b, sync } = layoutBox();
+    await sync.round();
+    const st = sync.noteOf(join('Field', 'Field.md'))!;
+    b.server.her(st.docId, (t) => respell(t).replace(/[-*] second/, '- second herwren'));
+    await sync.syncNote(st);
+    await sync.syncNote(st);
+    expect(st.stopped).toBeUndefined();
+    expect(b.server.listText(st.docId)).toBe('');
+    // The changed line comes in the server's spelling; every other line keeps the file's.
+    expect(b.file('Field')).toBe(NOTE.replace('* second', '- second herwren'));
+  });
+
+  it('a change that is layout alone, on either side, never stops the note and is never a suggestion', async () => {
+    const { b, sync } = layoutBox();
+    await sync.round();
+    const st = sync.noteOf(join('Field', 'Field.md'))!;
+    b.server.her(st.docId, respell);
+    await sync.syncNote(st);
+    expect(b.file('Field')).toBe(NOTE);
+    // And the file's own re-spelling (an editor that writes - for bullets) sends nothing.
+    writeFileSync(b.path('Field'), NOTE.replace(/^\* /gm, '- '));
+    const before = b.server.docs.get(st.docId)!.text;
+    await sync.syncNote(st);
+    expect(st.stopped).toBeUndefined();
+    expect(b.server.listText(st.docId)).toBe('');
+    expect(b.server.docs.get(st.docId)!.text).toBe(before);
+  });
+
+  it('an agent edit after a re-spelled pull goes up as that edit alone, with no suggestion', async () => {
+    const { b, sync } = layoutBox();
+    await sync.round();
+    const st = sync.noteOf(join('Field', 'Field.md'))!;
+    b.server.her(st.docId, (t) => respell(t).replace(/[-*] first/, '- first herwren'));
+    await sync.syncNote(st);
+    const pulled = b.server.docs.get(st.docId)!.text;
+    writeFileSync(b.path('Field'), b.file('Field').replace('Last line', 'Last line agentedit'));
+    await sync.syncNote(st);
+    await sync.syncNote(st);
+    expect(st.stopped).toBeUndefined();
+    expect(b.server.listText(st.docId)).toBe('');
+    const server = b.server.docs.get(st.docId)!.text;
+    expect(server).toBe(pulled.replace('Last line', 'Last line agentedit'));
+    expect(b.file('Field')).toBe(NOTE.replace('* first', '- first herwren').replace('Last line', 'Last line agentedit'));
+  });
+});
+
+describe('pushes in the server\'s spelling', () => {
+  // The server's push route stores what it is sent and refuses a block that would be stored differently: a push of a
+  // file whose Markdown is not in the server's own form is refused, unless the push carries the converted text.
+  const notes = [
+    '# Table after a line\n\nThe list of parts:\n| Part | Count |\n| --- | --- |\n| Bolt | 4 |\n\nLast line here.\n',
+    '# Plain code fence\n\nBefore the code.\n\n```\nlet a = 1\n```\n\nLast line here.\n',
+    '# Table no gap after\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\nLast line here.\n',
+  ];
+  const strict = (t: string) => t.replace(/^([^|\n].*)\n(\| )/m, '$1\n\n$2').replace(/^```\n(?=[^\n`])/m, '```plaintext\n').replace(/^(\|.*)\n([^|\n])/m, '$1\n\n$2');
+  for (const note of notes) {
+    it('an agent save to "' + note.split('\n')[0] + '" lands, and nothing else of the note changes', async () => {
+      const title = note.split('\n')[0]!.slice(2);
+      const b = box({});
+      mkdirSync(join(b.root, title));
+      writeFileSync(b.path(title), note);
+      const sync = b.make();
+      const remote = sync.remote;
+      const convert = async (f: string, m: boolean) => strict(await remote.convert(f, m));
+      const refuse = (next: string) => {
+        const clean = next.replace(/%%m:[^%\n]+%%/g, '');
+        return clean !== strict(clean);
+      };
+      sync.remote = {
+        ...remote, convert,
+        // A create stores the note in the server's form, as the real one does.
+        create: async (id, input, op) => {
+          const made = await remote.create(id, input, op);
+          if (made === 'taken') return made;
+          b.server.docs.get(id)!.text = strict(b.server.docs.get(id)!.text);
+          return { ...made, content: strict(made.content) };
+        },
+        push: async (id, base, next, op) => (refuse(next) ? { ok: false, reason: 'push-unverified' } as never : remote.push(id, base, next, op)),
+        pushMoss: async (id, input) => (refuse(input.next) ? { ok: false, reason: 'push-unverified' } as never : remote.pushMoss(id, input)),
+      };
+      await sync.round();
+      const st = sync.noteOf(join(title, title + '.md'))!;
+      const before = b.server.docs.get(st.docId)!.text;
+      writeFileSync(b.path(title), note.replace('Last line here.', 'Last line here, agent.'));
+      await sync.syncNote(st);
+      await sync.syncNote(st);
+      expect(st.stopped).toBeUndefined();
+      expect(b.server.listText(st.docId)).toBe('');
+      expect(b.server.docs.get(st.docId)!.text).toBe(before.replace('Last line here.', 'Last line here, agent.'));
+      expect(b.file(title)).toBe(note.replace('Last line here.', 'Last line here, agent.'));
+    });
+  }
+});

@@ -26,7 +26,7 @@ import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced, TooMany
 import { asideText, cleanTemps, ensureId, settleAsides, hashOf, isMossRel, mtimeOf, readId, readRaw, readText, swapFile, type SwapStep, Versions, walkNotes, withEndings, writeNew } from './folder.ts';
 import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
-import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
+import { carryMarkers, type Convert, meaningful, sameMeaning, writeBack, type WriteBackFault } from './write-back.ts';
 
 /** How many of the latest texts the put-back check looks back over. */
 export const RECENT = 30;
@@ -758,7 +758,7 @@ export class NotesSync {
     this.#readNow.set(st.docId, read.F);
     const fileTitle = parseMoss(F).title;
     if (st.stopped) {
-      if (st.stopped.kind === 'twice' || (await this.convert(F, true)) !== S || (fileTitle !== undefined && doc.title !== '' && fileTitle !== doc.title)) {
+      if (st.stopped.kind === 'twice' || !(await sameMeaning(await this.convert(F, true), S, this.convert)) || (fileTitle !== undefined && doc.title !== '' && fileTitle !== doc.title)) {
         this.save(st);
         return;
       }
@@ -840,7 +840,9 @@ export class NotesSync {
     this.versions.save(st.docId, withEndings(st.agreedFile, this.raw(st.rel)));
     const B = st.agreedServer;
     // The newlines after the last block are the app's (empty paragraphs it keeps there): a file cannot hold them.
-    const X = withTail(await this.convert(F, true), B);
+    // Only what the file's save changes counts: a passage that differs from the agreed text in layout alone (the app's
+    // export spells it its own way) keeps the agreed spelling, and is neither sent nor taken as a put-back.
+    const X = await meaningful(B, withTail(await this.convert(F, true), B), this.convert);
     if (X === B && !this.#commentsChanged(st, side)) {
       st.known.push({ file: F, server: X, from: 'file' });
       st.agreedFile = F;
@@ -866,7 +868,8 @@ export class NotesSync {
     // Her words go up where the file puts a passage back, as clean text: the new threads' markers go up with the next
     // save. Otherwise the file's text goes up with its markers, beside its comments.json and the agreed one.
     const putBack = forced.length > 0;
-    const next = putBack ? merge3(B, B, X, forced).M : markedText(F, side.value);
+    // The push goes in the server's spelling, the comment markers carried onto it, so the server stores it as sent.
+    const next = putBack ? merge3(B, B, X, forced).M : carryMarkers(markedText(F, side.value), X);
     st.pending = {
       op: opId(), kind: 'push', base: B, next, file: F, X, B, epoch: st.epoch, comments: stable(side.value), baseComments: st.agreedComments ?? '{}',
       sidecar: { ...side, value: {} }, ...(putBack ? { deferNew: true } : {}),
@@ -926,7 +929,8 @@ export class NotesSync {
     const { M, groups } = merge3(p.B, S2, p.X);
     let T = M;
     for (const g of [...groups].sort((a, b) => b.at - a.at)) T = replaceAt(T, g.at, g.len, g.t);
-    if (T !== S2) {
+    // A difference in layout alone is no suggestion.
+    if (T !== S2 && !(await sameMeaning(T, S2, this.convert))) {
       st.pending = { ...p, op: opId(), kind: 'suggest', base: S2, next: T };
       this.save(st);
       await this.send(st);
@@ -993,7 +997,7 @@ export class NotesSync {
       }
       // A pushed answer places the held comments' markers where the file has them; a read copy knows nothing of them.
       const G = F === st.agreedFile ? withServerMarkers(F, moss, answer?.moss ? new Set() : new Set(st.heldComments)) : null;
-      if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), st.agreedServer) === st.agreedServer) await this.#write(st, F, G, st.agreedServer);
+      if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), '') === withTail(await this.convert(F, true), '')) await this.#write(st, F, G, st.agreedServer);
     }
     this.save(st);
   }
@@ -1064,7 +1068,7 @@ export class NotesSync {
       if (F2 === F) st.title = title;
       return;
     }
-    if (withTail(await this.convert(F2, true), st.agreedServer) !== st.agreedServer) {
+    if (!(await sameMeaning(await this.convert(F2, true), st.agreedServer, this.convert))) {
       st.seenTitle = title;
       await this.stop(st, 'the title "' + title + '" would change the note\'s text when written into the file');
       return;
@@ -1081,11 +1085,19 @@ export class NotesSync {
     if (!file) {
       // The whole note in the file's form, its title line kept: used only when it converts back exactly, and when the
       // file holds no comment's markers, which it would drop.
-      const whole = renderMoss(V, st.title ?? parseMoss(st.agreedFile).title ?? '', []);
-      if (!parseMoss(st.agreedFile).markers.length && withTail(await this.convert(whole, true), V) === V) file = whole;
+      // It ends as the file ends.
+      const whole = withTail(renderMoss(V, st.title ?? parseMoss(st.agreedFile).title ?? '', []), st.agreedFile);
+      if (!parseMoss(st.agreedFile).markers.length && (await sameMeaning(await this.convert(whole, true), V, this.convert))) file = whole;
     }
     if (file === null) {
       await this.stop(st, 'the app\'s changes could not be written into the file exactly (' + (wb.ok ? '' : wb.reason) + ')');
+      return;
+    }
+    if (file === st.agreedFile) {
+      // The server's change was layout alone: the file stays, and the agreed server text is the server's.
+      st.known.push({ file, server: V, from: 'server' });
+      st.agreedServer = V;
+      this.save(st);
       return;
     }
     await this.#write(st, st.agreedFile, file, V);

@@ -1,5 +1,6 @@
 // The notes sync (packages/cli/src/notes) against the real server in the Node harness: the REST routes, the DocDO and
 // PrincipalDO, real D1. Cases where the server's own text differs from what a file can hold.
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,4 +117,48 @@ describe('the notes sync against the real server', () => {
     expect(st.stopped?.why).toBeUndefined();
     expect(await serverText(st.docId)).toContain('three again');
   });
+// Notes whose Markdown is not in the server's own form: an agent's save to one line lands, and nothing else changes.
+  for (const note of [
+    '# Table after a line\n\nThe list of parts:\n| Part | Count |\n| --- | --- |\n| Bolt | 4 |\n\nLast line here.\n',
+    '# Plain code fence\n\nBefore the code.\n\n```\nlet a = 1\n```\n\nLast line here.\n',
+    '# Table no gap after\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\nLast line here.\n',
+    '---\ntags: [a, b]\nstatus: draft\n---\n# Odd shapes\n\nThe snake\\_case name.\n\n\n\n* first\n* second\n  - nested\n\nLast line here.',
+  ]) {
+    const title = note.slice(note.indexOf('# ') + 2, note.indexOf('\n', note.indexOf('# ')));
+    it('an agent save to "' + title + '" lands, the app\'s edit comes back, and neither stops the note', async () => {
+      const root = mkdtempSync(join(scratch, 'notes-'));
+      const stateDir = mkdtempSync(join(scratch, 'state-'));
+      mkdirSync(join(root, title));
+      const path = join(root, title, title + '.md');
+      let stamp = Date.now() / 1000;
+      const save = (text: string) => {
+        writeFileSync(path, text);
+        stamp += 2;
+        utimesSync(path, stamp, stamp);
+      };
+      save(note);
+      const sync = new NotesSync({ root, stateDir, remote: restRemote(client), listInApp: false });
+      await sync.round();
+      const st = sync.noteOf(join(title, title + '.md'))!;
+      const before = await serverText(st.docId);
+      save(note.replace('Last line here.', 'Last line here, agent.'));
+      for (let i = 0; i < 2; i++) await sync.syncNote(st);
+      expect(st.stopped?.why).toBeUndefined();
+      expect(await serverText(st.docId)).toBe(before.replace('Last line here.', 'Last line here, agent.'));
+      expect(readFileSync(path, 'utf8')).toBe(note.replace('Last line here.', 'Last line here, agent.'));
+      // Her edit in the app to the same line: the file takes that line and keeps its own spelling elsewhere.
+      const S = await serverText(st.docId);
+      const next = S.replace('Last line here, agent.', 'Last line here, agent, herwren.');
+      const v = await client.push(st.docId, { newText: next, baseHash: createHash('sha256').update(S).digest('hex'), baseText: S, opId: 'app-edit-' + st.docId.slice(0, 8) });
+      expect(v.ok).toBe(true);
+      for (let i = 0; i < 2; i++) await sync.syncNote(st);
+      expect(st.stopped?.why).toBeUndefined();
+      // The changed line may come in the server's spelling (a blank line before it); every other line is the file's, and so is its ending.
+      const lines = (t: string) => t.split('\n').filter((l) => l !== '');
+      const file = readFileSync(path, 'utf8');
+      expect(lines(file)).toEqual(lines(note.replace('Last line here.', 'Last line here, agent, herwren.')));
+      expect(file.endsWith('\n')).toBe(note.endsWith('\n'));
+    });
+  }
 });
+
