@@ -281,24 +281,32 @@ export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
 }
 
 /**
- * A picture this socket put in that the comments on a cut or moved copy of it may follow (comments.md §15):
- * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position, token], …]]`, the position naming the new picture's
- * embed and the token the one the DocDO wrote on the comment's anchor when that picture's removal detached it.
+ * Comments on pictures this tab cut, to follow the pictures its paste of that cut put back (comments.md §15):
+ * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position], …]]`, the position naming the new picture's embed. At
+ * most FOLLOW_MAX a frame: a larger paste sends several.
  */
 export const FOLLOW_MESSAGE = 9;
 export const FOLLOW_MAX = 64;
 const FOLLOW_MAX_BYTES = 32 * 1024;
 
-export type PictureFollow = [id: string, position: string, token: string];
+export type PictureFollow = [id: string, position: string];
 
-export function encodeFollowFrame(follows: PictureFollow[]): Uint8Array {
-  const body = new TextEncoder().encode(JSON.stringify(follows.slice(0, FOLLOW_MAX)));
+export function encodeFollowFrame(follows: readonly PictureFollow[]): Uint8Array {
+  if (follows.length > FOLLOW_MAX) throw new RangeError('at most FOLLOW_MAX follows a frame');
+  const body = new TextEncoder().encode(JSON.stringify(follows));
   const head = [FOLLOW_MESSAGE];
   writeVarUint(head, body.length);
   const frame = new Uint8Array(head.length + body.length);
   frame.set(head);
   frame.set(body, head.length);
   return frame;
+}
+
+/** `follows` in as many frames as FOLLOW_MAX takes. */
+export function encodeFollowFrames(follows: readonly PictureFollow[]): Uint8Array[] {
+  const frames: Uint8Array[] = [];
+  for (let at = 0; at < follows.length; at += FOLLOW_MAX) frames.push(encodeFollowFrame(follows.slice(at, at + FOLLOW_MAX)));
+  return frames;
 }
 
 /** The follows a frame names, or null when it is not a well-formed follow frame. */
@@ -316,7 +324,7 @@ export function decodeFollowFrame(bytes: Uint8Array): PictureFollow[] | null {
   try {
     const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
     if (!Array.isArray(parsed) || parsed.length > FOLLOW_MAX) return null;
-    const ok = parsed.every((one) => Array.isArray(one) && one.length === 3 && one.every((part) => typeof part === 'string' && part.length <= 200));
+    const ok = parsed.every((one) => Array.isArray(one) && one.length === 2 && one.every((part) => typeof part === 'string' && part.length <= 200));
     return ok ? (parsed as PictureFollow[]) : null;
   } catch {
     return null;

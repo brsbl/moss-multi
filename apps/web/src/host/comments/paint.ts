@@ -18,6 +18,7 @@ import { areaRect, notifyAreas, onShapeGone, PENDING_PICTURE, pendingShape, sett
 import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
+import { watchPictureCuts } from './picture-cut.ts';
 
 const COLORS = [0, 3, 4] as const;
 
@@ -323,6 +324,7 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
     painter.model.subscribe(painter.schedule),
     getDefaultStore().sub(commentThreadFilterAtom(binding.id), painter.schedule),
     watchLayout(editor, painter.invalidate),
+    watchPictureCuts(editor, painter.model),
   ];
   painter.schedule();
   return () => {

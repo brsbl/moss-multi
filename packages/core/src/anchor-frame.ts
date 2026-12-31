@@ -68,11 +68,6 @@ export interface Anchor {
   /** Server-computed at mint, rewritten only on a status change; display only. */
   quote: string;
   lost?: LostPlace;
-  /**
-   * On a comment a picture's removal detached (comments.md §15): a token for that removal and the key of the
-   * picture's source, so the comment can follow a copy of that picture the remover's socket puts back in.
-   */
-  follow?: { token: string; picture: string };
 }
 
 /** A character, decorator or embed: an item and the offset of the unit inside it. */

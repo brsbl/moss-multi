@@ -5,7 +5,7 @@ import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
 import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
 import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
-import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, toBase64, type TextQuote } from '@moss-multi/core/tree-anchor';
+import { BLOCK_CHAR, decodeRelPos, encodeRelPos, findQuote, positionAt, project, toBase64, type TextQuote } from '@moss-multi/core/tree-anchor';
 import { pictureCopy, pictureItemAt, pictureOf, pictureOn, pictureRemoved, picturesWithSource } from '@moss-multi/core/picture-comment';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
@@ -13,7 +13,7 @@ import type { ImportedMarks } from '../server-doc.ts';
 import type { RestoredSpans } from './version-content.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
 import { coerceArea, coerceStoredArea, pictureKey, sameArea, type PictureArea, type StoredArea } from '@moss-multi/protocol/picture-area';
-import type { DocLimit } from '@moss-multi/protocol/sync';
+import type { DocLimit, PictureFollow } from '@moss-multi/protocol/sync';
 
 /** A comment's text, in characters (413 past it). */
 export { COMMENT_TEXT_MAX };
@@ -158,7 +158,10 @@ export class DocComments {
     doc.on('afterTransaction', (txn: Y.Transaction) => {
       if (ENGINE_SKIPPED_ORIGINS.has(txn.origin)) return;
       try {
-        for (const [id, anchor] of this.#engine.frame(txn, this.#moves)) this.#pending.set(id, this.#withFollow(id, anchor));
+        for (const [id, anchor] of this.#engine.frame(txn, this.#moves)) {
+          this.#noteRemoved(id, anchor);
+          this.#pending.set(id, anchor);
+        }
       } catch (error) {
         // The frame has applied; a forged shape the engine cannot read must not stop it persisting.
         console.error('comment anchor engine failed on a frame', error);
@@ -171,42 +174,48 @@ export class DocComments {
   }
 
   /**
-   * A comment this frame detached from a picture it removed carries a token for that removal and the picture's key, so
-   * it can follow the picture when the remover puts a copy back in (follow); an anchored one carries none. Read before
-   * garbage collection, while the removed picture's fields are still there (comments.md §15).
+   * Who removed the picture each detached comment was on, and its source, while it stays detached (comments.md §15):
+   * held here only, so a comment detached again by any later edit keeps it, and one attached anywhere loses it.
    */
-  #withFollow(id: string, anchor: Anchor): Anchor {
+  readonly #removed = new Map<string, { by: string; src: string }>();
+  /** Who writes the frame being applied, for its removals. */
+  #by: string | null = null;
+
+  /** The writer of the next client frame (its principal and sign-in session), or none. */
+  removing(by: string | null): void {
+    this.#by = by;
+  }
+
+  /** Read before garbage collection, while a picture this frame removed still holds its fields. */
+  #noteRemoved(id: string, anchor: Anchor): void {
     if (anchor.status === 'anchored') {
-      if (!anchor.follow) return anchor;
-      const rest = { ...anchor };
-      delete rest.follow;
-      return rest;
+      this.#removed.delete(id);
+      return;
     }
     const before = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
-    if (before?.status !== 'anchored' || before.kind !== 'block') return anchor;
+    if (before?.status !== 'anchored' || before.kind !== 'block' || !this.#by) return;
     const picture = pictureRemoved(this.doc, before.start);
-    return picture ? { ...anchor, follow: { token: followToken(), picture: pictureKey(picture.src) } } : anchor;
+    if (picture) this.#removed.set(id, { by: this.#by, src: picture.src });
   }
 
   /**
-   * Puts a root that a picture's removal detached on a copy of that picture (comments.md §15): only while its anchor
-   * still carries that removal's `token` (so never one deleted, or attached anywhere, since), onto a live picture with
-   * the same source that `own` says the caller's socket put in. True when it moved.
+   * Puts the roots a picture's removal detached on the pictures its remover's paste put back (comments.md §15), all in
+   * one write: each only once, only from `by`, who removed it, only while it is still detached and not deleted, and
+   * only onto a live picture with the very same source that `own` says `by` put in.
    */
-  follow(id: string, position: string, token: string, own: (item: Y.Item) => boolean): boolean {
-    if (!ID.test(id) || this.#pending.has(id)) return false;
+  follow(by: string, follows: readonly PictureFollow[], own: (item: Y.Item) => boolean): void {
     const comments = this.doc.getMap<unknown>('comments');
-    const record = comments.get(`c:${id}`) as CommentRecord | undefined;
-    const anchor = comments.get(`a:${id}`) as Anchor | undefined;
-    if (!record || record.parentId !== undefined || anchor?.status !== 'orphaned' || !anchor.follow || anchor.follow.token !== token) return false;
-    const item = pictureItemAt(this.doc, position);
-    const picture = item ? pictureOf((item.content as Y.ContentType).type) : null;
-    if (!item || !picture || !own(item) || pictureKey(picture.src) !== anchor.follow.picture) return false;
-    const placed = this.#place({ kind: 'block', start: position, end: position });
-    if ('error' in placed) return false;
-    this.#writer.write((map) => map.set(`a:${id}`, placed.anchor));
-    this.#engine.set(id, placed.anchor);
-    return true;
+    const spans: RestoredSpans = {};
+    for (const [id, position] of follows) {
+      const removed = this.#removed.get(id);
+      if (removed?.by !== by || this.#pending.has(id)) continue;
+      this.#removed.delete(id);
+      const record = comments.get(`c:${id}`) as CommentRecord | undefined;
+      const item = pictureItemAt(this.doc, position);
+      if (!record || record.parentId !== undefined || !item || !own(item)) continue;
+      if (pictureOf((item.content as Y.ContentType).type)?.src === removed.src) spans[id] = [item.id, item.id, 'block', BLOCK_CHAR];
+    }
+    this.reanchor(spans);
   }
 
   /** The places the next client frame names for the comments it moved, or none. */
@@ -694,12 +703,6 @@ function safeItem(value: string): Y.ID | null {
   } catch {
     return null;
   }
-}
-
-/** A removal's token: unguessable, so only a socket that read the detached anchor can name it. */
-function followToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return toBase64(bytes).replace(/=/g, '');
 }
 
 /** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */

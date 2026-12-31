@@ -38,6 +38,7 @@ import { useCurrentNoteId } from '../CurrentNoteIdContext';
 // moss-multi seam: web-assets (A§16)
 import { webAssetsInHtml } from '@moss-multi/host/media/web-asset-url';
 import { $holdInsertionPoint, type HeldInsertionPoint } from '@moss-multi/host/media/held-insertion';
+import { pastesOwnCut } from '@moss-multi/host/comments/picture-cut'; // moss-multi seam: comments (comments.md §15)
 
 const CROSS_NOTE_ASSET_PASTE_CONCURRENCY = 2;
 
@@ -223,6 +224,8 @@ export function registerExternalImagePaste(editor: LexicalEditor, noteId: string
       if (!clipboardData) {
         return false;
       }
+      // moss-multi seam: comments (comments.md §15): this tab's own cut pasted back keeps its pictures as they were
+      if (pastesOwnCut(event)) return false;
 
       // Get plain text from clipboard
       const plainText = clipboardData.getData('text/plain')?.trim() ?? '';

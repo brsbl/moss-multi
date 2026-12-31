@@ -11,7 +11,7 @@ import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
-  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeFollowFrame, encodeMovesFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
+  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeFollowFrames, encodeMovesFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import { attachPayloadDocs, namedPayloadIds, PayloadDocs, PayloadSync } from '@moss-multi/sync/payload-docs';
 import { applyDeletes, deletesUpdate, landedWhole, PasteWatch, rollBackPaste, withoutDeletes, type PasteRecord, type PayloadSpan, type Ranges } from '@moss-multi/sync/paste-rollback';
@@ -558,16 +558,7 @@ export class DocSession {
     });
     broadcastAwarenessOnUpdate(this.provider);
     closeNormally(this.provider, () => this.#lingering);
-    // A cut or moved picture's comments follow the copy this socket put in (comments.md §15). Sent a turn later, so
-    // the frame that put it in has gone first and the DocDO counts it as this socket's.
-    setFollowSender(this.doc, (follows) => {
-      const ws = this.provider.ws;
-      if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;
-      setTimeout(() => {
-        if (this.provider.ws === ws && ws.readyState === WebSocket.OPEN) ws.send(encodeFollowFrame(follows));
-      }, 0);
-      return true;
-    });
+    setFollowSender(this.doc, () => this.#sendFollows());
     this.#replay = new Replay((update) => {
       const ws = this.provider.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;
@@ -922,7 +913,25 @@ export class DocSession {
   }
 
   /** Every write is acked: a paste that finished and sent its deletes is whole, and a settled rollback is done. */
+  /**
+   * A cut picture's comments follow the copy its paste put back (comments.md §15): asked once every write is
+   * acknowledged, so the DocDO holds the paste, in frames of FOLLOW_MAX, and once more on each new socket until moved.
+   */
+  #sendFollows(): void {
+    const follows = existingModel(this.doc)?.follows;
+    const ws = this.provider.ws;
+    if (!follows?.size || !ws || ws.readyState !== WebSocket.OPEN || this.#ended || this.#ledger.unacked) return;
+    let sent = this.#followsSent.get(ws);
+    if (!sent) this.#followsSent.set(ws, (sent = new Set()));
+    const due = [...follows].filter(([id, at]) => !sent.has(`${id} ${at}`));
+    for (const frame of encodeFollowFrames(due)) ws.send(frame);
+    for (const [id, at] of due) sent.add(`${id} ${at}`);
+  }
+
+  readonly #followsSent = new WeakMap<WebSocket, Set<string>>();
+
   #settled(): void {
+    this.#sendFollows();
     for (const track of [...this.#pastes]) if (track.finished && !track.holding) this.#pastes.delete(track);
     for (const key of this.#applied) {
       dropRollback(key);
@@ -991,6 +1000,7 @@ export class DocSession {
     this.#suggestWs = this.provider.ws;
     this.#accessRetries = 0;
     this.#update({ type: 'synced' });
+    this.#sendFollows();
     if (this.#state.synced) {
       // Every sync, not only the first: a tab closed meanwhile may have left words for this note (A§10.6).
       this.#restoreUnsent();
