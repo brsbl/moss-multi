@@ -11,6 +11,7 @@ export default {
       '../../vendor/moss/packages/desktop/src/common/**/*.{ts,tsx}',
       '../../vendor/moss/packages/shared/src/**/*.{ts,tsx}',
       './src/**/*.{ts,tsx}',
+      '../../apps/web/src/host/media/**/*.{ts,tsx}',
     ],
   },
   theme: mossShared.theme,
