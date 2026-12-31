@@ -2,7 +2,7 @@
 // and its comment list: a block comment's start names the decorator's one embed, and an ImageNode's fields are that
 // XmlElement's attributes as @lexical/yjs writes them (`__type`, `__src`, `__altText`).
 import * as Y from 'yjs';
-import type { Anchor } from './anchor-frame.ts';
+import { removedPicture, type Anchor } from './anchor-frame.ts';
 import { fromBase64 } from './tree-anchor.ts';
 
 export interface PictureFields {
@@ -12,30 +12,10 @@ export interface PictureFields {
 
 /** A picture decorator's source and alt text, or null for any other type. */
 export function pictureOf(type: unknown): PictureFields | null {
-  return type instanceof Y.XmlElement ? fields((key) => type.getAttribute(key)) : null;
-}
-
-/** As pictureOf, for a picture deleted in the transaction being read. */
-function removedPictureOf(type: unknown): PictureFields | null {
-  return type instanceof Y.XmlElement ? fields((key) => removedAttribute(type, key)) : null;
-}
-
-function fields(field: (key: string) => unknown): PictureFields | null {
-  if (field('__type') !== 'image') return null;
-  const src = field('__src');
-  const alt = field('__altText');
+  if (!(type instanceof Y.XmlElement) || type.getAttribute('__type') !== 'image') return null;
+  const src: unknown = type.getAttribute('__src');
+  const alt: unknown = type.getAttribute('__altText');
   return typeof src === 'string' ? { src, alt: typeof alt === 'string' ? alt : '' } : null;
-}
-
-/**
- * An attribute of a type deleted in the transaction being read: getAttribute reads a deleted one as absent, but until
- * garbage collection its item still holds the value.
- */
-function removedAttribute(type: Y.XmlElement, key: string): unknown {
-  const item = type._map.get(key);
-  if (!item || item.content instanceof Y.ContentDeleted) return undefined;
-  const values = item.content.getContent();
-  return values[values.length - 1];
 }
 
 function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null {
@@ -51,12 +31,12 @@ function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null
 }
 
 /**
- * The picture a block comment's start names, live or deleted in the transaction being read (before garbage
+ * The file of the picture a block comment's start names, live or deleted in the transaction being read (before garbage
  * collection): what a removal took, for a comment it detached to follow (comments.md §15).
  */
-export function pictureRemoved(doc: Y.Doc, position: string): PictureFields | null {
+export function pictureRemoved(doc: Y.Doc, position: string): string | null {
   const item = itemNamed(doc, position, true);
-  return item && item.content instanceof Y.ContentType ? (item.deleted ? removedPictureOf : pictureOf)(item.content.type) : null;
+  return item ? removedPicture(item) : null;
 }
 
 /** The live picture decorator `position` names itself, or null. */

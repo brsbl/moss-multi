@@ -3,9 +3,9 @@
 // - the frame engine's overlay: the same pure §5.2 engine the DocDO runs, read-only, on every applied transaction,
 //   so an anchor follows a bold or an Enter in the same frame instead of waiting for the server's re-mint;
 // - pending comments, keyed by the id the composer proposed, shown until the server's record arrives.
-import { AnchorEngine, type Anchor } from '@moss-multi/core/anchor-frame';
-import { pictureOf, pictureRemoved } from '@moss-multi/core/picture-comment';
-import { fromBase64, toBase64 } from '@moss-multi/core/tree-anchor';
+import { AnchorEngine, itemPosition, removedPicture, type Anchor } from '@moss-multi/core/anchor-frame';
+import { pictureOf } from '@moss-multi/core/picture-comment';
+import { fromBase64 } from '@moss-multi/core/tree-anchor';
 import * as Y from 'yjs';
 
 export type CommentSource = 'user' | 'agent' | 'external';
@@ -52,10 +52,6 @@ const sameItem = (value: string, id: Y.ID): boolean => {
 
 const isLive = (doc: Y.Doc, anchor: Anchor) => liveItem(doc, anchor.start) !== null && liveItem(doc, anchor.end) !== null;
 
-/** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
-const itemPosition = (id: Y.ID): string =>
-  toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: id.client, clock: id.clock }, assoc: 0 })));
-
 /** The doc session's sender of a model's follows (comments.md §15), told when there are new ones. */
 const followSenders = new WeakMap<Y.Doc, () => void>();
 export function setFollowSender(doc: Y.Doc, send: (() => void) | null): void {
@@ -63,8 +59,11 @@ export function setFollowSender(doc: Y.Doc, send: (() => void) | null): void {
   else followSenders.delete(doc);
 }
 
-/** A cut of this tab's (comments.md §15): what it put on the clipboard, and the pictures it took, with their comments. */
-interface Cut { clip: string | null; pictures: { src: string; ids: string[] }[] | null }
+/**
+ * A cut of this tab's (comments.md §15): the id it put on the clipboard, and the pictures it took, each with its
+ * comments and the place each one's anchor named it at.
+ */
+interface Cut { token: string | null; pictures: { src: string; comments: [id: string, at: string][] }[] | null }
 
 /** The pictures `txn` removed (`placed` false) or put in, in reading order: one walk of the note. */
 function picturesIn(doc: Y.Doc, txn: Y.Transaction, placed: boolean): { item: Y.Item; src: string }[] {
@@ -72,9 +71,9 @@ function picturesIn(doc: Y.Doc, txn: Y.Transaction, placed: boolean): { item: Y.
   const visit = (type: Y.AbstractType<unknown>): void => {
     for (let at = type._start; at; at = at.right) {
       if (!(at.content instanceof Y.ContentType)) continue;
-      const fields = !placed ? (Y.isDeleted(txn.deleteSet, at.id) ? pictureRemoved(doc, itemPosition(at.id)) : null)
-        : !at.deleted && at.id.clock >= (txn.beforeState.get(at.id.client) ?? 0) ? pictureOf(at.content.type) : null;
-      if (fields) out.push({ item: at, src: fields.src });
+      const src = !placed ? (Y.isDeleted(txn.deleteSet, at.id) ? removedPicture(at) : null)
+        : !at.deleted && at.id.clock >= (txn.beforeState.get(at.id.client) ?? 0) ? pictureOf(at.content.type)?.src : null;
+      if (src) out.push({ item: at, src });
       visit(at.content.type);
     }
   };
@@ -92,8 +91,11 @@ export class CommentsModel {
   /** This tab's last cut, until a paste puts it back; the cut a paste is putting back, until its write. */
   #cut: Cut | null = null;
   #pasting: Cut | null = null;
-  /** Comments to follow the pictures a paste put back, by id: the new picture's position, until the server moves them. */
-  readonly follows = new Map<string, string>();
+  /**
+   * Comments to follow the pictures a paste put back, by id: the new picture's position and the removed one's, until
+   * the server moves them.
+   */
+  readonly follows = new Map<string, [position: string, removed: string]>();
 
   constructor(readonly doc: Y.Doc) {
     this.#map = doc.getMap('comments');
@@ -190,22 +192,25 @@ export class CommentsModel {
     for (const key of event.keysChanged) {
       const value = this.#map.get(key);
       this.#take(key, value);
-      // Attached anywhere, or deleted: nothing more to ask.
-      if (!value || (value as Anchor).status === 'anchored') this.follows.delete(key.slice(2));
+      // Attached anywhere, or deleted: nothing more to ask; a cut so undone is no longer one to paste back.
+      if (!value || (value as Anchor).status === 'anchored') {
+        this.follows.delete(key.slice(2));
+        if (this.#cut?.pictures?.some(({ comments }) => comments.some(([id]) => id === key.slice(2)))) this.#cut = null;
+      }
     }
     this.#changed();
   };
 
-  /** She is cutting: this tab's next write is the cut. Then the cut put `clip` on the clipboard. */
-  cutting(clip?: string): void {
-    if (clip === undefined) this.#cut = { clip: null, pictures: null };
-    else if (this.#cut) this.#cut.clip = clip || null;
+  /** She is cutting: this tab's next write is the cut. Then the cut put `token`, its own id, on the clipboard. */
+  cutting(token?: string): void {
+    if (token === undefined) this.#cut = { token: null, pictures: null };
+    else if (this.#cut) this.#cut.token = token;
   }
 
-  /** A paste of `clip`: true when it puts back this tab's last cut with pictures, which only the first paste does. */
-  pasting(clip: string): boolean {
+  /** A paste of the cut `token` names: true when it puts back this tab's last cut, which only the first paste does. */
+  pasting(token: string): boolean {
     const cut = this.#cut;
-    if (!cut?.pictures?.length || cut.clip !== clip) return false;
+    if (!cut?.pictures?.length || cut.token !== token) return false;
     this.#cut = null;
     this.#pasting = cut;
     return true;
@@ -221,7 +226,7 @@ export class CommentsModel {
     if (pasted) {
       const placed = picturesIn(this.doc, txn, true);
       if (placed.length !== pasted.pictures!.length || placed.some(({ src }, i) => src !== pasted.pictures![i]!.src)) return;
-      placed.forEach(({ item }, i) => { for (const id of pasted.pictures![i]!.ids) this.follows.set(id, itemPosition(item.id)); });
+      placed.forEach(({ item }, i) => { for (const [id, at] of pasted.pictures![i]!.comments) this.follows.set(id, [itemPosition(item.id), at]); });
       // Once the paste's own write is on its way: the session asks only after the DocDO acknowledges it, so the
       // pictures it names are there.
       queueMicrotask(() => followSenders.get(this.doc)?.());
@@ -230,8 +235,8 @@ export class CommentsModel {
     const cut = this.#cut!;
     cut.pictures = picturesIn(this.doc, txn, false).map(({ item, src }) => ({
       src,
-      ids: [...this.#anchors].filter(([id, anchor]) => anchor.kind === 'block' && anchor.status === 'anchored' && !this.#records.get(id)?.parentId
-        && sameItem(anchor.start, item.id)).map(([id]) => id),
+      comments: [...this.#anchors].filter(([id, anchor]) => anchor.kind === 'block' && anchor.status === 'anchored' && !this.#records.get(id)?.parentId
+        && sameItem(anchor.start, item.id)).map(([id, anchor]) => [id, anchor.start]),
     }));
   }
 

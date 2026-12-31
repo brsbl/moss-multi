@@ -11,7 +11,7 @@ import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
-  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeFollowFrames, encodeMovesFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
+  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeFollowFrames, encodeMovesFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_MESSAGE, type PictureFollow, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import { attachPayloadDocs, namedPayloadIds, PayloadDocs, PayloadSync } from '@moss-multi/sync/payload-docs';
 import { applyDeletes, deletesUpdate, landedWhole, PasteWatch, rollBackPaste, withoutDeletes, type PasteRecord, type PayloadSpan, type Ranges } from '@moss-multi/sync/paste-rollback';
@@ -923,7 +923,7 @@ export class DocSession {
     if (!follows?.size || !ws || ws.readyState !== WebSocket.OPEN || this.#ended || this.#ledger.unacked) return;
     let sent = this.#followsSent.get(ws);
     if (!sent) this.#followsSent.set(ws, (sent = new Set()));
-    const due = [...follows].filter(([id, at]) => !sent.has(`${id} ${at}`));
+    const due = [...follows].filter(([id, [at]]) => !sent.has(`${id} ${at}`)).map(([id, [at, removed]]): PictureFollow => [id, at, removed]);
     for (const frame of encodeFollowFrames(due)) ws.send(frame);
     for (const [id, at] of due) sent.add(`${id} ${at}`);
   }

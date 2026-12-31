@@ -249,8 +249,18 @@ const MOVES_MAX_BYTES = 128 * 1024;
 export type AnchorMove = [id: string, start: string, end: string];
 
 export function encodeMovesFrame(moves: AnchorMove[]): Uint8Array {
-  const body = new TextEncoder().encode(JSON.stringify(moves.slice(0, MOVES_MAX)));
-  const head = [MOVES_MESSAGE];
+  return encodeTriples(MOVES_MESSAGE, moves.slice(0, MOVES_MAX));
+}
+
+/** The moves a frame names, or null when it is not a well-formed moves frame. */
+export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
+  return decodeTriples(MOVES_MESSAGE, bytes, MOVES_MAX, MOVES_MAX_BYTES);
+}
+
+/** `[tag, length, UTF-8 JSON]` of a list of string triples: a moves or a follow frame. */
+function encodeTriples(tag: number, list: readonly (readonly [string, string, string])[]): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify(list));
+  const head = [tag];
   writeVarUint(head, body.length);
   const frame = new Uint8Array(head.length + body.length);
   frame.set(head);
@@ -258,9 +268,9 @@ export function encodeMovesFrame(moves: AnchorMove[]): Uint8Array {
   return frame;
 }
 
-/** The moves a frame names, or null when it is not a well-formed moves frame. */
-export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
-  if (bytes[0] !== MOVES_MESSAGE || bytes.length > MOVES_MAX_BYTES) return null;
+/** The triples a `tag` frame holds, at most `max` of strings of at most 200 characters, or null. */
+function decodeTriples<T extends [string, string, string]>(tag: number, bytes: Uint8Array, max: number, maxBytes: number): T[] | null {
+  if (bytes[0] !== tag || bytes.length > maxBytes) return null;
   let at = 1;
   let size = 0;
   for (let scale = 1; ; scale *= 0x80) {
@@ -272,9 +282,9 @@ export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
   if (at + size !== bytes.length) return null;
   try {
     const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
-    if (!Array.isArray(parsed) || parsed.length > MOVES_MAX) return null;
-    const ok = parsed.every((move) => Array.isArray(move) && move.length === 3 && move.every((part) => typeof part === 'string' && part.length <= 200));
-    return ok ? (parsed as AnchorMove[]) : null;
+    if (!Array.isArray(parsed) || parsed.length > max) return null;
+    const ok = parsed.every((one) => Array.isArray(one) && one.length === 3 && one.every((part) => typeof part === 'string' && part.length <= 200));
+    return ok ? (parsed as T[]) : null;
   } catch {
     return null;
   }
@@ -282,24 +292,19 @@ export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
 
 /**
  * Comments on pictures this tab cut, to follow the pictures its paste of that cut put back (comments.md §15):
- * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position], …]]`, the position naming the new picture's embed. At
- * most FOLLOW_MAX a frame: a larger paste sends several.
+ * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position, removed], …]]`, `position` naming the new picture's
+ * embed and `removed` the one the cut took, as the comment's anchor named it. At most FOLLOW_MAX a frame: a larger
+ * paste sends several.
  */
 export const FOLLOW_MESSAGE = 9;
 export const FOLLOW_MAX = 64;
-const FOLLOW_MAX_BYTES = 32 * 1024;
+const FOLLOW_MAX_BYTES = 48 * 1024;
 
-export type PictureFollow = [id: string, position: string];
+export type PictureFollow = [id: string, position: string, removed: string];
 
 export function encodeFollowFrame(follows: readonly PictureFollow[]): Uint8Array {
   if (follows.length > FOLLOW_MAX) throw new RangeError('at most FOLLOW_MAX follows a frame');
-  const body = new TextEncoder().encode(JSON.stringify(follows));
-  const head = [FOLLOW_MESSAGE];
-  writeVarUint(head, body.length);
-  const frame = new Uint8Array(head.length + body.length);
-  frame.set(head);
-  frame.set(body, head.length);
-  return frame;
+  return encodeTriples(FOLLOW_MESSAGE, follows);
 }
 
 /** `follows` in as many frames as FOLLOW_MAX takes. */
@@ -311,24 +316,7 @@ export function encodeFollowFrames(follows: readonly PictureFollow[]): Uint8Arra
 
 /** The follows a frame names, or null when it is not a well-formed follow frame. */
 export function decodeFollowFrame(bytes: Uint8Array): PictureFollow[] | null {
-  if (bytes[0] !== FOLLOW_MESSAGE || bytes.length > FOLLOW_MAX_BYTES) return null;
-  let at = 1;
-  let size = 0;
-  for (let scale = 1; ; scale *= 0x80) {
-    if (at >= bytes.length || scale > 2 ** 28) return null;
-    const byte = bytes[at++];
-    size += (byte & 0x7f) * scale;
-    if (byte < 0x80) break;
-  }
-  if (at + size !== bytes.length) return null;
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
-    if (!Array.isArray(parsed) || parsed.length > FOLLOW_MAX) return null;
-    const ok = parsed.every((one) => Array.isArray(one) && one.length === 2 && one.every((part) => typeof part === 'string' && part.length <= 200));
-    return ok ? (parsed as PictureFollow[]) : null;
-  } catch {
-    return null;
-  }
+  return decodeTriples(FOLLOW_MESSAGE, bytes, FOLLOW_MAX, FOLLOW_MAX_BYTES);
 }
 
 /** Headers the Worker sets after stripping every client `x-moss-*` and `x-partykit-*` header. */

@@ -159,13 +159,26 @@ export class DocComments {
     doc.on('afterTransaction', (txn: Y.Transaction) => {
       if (ENGINE_SKIPPED_ORIGINS.has(txn.origin)) return;
       try {
-        for (const [id, anchor] of this.#engine.frame(txn, this.#moves)) {
-          this.#noteRemoved(id, anchor);
+        for (const [id, frame] of this.#engine.frame(txn, this.#moves)) {
+          const anchor = this.#noteRemoved(id, frame);
           this.#pending.set(id, anchor);
         }
       } catch (error) {
         // The frame has applied; a forged shape the engine cannot read must not stop it persisting.
         console.error('comment anchor engine failed on a frame', error);
+      }
+    });
+    // A thread gone, or attached again by any write (a follow, a restore): what is remembered of its picture goes.
+    const map = doc.getMap<unknown>('comments');
+    map.observe((event) => {
+      for (const key of event.keysChanged) {
+        const id = key.slice(2);
+        const value = map.get(key) as Anchor | undefined;
+        if (key.startsWith('c:') && value === undefined) this.#forget(id);
+        else if (key.startsWith('a:') && value?.status === 'anchored') {
+          this.#removed.delete(id);
+          if (this.#followed.get(id)?.at !== value.start) this.#followed.delete(id);
+        }
       }
     });
   }
@@ -175,10 +188,16 @@ export class DocComments {
   }
 
   /**
-   * Who removed the picture each detached comment was on, and its source, while it stays detached (comments.md §15):
-   * held here only, so a comment detached again by any later edit keeps it, and one attached anywhere loses it.
+   * Who removed the picture each detached comment was on, the picture as its anchor named it, and its source, while it
+   * stays detached (comments.md §15): held here only, so a comment detached again by any later edit keeps it, and one
+   * attached anywhere, or deleted, loses it.
    */
-  readonly #removed = new Map<string, { by: string; src: string }>();
+  readonly #removed = new Map<string, { by: string; at: string; src: string }>();
+  /**
+   * Where each comment a follow moved was lost from before: the picture it followed, and the cut's lost place, so that
+   * undoing the paste and then the cut brings it back where it was. Gone with the comment, or once it moves again.
+   */
+  readonly #followed = new Map<string, { at: string; lost: Anchor['lost'] }>();
   /** Who writes the frame being applied, for its removals. */
   #by: string | null = null;
 
@@ -187,36 +206,61 @@ export class DocComments {
     this.#by = by;
   }
 
-  /** Read before garbage collection, while a picture this frame removed still holds its fields. */
-  #noteRemoved(id: string, anchor: Anchor): void {
-    if (anchor.status === 'anchored') {
-      this.#removed.delete(id);
-      return;
-    }
+  /**
+   * Read before garbage collection, while a picture this frame removed still holds its fields. A comment a follow
+   * moved, detached again from the picture it followed, takes back the place the cut lost it from.
+   */
+  #noteRemoved(id: string, anchor: Anchor): Anchor {
+    if (anchor.status === 'anchored') return anchor;
     const before = this.doc.getMap<unknown>('comments').get(`a:${id}`) as Anchor | undefined;
-    if (before?.status !== 'anchored' || before.kind !== 'block' || !this.#by) return;
-    const picture = pictureRemoved(this.doc, before.start);
-    if (picture) this.#removed.set(id, { by: this.#by, src: picture.src });
+    const followed = this.#followed.get(id);
+    if (before?.status !== 'anchored' || before.kind !== 'block') return anchor;
+    const src = this.#by ? pictureRemoved(this.doc, before.start) : null;
+    if (src) this.#removed.set(id, { by: this.#by!, at: before.start, src });
+    if (!followed || before.start !== followed.at || !followed.lost) return anchor;
+    this.#followed.delete(id);
+    const back: Anchor = { ...anchor, lost: followed.lost };
+    this.#engine.set(id, back);
+    return back;
+  }
+
+  /** Forgets what it remembers of comment `id`'s picture: the comment is gone. */
+  #forget(id: string): void {
+    this.#removed.delete(id);
+    this.#followed.delete(id);
+  }
+
+  /** How many comments it remembers a removed or followed picture for (a test's view of the bound). */
+  get remembered(): number {
+    return this.#removed.size + this.#followed.size;
   }
 
   /**
    * Puts the roots a picture's removal detached on the pictures its remover's paste put back (comments.md §15), all in
-   * one write: each only once, only from `by`, who removed it, only while it is still detached and not deleted, and
-   * only onto a live picture with the very same source that `own` says `by` put in.
+   * one write: each only once, only from `by`, who removed it, only for that very removal (`removed`, the picture as
+   * the comment's anchor named it), only while it is still detached and not deleted, and only onto a live picture with
+   * the very same source that `own` says `by` put in.
    */
   follow(by: string, follows: readonly PictureFollow[], own: (item: Y.Item) => boolean): void {
     const comments = this.doc.getMap<unknown>('comments');
     const spans: RestoredSpans = {};
-    for (const [id, position] of follows) {
+    const lost = new Map<string, Anchor['lost']>();
+    for (const [id, position, at] of follows) {
       const removed = this.#removed.get(id);
-      if (removed?.by !== by || this.#pending.has(id)) continue;
+      if (removed?.by !== by || removed.at !== at || this.#pending.has(id)) continue;
       this.#removed.delete(id);
       const record = comments.get(`c:${id}`) as CommentRecord | undefined;
       const item = pictureItemAt(this.doc, position);
       if (!record || record.parentId !== undefined || !item || !own(item)) continue;
-      if (pictureOf((item.content as Y.ContentType).type)?.src === removed.src) spans[id] = [item.id, item.id, 'block', BLOCK_CHAR];
+      if (pictureOf((item.content as Y.ContentType).type)?.src !== removed.src) continue;
+      spans[id] = [item.id, item.id, 'block', BLOCK_CHAR];
+      lost.set(id, (comments.get(`a:${id}`) as Anchor | undefined)?.lost);
     }
     this.reanchor(spans);
+    for (const [id, was] of lost) {
+      const now = comments.get(`a:${id}`) as Anchor | undefined;
+      if (now?.status === 'anchored' && was) this.#followed.set(id, { at: now.start, lost: was });
+    }
   }
 
   /** The places the next client frame names for the comments it moved, or none. */

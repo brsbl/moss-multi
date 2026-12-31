@@ -182,6 +182,10 @@ export function positionItem(value: string): Y.ID | null {
   }
 }
 
+/** A b64 RelativePosition naming item `id` itself, as a block comment's start and end do. */
+export const itemPosition = (id: Y.ID): string =>
+  toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: id.client, clock: id.clock }, assoc: 0 })));
+
 export function encodePosition(unit: Unit, assoc: 0 | -1): string {
   const item = { client: unit.item.id.client, clock: unit.item.id.clock + unit.off };
   return toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item, assoc })));
@@ -852,7 +856,7 @@ export class AnchorEngine {
       const ids = lost.get(src)!;
       const fresh = made.get(src)!;
       if (all.get(src) !== 1) continue;
-      const at = toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: null, tname: null, item: { client: fresh[0]!.id.client, clock: fresh[0]!.id.clock }, assoc: 0 })));
+      const at = itemPosition(fresh[0]!.id);
       for (const id of ids) out.set(id, { kind: 'block', start: at, end: at, status: 'anchored', quote: this.get(id)!.quote });
     }
   }
@@ -1420,8 +1424,8 @@ function livePicture(type: Y.AbstractType<unknown>): string | null {
   return typeof src === 'string' ? src : null;
 }
 
-/** The file of a picture decorator deleted in this frame, read before garbage collection, or null. */
-function removedPicture(item: Y.Item): string | null {
+/** The file of a picture decorator, live or deleted in this frame (read before garbage collection), or null. */
+export function removedPicture(item: Y.Item): string | null {
   if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) return null;
   const map = item.content.type._map;
   const read = (key: string): unknown => {
