@@ -76,8 +76,8 @@ export interface ApiOptions {
    * aborted once sent, so its answer can be recorded; nor is a read marked `finish`, which records one.
    */
   signal?: AbortSignal;
-  /** Waits before an upload the server's rate refused is sent again. */
-  wait?: (ms: number) => Promise<void>;
+  /** Waits before an upload the server's rate refused is sent again; it ends early once `signal` aborts. */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 /** Uploads past the per-minute rate wait for the server's Retry-After and go again, so a board of many pictures lands
@@ -155,7 +155,17 @@ export async function fetchNoRedirect(fetchImpl: typeof fetch, url: string, init
   return response;
 }
 
-const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+/** Waits `ms`, or until `signal` aborts. */
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((done) => {
+  if (signal?.aborted) return done();
+  const finish = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', finish);
+    done();
+  };
+  const timer = setTimeout(finish, ms);
+  signal?.addEventListener('abort', finish, { once: true });
+});
 
 export function createApi(options: ApiOptions) {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -247,7 +257,9 @@ export function createApi(options: ApiOptions) {
       for (let attempt = 0; response.status === 429 && attempt < UPLOAD_RATE_RETRIES && !options.signal?.aborted; attempt += 1) {
         const seconds = Number(response.headers.get('retry-after'));
         await response.body?.cancel().catch(() => undefined);
-        await (options.wait ?? sleep)(Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000);
+        await (options.wait ?? sleep)(Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000, options.signal);
+        // Stopped during the wait (Ctrl+C): nothing more is sent.
+        if (options.signal?.aborted) throw new CliError(1, 'stopped');
         response = await send();
       }
       const text = await response.text();

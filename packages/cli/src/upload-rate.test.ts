@@ -25,4 +25,18 @@ describe('uploadAsset past the rate', () => {
     await expect(api.uploadAsset('d', 'a.png', new Uint8Array([1]), 'image/png')).rejects.toThrow('Too many uploads');
     expect(calls).toBe(UPLOAD_RATE_RETRIES + 1);
   });
+
+  it('stops at once when stopped during the wait, and sends nothing more', async () => {
+    let calls = 0;
+    const fetchImpl = (async () => { calls += 1; return limited(); }) as unknown as typeof fetch;
+    const stop = new AbortController();
+    const api = createApi({ serverUrl: 'http://server.invalid', token: 't', fetchImpl, signal: stop.signal });
+    const started = Date.now();
+    const upload = api.uploadAsset('d', 'a.png', new Uint8Array([1]), 'image/png');
+    setTimeout(() => stop.abort(), 20);
+    await expect(upload).rejects.toThrow('stopped');
+    // Retry-After asked for 7 s.
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(calls).toBe(1);
+  });
 });
