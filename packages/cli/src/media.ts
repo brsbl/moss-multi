@@ -48,12 +48,33 @@ export interface MediaContext {
   reads?: (rel: string) => boolean;
   /** The volume folds case, so names that differ only in case are one file. */
   folds?: boolean;
+  /**
+   * Changed contents under a name the doc already holds, or one `fromServer` names, go up under a name of their own,
+   * known by their contents, and the note follows it; without it they are reported and left as they are.
+   */
+  newNames?: boolean;
+  /** Names the server gave the note: never uploaded under them. */
+  fromServer?: (name: string) => boolean;
+  /**
+   * The note's media as last synced, kept by the caller (outside a workspace). With it, a local file goes up only as a
+   * proven change: one the record holds, changed since, or a name the doc does not hold yet. A local file under a name
+   * the doc holds other bytes for, that the record does not know, is reported and neither side changes.
+   */
+  record?: Record<string, MediaState>;
+  /** Writes the note's text with its references moved, over expected; the workspace's own write when absent. */
+  write?: (next: string, expected: string) => Promise<boolean>;
+  /** Whether the note still holds its folder: checked before each transfer, and nothing is sent or placed once not. */
+  owns?: () => boolean;
 }
 
 export interface MediaStep {
   results: SyncResult[];
   /** Files the server stored under another name; the note file now references the new names. */
   renames: Map<string, string>;
+  /** The media record after the step. */
+  record: Record<string, MediaState>;
+  /** Names the note uses that are neither here nor on the server. */
+  missing: string[];
 }
 
 /** A media name or folder as the volume compares it: one Unicode form, and one case where the volume folds case. */
@@ -108,6 +129,12 @@ function folderOwners(ctx: MediaContext, docId: string, file: string): (name: st
 const capMessage = (kind: 'image' | 'video') =>
   `${kind === 'image' ? 'Images' : 'Videos'} can be at most ${MEDIA_CAP_BYTES[kind] / (1024 * 1024)} MB, so it was not uploaded`;
 
+/** The name changed contents of `name` go up under: its stem and the contents' hash, so a resend picks the same one. */
+export function contentName(name: string, hash: string): string {
+  const ext = extname(name);
+  return basename(name, ext).replace(/-[0-9a-f]{8}$/, '') + '-' + hash.slice(0, 8) + ext;
+}
+
 const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -119,10 +146,11 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const { root, client } = ctx;
   const results: SyncResult[] = [];
   const renames = new Map<string, string>();
+  const missing: string[] = [];
   const original = readConfined(root, file);
   const text = original.toString('utf8');
-  const tracked = isWorkspace(root);
-  const record = tracked ? readMediaRecord(root, docId) : {};
+  const tracked = !ctx.record && isWorkspace(root);
+  const record = ctx.record ? { ...ctx.record } : tracked ? readMediaRecord(root, docId) : {};
   const before = JSON.stringify(record);
   const note = confined(root, file);
   const dir = join(dirname(note), ASSET_DIR);
@@ -151,25 +179,60 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         continue;
       }
       if (!bytes && !ctx.download) continue;
+      if (ctx.owns && !ctx.owns()) break;
       const remote = await client.assetHash(docId, name);
+      if (ctx.owns && !ctx.owns()) break;
       if (bytes && hash) {
         if (remote === hash) {
           record[name] = state(hash);
           continue;
         }
-        if (remote !== null) {
+        if (ctx.record && remote !== null && !known) {
+          failed(`${rel} is another file than the doc's picture of that name, and neither is known to have changed, so neither was changed; give one of them another name`);
+          continue;
+        }
+        // A name the server gave, with a file here no record knows, is no change of hers: the server's bytes are waited
+        // for, and nothing goes up under any name.
+        if (ctx.record && remote === null && !known && ctx.fromServer?.(name)) {
+          failed(`${rel} is a name the app gave this note, and its picture is not on the server yet, so the file here was not sent; it is tried again on the next sync`);
+          continue;
+        }
+        served ??= tracked ? taintCheck(root) : () => null;
+        // A name the server holds keeps its file, and a name it gave is never sent: changed contents get a name of their own.
+        let up = name;
+        if (ctx.newNames && ctx.upload && (remote !== null || ctx.fromServer?.(name) || served(note, name) !== null)) {
+          up = contentName(name, hash);
+          const there = await client.assetHash(docId, up);
+          if (there === hash) {
+            // The file here under that name must be these bytes too, or the two sides would show two pictures.
+            const at = localFile(root, join(dir, up));
+            if (at && sha256Hex(readConfined(root, join(dir, up))) !== hash) {
+              failed(`${rel} changed, and ${join(dir, up)} here holds another file than its new contents on the server; it was left as it is`);
+              continue;
+            }
+            if (!at) writeConfined(root, join(dir, up), bytes, null);
+            const copied = localFile(root, join(dir, up))!;
+            record[up] = { hash, size: copied.size, mtimeMs: copied.mtimeMs };
+            renames.set(name, up);
+            continue;
+          }
+          if (there !== null) {
+            failed(`${rel} changed, and the name for its new contents, ${up}, holds another file on the server; it was left as it is`);
+            continue;
+          }
+        }
+        if (up === name && remote !== null) {
           failed(`${rel} is not the file the doc holds under that name, and a name on the server keeps its file; it was left as it is here and there. Save it under a new name to upload it`);
           continue;
         }
         if (!ctx.upload) continue;
-        served ??= tracked ? taintCheck(root) : () => null;
-        const why = served(note, name);
+        const why = up === name && ctx.fromServer?.(name) ? 'the server gave this name, and a name from the server is never sent from here' : served(note, up);
         if (why !== null) {
           failed(`${rel} was not uploaded: ${why}`);
           continue;
         }
         owners ??= folderOwners(ctx, docId, note);
-        const owner = owners(name);
+        const owner = up === name ? owners(name) : null;
         if (owner !== null) {
           failed(`${rel} was not uploaded: ${owner}, and a file in a shared assets folder goes up only for the one note that uses it. Give this note its own copy under a new name`);
           continue;
@@ -180,7 +243,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           continue;
         }
         if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
-        const stored = await client.uploadAsset(docId, name, bytes, type.contentType);
+        if (ctx.owns && !ctx.owns()) break;
+        const stored = await client.uploadAsset(docId, up, bytes, type.contentType);
         // The server stores a name as its folded form (spaces as dashes) and finds it by any name that folds to it, so
         // the note keeps the name it was written with.
         if (stored === name || stored === mediaFilename(name)) {
@@ -204,11 +268,13 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         const copied = localFile(root, copy)!;
         record[stored] = { hash, size: copied.size, mtimeMs: copied.mtimeMs };
         renames.set(name, stored);
-        results.push({ docId, file: rel, action: 'uploaded', message: `the server already holds another ${name} here, so it is ${stored} there and the note now references ${copy}` });
+        results.push({ docId, file: rel, action: 'uploaded', message: up === name ? `the server already holds another ${name} here, so it is ${stored} there and the note now references ${copy}` : `${rel} changed, so its new contents are ${stored} and the note now references ${copy}` });
         continue;
       }
+      if (remote === null) missing.push(name);
       if (remote === null || !ctx.download) continue;
       const downloaded = await client.asset(docId, name);
+      if (ctx.owns && !ctx.owns()) break;
       if (remote && sha256Hex(downloaded) !== remote) {
         failed(`the download of ${name} was incomplete; it is tried again on the next sync`);
         continue;
@@ -230,7 +296,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
     try {
       // The names the server gave are the server's: recorded before the note references them.
       if (tracked) taintNames(root, note, renames.values());
-      writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+      if (!ctx.write) writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+      else if (!(await ctx.write(rewriteRefs(text, renames).replace(/\r\n?/g, '\n'), text.replace(/\r\n?/g, '\n')))) throw new CliError(1, 'changed');
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
       // Edited meanwhile: the next pass finds the uploaded bytes bound under the new name and moves the references then.
@@ -238,7 +305,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       renames.clear();
     }
   }
-  return { results, renames };
+  return { results, renames, record, missing };
 }
 
 /** The size and mtime of a regular file at `rel`, or null when there is none; a link or a path outside is refused. */
