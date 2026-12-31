@@ -90,7 +90,7 @@ function notify(): void {
  * Takes a thread view's texts: the reply box's and an edit's that still needs a save, each kept as typed unless it is
  * blank. True when it took anything.
  */
-export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, oids: { reply?: string; edit?: string } = {}): boolean {
+export function handBack(docId: string, cause: HeldCause, reply: string, edit: string, oids: { reply?: string | undefined; edit?: string | undefined } = {}): boolean {
   const taken: HeldText[] = [];
   const at = Date.now();
   if (edit.trim()) taken.push({ id: nextId++, kind: 'edit', cause, text: edit, at, oid: oids.edit });
@@ -101,7 +101,7 @@ export function handBack(docId: string, cause: HeldCause, reply: string, edit: s
 /** Offers the words the device kept for `docId` (kept.ts's take). */
 export function offerKept(docId: string, offers: readonly Offer[]): boolean {
   const kind = (box: string): HeldKind => (box.startsWith('reply:') ? 'reply' : box.startsWith('edit:') ? 'edit' : 'comment');
-  return show(docId, offers.map(({ oid, box, text }) => ({ id: nextId++, kind: kind(box), cause: 'kept', text, at: Date.now(), oid })));
+  return show(docId, offers.map(({ oid, box, text, at }) => ({ id: nextId++, kind: kind(box), cause: 'kept', text, at, oid })));
 }
 
 function show(docId: string, taken: HeldText[]): boolean {
@@ -112,8 +112,9 @@ function show(docId: string, taken: HeldText[]): boolean {
   return true;
 }
 
-/** What only this window has asks first at a reload or a closed tab, as a closed suggestion's text does. */
-const guard = (docId: string) => markKept(keptKey(docId), (held.get(docId) ?? []).some((entry) => !entry.oid));
+/** What only this window has, the device not keeping it, asks first at a reload or a closed tab, as a closed suggestion's text does. */
+const guard = (docId: string) => markKept(keptKey(docId), (held.get(docId) ?? []).some((entry) => !entry.oid || !kept.saved(docId, entry.oid)));
+kept.changed = () => { for (const docId of held.keys()) guard(docId); };
 
 /** The key under which a note's offered texts hold the leave-site guard (unacked.ts). */
 export const keptKey = (docId: string): string => `comment-held:${docId}`;

@@ -2,8 +2,9 @@
 // typed. A page reloaded, a frame its host removes with no warning, and a phone's page closed with no unload event each
 // leave them, and the note opened again offers them back in its held card to copy, until she dismisses them: a new
 // comment, a reply and an edit. Nothing is put back in a box and nothing is sent by itself: a send whose answer was lost
-// and that landed is not offered, one that never arrived is offered once. A live page's words stay its own; a box emptied
-// or sent leaves nothing; a sign-out asks first, keeps them when it fails, and clears them once it succeeds.
+// and that landed is not offered, one that never arrived is offered once. A live page's words stay its own; an edit typed
+// back to the stored words while its save is in flight is still kept; a box emptied or sent leaves nothing; a sign-out
+// asks first, keeps them when it fails, and clears them once it succeeds.
 import type { LexicalEditor } from 'lexical';
 import type { Actor, Actors } from '../lib/actors.ts';
 import { COMMENT_HELD_ATTR, NAMES } from '../lib/contract.ts';
@@ -229,6 +230,32 @@ test("j15-comments-kept: a live page's words stay its own; closed, the next open
   const third = await reopen(actors, ada, '/d/' + id, 'ada-third');
   await waitBound(third, id);
   await expectOffered(third, FROM_EARLIER.reply, 'From the first page');
+});
+
+test('j15-comments-kept: an edit typed back to the stored words while its save is in flight is still kept @p:mean-1', async ({ actors, stack }) => {
+  actors.solo('one person, one device');
+  const { ada, id } = await note(actors, stack.baseUrl);
+  await ada.goto('/d/' + id);
+  await waitBound(ada, id);
+  const root = await openBox(ada, id, 'edit', stack.baseUrl);
+  let land: () => void = () => undefined;
+  const landing = new Promise<void>((resolve) => { land = resolve; });
+  await ada.page.route('**/api/docs/' + id + '/comments/' + root, async (route) => {
+    if (route.request().method() === 'PATCH') await landing;
+    await route.continue();
+  });
+  await ada.page.keyboard.type('Changed words');
+  await ada.page.keyboard.press(SUBMIT);
+  await expect(editBox(ada), 'the save goes out').toHaveCount(0, { timeout: PEER_TIMEOUT });
+  // Opened again while the save waits, and typed back to the words the server still holds: it still needs a save.
+  await thread(ada).locator('[data-comment-message]').first().getByRole('button', { name: /^Comment actions for / }).click();
+  await ada.page.getByRole('menuitem', { name: /^Edit / }).click();
+  await expect(editBox(ada)).toBeFocused();
+  await ada.page.keyboard.press('ControlOrMeta+a');
+  await ada.page.keyboard.type('The thread to answer');
+  land();
+  await expect.poll(async () => (await rows(ada, id)).find((row) => row.id === root)?.text, { message: 'the first save lands', timeout: PEER_TIMEOUT }).toBe('Changed words');
+  await expectKeptRows(ada, 1, 'the words typed back are kept; the landed save and its opening go');
 });
 
 test('j15-comments-kept: a box emptied or sent leaves nothing; a sign-out asks first, keeps them when it fails, and clears them once it succeeds @p:mean-1', async ({ actors, stack }) => {

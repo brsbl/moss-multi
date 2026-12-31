@@ -255,6 +255,8 @@ export function bindCommentPaint(editor: LexicalEditor, binding: Binding): () =>
  * (kept.ts): once per pane.
  */
 function offerWhenBound(editor: LexicalEditor, binding: Binding): () => void {
+  // Only what this page's boxes kept before the note opened: what she types after is hers to send.
+  const mark = kept.mark();
   let done = false;
   let observer: MutationObserver | null = null;
   const look = () => {
@@ -263,7 +265,7 @@ function offerWhenBound(editor: LexicalEditor, binding: Binding): () => void {
     done = true;
     observer?.disconnect();
     const model = modelFor(binding.doc);
-    void kept.take(binding.id, (words) => landedIn((id) => model.record(id), myPrincipalId(), words))
+    void kept.take(binding.id, mark, (words) => landedIn((id) => model.record(id), myPrincipalId(), words))
       .then((offers) => offerKept(binding.id, offers), () => undefined);
   };
   const unroot = typeof MutationObserver === 'undefined' ? () => undefined : editor.registerRootListener((root) => {

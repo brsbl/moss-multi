@@ -113,7 +113,7 @@ export function failedUnder(docId: string, slot: DraftSlot): Draft[] {
     if (stillUnder(draft)) kept.push(draft);
     else {
       place(docId, slot, draft, true);
-      handBack(docId, 'deleted', draft.text, '', { reply: onDevice.offer(docId, slot, draft.text, false) });
+      handBack(docId, 'deleted', draft.text, '', { reply: onDevice.offer(docId, slot, draft.text) });
     }
   }
   return kept;
@@ -184,9 +184,10 @@ function submit(
       // A reply whose thread is gone, or whose parent id now holds another record: its text goes back to the person
       // (held.ts), and no reply box is told of it.
       place(docId, slot, entry, true);
-      handBack(docId, 'deleted', entry.text, '', { reply: onDevice.offer(docId, slot, entry.text, false) });
+      handBack(docId, 'deleted', entry.text, '', { reply: onDevice.offer(docId, slot, entry.text) });
     } else {
       entry.failed = result.error;
+      onDevice.failed(docId, sid);
       for (const listener of [...(failureListeners.get(draftKey(docId, slot)) ?? [])]) listener();
     }
     return result;

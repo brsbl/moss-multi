@@ -59,7 +59,7 @@ import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-bounda
 // @people are the web's; a file-backed note keeps moss's own
 import {
   carrying, editNeedsSave, failedDraftText, failedReplies, handBack, heldControl, isMine, lostUnder, onDraftFailed, stillConfirming,
-  keepBox, submitted, useCanComment, useNoteBound,
+  keepBox, newOpening, submitted, useCanComment, useNoteBound,
 } from '@moss-multi/host/comments/adapter';
 import { AddReaction, CommentReactions } from '@moss-multi/host/comments/Reactions';
 import { MentionScope } from '@moss-multi/host/comments/mentions';
@@ -822,24 +822,26 @@ export function CommentPopover({
     [editText, editImageUrls, noteId, onUpdate, shared]
   );
 
+  const replyOpening = useMemo(() => newOpening(), [open, root.id]); // moss-multi seam: comments
+  const editOpening = useMemo(() => newOpening(), [editingId]); // moss-multi seam: comments
   const handleCancelEdit = useCallback(() => {
-    if (shared && editingId) keepBox(noteId, `edit:${editingId}`, ''); // moss-multi seam: comments: Cancel discards it
+    if (shared && editingId) keepBox(noteId, `edit:${editingId}`, editOpening, ''); // moss-multi seam: comments: Cancel discards it
     setEditingId(null);
     setEditText('');
     setEditImageUrls([]);
-  }, [editingId, noteId, shared]);
+  }, [editOpening, editingId, noteId, shared]);
 
-  // moss-multi seam: comments (comments.md §16): an edit's words are kept as they are typed while they differ from the
-  // comment's, and the reply box's
+  // moss-multi seam: comments (comments.md §16): an edit's words are kept as they are typed while they still need a
+  // save, and the reply box's; each opening of a box keeps its own
   const handleEditTextChange = useCallback((value: string) => {
     setEditText(value);
     const edited = editingId ? commentsMap[editingId] : undefined;
-    if (shared && edited) keepBox(noteId, `edit:${edited.id}`, value.trim() === edited.text.trim() ? '' : value);
-  }, [commentsMap, editingId, noteId, shared]);
+    if (shared && edited) keepBox(noteId, `edit:${edited.id}`, editOpening, editNeedsSave(noteId, edited.id, value.trim(), edited.text) ? value : '');
+  }, [commentsMap, editOpening, editingId, noteId, shared]);
   const handleReplyTextChange = useCallback((value: string) => {
     setReplyText(value);
-    if (shared) keepBox(noteId, `reply:${root.id}`, value);
-  }, [noteId, root.id, shared]);
+    if (shared) keepBox(noteId, `reply:${root.id}`, replyOpening, value);
+  }, [noteId, replyOpening, root.id, shared]);
 
   const handleEditTransitionRunnerChange = useCallback(
     (commentId: string, runner: ((update: () => void) => void) | null) => {

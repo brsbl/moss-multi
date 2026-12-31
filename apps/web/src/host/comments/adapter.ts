@@ -26,8 +26,12 @@ export { followOpen, heldControl, lostUnder, stillConfirming } from './held.ts';
 export type { Completion, DraftSlot };
 
 /** Whether an editor in this tab is bound to `noteId`, as React state (a binding's start and end both repaint). */
-/** A comment box's words as she types them, kept on the device (kept.ts): `box` is new:<key>, reply:<root> or edit:<id>. */
-export const keepBox = (noteId: string, box: string, text: string): void => kept.keep(noteId, box, text);
+/**
+ * A comment box's words as she types them, kept on the device (kept.ts): `box` is new:<key>, reply:<root> or edit:<id>,
+ * and `opening` the box's opening this time (`newOpening`).
+ */
+export const keepBox = (noteId: string, box: string, opening: string, text: string): void => kept.keep(noteId, box, opening, text);
+export const newOpening = (): string => kept.opening();
 
 export function useNoteBound(noteId: string): boolean {
   return useSyncExternalStore(subscribeAnyPaint, () => noteBound(noteId));
@@ -251,8 +255,8 @@ export function handBack(
   if (editId !== undefined) dropAll(docId, `edit:${editId}`);
   // Kept on the device until she dismisses them, in place of the boxes' own records.
   const oids = {
-    reply: rootId !== undefined && reply.trim() ? kept.offer(docId, `reply:${rootId}`, reply) : undefined,
-    edit: editId !== undefined && edit.trim() ? kept.offer(docId, `edit:${editId}`, edit) : undefined,
+    reply: rootId !== undefined && reply.trim() ? kept.offerBox(docId, `reply:${rootId}`, reply) : undefined,
+    edit: editId !== undefined && edit.trim() ? kept.offerBox(docId, `edit:${editId}`, edit) : undefined,
   };
   return hold(docId, cause, reply, edit, oids);
 }
