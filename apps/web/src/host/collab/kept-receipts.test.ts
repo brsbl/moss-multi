@@ -2,7 +2,7 @@
 // window typed before it heard the mark, and the text a refusal would lose is gathered block by block.
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { newWindowId, Receipts, retireWindow, takeRetired, unackedText } from './kept-receipts.ts';
+import { newWindowId, Receipts, retireWindow, takeRetired } from './kept-receipts.ts';
 
 function windowOf() {
   const doc = new Y.Doc();
@@ -98,54 +98,5 @@ describe('retired windows', () => {
     expect(takeRetired('note-a')).toBe('w-1');
     expect(takeRetired('note-a')).toBeNull();
     expect(newWindowId()).not.toBe(newWindowId());
-  });
-});
-
-describe('unackedText', () => {
-  it("groups this window's text the server has not acked by block, in document order", () => {
-    const { doc, root, line, clock } = windowOf();
-    line.insert(0, 'saved part');
-    const acked = clock();
-    line.insert(line.length, ' lost words');
-    const second = new Y.XmlText();
-    root.insertEmbed(1, second);
-    second.insert(0, 'second block');
-    expect(unackedText(doc, acked)).toEqual(['lost words', 'second block']);
-    expect(unackedText(doc, clock())).toEqual([]);
-  });
-
-  it('cuts a piece of text at the acked clock', () => {
-    const { doc, line, clock } = windowOf();
-    line.insert(0, 'abcdef');
-    expect(unackedText(doc, clock() - 3)).toEqual(['def']);
-  });
-
-  it("leaves out another window's text and blank text", () => {
-    const { doc, line, clock } = windowOf();
-    const acked = clock();
-    const peer = new Y.Doc();
-    peer.clientID = 8;
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
-    (peer.get('root', Y.XmlText).toDelta()[0].insert as Y.XmlText).insert(0, 'theirs');
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(doc)));
-    line.insert(line.length, '   ');
-    expect(unackedText(doc, acked)).toEqual([]);
-  });
-
-  it('leaves out text deleted since', () => {
-    const { doc, line, clock } = windowOf();
-    const acked = clock();
-    line.insert(0, 'keep these words');
-    line.delete(0, 'keep '.length);
-    expect(unackedText(doc, acked)).toEqual(['these words']);
-  });
-
-  it('leaves out text deleted since while an undo manager holds it for undo', () => {
-    const { doc, root, line, clock } = windowOf();
-    new Y.UndoManager(root, { captureTimeout: 0 });
-    const acked = clock();
-    line.insert(0, 'keep these words');
-    line.delete(0, 'keep '.length);
-    expect(unackedText(doc, acked)).toEqual(['these words']);
   });
 });

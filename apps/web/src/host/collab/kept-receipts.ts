@@ -46,20 +46,3 @@ export class Receipts {
     this.#due = null;
   }
 }
-
-/**
- * The text this window typed that the server has not acked, block by block: what a refusal would otherwise lose.
- * Each block's characters in document order; deleted ones are left out.
- */
-export function unackedText(doc: Y.Doc, from: number): string[] {
-  const structs = doc.store.clients.get(doc.clientID) ?? [];
-  const blocks = new Map<Y.AbstractType<unknown>, string>();
-  for (const struct of structs) {
-    if (struct.id.clock + struct.length <= from || !(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentString)) continue;
-    const text = struct.content.str.slice(Math.max(0, from - struct.id.clock));
-    if (!text) continue;
-    const parent = struct.parent as Y.AbstractType<unknown>;
-    blocks.set(parent, (blocks.get(parent) ?? '') + text);
-  }
-  return [...blocks.values()].map((text) => text.trim()).filter(Boolean);
-}
