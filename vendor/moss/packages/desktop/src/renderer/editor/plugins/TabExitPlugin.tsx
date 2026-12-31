@@ -20,6 +20,7 @@ import {
   $getNearestRootOrShadowRoot,
   $isElementNode,
   $isRangeSelection,
+  $isRootNode,
   $isTextNode,
   COMMAND_PRIORITY_HIGH,
   KEY_ARROW_DOWN_COMMAND,
@@ -87,6 +88,10 @@ function $isAtPanelStart(): PanelContext | null {
   if (!$isRangeSelection(selection) || !selection.isCollapsed()) return null;
 
   const anchor = selection.anchor;
+  // moss-multi seam: root-caret (T9.2): a caret at the root's end, where Lexical's ArrowDown out of a note's last table
+  // leaves it, is in no panel. $getNearestRootOrShadowRoot throws on the root, so Enter or an arrow there crashed the
+  // editor, and it showed no change after.
+  if ($isRootNode(anchor.getNode())) return null;
   const nearestRoot = $getNearestRootOrShadowRoot(anchor.getNode());
   if (!$isTabPanelNode(nearestRoot)) return null;
 
@@ -121,6 +126,10 @@ function $isAtPanelEnd(): PanelContext | null {
   if (!$isRangeSelection(selection) || !selection.isCollapsed()) return null;
 
   const anchor = selection.anchor;
+  // moss-multi seam: root-caret (T9.2): a caret at the root's end, where Lexical's ArrowDown out of a note's last table
+  // leaves it, is in no panel. $getNearestRootOrShadowRoot throws on the root, so Enter or an arrow there crashed the
+  // editor, and it showed no change after.
+  if ($isRootNode(anchor.getNode())) return null;
   const nearestRoot = $getNearestRootOrShadowRoot(anchor.getNode());
   if (!$isTabPanelNode(nearestRoot)) return null;
 

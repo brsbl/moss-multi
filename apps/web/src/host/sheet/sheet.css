@@ -1,0 +1,252 @@
+/* A Sheet (docs/design/sheet-page.md): an ordinary note with `page: sheet` whose top-level tables each fill the page
+   with no cell borders. Each picture and its notes read as one reference: the space inside a reference is much smaller than
+   the space to the next one, and each column title sits over a thin line. In a pane 600 px wide or less (a narrow
+   panel, a phone) the rows stack into one column, each cell under its column's title.
+
+   Every Sheet spacing, column-title and divider value is one of the custom properties below; set
+   --sheet-divider-width to 0 for no line. A container query cannot read a custom property, so the stacking width is
+   written in the @container rule at the end. */
+[data-editor-pane][data-page='sheet'] {
+  /* The lane the title, the note's text and the table share; none is the blocks lane, the table's own. */
+  --sheet-lane-max-width: none;
+  /* The page's own width: none fills the window, where an ordinary note stops at Moss's blocks lane. */
+  --sheet-page-max-width: none;
+  /* The page's side margins at full width: the right one also holds the comment gutter's icons. */
+  --sheet-margin-left: 3rem;
+  --sheet-margin-right: 5rem;
+  /* The page's side margins in a pane 600 px wide or less, a phone's (styles.css) at any window width: left, and the
+     right one that holds the comment gutter's icons. */
+  --sheet-narrow-margin-left: 1.5rem;
+  --sheet-narrow-margin-right: 2.25rem;
+
+  /* Cells: no padding but a gap after each column and below each row. */
+  --sheet-column-gap: 32px;
+  --sheet-row-gap: 48px;
+
+  /* Inside a cell: under a picture (or video), and under each paragraph. */
+  --sheet-media-gap: 8px;
+  --sheet-paragraph-gap: 4px;
+
+  /* Column titles: Moss's caption size in the muted ink. */
+  --sheet-title-font-size: 12px;
+  --sheet-title-line-height: 1.4;
+  --sheet-title-font-weight: 500;
+  --sheet-title-color: var(--ink-muted);
+
+  /* The line under each column title: the gap above it, its width and color, and the gap below it. */
+  --sheet-title-to-divider: 12px;
+  --sheet-divider-width: 1px;
+  --sheet-divider-color: var(--border-subtle);
+  --sheet-divider-to-content: 16px;
+
+  /* Stacked rows: the space under each cell of a row, the larger space under a row's last cell, so a row's cells read as
+     one group, and a column title's gaps to its line and from it to the cell. */
+  --sheet-stack-cell-gap: 20px;
+  --sheet-stack-row-gap: 56px;
+  --sheet-stack-title-to-divider: 8px;
+  --sheet-stack-divider-to-content: 12px;
+}
+
+/* The page fills the window. */
+[data-editor-pane][data-page='sheet'] [data-editor-canvas] .px-canvas-gutter.max-w-canvas-blocks {
+  max-width: var(--sheet-page-max-width);
+  padding-left: var(--sheet-margin-left);
+  padding-right: var(--sheet-margin-right);
+}
+
+/* One lane for the title, the text and the table. */
+[data-editor-pane][data-page='sheet'] [data-editor-canvas] .max-w-canvas-prose:has(> [data-title-binding]),
+[data-editor-pane][data-page='sheet'] [data-moss-note-editor-root='true'] > :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, hr) {
+  max-width: var(--sheet-lane-max-width);
+}
+
+/* The table fills the lane, with no borders. */
+[data-editor-pane][data-page='sheet'] table.moss-table[data-sheet-table] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  /* Columns take their set widths, never their pictures': a cell's width is then definite, so Moss's picture, sized to
+     at most its block's width, has a width to resolve against in every engine (in WebKit it collapsed without). */
+  table-layout: fixed;
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] :is(.moss-table-cell, .moss-table-cell-header) {
+  border: 0;
+  background: transparent;
+  padding: 0 var(--sheet-column-gap) var(--sheet-row-gap) 0;
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] tr > :is(.moss-table-cell, .moss-table-cell-header):last-child {
+  padding-right: 0;
+}
+
+/* The gap between two columns is split between their cells (up to 12 columns), so columns of equal width hold equally
+   wide content and the first and last sit flush with the page's edges. Past 12, each cell but the last keeps the whole
+   gap after it. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(2):last-child) { --sheet-columns: 2; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(3):last-child) { --sheet-columns: 3; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(4):last-child) { --sheet-columns: 4; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(5):last-child) { --sheet-columns: 5; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(6):last-child) { --sheet-columns: 6; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(7):last-child) { --sheet-columns: 7; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(8):last-child) { --sheet-columns: 8; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(9):last-child) { --sheet-columns: 9; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(10):last-child) { --sheet-columns: 10; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(11):last-child) { --sheet-columns: 11; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(12):last-child) { --sheet-columns: 12; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(2) { --sheet-column-index: 1; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(3) { --sheet-column-index: 2; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(4) { --sheet-column-index: 3; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(5) { --sheet-column-index: 4; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(6) { --sheet-column-index: 5; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(7) { --sheet-column-index: 6; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(8) { --sheet-column-index: 7; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(9) { --sheet-column-index: 8; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(10) { --sheet-column-index: 9; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(11) { --sheet-column-index: 10; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(12) { --sheet-column-index: 11; }
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:where(:not(:has(> :nth-child(13)))) > :is(.moss-table-cell, .moss-table-cell-header) {
+  padding-left: calc(var(--sheet-column-index, 0) * var(--sheet-column-gap) / var(--sheet-columns, 1));
+  padding-right: calc((var(--sheet-columns, 1) - 1 - var(--sheet-column-index, 0)) * var(--sheet-column-gap) / var(--sheet-columns, 1));
+}
+
+/* A picture and its notes, held close. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell [data-block-decorator-key] {
+  margin: 0 0 var(--sheet-media-gap);
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell > p {
+  margin: 0 0 var(--sheet-paragraph-gap);
+}
+
+/* The empty line a cell keeps above a picture placed in it takes no room, so the picture sits under its title. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell > p:has(> br:only-child):has(+ * [data-block-decorator-key]) {
+  height: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* Column titles, each over its own line the width of its column. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header {
+  padding-bottom: 0;
+  color: var(--sheet-title-color);
+  font-size: var(--sheet-title-font-size);
+  line-height: var(--sheet-title-line-height);
+  font-weight: var(--sheet-title-font-weight);
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header > * {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  margin: 0;
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header > :last-child {
+  padding-bottom: var(--sheet-title-to-divider);
+  border-bottom: var(--sheet-divider-width) solid var(--sheet-divider-color);
+  margin-bottom: var(--sheet-divider-to-content);
+}
+
+/* Stacked: one column, each cell under its column's title and line. The titles stay the header row's own cells, so
+   they are edited where they are: each sits over its column's cell in the first row, and every later cell shows its
+   column's title above it. The rows are one grid; `order` pairs each title with the first row's cell (12 columns;
+   past that the rest of both rows follow them in order). */
+@container canvas (max-width: 600px) {
+  [data-editor-pane][data-page='sheet'] [data-editor-canvas] .px-canvas-gutter.max-w-canvas-blocks {
+    padding-left: var(--sheet-narrow-margin-left);
+    padding-right: var(--sheet-narrow-margin-right);
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > colgroup {
+    display: none;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr {
+    display: contents;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :is(.moss-table-cell, .moss-table-cell-header) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    order: 1000;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > *,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > * {
+    order: 999;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(1) { order: 1; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(1) { order: 2; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(2) { order: 3; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(2) { order: 4; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(3) { order: 5; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(3) { order: 6; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(4) { order: 7; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(4) { order: 8; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(5) { order: 9; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(5) { order: 10; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(6) { order: 11; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(6) { order: 12; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(7) { order: 13; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(7) { order: 14; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(8) { order: 15; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(8) { order: 16; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(9) { order: 17; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(9) { order: 18; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(10) { order: 19; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(10) { order: 20; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(11) { order: 21; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(11) { order: 22; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(12) { order: 23; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(12) { order: 24; }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell {
+    padding: 0 0 var(--sheet-stack-cell-gap);
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:last-child {
+    padding: 0 0 var(--sheet-stack-row-gap);
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell-header,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell-header:last-child {
+    padding: 0;
+  }
+
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header > :last-child {
+    padding-bottom: var(--sheet-stack-title-to-divider);
+    margin-bottom: var(--sheet-stack-divider-to-content);
+  }
+
+  /* A later row's empty cell shows no title over nothing: its empty line stays, to tap and write in. */
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:has(> p:only-child > br:only-child)::before {
+    content: none !important;
+  }
+
+  /* The first row's cells sit under the titles themselves. */
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:not(:has(> .moss-table-cell-header) + tr) > .moss-table-cell[data-sheet-title]:not([data-sheet-title=''])::before {
+    content: attr(data-sheet-title);
+    display: block;
+    padding-bottom: var(--sheet-stack-title-to-divider);
+    border-bottom: var(--sheet-divider-width) solid var(--sheet-divider-color);
+    margin-bottom: var(--sheet-stack-divider-to-content);
+    color: var(--sheet-title-color);
+    font-size: var(--sheet-title-font-size);
+    line-height: var(--sheet-title-line-height);
+    font-weight: var(--sheet-title-font-weight);
+    pointer-events: none;
+    user-select: none;
+  }
+}

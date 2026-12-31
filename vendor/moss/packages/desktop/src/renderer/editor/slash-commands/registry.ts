@@ -50,6 +50,8 @@ import { $createCodeBlockNode, markCodeBlockForAutoEdit } from '../nodes/CodeBlo
 import { TabGroupNode, $createTabGroupNode } from '../nodes/TabGroupNode';
 import { $createTabPanelNode } from '../nodes/TabPanelNode';
 import { imagesApi, systemApi } from '../../api/electron';
+// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
+import { holdSheetPick } from '@moss-multi/host/sheet/fill';
 import { openMediaSourceDialog } from '../dialogs/useMediaSourceDialog';
 import { extractAltFromUrl, preflightRemoteImageUrl } from '../utils/remote-image-url';
 import { isLocalVideoPath, isYouTubeUrl } from '../utils/video-url';
@@ -486,7 +488,14 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
 
         if (dialogResult.type === 'file') {
           // User chose to pick from computer
-          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId });
+          // moss-multi seam: sheet-fill (docs/design/sheet-page.md): on a Sheet's table, where the files go is held now, and
+          // each lands in its own cell as it uploads, a refused one keeping its cell
+          const sheetPick = holdSheetPick(editor, (result: { relativePath: string; filename: string }) =>
+            isLocalVideoPath(result.relativePath)
+              ? $createVideoNode(result.relativePath, result.filename)
+              : $createImageNode(result.relativePath, result.filename));
+          const pickerResults = await imagesApi.pick.invoke({ noteId: context?.noteId }).finally(() => sheetPick?.release());
+          if (sheetPick) return;
           const validResults = pickerResults.filter(r => r.absolutePath && r.filename);
           if (validResults.length === 0) return; // User cancelled picker
 

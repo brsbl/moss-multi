@@ -8,10 +8,10 @@
 import type { LexicalEditor, SerializedEditorState } from 'lexical';
 import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
-import { importFrontmatter } from '@moss-multi/core/frontmatter';
+import { importFrontmatter, isSheetPage, parseFrontmatter, readFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
-import { align, fullOf, type SerializedNode } from '@moss-multi/core/reconcile';
-import { $importNoteBody, createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
+import { align, cellInfo, cellLikeness, cellSummary, fullOf, likeness, pairColumns, type SerializedNode } from '@moss-multi/core/reconcile';
+import { $importNoteBody, createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown, withSheetWidths } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
 
@@ -45,6 +45,13 @@ function partsOf(file: string): { body: string; frontmatter: string; fenced: boo
 
 const childrenOf = (node: SerializedNode): SerializedNode[] | null => (Array.isArray(node.children) ? node.children as SerializedNode[] : null);
 
+/** The files of the pictures under `node`. */
+function picturesOf(node: SerializedNode, out = new Set<string>()): Set<string> {
+  if (node.type === 'image' && typeof node.src === 'string') out.add(node.src);
+  for (const child of childrenOf(node) ?? []) picturesOf(child, out);
+  return out;
+}
+
 /**
  * A touched block, `target`, with each of its children the push left alone swapped back for the live child it came
  * from (recursively), when `live`, its re-import and `target` are the same kind of element; otherwise `target`.
@@ -54,6 +61,10 @@ function reuseBlock(live: SerializedNode, reimported: SerializedNode, target: Se
   const reimportedKids = childrenOf(reimported);
   const targetKids = childrenOf(target);
   if (!liveKids || !reimportedKids || !targetKids || live.type !== target.type || reimported.type !== target.type) return target;
+  // A table's rows and a row's cells each re-import as one (keepCells).
+  if ((live.type === 'table' || live.type === 'tablerow') && liveKids.length === reimportedKids.length) {
+    return { ...target, children: keepCells(liveKids, reimportedKids, targetKids) };
+  }
   const children = keepUntouched(liveKids, reimportedKids, targetKids);
   return children ? { ...target, children } : target;
 }
@@ -82,18 +93,29 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
       const start = kept.get(r);
       let whole = start !== undefined;
       for (let k = r + 1; whole && k < ri; k++) whole = kept.get(k) === start! + (k - r);
+      // Empty paragraphs leading the run re-import as nothing (a Sheet's intro line not yet written): they stay as
+      // they are, before it.
+      let lead = 0;
+      while (!whole && li - l - lead > ri - r && isEmptyParagraph(live[l + lead]!)) lead++;
       if (whole) {
         swaps.set(start!, { end: start! + (ri - r), blocks: live.slice(l, li) });
-      } else if (ri - r === 1 && li - l === 1 && before !== undefined && after === before + 2) {
+      } else if (ri - r === 1 && li - l - lead === 1 && before !== undefined && after === before + 2) {
         // One node, edited by the push: it is the one target node between its kept neighbours.
-        swaps.set(before + 1, { end: before + 2, blocks: [reuseBlock(live[l]!, reimported[r]!, target[before + 1]!)] });
+        swaps.set(before + 1, { end: before + 2, blocks: [...live.slice(l, l + lead), reuseBlock(live[l + lead]!, reimported[r]!, target[before + 1]!)] });
       } else {
         return null;
       }
     } else if (li > l) {
-      // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent.
-      if (before === undefined || after !== before + 1) return null;
-      swaps.set(after, { end: after, blocks: live.slice(l, li) });
+      // live[l, li) re-imports as nothing: restore it where its neighbours are still adjacent. Empty paragraphs (moss's
+      // line before a picture in a cell) stay right after the node before them, also when the push wrote new nodes there
+      // (a caption under the first picture), and before what took the place of the node after them (a swapped photo, an
+      // edited table under a Sheet's intro line); when text took it (a cleared cell), they go.
+      const empties = live.slice(l, li).every(isEmptyParagraph);
+      if (before === undefined) return null;
+      if (after === before + 1) swaps.set(after, { end: after, blocks: live.slice(l, li) });
+      else if (empties && (after !== undefined ? after > before + 1 : target[before + 1] !== undefined && target[before + 1]!.type !== 'paragraph')) {
+        swaps.set(before + 1, { end: before + 1, blocks: live.slice(l, li) });
+      } else if (!empties || after !== undefined) return null;
     }
     r = ri + 1;
     l = li + 1;
@@ -111,6 +133,83 @@ function keepUntouched(live: SerializedNode[], reimported: SerializedNode[], tar
     t++;
   }
   return out;
+}
+
+/**
+ * A table's rows or a row's cells, each target one matched with the live one it came from the way the doc matches them
+ * (docs/design/sheet-page.md): an untouched one first, then by its pictures' files, then by the children it keeps, then
+ * by its place between matched ones. An untouched one is swapped back, an edited one keeps its untouched children, a
+ * target one left over is new.
+ */
+function keepCells(live: SerializedNode[], reimported: SerializedNode[], target: SerializedNode[]): SerializedNode[] {
+  const reimportedSigs = reimported.map(fullOf);
+  const targetSigs = target.map(fullOf);
+  const pictures = reimported.map((node) => picturesOf(node));
+  const targetPictures = target.map((node) => picturesOf(node));
+  const children = (node: SerializedNode) => (childrenOf(node) ?? []).map(fullOf);
+  const reimportedChildren = reimported.map(children);
+  const targetChildren = target.map(children);
+  // Each cell summed up, and each row's text, once.
+  const summaries = (node: SerializedNode) => (childrenOf(node) ?? []).map((cell) => cellSummary(cell));
+  const reimportedSummaries = reimported.map(summaries);
+  const targetSummaries = target.map(summaries);
+  const text = (node: SerializedNode): string => (typeof node.text === 'string' ? node.text : (childrenOf(node) ?? []).map(text).join(''));
+  const reimportedText = reimported.map(text);
+  const targetText = target.map(text);
+  // A row's cells follow the table's columns (a column added or removed takes its cell in every row), paired as the
+  // doc pairs them (pairColumns).
+  const rows = (nodes: SerializedNode[]) => nodes.filter((node) => node.type === 'tablerow').map((row) => (childrenOf(row) ?? []).map(cellInfo));
+  const columns = reimported[0]?.type === 'tablerow' && target[0]?.type === 'tablerow' ? pairColumns(rows(reimported), rows(target)) : null;
+  const shared = (i: number, j: number): number => {
+    const own = reimportedChildren[i]!;
+    const to = targetChildren[j]!;
+    const was = reimportedSummaries[i]!;
+    const now = targetSummaries[j]!;
+    let score = 0;
+    if (columns && own.length === columns.live && to.length === columns.target) {
+      for (const [t, l] of columns.map) score += cellLikeness(was[l]!, now[t]!, own[l] === to[t]);
+      return score;
+    }
+    const left = [...own];
+    to.forEach((child, t) => {
+      const at = left.indexOf(child);
+      if (at < 0) return;
+      left.splice(at, 1);
+      score += cellLikeness(now[t]!, now[t]!, true);
+    });
+    return score;
+  };
+  const weight = (i: number, j: number): number => {
+    // Kept whole first, then by its pictures, then by the cells it kept, then by place (as the doc pairs them).
+    if (reimportedSigs[i] === targetSigs[j]) return 1e9;
+    let w = 1 + shared(i, j) + 0.1 * likeness(reimportedText[i]!, targetText[j]!);
+    for (const file of pictures[i]!) if (targetPictures[j]!.has(file)) w += 1e6;
+    return w;
+  };
+  const pairs = align(reimported.map((node) => String(node.type)), target.map((node) => String(node.type)), weight);
+  const from = new Map(pairs.map(([i, j]) => [j, i]));
+  // A row whose text is the same keeps its cells as they are only while each column is still in its place.
+  const inPlace = !columns || (columns.live === columns.target && [...columns.map].every(([t, l]) => t === l) && columns.map.size === columns.target);
+  return target.map((node, j) => {
+    const i = from.get(j);
+    if (i === undefined) return node;
+    if (reimportedSigs[i] === targetSigs[j] && inPlace) return live[i]!;
+    const liveCells = childrenOf(live[i]!);
+    const reimportedCells = childrenOf(reimported[i]!);
+    const targetCells = childrenOf(node);
+    if (!columns || from.get(0) !== 0 || !liveCells || !reimportedCells || !targetCells || liveCells.length !== columns.live
+      || reimportedCells.length !== columns.live || targetCells.length !== columns.target) {
+      return reuseBlock(live[i]!, reimported[i]!, node);
+    }
+    return {
+      ...node,
+      children: targetCells.map((cell, t) => {
+        const l = columns.map.get(t);
+        if (l === undefined) return cell;
+        return fullOf(reimportedCells[l]!) === fullOf(cell) ? liveCells[l]! : reuseBlock(liveCells[l]!, reimportedCells[l]!, cell);
+      }),
+    };
+  });
 }
 
 const blocksOf = (state: SerializedEditorState): SerializedNode[] => state.root.children as unknown as SerializedNode[];
@@ -276,10 +375,16 @@ function storedAsMossWrites(expected: string, actual: string, current: string): 
 
 const OVER_BUDGET = 'the push changes too many places in a note that changed since it was pulled to merge them safely, so nothing changed; pull and push again';
 
+/** Whether the pushed file is a Sheet's (docs/design/sheet-page.md): by its frontmatter block, or the note's own without one. */
+function pushesSheet(live: Y.Doc, file: string): boolean {
+  const parts = partsOf(normalizeEol(file));
+  return isSheetPage(parts.fenced ? parseFrontmatter(parts.frontmatter) : readFrontmatter(live));
+}
+
 /** A merge past its budget lands nothing: it is refused (409) before anything is written. */
 export function landPush(live: Y.Doc, noteId: string, input: PushInput, origin: unknown, admit?: Admit): PushOutcome {
   try {
-    return landMerged(live, noteId, input, origin, input.budget ?? mergeBudget(), admit);
+    return withSheetWidths(pushesSheet(live, input.newText), () => landMerged(live, noteId, input, origin, input.budget ?? mergeBudget(), admit));
   } catch (error) {
     if (error instanceof MergeBudgetExceeded) throw new ReconcileRefused('unverified', OVER_BUDGET);
     throw error;
@@ -332,8 +437,9 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
     }, undefined, input.fork);
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };
   } catch (error) {
-    if (error instanceof ReconcileRefused && error.reason !== 'unverified') {
-      // The reconcile's own check (its result against the composed tree) names no block: name the one that differs.
+    if (error instanceof ReconcileRefused && error.reason !== 'unverified' && error.reason !== 'moved') {
+      // The reconcile's own check (its result against the composed tree) names no block: name the one that differs. A
+      // move it refused says what moved.
       let composed = '';
       try {
         composed = withoutFinalEol(stateToMarkdown({ ...state, root }));
