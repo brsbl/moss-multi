@@ -1,7 +1,7 @@
 // Photos on their way to a board, kept on this device until each lands (docs/design/sheet-page.md, Kept photos): a small
 // sealed record each (where it goes, how far it got), its sealed bytes apart. One tab at a time owns a note's photos.
 import { MEDIA_CAP_BYTES, mediaTypeOf } from '@moss-multi/protocol/media';
-import { deviceAccount, deviceReady, isDiscarded, onDiscard, type Device } from '../collab/unsent/device.ts';
+import { deviceAccount, deviceReady, onDiscard, type Device } from '../collab/unsent/device.ts';
 import type { Sealed } from '../collab/unsent/store.ts';
 
 /** Sealed: its batch and place in it, the board (its Yjs id) and body cell the batch was held at, its path once uploaded. */
@@ -13,7 +13,7 @@ export interface KeptPhoto extends PhotoInfo { key: number; at: number; landed: 
 export interface PhotoStore {
   /** The record and its bytes, in one write. */
   add(record: NewRecord, bytes: Sealed): Promise<number>;
-  /** A landed one's bytes go. */
+  /** Only a record still there, so a write on its way never brings back one she let go. A landed one's bytes go. */
   put(record: PhotoRecord): Promise<void>;
   bytes(key: number): Promise<Sealed | null>;
   drop(keys: number[]): Promise<void>;
@@ -26,22 +26,50 @@ const result = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, 
   request.onerror = () => reject(request.error);
 });
 
-async function openPhotoStore(): Promise<PhotoStore | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  const request = indexedDB.open('moss-multi-photos', 1);
-  request.onupgradeneeded = () => {
-    request.result.createObjectStore('records', { keyPath: 'key', autoIncrement: true }).createIndex('note', ['account', 'doc']);
-    request.result.createObjectStore('bytes');
+/** The device's photo store, opened again when the browser closed it (a phone that put the page to sleep). */
+export function openPhotoStore(idb: IDBFactory | undefined = globalThis.indexedDB): PhotoStore | null {
+  if (!idb) return null;
+  let db: Promise<IDBDatabase> | null = null;
+  const connect = () => (db ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = idb.open('moss-multi-photos', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('records', { keyPath: 'key', autoIncrement: true }).createIndex('note', ['account', 'doc']);
+      request.result.createObjectStore('bytes');
+    };
+    request.onsuccess = () => {
+      const opened = request.result;
+      opened.onclose = () => {
+        db = null;
+      };
+      opened.onversionchange = () => {
+        opened.close();
+        db = null;
+      };
+      resolve(opened);
+    };
+    request.onerror = () => reject(request.error);
+  }).catch((error: unknown) => {
+    db = null;
+    throw error;
+  }));
+  const tx = async (names: string[], mode: IDBTransactionMode = 'readonly') => {
+    try {
+      return (await connect()).transaction(names, mode);
+    } catch {
+      db = null;
+      return (await connect()).transaction(names, mode);
+    }
   };
-  const db = await result(request);
   // A write counts once its transaction commits: a full disk may abort it after every request succeeded.
-  const write = (run: (records: IDBObjectStore, bytes: IDBObjectStore) => void) => new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(['records', 'bytes'], 'readwrite');
-    run(tx.objectStore('records'), tx.objectStore('bytes'));
-    tx.oncomplete = () => resolve();
-    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('not saved'));
-  });
-  const records = () => db.transaction('records').objectStore('records');
+  const write = async (run: (records: IDBObjectStore, bytes: IDBObjectStore) => void) => {
+    const t = await tx(['records', 'bytes'], 'readwrite');
+    await new Promise<void>((resolve, reject) => {
+      run(t.objectStore('records'), t.objectStore('bytes'));
+      t.oncomplete = () => resolve();
+      t.onabort = t.onerror = () => reject(t.error ?? new Error('not saved'));
+    });
+  };
+  const records = async () => (await tx(['records'])).objectStore('records');
   return {
     async add(record, bytes) {
       let key = 0;
@@ -51,18 +79,26 @@ async function openPhotoStore(): Promise<PhotoStore | null> {
       });
       return key;
     },
-    put: (record) => write((rows, bytes) => [rows.put(record), record.landed && bytes.delete(record.key)]),
-    bytes: async (key) => (await result(db.transaction('bytes').objectStore('bytes').get(key) as IDBRequest<Sealed | undefined>)) ?? null,
+    put: (record) => write((rows, bytes) => {
+      const found = rows.getKey(record.key);
+      found.onsuccess = () => {
+        if (found.result === undefined) return;
+        rows.put(record);
+        if (record.landed) bytes.delete(record.key);
+      };
+    }),
+    bytes: async (key) => (await result((await tx(['bytes'])).objectStore('bytes').get(key) as IDBRequest<Sealed | undefined>)) ?? null,
     drop: (keys) => write((rows, bytes) => keys.forEach((key) => [rows.delete(key), bytes.delete(key)])),
-    list: (account, doc) => result((account === undefined ? records().getAll() : records().index('note').getAll(
+    list: async (account, doc) => result((account === undefined ? (await records()).getAll() : (await records()).index('note').getAll(
       doc === undefined ? IDBKeyRange.bound([account], [account, []]) : IDBKeyRange.only([account, doc]))) as IDBRequest<PhotoRecord[]>),
   };
 }
 
-let opened: Promise<PhotoStore | null> | null = null;
-const photoStore = (): Promise<PhotoStore | null> => (opened ??= openPhotoStore().catch(() => null));
+let opened: PhotoStore | null | undefined;
+const photoStore = async (): Promise<PhotoStore | null> => (opened === undefined ? (opened = openPhotoStore()) : opened);
 
 export const KEPT_DAYS = 30;
+const lockOf = (device: Device, doc: string) => 'moss-multi:photos:' + device.account + ':' + doc;
 const kindOf = (name: string, type: string) => mediaTypeOf(name)?.kind ?? (/^(image|video)\//.exec(type)?.[1] as 'image' | 'video' | undefined);
 /** Whether a kept photo is a video: by its name, as the server tells them, else its type. */
 export const isVideo = (name: string, type: string): boolean => kindOf(name, type) === 'video';
@@ -77,8 +113,8 @@ export interface KeptBatch {
   readonly all: Promise<boolean>;
   /** Whether photo `order` is kept, once that is known. */
   saved(order: number): Promise<boolean>;
-  /** Resolves once its path is kept, or its record gone: only then does it go into the note. */
-  uploaded(order: number, path: string): Promise<void>;
+  /** Whether its path is kept: only then does it go into the note. */
+  uploaded(order: number, path: string): Promise<boolean>;
   landed(order: number): void;
   /** `forGood`: the server refused it (type or size), so it goes; after any other failure it stays for the card. */
   failed(order: number, forGood: boolean): void;
@@ -92,14 +128,14 @@ export function createPhotos(
 ) {
   /** The batches this tab fills, and the notes it owns with how many hold them, by note. */
   const live = new Map<string, Set<string>>();
-  const owned = new Map<string, { n: number; got: Promise<(() => void) | null> }>();
+  const owned = new Map<string, { n: number; got: Promise<(() => void) | null | undefined> }>();
   const writes = new Set<Promise<unknown>>();
   const listeners = new Set<(doc: string) => void>();
   const changed = (doc: string) => { for (const listener of [...listeners]) listener(doc); };
   let [stopped, swept] = [false, false];
   /** Every write: none once signing out began, which waits for those under way. */
   const write = <T>(run: () => Promise<T>): Promise<T> => {
-    if (stopped || isDiscarded()) return Promise.reject(new Error('signed out'));
+    if (stopped) return Promise.reject(new Error('signed out'));
     const going = run();
     writes.add(going);
     void going.catch(() => undefined).finally(() => writes.delete(going));
@@ -114,18 +150,24 @@ export function createPhotos(
       const old = (await store.list().catch(() => [])).filter((record) => record.at < Date.now() - KEPT_DAYS * 86_400_000);
       if (old.length) await write(() => store.drop(old.map((record) => record.key))).catch(() => undefined);
     }
-    const lock = (doc: string) => 'moss-multi:photos:' + device.account + ':' + doc;
+    const lock = (doc: string) => lockOf(device, doc);
     const sealed = async ({ batch, order, name, type, table, cell, path, at, landed }: KeptPhoto): Promise<Omit<NewRecord, 'doc'>> => ({
       account: device.account, at, landed, info: await device.seal(new TextEncoder().encode(JSON.stringify({ batch, order, name, type, table, cell, path }))),
     });
-    /** Saves the row; not saved, it goes, so it is never offered once in the note. */
-    const save = (doc: string, row: KeptPhoto) => write(async () => store.put({ ...(await sealed(row)), doc, key: row.key })).catch((error) => write(() => store.drop([row.key])).then(() => Promise.reject(error)));
-    /** Owns `doc`'s photos in this tab until the release; null when another tab does, unless `wait`. */
-    async function own(doc: string, wait: boolean): Promise<(() => void) | null> {
+    const save = (doc: string, row: KeptPhoto) => write(async () => store.put({ ...(await sealed(row)), doc, key: row.key }));
+    /**
+     * Owns `doc`'s photos in this tab until the release; null when another tab does, unless `wait`; undefined when
+     * locks fail, as they do in a frame that was removed: waiting would not wait.
+     */
+    async function own(doc: string, wait: boolean): Promise<(() => void) | null | undefined> {
       for (;;) {
-        const entry = owned.get(doc) ?? { n: 0, got: device.locks.tryHold(lock(doc)).catch(() => null) };
+        const entry = owned.get(doc) ?? { n: 0, got: device.locks.tryHold(lock(doc)).catch(() => undefined) };
         owned.set(doc, entry);
         const release = await entry.got;
+        if (release === undefined) {
+          if (owned.get(doc) === entry) owned.delete(doc);
+          return undefined;
+        }
         if (release) {
           entry.n += 1;
           let done = false;
@@ -145,14 +187,20 @@ export function createPhotos(
     function batchOf(doc: string, batch: string, release: () => void, rows: Map<number, KeptPhoto>, keeping: Promise<boolean>) {
       live.set(doc, (live.get(doc) ?? new Set()).add(batch));
       let queue: Promise<unknown> = Promise.resolve();
-      const then = (order: number, run: (row: KeptPhoto) => Promise<unknown>) => (queue = queue.then(() => {
-        const row = rows.get(order);
-        return row && run(row).catch(() => void rows.delete(order));
-      })).then(() => undefined);
+      /** Runs in turn on photo `order`'s row: whether it was saved. Not saved, it stays as it was, still offered. */
+      const then = (order: number, run: (row: KeptPhoto) => Promise<unknown>) => {
+        const done = queue.then(async () => {
+          const row = rows.get(order);
+          if (row) await run(row);
+          return Boolean(row);
+        }).catch(() => false);
+        queue = done;
+        return done;
+      };
       return {
-        uploaded: (order: number, path: string) => then(order, (row) => save(doc, Object.assign(row, { path }))),
-        landed: (order: number) => void then(order, (row) => save(doc, Object.assign(row, { landed: true }))),
-        failed: (order: number, forGood: boolean) => void (forGood && then(order, (row) => write(() => store.drop([row.key])))),
+        uploaded: (order: number, path: string) => then(order, (row) => save(doc, { ...row, path }).then(() => void (row.path = path))),
+        landed: (order: number) => void then(order, (row) => save(doc, { ...row, landed: true }).then(() => void (row.landed = true))),
+        failed: (order: number, forGood: boolean) => void (forGood && then(order, (row) => write(() => store.drop([row.key])).then(() => rows.delete(order)))),
         async end() {
           try {
             await keeping;
@@ -175,7 +223,8 @@ export function createPhotos(
   async function left(doc: string, inNote: ReadonlySet<string>): Promise<KeptPhoto[] | null> {
     const got = await ready();
     const release = got && (await got.own(doc, false));
-    if (!got || !release) return got ? null : [];
+    if (!got || release === undefined) return [];
+    if (!release) return null;
     try {
       const rows: KeptPhoto[] = [];
       for (const { key, at, landed, info } of await got.store.list(got.device.account, doc)) {
@@ -218,7 +267,10 @@ export function createPhotos(
         for (const [order, file] of files.entries()) {
           try {
             if (!room || !fits(file)) continue;
-            const bytes = await got.device.seal(new Uint8Array(await file.arrayBuffer()));
+            // A file that can't be read is passed over; the rest are still kept.
+            const read = await file.arrayBuffer().then((buffer) => new Uint8Array(buffer), () => null);
+            if (!read) continue;
+            const bytes = await got.device.seal(read);
             const row: KeptPhoto = { key: 0, batch, order, name: file.name, type: file.type, ...place, path: null, at: Date.now(), landed: false };
             row.key = await write(async () => got.store.add({ ...(await got.sealed(row)), doc }, bytes));
             rows.set(order, row);
@@ -229,7 +281,7 @@ export function createPhotos(
             done[order]!(rows.has(order));
           }
         }
-        return room && files.every(fits);
+        return rows.size === files.length;
       })();
       return { ...got.batchOf(doc, batch, release, rows, keeping), all: keeping, saved: (order) => saved[order] ?? Promise.resolve(false) };
     },
@@ -249,7 +301,12 @@ export function createPhotos(
     },
 
     /** Owns `doc`'s photos, waiting for another tab to let go; null when this device keeps none. */
-    claim: async (doc: string): Promise<(() => void) | null> => (await ready())?.own(doc, true) ?? null,
+    claim: async (doc: string): Promise<(() => void) | null> => (await (await ready())?.own(doc, true)) ?? null,
+    /** Resolves once no tab owns `doc`'s photos. */
+    async released(doc: string): Promise<void> {
+      const got = await ready();
+      if (got) await got.device.locks.released(lockOf(got.device, doc));
+    },
 
     /** Dismiss: lets go of those the card showed (`keys`); a batch it leaves all landed goes at the next look. */
     async dismiss(doc: string, keys: readonly number[]): Promise<void> {

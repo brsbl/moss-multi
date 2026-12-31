@@ -27,9 +27,9 @@ export function tableIdentity(editor: LexicalEditor, key: string): string | null
   return id ? id.client + ':' + id.clock : null;
 }
 
-/** Refused by the server for good (its type or size): not offered again. */
+/** Refused by the server for good, its type or its size: not offered again. A full vault, or any other answer, keeps it. */
 export const refusedForGood = (error: unknown): boolean =>
-  error instanceof AnnouncedRefusal && (error.status === 413 || error.status === 415);
+  error instanceof AnnouncedRefusal && (error.status === 415 || error.code === 'too-large');
 
 /** Each editor's loading shapes (sheet.css): the empty cells its fills' photos on their way will take. */
 const coming = new WeakMap<LexicalEditor, { fills: Map<object, () => string[]>; painted: Map<string, HTMLElement>; stop: () => void }>();
@@ -141,7 +141,8 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null, o
       before: table.getPreviousSibling()?.getKey() ?? null, after: table.getNextSibling()?.getKey() ?? null,
     };
   });
-  const held = found ?? (resume ? NOWHERE : null);
+  // Going on with a kept batch whose board goes meanwhile, the rest go at the note's end.
+  const held = found && resume ? { ...found, before: null, after: null } : found ?? (resume ? NOWHERE : null);
   if (!held) return null;
   const fill = {};
   const abort = new AbortController();
@@ -233,8 +234,10 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null, o
     const { batch } = kept;
     landing = landing.then(async () => {
       const saved = await batch.saved(order);
-      if (saved && make && path) await batch.uploaded(order, path);
-      if (done) return;
+      const kept = saved && make !== null;
+      // A kept one goes in only once its path is kept, and while she can still edit: else it stays offered.
+      if (kept && !(path && (await batch.uploaded(order, path)))) return;
+      if (done || (kept && !editor.isEditable())) return;
       land(make);
       if (!saved) return;
       if (make) batch.landed(order);
@@ -244,8 +247,8 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null, o
   const adopt = (batch: KeptBatch, orders: number[]) => {
     kept = { batch, orders };
     total = Math.max(total, orders.length);
-    trackSheetFill(fill, noteId, stop, true);
-    void batch.all.then((all) => !all && !done && trackSheetFill(fill, noteId, stop, false));
+    // Leaving says they'll be offered only once every one is kept.
+    void batch.all.then((all) => all && !done && trackSheetFill(fill, noteId, stop, true));
     showComing(editor, fill, cells);
   };
   /** The files that couldn't be read, named in one notice. */

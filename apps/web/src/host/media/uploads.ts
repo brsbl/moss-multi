@@ -71,14 +71,16 @@ const REFUSALS: Record<number, string> = {
 const UPLOAD_FAILED = 'The file couldn’t be uploaded. Try again.';
 const NO_NOTE = 'Open a note before adding media.';
 
-async function sentenceOf(response: Response): Promise<string> {
+/** The refusal's sentence, and its code when the server gives one. */
+async function refusalOf(response: Response): Promise<{ sentence: string; code?: string }> {
   try {
-    const body = (await response.json()) as { message?: unknown };
-    if (typeof body.message === 'string' && body.message.trim()) return body.message.trim();
+    const body = (await response.json()) as { message?: unknown; error?: unknown };
+    const code = typeof body.error === 'string' ? body.error : undefined;
+    if (typeof body.message === 'string' && body.message.trim()) return { sentence: body.message.trim(), code };
   } catch {
     // not JSON: the status says it
   }
-  return REFUSALS[response.status] ?? UPLOAD_FAILED;
+  return { sentence: REFUSALS[response.status] ?? UPLOAD_FAILED };
 }
 
 /** A pasted screenshot can arrive named `image` or `Screenshot`; its type names the extension the server needs. */
@@ -104,7 +106,10 @@ export function createImagesApi({ request, chooseFiles, share = shareToken, wait
     return search ? `?${search}` : '';
   };
   const saved = async (noteId: string, response: Response): Promise<SavedMedia> => {
-    if (!response.ok) throw Object.assign(announceRefusal(await sentenceOf(response)), { status: response.status });
+    if (!response.ok) {
+      const { sentence, code } = await refusalOf(response);
+      throw Object.assign(announceRefusal(sentence), { status: response.status, code });
+    }
     let body: { relativePath: string; filename: string };
     try {
       body = (await response.json()) as typeof body;
@@ -173,7 +178,7 @@ export function createImagesApi({ request, chooseFiles, share = shareToken, wait
       const response = await request(`${assetPath(input.noteId)}/from-url${withShare(new URLSearchParams())}`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body,
       });
-      if (!response.ok) throw new Error(await sentenceOf(response));
+      if (!response.ok) throw new Error((await refusalOf(response)).sentence);
       const { relativePath, filename } = (await response.json()) as { relativePath: string; filename: string };
       return { relativePath, absolutePath: webAssetUrl(input.noteId, filename), filename };
     },

@@ -14,7 +14,7 @@ import { memoryLocks, sealerFor, type Device, type Locks } from '../collab/unsen
 import type { Sealed } from '../collab/unsent/store.ts';
 import { AnnouncedRefusal } from '../refusal.ts';
 import { holdSheetFill } from './fill.ts';
-import { createPhotos, isVideo, KEPT_DAYS, type NewRecord, type PhotoRecord, type PhotoStore, type Photos } from './kept-photos.ts';
+import { createPhotos, isVideo, KEPT_DAYS, openPhotoStore, type NewRecord, type PhotoRecord, type PhotoStore, type Photos } from './kept-photos.ts';
 import { addKept, keptToOffer, type KeptDeps } from './kept-resume.ts';
 import { leaveSheetNotes, SHEET_FILL_LEAVE, SHEET_FILL_LEAVE_KEPT } from './landing.ts';
 import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
@@ -47,6 +47,7 @@ class MemoryPhotos implements PhotoStore {
   }
   async put(record: PhotoRecord) {
     await this.writing();
+    if (!this.records.has(record.key)) return;
     this.records.set(record.key, structuredClone(record));
     if (record.landed) this.kept.delete(record.key);
   }
@@ -122,6 +123,11 @@ class Page {
     const track = async (got: Promise<(() => void) | null>) => {
       const release = await got;
       if (!release) return null;
+      // A page that went away takes no lock: what it was waiting for never runs.
+      if (!this.alive) {
+        release();
+        return never();
+      }
       this.held.add(release);
       return () => { this.held.delete(release); release(); };
     };
@@ -181,10 +187,11 @@ class World {
     this.pending = this.pending.filter((entry) => entry.page !== page);
   }
   /** One upload on its way ends: landed on the server at a new path, refused for good, or lost to the network. */
-  finish(at = 0, how: 'ok' | 'refused' | 'offline' = 'ok') {
+  finish(at = 0, how: 'ok' | 'refused' | 'offline' | 'full' = 'ok') {
     const [entry] = this.pending.splice(at, 1);
     if (!entry) return null;
-    if (how === 'refused') entry.reject(Object.assign(new AnnouncedRefusal('That file is too large to upload.'), { status: 413 }));
+    if (how === 'refused') entry.reject(Object.assign(new AnnouncedRefusal('Images can be at most 10 MB.'), { status: 413, code: 'too-large' }));
+    else if (how === 'full') entry.reject(Object.assign(new AnnouncedRefusal('This vault’s media storage is full.'), { status: 413, code: 'over-quota' }));
     else if (how === 'offline') entry.reject(new AnnouncedRefusal('Couldn’t upload. Check your connection.'));
     else entry.resolve('assets/p' + ++this.paths + '.jpg');
     return entry.name;
@@ -480,6 +487,192 @@ describe('photos kept on the device until they land @p:note-8', () => {
   });
 });
 
+/** Enough of IndexedDB for the photo store, and a phone's sleep: the connection it held stops working. */
+function smallIndexedDB() {
+  const stores = { records: new Map<number, PhotoRecord>(), bytes: new Map<number, unknown>() };
+  let next = 1;
+  const state = { opens: 0, asleep: null as { closed: boolean } | null };
+  const ask = <T>(run: () => T) => {
+    const request = {} as { result?: T; error?: unknown; onsuccess?: () => void; onerror?: () => void };
+    queueMicrotask(() => {
+      try {
+        request.result = run();
+        request.onsuccess?.();
+      } catch (error) {
+        request.error = error;
+        request.onerror?.();
+      }
+    });
+    return request;
+  };
+  const store = (name: 'records' | 'bytes') => {
+    const map = stores[name] as Map<number, unknown>;
+    return {
+      add: (value: PhotoRecord) => ask(() => { const key = next++; map.set(key, structuredClone({ ...value, key })); return key; }),
+      put: (value: PhotoRecord, key?: number) => ask(() => void map.set(key ?? value.key, structuredClone(value))),
+      get: (key: number) => ask(() => structuredClone(map.get(key))),
+      getKey: (key: number) => ask(() => (map.has(key) ? key : undefined)),
+      delete: (key: number) => ask(() => void map.delete(key)),
+      getAll: () => ask(() => [...map.values()].map((value) => structuredClone(value))),
+      index: () => ({
+        getAll: (range: { only?: [string, string]; lower?: [string] }) => ask(() => [...stores.records.values()].filter((row) =>
+          (range.only ? row.account === range.only[0] && row.doc === range.only[1] : row.account === range.lower![0])).map((row) => structuredClone(row))),
+      }),
+    };
+  };
+  const factory = {
+    open: () => {
+      state.opens += 1;
+      const connection = { closed: false };
+      const db = {
+        createObjectStore: () => ({ createIndex: () => {} }),
+        close: () => void (connection.closed = true),
+        transaction: () => {
+          if (connection.closed) throw new DOMException('The database connection is closing.', 'InvalidStateError');
+          const tx = { objectStore: store, oncomplete: undefined as undefined | (() => void) };
+          setTimeout(() => tx.oncomplete?.(), 0);
+          return tx;
+        },
+      };
+      state.asleep = connection;
+      const request = ask(() => db) as { onupgradeneeded?: () => void; result?: unknown };
+      if (state.opens === 1) queueMicrotask(() => Object.assign(request, { result: db }).onupgradeneeded?.());
+      return request;
+    },
+  };
+  return { factory: factory as unknown as IDBFactory, stores, state };
+}
+
+describe('what she meets on a computer and a phone @p:note-8', () => {
+  it('a full vault, or no edit access, keeps the photo for the card; only a file that can never go in is let go', async () => {
+    const world = new World(3);
+    void world.drop(0, ['a.jpg', 'b.jpg', 'c.jpg']);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.finish(0, 'full');
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.finish(0, 'refused');
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.pending.shift()!.reject(Object.assign(new AnnouncedRefusal('You can view this note but not add media to it.'), { status: 403 }));
+    await settle();
+    expect(await world.offered()).toEqual(['a.jpg', 'c.jpg']);
+  });
+
+  it('a path that can\'t be saved, or edit access lost before it lands: not in the note, still offered', async () => {
+    const world = new World(3);
+    void world.drop(0, ['a.jpg', 'b.jpg']);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    await settle();
+    world.store.failNext = true;
+    world.finish();
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.editor.setEditable(false);
+    world.finish();
+    await settle();
+    world.editor.setEditable(true);
+    expect(photosIn(world.editor)).toEqual([]);
+    expect(await world.offered()).toEqual(['a.jpg', 'b.jpg']);
+    const adding = addKept(DOC, world.page.deps);
+    await world.finishAll();
+    await adding;
+    expect(photosIn(world.editor)).toEqual(['a.jpg', 'b.jpg']);
+  });
+
+  it('leaving promises they will be offered only once every one is saved', async () => {
+    const world = new World(3);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('window', { confirm, addEventListener: () => {}, removeEventListener: () => {} });
+    world.store.delay = 3;
+    void world.drop(0, ['a.jpg', 'b.jpg', 'c.jpg']);
+    while (world.store.records.size < 1) await settle(1);
+    leaveSheetNotes(DOC);
+    expect(confirm, 'two are not saved yet').toHaveBeenLastCalledWith(SHEET_FILL_LEAVE);
+    await vi.waitFor(() => expect(world.store.records.size).toBe(3));
+    await settle();
+    leaveSheetNotes(DOC);
+    expect(confirm).toHaveBeenLastCalledWith(SHEET_FILL_LEAVE_KEPT);
+  });
+
+  it('a file that can\'t be read is passed over, and the ones after it are still kept', async () => {
+    const world = new World(3);
+    const broken = new File(['x'], 'broken.jpg', { type: 'image/jpeg' });
+    broken.arrayBuffer = () => Promise.reject(new DOMException('Not readable.', 'NotReadableError'));
+    void world.drop(0, ['a.jpg', broken, 'c.jpg']);
+    await settle(40);
+    await world.reload();
+    expect(await world.offered()).toEqual(['a.jpg', 'c.jpg']);
+  });
+
+  it('storage the phone closed while the page slept is opened again', async () => {
+    vi.stubGlobal('IDBKeyRange', { only: (only: unknown) => ({ only }), bound: (lower: unknown) => ({ lower }) });
+    const idb = smallIndexedDB();
+    const store = openPhotoStore(idb.factory)!;
+    const sealed = { iv: new Uint8Array(0), data: new Uint8Array([1]) };
+    const key = await store.add({ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }, sealed);
+    idb.state.asleep!.closed = true;
+    expect((await store.list('ana', DOC)).map((record) => record.key)).toEqual([key]);
+    expect(idb.state.opens).toBe(2);
+    expect(await store.bytes(key)).toEqual(sealed);
+  });
+
+  it('a write still on its way never brings back a photo she let go or signed out of', async () => {
+    vi.stubGlobal('IDBKeyRange', { only: (only: unknown) => ({ only }), bound: (lower: unknown) => ({ lower }) });
+    const idb = smallIndexedDB();
+    const store = openPhotoStore(idb.factory)!;
+    const sealed = { iv: new Uint8Array(0), data: new Uint8Array([1]) };
+    const key = await store.add({ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }, sealed);
+    await store.drop([key]);
+    await store.put({ key, account: 'ana', doc: DOC, at: 1, landed: false, info: sealed });
+    expect(idb.stores.records.size).toBe(0);
+    // In the app: another tab signs out while this one is saving a path.
+    const world = new World(3);
+    void world.drop(0, ['a.jpg']);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.store.delay = 3;
+    world.finish();
+    await settle(1);
+    await new Page(world).photos.clear('ana');
+    await settle(20);
+    expect(world.store.records.size).toBe(0);
+  });
+
+  it('Add them with the board gone meanwhile: the rest go at the note\'s end', async () => {
+    const world = new World(3);
+    world.editor.update(() => void $getRoot().append($createParagraphNode().append($createTextNode('Outro'))), { discrete: true });
+    void world.drop(0, ['a.jpg', 'b.jpg', 'c.jpg']);
+    await settle();
+    await world.reload();
+    const adding = addKept(DOC, world.page.deps);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.finish();
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.editor.update(() => $sheetTables()[0]!.remove(), { discrete: true });
+    await world.finishAll();
+    await adding;
+    expect(world.editor.getEditorState().read(() => $getRoot().getChildren().map(textOf))).toEqual(['Intro', 'Outro', 'b.jpg', 'c.jpg']);
+  });
+
+  it('a frame bb removed, whose locks now fail: nothing offered and nothing waits, so it can\'t spin', async () => {
+    const world = new World(3);
+    void world.drop(0, ['a.jpg']);
+    await settle();
+    await world.reload();
+    const failing = { ...world.base, tryHold: () => Promise.reject(new DOMException('The document is not fully active.', 'InvalidStateError')) };
+    const released = vi.fn(() => Promise.resolve());
+    const photos = createPhotos(async () => ({ device: { account: 'ana', locks: { ...failing, released }, ...world.sealer } as unknown as Device, store: world.page.store }));
+    expect(await photos.left(DOC, new Set())).toEqual([]);
+    expect(await photos.claim(DOC)).toBeNull();
+    expect(released, 'no wait on a lock that can\'t be had').not.toHaveBeenCalled();
+  });
+
+  it('sign-out counts the photos another tab is keeping', async () => {
+    const world = new World(3);
+    const other = new Page(world);
+    void world.drop(0, ['a.jpg'], other);
+    await settle();
+    expect(await world.page.photos.kept('ana')).toBe(true);
+  });
+});
+
 /** mulberry32: the same mix for the same seed. */
 function random(seed: number) {
   let state = seed >>> 0;
@@ -524,7 +717,7 @@ describe('a random mix: every photo is in the note once, or offered, or she let 
           await unkept(names);
           say('drop ' + names.join(','));
         } else if (move < 0.45) {
-          const how = roll() < 0.1 ? 'refused' : roll() < 0.1 ? 'offline' : 'ok';
+          const how = roll() < 0.1 ? 'refused' : roll() < 0.1 ? 'offline' : roll() < 0.05 ? 'full' : 'ok';
           const name = world.finish(Math.floor(roll() * world.pending.length), how);
           if (name && how === 'refused') letGo.add(name);
           say('finish ' + name + ' ' + how);

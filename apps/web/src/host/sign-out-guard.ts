@@ -4,8 +4,8 @@ import { deviceAccount, discardKept, keptOnDevice } from './collab/unsent/device
 import { photos } from './sheet/kept-photos.ts';
 
 let confirm: ((discard: boolean) => void) | null = null;
-/** What signing out would let go: edits, photos kept to add again (sheet/kept-photos.ts), or both. */
-let losing: 'edits' | 'photos' | 'both' = 'edits';
+/** What signing out would let go: unsent edits, photos kept to add again (sheet/kept-photos.ts), or a mix. */
+let losing: 'edits' | 'photos' | 'mix' = 'edits';
 export const signOutLosing = () => losing;
 const listeners = new Set<() => void>();
 export const needsSignOutConfirmation = () => confirm !== null;
@@ -30,15 +30,10 @@ export async function prepareSignOut(): Promise<boolean> {
   // Decided after the wait: a suggestion refused during it offers its text back.
   // Edits this device keeps for her (A§10.6), this tab's or a closed one's, are hers to keep or let go as well.
   const edits = unsavedHere() !== null || await keptOnDevice();
-  const kept = photos.kept(deviceAccount());
-  if (!edits && !(await kept)) return true;
-  losing = edits ? 'edits' : 'photos';
-  // Edits ask at once; photos beside them are named once known.
-  void kept.then((also) => {
-    if (!also || !edits || !confirm) return;
-    losing = 'both';
-    publish();
-  });
+  // Photos too, another tab's included: it asks once both are known.
+  const kept = await photos.kept(deviceAccount());
+  if (!edits && !kept) return true;
+  losing = edits && kept ? 'mix' : kept ? 'photos' : 'edits';
   return new Promise<boolean>((resolve) => {
     // Signing out anyway lets go of what the device keeps for this account before the session goes.
     confirm = (discard) => {

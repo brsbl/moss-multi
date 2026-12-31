@@ -5,47 +5,33 @@ import { KEPT_PHOTOS_ATTR } from '@moss-multi/protocol/dom-contract';
 import { AlertTriangle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
-import { heldSessionOf, subscribeDocOwners } from '../collab/doc-session.ts';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
 import { photos } from './kept-photos.ts';
-import { addKept, keptToOffer } from './kept-resume.ts';
+import { addKept, keptToOffer, onReadiness } from './kept-resume.ts';
 
 export function KeptPhotosCard({ docId }: { docId: string }) {
   const [shown, setShown] = useState({ docId, keys: [] as number[] });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    let [live, looking, again, was] = [true, false, false, ''];
-    let unsubscribe = () => {};
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    let [live, looking, again] = [true, false, false];
     // One look at a time: a change meanwhile looks once more after it.
     async function look(): Promise<void> {
       if (looking) return void (again = true);
       looking = true;
       do {
         again = false;
-        const rows = await keptToOffer(docId).catch(() => null);
+        const rows = await keptToOffer(docId).catch(() => undefined);
         if (live) setShown({ docId, keys: rows?.map((row) => row.key) ?? [] });
-        // Not ready yet, or another tab owns them: look again soon.
-        clearTimeout(retry);
-        if (live && rows === null) retry = setTimeout(look, 1000);
+        // Another tab owns them: look again once it lets go. Not ready yet: onReadiness says when.
+        if (live && rows === null) void photos.released(docId).then(() => live && void look());
       } while (again && live);
       looking = false;
     }
-    // The pane's session says when she can write: only a change in that is worth a look.
-    const follow = () => {
-      unsubscribe();
-      unsubscribe = heldSessionOf(docId)?.subscribe(({ synced, canWrite, writePaused }) => {
-        if (was !== (was = [synced, canWrite, writePaused].join())) void look();
-      }) ?? (() => {});
-      void look();
-    };
-    follow();
-    const stops = [photos.onChange(docId, look), subscribeDocOwners(follow)];
+    const stops = [onReadiness(docId, look), photos.onChange(docId, look)];
     window.addEventListener('focus', look);
     return () => {
       live = false;
-      clearTimeout(retry);
-      for (const stop of [unsubscribe, ...stops]) stop();
+      for (const stop of stops) stop();
       window.removeEventListener('focus', look);
     };
   }, [docId]);

@@ -23,8 +23,9 @@ export function refuseInput(text: string): void {
 
 /** A refusal already announced; a caller that logs failures (moss's upload paths) leaves it out. */
 export class AnnouncedRefusal extends Error {
-  /** The server's status, for a refused upload. */
+  /** The server's status and code, for a refused upload. */
   status?: number;
+  code?: string;
 }
 
 /** Announces `text` and returns the error to throw, so moss's own catch sees a failure. */

@@ -6,7 +6,7 @@ import { answerSignOut, needsSignOutConfirmation, signOutLosing, subscribeSignOu
 const WORDS = {
   edits: ['Some edits haven’t synced', 'Signing out now will discard edits that haven’t synced, including those this tab and your other open Moss tabs saved on this device. Cancel to keep editing and wait for the connection to return.'],
   photos: ['Some photos didn’t finish uploading', 'Signing out now will discard the photos this device kept to add to your notes. Cancel to keep them.'],
-  both: ['Some edits and photos haven’t synced', 'Signing out now will discard edits that haven’t synced, and the photos this device kept to add to your notes. Cancel to keep them and wait for the connection to return.'],
+  mix: ['Some changes haven’t synced', 'Signing out now will discard the changes and photos this device kept that haven’t reached your notes yet. Cancel to keep them and wait for the connection to return.'],
 } as const;
 
 export function SignOutConfirmation() {

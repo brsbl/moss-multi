@@ -7,8 +7,8 @@ import { imagesApi } from '@moss-desktop/renderer/api/electron';
 import { $createImageNode, $isImageNode } from '@moss-desktop/renderer/editor/nodes/ImageNode';
 import { $createVideoNode, $isVideoNode } from '@moss-desktop/renderer/editor/nodes/VideoNode';
 import { BODY_BINDING_ATTR, EDIT_MODE_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { heldSessionOf } from '../collab/doc-session.ts';
-import { liveEditorOf } from '../history/restore-passage.ts';
+import { heldSessionOf, subscribeDocOwners } from '../collab/doc-session.ts';
+import { liveEditorOf, subscribeLiveEditors } from '../history/restore-passage.ts';
 import { pastedFileInput } from '../media/uploads.ts';
 import { holdSheetFill, refusedForGood, tableIdentity } from './fill.ts';
 import { isVideo, photos, type KeptPhoto, type Photos } from './kept-photos.ts';
@@ -42,9 +42,34 @@ async function leftIn(doc: string, deps: KeptDeps): Promise<{ editor: LexicalEdi
   return editor && rows ? { editor, rows } : null;
 }
 
-/** The photos of `doc` the card offers; null while it can't. */
-export const keptToOffer = async (doc: string, deps = tab): Promise<KeptPhoto[] | null> =>
-  (await leftIn(doc, deps))?.rows.filter((row) => !row.landed) ?? null;
+/** The photos of `doc` the card offers: undefined until she can write in the note, null while another tab owns them. */
+export async function keptToOffer(doc: string, deps = tab): Promise<KeptPhoto[] | null | undefined> {
+  const editor = await deps.ready(doc);
+  if (!editor) return undefined;
+  return (await deps.photos.left(doc, new Set(mediaIn(editor).keys())))?.filter((row) => !row.landed) ?? null;
+}
+
+/** Calls `listener` when the note may have become ready: its session's state, its editor, its body's binding, its
+ * pane's mode. */
+export function onReadiness(doc: string, listener: () => void): () => void {
+  let [unsubscribe, was] = [() => {}, ''];
+  const follow = () => {
+    unsubscribe();
+    unsubscribe = heldSessionOf(doc)?.subscribe(({ synced, canWrite, writePaused }) => {
+      if (was !== (was = [synced, canWrite, writePaused].join())) listener();
+    }) ?? (() => {});
+    listener();
+  };
+  const observer = new MutationObserver(listener);
+  observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: [BODY_BINDING_ATTR, EDIT_MODE_ATTR, 'contenteditable'] });
+  const stops = [subscribeDocOwners(follow), subscribeLiveEditors(listener)];
+  follow();
+  return () => {
+    unsubscribe();
+    for (const stop of stops) stop();
+    observer.disconnect();
+  };
+}
 
 /** Where a batch goes on: after the last one that landed, if still on its board; else the cell it held there; else
  * (null) the note's end. */
