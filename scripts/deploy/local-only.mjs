@@ -21,11 +21,14 @@ const NEEDS = [
   { what: "induce() with the hook probe", test: (body) => /\binduce\(/.test(body) && !/\bprobe:/.test(body) },
 ];
 
-/** What only a local stack offers, so a tagged leg must use one: a stack lever, or a page served beside the stack. */
+/**
+ * What only a local stack offers, so a tagged leg must use one: a stack lever, or a page served beside the stack (an
+ * embedding site, or the bb stand-in that runs a packaged Moss Next).
+ */
 const LEVERS = [
   (body) => /\bstack\.(?:resetDoc|pause|resume|restart)\(/.test(body),
   (body) => /\blever:\s*'(?:restart|reset)'/.test(body),
-  (body) => /\bservePage\(/.test(body),
+  (body) => /\b(?:servePage|serveBbPlugin)\(/.test(body),
 ];
 
 /**
