@@ -1,0 +1,50 @@
+/* The pictures' rules, for the web app (styles.css) and the standalone editor (packages/editor/src/editor.css). */
+/* A picture under a finger (deviation 48; picture-touch.tsx): its bar shows after a long press, never on the
+   hover a tap leaves behind, so a tap reaches the picture and opens the full view. Shown, it stands whole beside the
+   picture, in a layer picture-touch.ts places, with buttons a finger can press, Delete last and apart. A long press does
+   not start a text selection or the iOS callout. Under a finger the full view keeps a row under the picture for its
+   actions (host/media/lightbox-actions.tsx). */
+/* After a finger (picture-touch.tsx's FINGER_ATTR on the root), the bars in the note; the long press's own bar is in its
+   layer on the body, outside any block. */
+[data-picture-finger] [data-block-decorator-key] [data-media-node-header] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  /* Out of reach of a keyboard and a screen reader too while hidden. */
+  visibility: hidden !important;
+}
+[data-picture-bar-layer] [data-media-node-header] {
+  position: static;
+  padding: 0;
+  opacity: 1;
+  pointer-events: auto;
+}
+[data-picture-bar-layer] [data-media-node-header] > div {
+  gap: 0.5rem;
+}
+[data-picture-bar-layer] [data-media-node-header] button {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+[data-picture-bar-layer] [data-media-node-header] > div > button:last-child {
+  margin-left: 0.75rem;
+}
+[data-picture-bar-layer] [data-media-node-header] button svg {
+  width: 1rem;
+  height: 1rem;
+}
+[data-lightbox-actions] {
+  display: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  [data-lightbox-actions] {
+    display: flex;
+    min-height: 2.75rem;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  [data-block-decorator-key] img {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

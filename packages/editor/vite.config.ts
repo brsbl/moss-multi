@@ -40,6 +40,7 @@ const SUBSTITUTES: Record<string, string> = {
   [`${repoRoot}apps/web/src/host/access.ts`]: `${here}src/substitutes/access.ts`,
   [`${repoRoot}apps/web/src/host/media/web-asset-url.ts`]: `${here}src/substitutes/web-asset-url.ts`,
   [`${repoRoot}apps/web/src/host/comments/PictureAreas.tsx`]: `${here}src/substitutes/picture-areas.tsx`,
+  [`${repoRoot}apps/web/src/host/media/picture-arrival.tsx`]: `${here}src/substitutes/picture-arrival.tsx`,
   [`${repoRoot}apps/web/src/host/platform/bb-plugin.ts`]: `${here}src/substitutes/bb-plugin-platform.ts`,
 };
 

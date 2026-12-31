@@ -5,10 +5,20 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 const SWIPE = 50;
 const MAX_SCALE = 5;
 
-interface View { scale: number; x: number; y: number }
+export interface View { scale: number; x: number; y: number }
 const AT_REST: View = { scale: 1, x: 0, y: 0 };
 
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+
+/**
+ * `view` moved by (dx, dy), no further than its zoom lets the picture still cover its own place: a zoomed picture can't
+ * be dragged off the screen. `width` and `height` are the picture's size unzoomed.
+ */
+export function panned(view: View, dx: number, dy: number, width: number, height: number): View {
+  const across = ((view.scale - 1) * width) / 2;
+  const down = ((view.scale - 1) * height) / 2;
+  return { ...view, x: clamp(view.x + dx, -across, across), y: clamp(view.y + dy, -down, down) };
+}
 
 export interface LightboxGestures {
   style: CSSProperties;
@@ -25,6 +35,19 @@ export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): L
   const start = useRef<{ view: View; distance: number; x: number; y: number; pinched: boolean } | null>(null);
   const latest = useRef(view);
   latest.current = view;
+  /** The picture under the fingers, for its size when the screen turns. */
+  const target = useRef<HTMLElement | null>(null);
+
+  // The screen turning or resizing keeps a zoomed picture within its new bounds.
+  useEffect(() => {
+    const refit = () => {
+      const picture = target.current;
+      if (!picture || latest.current.scale <= 1) return;
+      setView(panned(latest.current, 0, 0, picture.offsetWidth, picture.offsetHeight));
+    };
+    window.addEventListener('resize', refit);
+    return () => window.removeEventListener('resize', refit);
+  }, []);
 
   // Another picture starts whole.
   useEffect(() => {
@@ -47,6 +70,7 @@ export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): L
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.pointerType !== 'touch') return;
+    target.current = event.currentTarget;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -62,12 +86,15 @@ export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): L
     fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     const points = [...fingers.current.values()];
     const from = start.current;
+    // The picture's size is read only to zoom or move it: a swipe on a whole picture reads no layout.
+    const picture = event.currentTarget;
     if (points.length >= 2 && from.distance > 0) {
       const [a, b] = points as [{ x: number; y: number }, { x: number; y: number }];
-      setView({ ...from.view, scale: clamp(from.view.scale * (Math.hypot(a.x - b.x, a.y - b.y) / from.distance), 1, MAX_SCALE) });
+      const scale = clamp(from.view.scale * (Math.hypot(a.x - b.x, a.y - b.y) / from.distance), 1, MAX_SCALE);
+      setView(panned({ ...from.view, scale }, 0, 0, picture.offsetWidth, picture.offsetHeight));
     } else if (points.length === 1 && from.view.scale > 1) {
       const [a] = points as [{ x: number; y: number }];
-      setView({ ...from.view, x: from.view.x + a.x - from.x, y: from.view.y + a.y - from.y });
+      setView(panned(from.view, a.x - from.x, a.y - from.y, picture.offsetWidth, picture.offsetHeight));
     }
   };
 
