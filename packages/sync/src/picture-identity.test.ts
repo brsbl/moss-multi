@@ -107,6 +107,16 @@ describe('a comment stays on its own file or detaches; typing beside a moved pic
     expect(where.c0).toBe('assets/site.png');
   });
 
+  it('an unchanged picture moved past an edited caption keeps the caption, and what a peer typed in it', () => {
+    const { on: where, merged } = editWhileTyping(
+      'Intro.\n\nA caption.\n\n![The site](assets/site.png)\n\n![The tiles](assets/tiles.png)\n\nTail.',
+      'Intro.\n\n![The site](assets/site.png)\n\nA caption, longer.\n\n![The tiles](assets/tiles.png)\n\nTail.',
+      'A caption.',
+    );
+    expect(merged).toContain('PEER');
+    expect(where).toEqual({ c0: 'assets/site.png', c1: 'assets/tiles.png' });
+  });
+
   it('a copied table row with a picture keeps the original row, and what a peer typed in it', () => {
     const row = '| ![P](assets/p.png) | Notes |';
     const { on: where, merged } = editWhileTyping(`A table.\n\n| Pic | Words |\n| --- | --- |\n${row}\n\nTail.`, `A table.\n\n| Pic | Words |\n| --- | --- |\n${row}\n${row}\n\nTail.`, 'Notes');

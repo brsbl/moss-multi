@@ -632,12 +632,13 @@ function filesOf(root: ElementNode, rootJson: SerializedNode): Files {
  * before the edit and once after it names one picture, whatever changed around it or in its alt text. Paired first,
  * in order, before any rule about place or alt text. Its other props must match, as a rename's do. A pair that would
  * keep a block on its far side from pairing with its own (a caption the picture moved past) is left out: the picture
- * is made again, and its comments follow its file (AnchorEngine), while the block keeps its items and what is typed in it.
+ * is made again (added to `anew`, so nothing else pairs it either), and its comments follow its file (AnchorEngine),
+ * while the block keeps its items and what is typed in it.
  */
 function sameFiles(
   gapL: readonly number[], gapT: readonly number[], liveOwn: readonly SerializedNode[], targets: readonly SerializedNode[],
   single: ReadonlySet<string> | undefined, isUnsure: (side: 'live' | 'target', k: number) => boolean,
-  liveId: readonly string[], targetId: readonly string[],
+  liveId: readonly string[], targetId: readonly string[], anew: Set<number>,
 ): [number, number][] {
   if (!single?.size) return [];
   const crosses = (li: number, ti: number) => {
@@ -660,7 +661,11 @@ function sameFiles(
   for (const k of gapT) {
     const to = ownOf(targets[k]!);
     const li = to.type === 'image' && typeof to.src === 'string' && !isUnsure('target', k) ? byFile.get(to.src) : undefined;
-    if (li === undefined || li <= last || rest(liveOwn[li]!) !== rest(to) || crosses(li, k)) continue;
+    if (li === undefined || li <= last || rest(liveOwn[li]!) !== rest(to)) continue;
+    if (crosses(li, k)) {
+      anew.add(li);
+      continue;
+    }
     out.push([li, k]);
     last = li;
   }
@@ -674,8 +679,11 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   // apart stand for themselves only (unsureCopies).
   const liveOwn = live.map($ownOfNode);
   const unsure = unsureCopies(liveOwn, live.map($fullOfNode), targets.map(ownOf), targets.map(fullOf), options.files?.doubt);
-  const liveFull = unsure.live;
-  const targetFull = unsure.target;
+  // A picture whose file the note holds once on each side is paired by its file (sameFiles), not here, so that one
+  // moved past an edited block is made anew rather than keep that block from keeping its own items.
+  const single = (own: SerializedNode) => own.type === 'image' && typeof own.src === 'string' && !!options.singleFiles?.has(own.src);
+  const liveFull = unsure.live.map((full, k) => (single(liveOwn[k]!) ? `\u0000single-live-${k}` : full));
+  const targetFull = unsure.target.map((full, k) => (single(ownOf(targets[k]!)) ? `\u0000single-target-${k}` : full));
   const isUnsure = (full: string) => full.startsWith('\u0000unsure-');
   const exact = align(liveFull, targetFull);
   if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
@@ -690,6 +698,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
 
   // A picture found by its file is held like an exact match, though its alt text may change: the gaps fall around it.
   const held: [number, number, boolean][] = [];
+  const anew = new Set<number>();
   {
     let fromL = -1;
     let fromT = -1;
@@ -699,7 +708,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const gapT: number[] = [];
       for (let k = fromT + 1; k < ti; k++) gapT.push(k);
       const unsureAt = (side: 'live' | 'target', k: number) => isUnsure((side === 'live' ? liveFull : targetFull)[k]!);
-      for (const [l, t] of sameFiles(gapL, gapT, liveOwn, targets, options.singleFiles, unsureAt, liveId, targetId)) held.push([l, t, false]);
+      for (const [l, t] of sameFiles(gapL, gapT, liveOwn, targets, options.singleFiles, unsureAt, liveId, targetId, anew)) held.push([l, t, false]);
       if (li < live.length) held.push([li, ti, true]);
       fromL = li;
       fromT = ti;
@@ -719,13 +728,15 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       const gapText = gapT.map((k) => textOfTarget(targets[k]!));
       const weight = (i: number, j: number) => 1 + likeness(liveText[gapL[i]!]!, gapText[j]!);
       const pairs: [number, number][] = [];
-      for (const [gl, gt] of align(gapL.map((k) => liveId[k]!), gapT.map((k) => targetId[k]!), weight)) {
+      // A picture sameFiles made anew pairs with nothing here either.
+      const ids = gapL.map((k) => (anew.has(k) ? `\u0000anew-${k}` : liveId[k]!));
+      for (const [gl, gt] of align(ids, gapT.map((k) => targetId[k]!), weight)) {
         match.set(gapT[gt]!, { li: gapL[gl]!, exact: false });
         paired.add(gapL[gl]!);
         pairs.push([gapL[gl]!, gapT[gt]!]);
       }
       const picture = renamedPicture(
-        gapL.filter((k) => !isUnsure(liveFull[k]!)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs, [li, ti],
+        gapL.filter((k) => !isUnsure(liveFull[k]!) && !anew.has(k)), gapT.filter((k) => !isUnsure(targetFull[k]!)), liveOwn, targets, paired, match, pairs, [li, ti],
         options.files,
       );
       if (picture) {
