@@ -14,16 +14,16 @@ import {
 } from './api.ts';
 import { handBack as hold, type HeldCause } from './held.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
-import { areaRect, draftArea, draftPicture, pictureElement, startPick, subscribeAreas } from './areas.ts';
+import { areaRect, draftArea, draftKeyOf, draftPicture, pictureElement, startPick, subscribeAreas } from './areas.ts';
 import { pictureAreasOn } from './areas-switch.ts';
 import {
-  commentsAtPoint, isShared, noteBound, painterOf, pictureChangedFor, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint,
-  trackCommentHover,
+  commentsAtPoint, isShared, noteBound, painterOf, pictureChangedFor, setActive, setHover, sharedDocOf, smallest, subscribeAnyPaint,
+  subscribePaint, trackCommentHover,
 } from './paint.ts';
 import { myPrincipalId } from './people.ts';
 
 export { commentsAtPoint, isShared as bound, setActive, setHover, subscribePaint, trackCommentHover };
-export { carrying, editNeedsSave, onDraftFailed };
+export { carrying, draftKeyOf, editNeedsSave, onDraftFailed };
 export { followOpen, heldControl, lostUnder, stillConfirming } from './held.ts';
 
 /** An open area's edge (§15): pressing or focusing it reshapes the open thread's area, so it is not a click away. */
@@ -170,12 +170,11 @@ export function commentsOnDecorator(editor: LexicalEditor, nodeKey: string, at?:
   const on = [...painter.painted].filter(([, entry]) => entry.block && entry.key === nodeKey);
   if (!at) return on.map(([id]) => id);
   // A click on a picture opens the smallest area under it, or else the comments on the whole picture (§15).
-  const hits = on.flatMap(([id, entry]) => {
+  const part = smallest(on.flatMap(([id, entry]) => {
     const rect = entry.area && entry.block ? areaRect(entry.block, entry.area) : null;
-    return rect && at.clientX >= rect.left && at.clientX <= rect.right && at.clientY >= rect.top && at.clientY <= rect.bottom
-      ? [{ id, size: rect.width * rect.height }] : [];
-  });
-  if (hits.length > 0) return [hits.sort((a, b) => a.size - b.size)[0]!.id];
+    return rect && at.clientX >= rect.left && at.clientX <= rect.right && at.clientY >= rect.top && at.clientY <= rect.bottom ? [{ id, rect }] : [];
+  }));
+  if (part) return [part];
   return on.filter(([, entry]) => !entry.area).map(([id]) => id);
 }
 

@@ -40,26 +40,26 @@ export function pictureOn(doc: Y.Doc, anchor: Pick<Anchor, 'kind' | 'start'>): P
 /**
  * Where the picture under a block anchor stands among the note's copies of it (comments.md §15): copy `copy` of
  * `copies` in document order, pictures with the same source; null when it is the only one, or not a picture. `seen`
- * caches each source's copies across the calls of one listing.
+ * indexes every picture by its source, filled by the first call of a listing and read by the others.
  */
 export function pictureCopy(doc: Y.Doc, anchor: Pick<Anchor, 'kind' | 'start'>, seen = new Map<string, Y.Item[]>()): { copy: number; copies: number } | null {
   if (anchor.kind !== 'block') return null;
   const item = itemNamed(doc, anchor.start);
   const picture = item && item.content instanceof Y.ContentType ? pictureOf(item.content.type) : null;
   if (!item || !picture) return null;
-  let copies = seen.get(picture.src);
-  if (!copies) {
-    const found: Y.Item[] = [];
+  // The first call of a listing indexes every picture by its source in one walk; the others read the index.
+  if (!seen.size) {
     const visit = (type: Y.AbstractType<unknown>): void => {
       for (let at = type._start; at; at = at.right) {
         if (at.deleted || !(at.content instanceof Y.ContentType)) continue;
-        if (pictureOf(at.content.type)?.src === picture.src) found.push(at);
+        const src = pictureOf(at.content.type)?.src;
+        if (src !== undefined) seen.set(src, [...(seen.get(src) ?? []), at]);
         visit(at.content.type);
       }
     };
     visit(doc.get('root', Y.XmlText) as unknown as Y.AbstractType<unknown>);
-    seen.set(picture.src, (copies = found));
   }
+  const copies = seen.get(picture.src) ?? [];
   const index = copies.indexOf(item);
   return copies.length > 1 && index >= 0 ? { copy: index + 1, copies: copies.length } : null;
 }

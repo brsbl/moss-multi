@@ -251,14 +251,29 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
  * Changes the part of the picture the caller's own comment covers (comments.md §15). The new shape shows at once and
  * stays until the record has it; a refused save puts the stored one back and says why.
  */
-export async function reshapeArea(docId: string, id: string, area: PictureArea, drawnOn?: string): Promise<Completion> {
-  holdShape(id, area);
-  const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH', true);
-  if (result.ok) return { ok: true };
-  settleShape(id);
-  refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");
-  return { ok: false, error: result.error ?? 'failed' };
+export function reshapeArea(docId: string, id: string, area: PictureArea, drawnOn?: string): Promise<Completion> {
+  const generation = holdShape(docId, id, area);
+  // Reshapes of one comment go out one at a time, in the order they were made, as its edits do: the server keeps the
+  // last to arrive, so an older shape never lands after a newer one.
+  const key = docId + '\n' + id;
+  const before = reshapeTail.get(key);
+  const done = (async (): Promise<Completion> => {
+    if (before) await before;
+    const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH', true);
+    if (result.ok) return { ok: true };
+    settleShape(docId, id, generation);
+    refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");
+    return { ok: false, error: result.error ?? 'failed' };
+  })();
+  reshapeTail.set(key, done);
+  void done.then(() => {
+    if (reshapeTail.get(key) === done) reshapeTail.delete(key);
+  });
+  return done;
 }
+
+/** Each comment's last reshape save, which the next one waits for. */
+const reshapeTail = new Map<string, Promise<Completion>>();
 
 /** The failed drafts a reply box holds (it was offered their text), per thread, while its submit runs: `carrying`. */
 const carried = new Map<string, ReadonlySet<string>>();
