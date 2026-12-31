@@ -13,9 +13,6 @@ export const CLIENT_PROTOCOL = 3;
 /** The oldest protocol the server admits. A doc socket without one is 0: a bundle from before payload docs. */
 export const MIN_CLIENT_PROTOCOL = 3;
 
-/** An outdated bundle the Worker hands to the DocDO anyway, so the text it holds can be handed back (T9.57). */
-export const HANDBACK_PROTOCOL = 2;
-
 /** On the doc socket's URL; a browser cannot set headers on a WebSocket. */
 export const PROTOCOL_PARAM = 'protocol';
 

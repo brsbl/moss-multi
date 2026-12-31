@@ -17,7 +17,7 @@ import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { Spot } from '@moss-multi/core/suggest/apply';
 import {
-  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, TRUSTED, type PayloadAck, type PayloadFrame,
+  bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
   type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
@@ -28,7 +28,6 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
-import { Handbacks, textMissing } from './doc/handback.ts';
 import { askOldForm, diedIn, isHome, keptIn, lostOnArrival, oldFormUpdateOf, revivedIn } from './keep-rule.ts';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
@@ -76,8 +75,6 @@ export const VERSION_RESTORE = 'version-restore';
 const UNEDITED = new Set<string>([SERVER_SEED, 'frontmatter-migration', JANITOR]);
 /** Marks for one burst of deaths go out together. */
 const MARK_DELAY_MS = 150;
-/** An outdated bundle answers step 1 at once; one that does not is closed after this long. */
-const HANDBACK_WAIT_MS = 10_000;
 /** A receipt is a few dozen characters. */
 const SEEN_MAX_CHARS = 64;
 
@@ -894,20 +891,6 @@ export class DocDO extends YServer<SyncEnv> {
       connection.close(CLOSE.connectionLimit, SUGGEST_COOLDOWN_REASON);
       return;
     }
-    // An outdated bundle (T9.57): asked for what it holds, which is kept for its person, then closed as outdated.
-    if (ctx.request.headers.get(TRUSTED.handback) === '1') {
-      if (!roleAtLeast(attachment.role, 'editor')) {
-        connection.close(CLOSE.outdated, 'outdated');
-        return;
-      }
-      attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: true, handback: true });
-      const ask = encoding.createEncoder();
-      encoding.writeVarUint(ask, 0);
-      writeSyncStep1(ask, this.document);
-      connection.send(encoding.toUint8Array(ask));
-      setTimeout(() => { if (isOpen(connection)) connection.close(CLOSE.outdated, 'outdated'); }, HANDBACK_WAIT_MS);
-      return;
-    }
     const check = this.#accessCheck();
     // Pending until validated: no broadcast reaches it and none of its frames apply before then (A§8).
     const params = new URL(ctx.request.url).searchParams;
@@ -945,11 +928,6 @@ export class DocDO extends YServer<SyncEnv> {
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
     // A window that comes back behind a death confirms it once its backlog is in (receipts, T9.57).
     this.#sendMarks(connection);
-    // Text an outdated tab of this person held, offered back here (T9.57).
-    if (window) {
-      const blocks = new Handbacks(this.ctx.storage.sql).take(attachment.principalId, Date.now());
-      if (blocks.length) this.sendCustomMessage(connection, JSON.stringify({ t: 'handback', blocks, at: Date.now() } satisfies ServerEvent));
-    }
     // History's dot (A§14): sent only when someone else changed the note since this person last saw it; no dot
     // is the default, so a socket with nothing new hears nothing.
     const removals = this.#removals?.log;
@@ -972,10 +950,6 @@ export class DocDO extends YServer<SyncEnv> {
    * while one validation is in flight share the next.
    */
   override onMessage(connection: Connection, message: WSMessage): void | Promise<void> {
-    if (attachmentOf(connection)?.handback) {
-      this.#handback(connection, message);
-      return;
-    }
     if (!this.#accessCheck()) {
       this.#handle(connection, message);
       return;
@@ -995,16 +969,6 @@ export class DocDO extends YServer<SyncEnv> {
     this.#inbox.push([connection, message, Date.now()]);
     this.#armExpiry();
     return this.#drain();
-  }
-
-  /** An outdated bundle's answer to step 1: the text the note lacks is kept for its person, never applied (T9.57). */
-  #handback(connection: Connection, message: WSMessage): void {
-    const attachment = attachmentOf(connection);
-    if (!attachment || typeof message === 'string') return;
-    const frame = parseFrame(message as ArrayBuffer);
-    if (frame.kind !== 'sync') return;
-    new Handbacks(this.ctx.storage.sql).put(attachment.principalId, textMissing(this.document, frame.update), Date.now());
-    connection.close(CLOSE.outdated, 'outdated');
   }
 
   /** A waiting frame leaves the bound's accounting: applied, dropped or refused. */

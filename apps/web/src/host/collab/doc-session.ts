@@ -40,7 +40,6 @@ import { heardHistoryDot } from '../history/history-dot.ts';
 import { heardRemoval } from '../history/removal-notice.ts';
 import { clearUndoOf } from './undo.ts';
 import { forgetOwnDeaths, newWindowId, Receipts, redoInPlace, releaseHomes, retireWindow, takeRetired } from './kept-receipts.ts';
-import { offerUnsaved } from './suggest/mode.ts';
 import { ACCOUNT_PARAM, type HandBackReason } from '@moss-multi/protocol/unsent';
 import { deviceAccount } from './unsent/device.ts';
 import { UnsentKeeper } from './unsent/keeper.ts';
@@ -1442,8 +1441,6 @@ export class DocSession {
         this.#receipts.heard(event.n);
         this.#receipts.settle(this.#ackedSv.get(this.doc.clientID) ?? 0);
       }, 0);
-    } else if (event.t === 'handback') {
-      offerUnsaved(this.docId, event.blocks.filter((block) => typeof block === 'string'));
     } else if (event.t === 'doc-deleted') {
       this.end('deleted');
     } else if (event.t === 'restored') {

@@ -1,5 +1,5 @@
 // Test-only helpers for the keep-rule harness tests (docs/ARCHITECTURE.md §10.12): a doc socket that names its editor
-// window (or comes as an outdated tab), a pane that binds Lexical to such a socket, Lexical edits by the text they
+// window, a pane that binds Lexical to such a socket, Lexical edits by the text they
 // touch, and readers of the tables the keep rule stores.
 import { $getRoot, $isElementNode, $isTextNode, type LexicalEditor, type LexicalNode, type TextNode } from 'lexical';
 import { onTestFinished } from 'vitest';
@@ -14,12 +14,10 @@ import { serverEnds } from './workerd.ts';
 
 let sockets = 0;
 
-/** How a socket comes in: the editor window it serves, the window it replaces, or as an outdated tab. */
+/** How a socket comes in: the editor window it serves, or the window it replaces. */
 export interface Door {
   window?: string;
   retires?: string;
-  /** The Worker's trusted header for a protocol-2 bundle let in only to hand back its text. */
-  handback?: boolean;
 }
 
 /** A WebSocket upgrade through the DO's own fetch, as connect() does, with the window on the socket's URL. */
@@ -30,7 +28,6 @@ export async function connectWindow(opened: Opened, who: Who, door: Door = {}, d
   headers.set(TRUSTED.role, who.role ?? 'editor');
   headers.set(TRUSTED.session, who.session ?? `keep-session-${sockets}`);
   headers.set(TRUSTED.resolvedAt, String(Date.now()));
-  if (door.handback) headers.set(TRUSTED.handback, '1');
   const params = new URLSearchParams({ _pk: `keep-${sockets}` });
   if (door.window) params.set('window', door.window);
   if (door.retires) params.set('retires', door.retires);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The doc session's side of the keep rule (T9.57, A§10.12): it names its window on the socket, answers the server's
-// marks, offers back what the server hands back or refuses for a block it already let go.
+// marks, and offers back what the server refuses for a block it already let go.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
@@ -127,12 +127,7 @@ describe('marks and receipts', () => {
   });
 });
 
-describe('text handed back or refused', () => {
-  it('offers back what the server hands back from an outdated tab', () => {
-    serverEvent(latest(), { t: 'handback', blocks: ['from the old tab', 7, 'second'], at: Date.now() });
-    expect(unsavedOf(docId).map((payload) => payload.blocks)).toEqual([['from the old tab', 'second']]);
-  });
-
+describe('text refused', () => {
   it('offers back the unacked text and retires the window when words for a collected block are refused', async () => {
     const socket = latest();
     const windowId = param(socket, 'window');

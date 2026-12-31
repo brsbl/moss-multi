@@ -131,8 +131,6 @@ export type ServerEvent =
    * them back as copies from now on. Answered with {t:'seen', n} like a mark; the blocks go once it is.
    */
   | { t: 'release'; n: number; homes: [client: number, clock: number][] }
-  /** Text an outdated tab of this person typed and the server could not take (T9.57): offered back to restore. */
-  | { t: 'handback'; blocks: string[]; at: number }
   /**
    * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
    * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads
@@ -307,8 +305,6 @@ export const TRUSTED = {
   epoch: 'x-moss-epoch',
   /** An anonymous socket's client address bucket at upgrade (A§7): its answer budget and socket cap are per link and address. */
   address: 'x-moss-address',
-  /** An outdated bundle let in only to hand back the text it holds (T9.57); it never writes. */
-  handback: 'x-moss-handback',
 } as const;
 
 export const PRINCIPAL_KINDS = ['user', 'agent', 'anonymous'] as const;
