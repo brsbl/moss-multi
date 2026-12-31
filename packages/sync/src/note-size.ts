@@ -34,15 +34,42 @@ export function structCount(doc: Y.Doc): number {
 /**
  * A floor of the structs a server holding the same items counts (T9.63): the doc's structs less every deleted item it
  * keeps for its undo (`keep`) or links to a redo (`redone`), which a doc that keeps nothing for undo can hold merged or
- * collected. Walks every struct.
+ * collected, and less what a dead block holds (T9.57), which the server leaves out of its count or collects. Walks
+ * every struct.
  */
 export function structFloor(doc: Y.Doc): number {
+  const held = new Set<Y.Item>();
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) if (isDeadBlock(struct) && !held.has(struct)) holdInsides(struct, held);
+  }
   let count = 0;
   for (const structs of doc.store.clients.values()) {
     count += structs.length;
-    for (const struct of structs) if (struct instanceof Y.Item && struct.deleted && (struct.keep || struct.redone !== null)) count -= 1;
+    for (const struct of structs) {
+      if (!(struct instanceof Y.Item)) continue;
+      if (held.has(struct) || (struct.deleted && (struct.keep || struct.redone !== null))) count -= 1;
+    }
   }
   return count;
+}
+
+/** A block of the note that died with its insides still held (the patched yjs keeps them, T9.57). */
+function isDeadBlock(struct: Y.Item | Y.GC | Y.Skip): struct is Y.Item {
+  return struct instanceof Y.Item && struct.deleted && struct.parentSub === null && struct.content instanceof Y.ContentType
+    && struct.content.type instanceof Y.Text && (struct.content.type._start !== null || struct.content.type._map.size > 0);
+}
+
+/** The block and everything inside it, into `held`. */
+function holdInsides(block: Y.Item, held: Set<Y.Item>): void {
+  held.add(block);
+  const walk = (type: Type) => {
+    for (let child = type._start; child; child = child.right) {
+      held.add(child);
+      if (child.content instanceof Y.ContentType) walk(child.content.type as Type);
+    }
+    for (const entry of type._map.values()) for (let at: Y.Item | null = entry; at; at = at.left) held.add(at);
+  };
+  walk((block.content as Y.ContentType).type as Type);
 }
 
 /** Whether `type` is the body or nested in it (memoized per type). */
