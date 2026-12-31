@@ -2,9 +2,11 @@
 // record by record into the doc's comments in the push's own serialized write. Only the fields moss's comments.json
 // defines are read. A change one side made goes to the other; when both changed a comment's words, the doc's stay and
 // the file's are kept beside them as a reply; words the file changed on a comment the doc no longer has go in as a new
-// comment on the same passage. A kept comment's id is fixed by the comment and its words, so a push sent again adds
-// nothing. A thread the file dropped is resolved, never erased, unless the doc changed it since; a reply the file dropped
-// is deleted only when it is the pusher's own and unchanged. A comments.json with no comments drops nothing.
+// comment on the same passage. A kept comment's id is fixed by the comment and its words (a second one when that id holds
+// other words), so a push sent again adds nothing. A thread the file dropped is resolved, never erased, unless the doc
+// changed it since; a reply the file dropped is deleted only when it is the pusher's own and unchanged. A comments.json
+// with no comments drops nothing, and a comment the server cannot take (`held`) is neither changed nor dropped. Moss
+// deleting a thread's first comment moves its first reply up under the thread's id: that is read as such, and both stay.
 import { coerceSidecar, type CommentSource, type SidecarEntry } from './comments.ts';
 
 /** A comment the doc holds, as the merge reads it. */
@@ -30,18 +32,40 @@ export type PlannedComment =
   /** A reply the file dropped, the pusher's own and unchanged in the doc. */
   | { kind: 'remove'; id: string };
 
-/** The id of the comment that keeps `text`, the file's words for comment `id`: given by the caller, from a hash of both. */
-export type KeptId = (id: string, text: string) => string;
+/**
+ * The id of the comment that keeps `text`, the file's words for comment `id`: given by the caller, from a hash of both
+ * and `n`, the try (0 first; the next when that id already holds other words).
+ */
+export type KeptId = (id: string, text: string, n: number) => string;
+
+/** How many ids a kept comment tries before its words are taken as already there. */
+const KEPT_TRIES = 4;
 
 /**
  * What the push does to the doc's comments. `file` and `base` are coerced comments.json maps; `live` the doc's records.
  * Every new record is the pusher's, its times no later than `now` (seconds). With `deferNew` (a push of clean text, whose
- * markers come with a later save), no new thread is made: one waits for the push that carries its markers.
+ * markers come with a later save), no new thread is made: one waits for the push that carries its markers. `held`: ids the
+ * file has that the server cannot take, left as they are.
  */
 export function planFileComments(
   file: ReadonlyMap<string, SidecarEntry>, base: ReadonlyMap<string, SidecarEntry>, live: ReadonlyMap<string, LiveComment>,
-  pusher: Pusher, kept: KeptId, now: number, options: { deferNew?: boolean } = {},
+  pusher: Pusher, kept: KeptId, now: number, options: { deferNew?: boolean; held?: ReadonlySet<string> } = {},
 ): PlannedComment[] {
+  const held = options.held ?? new Set<string>();
+  // Moss deleting a thread's first comment: its first reply, gone from the file, is now the thread under the root's id.
+  const promoted = new Set<string>();
+  const repliesOf = new Map<string, string[]>();
+  for (const [id, entry] of base) if (entry.parentId) repliesOf.set(entry.parentId, [...(repliesOf.get(entry.parentId) ?? []), id]);
+  const asFile = new Map(file);
+  for (const [id, entry] of file) {
+    const before = base.get(id);
+    if (entry.parentId || !before || before.parentId || entry.text === before.text) continue;
+    const reply = (repliesOf.get(id) ?? []).find((other) => !file.has(other) && base.get(other)!.text === entry.text && base.get(other)!.createdAt === entry.createdAt);
+    if (!reply) continue;
+    promoted.add(reply);
+    asFile.set(id, { ...entry, text: before.text });
+  }
+  file = asFile;
   const own = (entry: SidecarEntry, text = entry.text): SidecarEntry => {
     const out: SidecarEntry = {
       text,
@@ -74,6 +98,25 @@ export function planFileComments(
   };
   const out: PlannedComment[] = [];
   const taken = new Set<string>();
+  // What the file dropped since the agreed copy, first, so a kept comment can see what stays. An empty file drops nothing,
+  // so the doc's copy is written back.
+  const removing = new Set<string>();
+  const resolving: PlannedComment[] = [];
+  if (file.size || held.size) {
+    const newReplies = new Set<string>();
+    for (const [id, comment] of live) if (comment.parentId && !base.has(id)) newReplies.add(comment.parentId);
+    for (const [id, before] of base) {
+      const comment = live.get(id);
+      if (file.has(id) || held.has(id) || promoted.has(id) || !comment || comment.text !== before.text) continue;
+      if (!comment.parentId) {
+        if (!newReplies.has(id) && !comment.resolved && before.resolvedAt === undefined) {
+          resolving.push({ kind: 'resolve', id, resolved: true, by: pusher.keepsSource ? 'user' : 'agent' });
+        }
+      } else if (file.has(comment.parentId) && comment.author === pusher.id) {
+        removing.add(id);
+      }
+    }
+  }
   const add = (item: PlannedComment) => {
     if ((item.kind === 'root' || item.kind === 'reply') && (live.has(item.id) || taken.has(item.id))) return;
     if (item.kind === 'root' && options.deferNew) return;
@@ -82,9 +125,19 @@ export function planFileComments(
   };
   /** The file's words for `id` kept as a new comment: a reply in the doc's thread `root`, or a new thread on `passage`. */
   const keep = (id: string, entry: SidecarEntry, root: string | null, passage: string) => {
-    const keptId = kept(id, entry.text);
-    if (root) add({ kind: 'reply', id: keptId, entry: own(entry), parentId: root });
-    else add({ kind: 'root', id: keptId, entry: own(entry), passage });
+    for (let n = 0; n < KEPT_TRIES; n += 1) {
+      const keptId = kept(id, entry.text, n);
+      const there = live.get(keptId);
+      if (there?.text === entry.text) {
+        // Already kept, from this push sent before: it stays, even where the file dropped it.
+        removing.delete(keptId);
+        return;
+      }
+      if (there || taken.has(keptId)) continue;
+      if (root) add({ kind: 'reply', id: keptId, entry: own(entry), parentId: root });
+      else add({ kind: 'root', id: keptId, entry: own(entry), passage });
+      return;
+    }
   };
   const sorted = [...file].sort(([a, x], [b, y]) => x.createdAt - y.createdAt || (a < b ? -1 : a > b ? 1 : 0));
   const newRoots = new Set<string>();
@@ -129,30 +182,26 @@ export function planFileComments(
     if (!before && thread) add({ kind: 'reply', id, entry: own(entry), parentId: thread });
     else keep(id, entry, thread, root);
   }
-  // What the file dropped since the agreed copy: an empty or unread file drops nothing, so the doc's copy is written back.
-  if (file.size) {
-    for (const [id, before] of base) {
-      const comment = live.get(id);
-      if (file.has(id) || !comment || comment.text !== before.text) continue;
-      if (!comment.parentId) {
-        const replied = [...live].some(([other, reply]) => reply.parentId === id && !base.has(other));
-        if (!replied && !comment.resolved && before.resolvedAt === undefined) {
-          add({ kind: 'resolve', id, resolved: true, by: pusher.keepsSource ? 'user' : 'agent' });
-        }
-      } else if (file.has(comment.parentId) && comment.author === pusher.id) {
-        add({ kind: 'remove', id });
-      }
-    }
-  }
+  out.push(...resolving, ...[...removing].map((id): PlannedComment => ({ kind: 'remove', id })));
   return out;
 }
 
-/** How many comments a file's comments.json adds, changes or drops against the agreed one: the comment rate a push spends. */
+/**
+ * How many comments a file's comments.json adds, changes or drops against the agreed one: the comment rate a push
+ * spends. A thread resolved or dropped is one, however many replies moss writes it on.
+ */
 export function changedComments(file: unknown, base: unknown): number {
   const before = new Map(coerceSidecar(base));
   const after = new Map(coerceSidecar(file));
+  const shape = (entry: SidecarEntry | undefined) => {
+    if (!entry?.parentId) return JSON.stringify(entry ?? null);
+    const { resolvedAt: _at, resolvedBy: _by, ...reply } = entry;
+    void _at;
+    void _by;
+    return JSON.stringify(reply);
+  };
   let n = 0;
-  for (const [id, entry] of after) if (JSON.stringify(entry) !== JSON.stringify(before.get(id) ?? null)) n += 1;
-  if (after.size) for (const id of before.keys()) if (!after.has(id)) n += 1;
+  for (const [id, entry] of after) if (shape(entry) !== shape(before.get(id))) n += 1;
+  if (after.size) for (const [id, entry] of before) if (!after.has(id) && (!entry.parentId || after.has(entry.parentId))) n += 1;
   return n;
 }

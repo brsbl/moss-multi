@@ -357,7 +357,7 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(await content(docId, cookieOf(ada))).toBe(newText);
   }, 300_000);
 
-  it('takes comments with a push and answers the note in moss files; only her own key keeps their source', async () => {
+  it('takes comments with a push and answers the note in moss files; only her own key keeps their source; replies ring once', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const eve = await signedUpUser(env, 'push-eve', 'Eve');
     const docId = await seeded(ada, 'One paragraph of words.\n\nAnother paragraph.');
@@ -379,6 +379,18 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(second.body).toMatchObject({ ok: true, moss: { comments: { a1: { source: 'user' }, b1: { source: 'agent' } } } });
     const suggest = await push(docId, bearer(theirs.key), { newText: again, baseHash: sha(moss.base), suggest: true, comments: {} });
     expect(suggest.status).toBe(400);
+
+    // Ada's own thread, then a reply to it from Eve's agent: Ada's bell rings once, and not again when it is sent again.
+    const bells = async () => (await d1.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND type = 'comment-reply'").bind(ada.id).first<{ n: number }>())!.n;
+    const after = second.body.moss as typeof files;
+    const own = after.text.replace('One paragraph', '%%m:c9:start%%One paragraph%%m:c9:end%%');
+    const third = await push(docId, cookieOf(ada), { newText: own, baseHash: sha(after.base), comments: { ...after.comments, ...note('c9') }, baseComments: after.comments });
+    const mine = third.body.moss as typeof files;
+    const reply = { newText: mine.text, baseHash: sha(mine.base), comments: { ...mine.comments, r9: { ...note('r9').r9, parentId: 'c9' } }, baseComments: mine.comments, opId: 'op-bell-worker' };
+    expect((await push(docId, bearer(theirs.key), reply)).status).toBe(200);
+    expect(await bells()).toBe(1);
+    expect((await push(docId, bearer(theirs.key), reply)).status).toBe(200);
+    expect(await bells()).toBe(1);
   });
 
   it('refuses a push body past its cap with 413 before buffering it: declared before the token, streamed after it', async () => {

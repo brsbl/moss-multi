@@ -19,11 +19,12 @@ type Entry = Record<string, unknown> & { text: string };
 const op = fc.record({ kind: fc.nat(7), pick: fc.nat(5), word: fc.nat(2) });
 const round = fc.record({ app: fc.array(op, { maxLength: 3 }), file: fc.array(op, { maxLength: 4 }) });
 
-describe('random comments from both sides', () => {
-  it('keeps every word the file wrote, on the words or picture it was on, and adds nothing when sent again', async () => {
-    // How often each case came up, so a run that never met one fails.
-    const seen = { kept: 0, placed: 0, moved: 0, swapped: 0, resolved: 0, removed: 0 };
-    await fc.assert(fc.asyncProperty(fc.array(round, { minLength: 1, maxLength: 4 }), async (rounds) => {
+type Round = { app: Step[]; file: Step[] };
+type Step = { kind: number; pick: number; word: number };
+type Seen = Record<'kept' | 'placed' | 'moved' | 'swapped' | 'resolved' | 'removed', number>;
+
+/** Plays `rounds` on a fresh note, checking every push, and counts the cases it met in `seen`. */
+async function play(rounds: readonly Round[], seen: Seen): Promise<void> {
       const opened = await start(openDoc());
       await opened.dobj.create({ folderId: 'f', ownerId: 'ada', author: 'ada', markdown: BODY });
       const first = await opened.dobj.mossFiles(OWNER);
@@ -62,7 +63,7 @@ describe('random comments from both sides', () => {
           }
         }
         // The file's side, saved as moss saves it: a clean text, its ranges, and comments.json.
-        let { clean, ranges } = splitMarkers(agreed.text);
+        let { clean, ranges } = splitMarkers(agreed.text, (id) => Object.hasOwn(agreed.comments, id));
         const comments: Record<string, Entry> = structuredClone(agreed.comments);
         for (const step of file) {
           const ids = Object.keys(comments);
@@ -146,7 +147,7 @@ describe('random comments from both sides', () => {
           if (!after.some((c) => c.id === id && c.text === entry.text)) seen.kept += 1;
         }
         // Not on the wrong words or picture: a thread the file placed is, in the answer, where the file had it.
-        const answered = splitMarkers(verdict.moss.text);
+        const answered = splitMarkers(verdict.moss.text, (id) => Object.hasOwn(verdict.moss!.comments, id));
         for (const id of new Set(ranges.map((range) => range.id))) {
           if (agreed.comments[id] || !after.some((c) => c.id === id && c.status === 'anchored')) continue;
           expect(words(answered.ranges, answered.clean, id), `thread ${id}`).toBe(words(ranges, clean, id));
@@ -160,15 +161,32 @@ describe('random comments from both sides', () => {
         if (!now.ok) throw new Error('no files');
         agreed = { text: now.text, base: now.base, comments: now.comments as Record<string, Entry> };
       }
-    }), {
+}
+
+const step = (kind: number, pick = 0, word = 0): Step => ({ kind, pick, word });
+const zero = (): Seen => ({ kept: 0, placed: 0, moved: 0, swapped: 0, resolved: 0, removed: 0 });
+
+describe('random comments from both sides', () => {
+  it('keeps every word the file wrote, on the words or picture it was on, and adds nothing when sent again', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(round, { minLength: 1, maxLength: 4 }), (rounds) => play(rounds, zero())), {
       numRuns: 40,
-      examples: [
-        // An edit and a resolve of one comment in one push: both land.
-        [[{ app: [], file: [{ kind: 0, pick: 0, word: 0 }] }, { app: [], file: [{ kind: 3, pick: 0, word: 0 }, { kind: 4, pick: 0, word: 0 }] }]],
-        // The pusher's own reply deleted in moss, its thread kept: the reply goes.
-        [[{ app: [], file: [{ kind: 0, pick: 0, word: 0 }, { kind: 2, pick: 0, word: 0 }] }, { app: [], file: [{ kind: 7, pick: 1, word: 0 }] }]],
-      ],
+      // An edit and a resolve of one comment in one push: both land.
+      examples: [[[{ app: [], file: [step(0)] }, { app: [], file: [step(3), step(4)] }]]],
     });
-    expect(Object.values(seen).every((count) => count > 0), JSON.stringify(seen)).toBe(true);
   }, 120_000);
+
+  // Each case the property must meet, played on purpose so no run depends on luck.
+  it.each<[keyof Seen, Round[]]>([
+    ['placed', [{ app: [], file: [step(0)] }]],
+    ['kept', [{ app: [], file: [step(0)] }, { app: [step(3)], file: [step(3)] }]],
+    ['moved', [{ app: [step(6)], file: [step(0)] }]],
+    ['swapped', [{ app: [], file: [step(1), step(5)] }]],
+    // Two threads, one deleted in moss: a file left with no comments would drop nothing.
+    ['resolved', [{ app: [], file: [step(0), step(0, 1)] }, { app: [], file: [step(7)] }]],
+    ['removed', [{ app: [], file: [step(0), step(2)] }, { app: [], file: [step(7, 1)] }]],
+  ])('meets the %s case', async (counter, rounds) => {
+    const seen = zero();
+    await play(rounds, seen);
+    expect(seen[counter], JSON.stringify(seen)).toBeGreaterThan(0);
+  });
 });

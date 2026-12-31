@@ -7,6 +7,7 @@ import { getServerByName } from 'partyserver';
 import { COMMENT_OP_RATE, COMMENTS_SIDECAR_MAX_BYTES, MARKDOWN_MAX_BYTES, PUSH_RATE } from '@moss-multi/protocol/limits';
 import { LIMIT_WORDS, OP_ID, type MossFiles, type PushLimit, type PushResponse } from '@moss-multi/protocol/push';
 import { changedComments } from '@moss-multi/sync/comment-merge';
+import { notifyComment } from './comments.ts';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
 import { resolvePrincipal, shareTokenOf } from '../auth/principal.ts';
 import { createDb } from '../db/client.ts';
@@ -22,11 +23,12 @@ const HASH = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
 
 /**
- * The cap on a push body: newText and baseText at the markdown bound and comments and baseComments at the comments.json
- * bound, with every UTF-16 unit JSON-escaped as six bytes, plus the envelope. A maximal legitimate push fits; nothing
- * larger is buffered. What lands is held to the note's text, structure and storage limits by the DocDO (A§5.1).
+ * The cap on a push body: newText and baseText at the markdown bound with every UTF-16 unit JSON-escaped as six bytes,
+ * comments and baseComments at the comments.json bound as their JSON is measured, plus the envelope. A maximal
+ * legitimate push fits; nothing larger is buffered. What lands is held to the note's text, structure and storage limits
+ * by the DocDO (A§5.1).
  */
-export const PUSH_BODY_MAX_BYTES = 6 * 2 * (MARKDOWN_MAX_BYTES + COMMENTS_SIDECAR_MAX_BYTES) + 64 * 1024;
+export const PUSH_BODY_MAX_BYTES = 6 * 2 * MARKDOWN_MAX_BYTES + 2 * COMMENTS_SIDECAR_MAX_BYTES + 64 * 1024;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const sidecarFits = (value: Record<string, unknown>) => encoder.encode(JSON.stringify(value)).byteLength <= COMMENTS_SIDECAR_MAX_BYTES;
@@ -47,6 +49,8 @@ interface Verdict {
   suggestionId?: string;
   limit?: PushLimit;
   moss?: MossFiles;
+  held?: { id: string; reason: 'invalid' | 'too-long' | 'picture' }[];
+  created?: { id: string; text: string; rootAuthor?: string }[];
 }
 
 export async function handlePush(request: Request, env: DocsEnv, docId: string): Promise<Response> {
@@ -122,7 +126,14 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
     },
   })) as Verdict;
   if (verdict.ok && verdict.suggestionId) return answer({ ok: true, mode: 'suggest', suggestionId: verdict.suggestionId, failedHunks: verdict.failedHunks ?? [] }, 200);
-  if (verdict.ok) return answer({ ok: true, mode: 'edit', applied: verdict.applied ?? 0, failedHunks: verdict.failedHunks ?? [], ...(verdict.moss ? { moss: verdict.moss } : {}) }, 200);
+  if (verdict.ok) {
+    // A reply or mention the file brought rings the bell as one made in the app does; a replayed answer names none.
+    for (const made of verdict.created ?? []) await notifyComment(env, docId, principal, { commentId: made.id, text: made.text, ...(made.rootAuthor ? { rootAuthor: made.rootAuthor } : {}) });
+    return answer({
+      ok: true, mode: 'edit', applied: verdict.applied ?? 0, failedHunks: verdict.failedHunks ?? [],
+      ...(verdict.moss ? { moss: verdict.moss } : {}), ...(verdict.held ? { held: verdict.held } : {}),
+    }, 200);
+  }
   switch (verdict.reason) {
     case 'base-missing': return answer({ ok: false, reason: 'base-missing' }, 409);
     case 'op-reused': return answer({ ok: false, reason: 'op-reused' }, 409);

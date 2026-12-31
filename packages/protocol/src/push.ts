@@ -43,8 +43,12 @@ export interface MossFiles {
 }
 
 export type PushResponse =
-  /** `moss`: the note's files after a push that carried comments; left out of a replayed answer once the note moved on. */
-  | { ok: true; mode: 'edit'; applied: number; failedHunks: string[]; moss?: MossFiles }
+  /**
+   * `moss`: the note's files after a push that carried comments; left out of a replayed answer once the note moved on.
+   * `held`: comments the file has that the server could not take (not moss's shape, past the comment cap, or holding a
+   * picture), each left as it is on the server and kept in `moss.comments` as the file has it.
+   */
+  | { ok: true; mode: 'edit'; applied: number; failedHunks: string[]; moss?: MossFiles; held?: { id: string; reason: 'invalid' | 'too-long' | 'picture' }[] }
   /** The change landed as an open suggestion; `failedHunks` were left out of it. */
   | { ok: true; mode: 'suggest'; suggestionId: string; failedHunks?: string[] }
   | { ok: false; reason: 'degenerate'; deletedRatio: number }

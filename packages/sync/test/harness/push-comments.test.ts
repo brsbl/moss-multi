@@ -2,6 +2,10 @@
 // push's own write, new threads placed on the file's markers on the text that landed, and the note's files answered.
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../src/doc/bases.ts';
+import { $createCodeNode } from '@lexical/code-core';
+import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
+import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
+import { serverWrite } from '../../src/server-doc.ts';
 import { openDoc, start } from './do-harness.ts';
 
 const T = 1_700_000_000;
@@ -202,5 +206,148 @@ describe('a push carries comments', () => {
     const refused = await doc.push(doc.first.text.replace('Last one.', 'Last one changed.'), many);
     expect(refused).toMatchObject({ ok: false });
     expect(await doc.opened.dobj.exportMarkdown()).toBe(before);
+  });
+});
+
+describe('what a push with comments never loses or misplaces', () => {
+  /** A push by ada, the note's person, of text changed in the app meanwhile. */
+  const appPush = async (doc: Awaited<ReturnType<typeof note>>, change: (text: string) => string) => {
+    const before = await doc.opened.dobj.exportMarkdown();
+    return doc.opened.dobj.push({
+      newText: change(before), baseHash: await sha256Hex(before), baseText: before, force: false, suggest: false,
+      reviewer: { id: 'ada', role: 'owner' }, authorName: 'Ada', actor: { kind: 'user', principalId: 'ada', sessionId: null, shareToken: null },
+    });
+  };
+
+  it('detaches a new thread whose picture or word changed meanwhile, never moving it to the other one', async () => {
+    const doc = await note('The cat sat here.\n\n![pic](assets/a.png)\n\nEnd.', {});
+    const base = doc.agreed();
+    expect(await appPush(doc, (text) => text.replace('a.png', 'b.png').replace('cat', 'car'))).toMatchObject({ ok: true });
+    const text = base.text.replace('cat', '%%m:w1:start%%cat%%m:w1:end%%').replace('![pic](assets/a.png)', '%%m:p1:start%%\n![pic](assets/a.png)\n%%m:p1:end%%');
+    const verdict = await doc.push(text, { w1: entry('on the cat'), p1: entry('on picture a') }, { base });
+    expect(verdict).toMatchObject({ ok: true });
+    expect((await doc.listed()).map((c) => [c.id, c.status, c.quote]).sort()).toEqual([['p1', 'orphaned', '![pic](assets/a.png)'], ['w1', 'orphaned', 'cat']]);
+    expect(verdict.ok && verdict.moss?.text).not.toContain('%%m:');
+  });
+
+  it('keeps marker-shaped text typed in code and for comments the file does not name, pushed back unchanged', async () => {
+    const doc = await note('Start.', {});
+    // Typed in the app: a code span, a code block, and plain words that look like markers.
+    serverWrite(doc.opened.dobj.document, 'typed', () => {
+      const span = $createTextNode('%%m:c1:start%%x%%m:c1:end%%').toggleFormat('code');
+      const block = $createCodeNode().append($createTextNode('%%m:c1:start%%in code%%m:c1:end%%'));
+      const plain = $createParagraphNode().append($createTextNode('An %%m:zz:start%%example%%m:zz:end%% too.'));
+      $getRoot().append($createParagraphNode().append($createTextNode('Write '), span, $createTextNode(' to mark.')), block, plain);
+    });
+    const before = await doc.opened.dobj.exportMarkdown();
+    expect(before.match(/%%m:/g)?.length, 'the typed markers are text in the note').toBe(6);
+    const files = await doc.opened.dobj.mossFiles(OWNER);
+    if (!files.ok) throw new Error('no files');
+    const verdict = await doc.push(files.text, { c1: entry('a real one') }, { base: { text: files.text, base: files.base, comments: {} } });
+    expect(verdict).toMatchObject({ ok: true });
+    expect(await doc.opened.dobj.exportMarkdown()).toBe(before);
+  });
+
+  it('leaves what it cannot take as it is, names it, and lands the rest', async () => {
+    const doc = await note(BODY, { ...SIDECAR, c2: entry('second') });
+    const agreed = doc.agreed();
+    const long = entry('x'.repeat(COMMENT_TEXT_MAX + 1));
+    const text = agreed.text.replace('Last one.', '%%m:n1:start%%Last one.%%m:n1:end%%').replace('First paragraph', '%%m:pic:start%%First paragraph%%m:pic:end%%');
+    const comments = {
+      c1: long, c2: { text: 'no times' }, n1: entry('lands'),
+      pic: { ...entry(''), imageUrl: 'assets/shot.png' }, c3: { ...entry('with a picture'), imageUrls: ['assets/b.png'] },
+    };
+    const verdict = await doc.push(text, comments, { base: agreed });
+    expect(verdict).toMatchObject({ ok: true });
+    if (!verdict.ok) throw new Error('refused');
+    expect(verdict.held).toEqual([{ id: 'c1', reason: 'too-long' }, { id: 'c2', reason: 'invalid' }, { id: 'pic', reason: 'picture' }, { id: 'c3', reason: 'picture' }]);
+    const all = await doc.listed();
+    // c1 keeps its words on the server; c2 was never on it (it had no markers when the note was made), nor is it now.
+    expect(all.map((c) => [c.id, c.text, c.resolved])).toEqual([['c1', 'existing', false], ['n1', 'lands', false]]);
+    // Writing the answer back keeps the file's own entries for what was held.
+    expect(verdict.moss?.comments).toMatchObject({ c1: long, c2: { text: 'no times' }, pic: { imageUrl: 'assets/shot.png' }, c3: { imageUrls: ['assets/b.png'] }, n1: { text: 'lands' } });
+  });
+
+  it('takes a second fixed id when the first keeps other words, and adds nothing when sent again', async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    await doc.opened.dobj.editComment({ id: 'c1', author: 'ada', text: 'ada once' });
+    expect(await doc.push(agreed.text, { c1: entry('agent words') }, { base: agreed })).toMatchObject({ ok: true });
+    const kept = (await doc.listed()).find((c) => c.parentId === 'c1')!;
+    // The kept reply's words are changed in the app, then the same conflict comes again.
+    await doc.opened.dobj.editComment({ id: kept.id, author: 'agent-1', text: 'changed in the app' });
+    await doc.opened.dobj.editComment({ id: 'c1', author: 'ada', text: 'ada twice' });
+    const again = { c1: entry('agent words') };
+    expect(await doc.push(agreed.text, again, { base: agreed })).toMatchObject({ ok: true });
+    const replies = (await doc.listed()).filter((c) => c.parentId === 'c1');
+    expect(replies.map((c) => c.text)).toEqual(['changed in the app', 'agent words']);
+    expect(await doc.push(agreed.text, again, { base: agreed })).toMatchObject({ ok: true });
+    expect((await doc.listed()).filter((c) => c.parentId === 'c1').length).toBe(2);
+  });
+
+  it("reads moss deleting a thread's first comment as such, and keeps both", async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    const reply = entry('the first reply', { parentId: 'c1', createdAt: T + 5, updatedAt: T + 5 });
+    expect(await doc.push(agreed.text, { ...agreed.comments, r1: reply })).toMatchObject({ ok: true });
+    const next = doc.agreed();
+    // Moss: c1's first comment deleted, its first reply moved up under c1's id.
+    const promoted = { c1: { text: 'the first reply', createdAt: T + 5, updatedAt: T + 5, source: 'agent' } };
+    expect(await doc.push(next.text, promoted, { base: next })).toMatchObject({ ok: true });
+    expect((await doc.listed()).map((c) => [c.id, c.text, c.resolved])).toEqual([['c1', 'existing', false], ['r1', 'the first reply', false]]);
+  });
+
+  it('keeps a detached comment in an empty note, with its words, in the list', async () => {
+    const doc = await note('', {});
+    const verdict = await doc.push('', { d1: entry('about words now gone', { quote: 'the gone words' }) });
+    expect(verdict).toMatchObject({ ok: true });
+    expect(await doc.listed()).toMatchObject([{ id: 'd1', status: 'orphaned', quote: 'the gone words' }]);
+    expect(verdict.ok && verdict.moss?.comments.d1).toMatchObject({ detached: true, quote: 'the gone words' });
+  });
+
+  it('takes __proto__ as an ordinary id', async () => {
+    const doc = await note();
+    const comments = JSON.parse(`{"c1": ${JSON.stringify(SIDECAR.c1)}, "__proto__": ${JSON.stringify(entry('odd id'))}}`) as Record<string, unknown>;
+    const verdict = await doc.push(doc.first.text.replace('Last one.', '%%m:__proto__:start%%Last one.%%m:__proto__:end%%'), comments);
+    expect(verdict).toMatchObject({ ok: true });
+    expect(verdict.ok && Object.hasOwn(verdict.moss!.comments, '__proto__')).toBe(true);
+    expect((await doc.listed()).find((c) => c.id === '__proto__')).toMatchObject({ status: 'anchored', quote: 'Last one.' });
+    expect(verdict.ok && JSON.stringify(verdict.moss!.comments)).toContain('"__proto__":{"text":"odd id"');
+  });
+
+  it('remembers a push that changed nothing, so sent again after an edit it adds nothing', async () => {
+    const doc = await note();
+    const agreed = doc.agreed();
+    await doc.opened.dobj.editComment({ id: 'c1', author: 'ada', text: 'both said this' });
+    const same = { c1: entry('both said this') };
+    expect(await doc.push(agreed.text, same, { base: agreed, opId: 'op-noop-1' })).toMatchObject({ ok: true });
+    await doc.opened.dobj.editComment({ id: 'c1', author: 'ada', text: 'then ada changed it' });
+    expect(await doc.push(agreed.text, same, { base: agreed, opId: 'op-noop-1' })).toMatchObject({ ok: true });
+    expect((await doc.listed()).map((c) => c.text)).toEqual(['then ada changed it']);
+  });
+
+  it('refuses a file with more marker pairs than the note can hold comments, landing nothing', async () => {
+    const doc = await note();
+    const before = await doc.opened.dobj.exportMarkdown();
+    const flood = doc.first.text + '\n\n' + Array.from({ length: 4_001 }, () => '%%m:n1:start%%a%%m:n1:end%%').join(' ');
+    expect(await doc.push(flood, { ...doc.first.comments, n1: entry('one') })).toMatchObject({ ok: false, status: 413 });
+    expect(await doc.opened.dobj.exportMarkdown()).toBe(before);
+  });
+
+  it('anchors on words after a table and a code block, read with no replica', async () => {
+    const doc = await note('| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```js\nconst x = 1;\n```\n\nWords after them.', {});
+    const verdict = await doc.push(doc.first.text.replace('after them', '%%m:t1:start%%after them%%m:t1:end%%'), { t1: entry('after') });
+    expect(verdict).toMatchObject({ ok: true });
+    expect(await doc.listed()).toMatchObject([{ id: 't1', status: 'anchored', quote: 'after them' }]);
+  });
+
+  it('names the comments it made, for the bell, and not in a replay', async () => {
+    const doc = await note();
+    const text = doc.first.text;
+    const comments = { ...doc.first.comments, r1: entry('a reply', { parentId: 'c1', createdAt: T + 1 }) };
+    const first = await doc.push(text, comments, { opId: 'op-bell-1' });
+    expect(first).toMatchObject({ ok: true, created: [{ id: 'r1', text: 'a reply', rootAuthor: 'ada' }] });
+    const replay = await doc.push(text, comments, { opId: 'op-bell-1', base: { text: doc.first.text, base: doc.first.base, comments: doc.first.comments } });
+    expect(replay.ok && replay.created).toBeUndefined();
   });
 });

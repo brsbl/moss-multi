@@ -429,21 +429,26 @@ export function importBody(
 }
 
 /**
- * The comment ranges `markdown`'s `%%m:` markers name for the ids in `comments`, read as an import reads them, on a
- * scratch doc: what a push's new comments are anchored from, on the text the push landed (comments.md §13).
+ * The comment ranges `markdown`'s `%%m:` markers name for the ids in `comments`, read as an import reads them: on the
+ * converter's editor with the transforms a mirror runs on imports, bound to no doc, so nothing is replicated. What a
+ * push's new comments are anchored from, on the text the push landed (comments.md §13).
  */
 export function readMarks(markdown: string, comments: Record<string, unknown>): ImportedMarks {
-  const scratch = new Y.Doc();
-  const mirror = mirrorOf(scratch);
+  const editor = createConverterEditor();
+  const stopLists = registerList(editor);
+  const stopWhitespace = editor.registerNodeTransform(TextNode, $normalizeFormatWhitespace);
   let marks: ImportedMarks = { ranges: new Map(), text: '' };
   try {
-    mirror.editor.update(() => {
+    editor.update(() => {
       refusingSpentImports(() => $importNoteBody(markdown, { comments: comments as never }));
+    }, { discrete: true });
+    // The transforms ran as the import committed; the marks are read from the tree they left.
+    editor.update(() => {
       marks = $stripCommentMarks();
     }, { discrete: true });
   } finally {
-    mirror.dispose();
-    scratch.destroy();
+    stopWhitespace();
+    stopLists();
   }
   return marks;
 }
