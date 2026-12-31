@@ -122,7 +122,7 @@ declare module '@moss-desktop/renderer/editor/utils/editorUpdateTags' {
   export const DIRTY_TRACKER_DERIVED_TAGS: ReadonlySet<string>;
 }
 
-// Moss's note and split atoms, as the one-doc-per-tab unit test drives them (A§10.1).
+// Moss's note and split atoms, as the one-doc-per-tab and split-leave unit tests drive them (A§10.1).
 declare module '@moss/shared/state/atoms' {
   import type { WritableAtom } from 'jotai';
   export const syncNoteEntityAtom: WritableAtom<null, [{ noteId: string; updates: { title?: string; updatedAt?: number } }], void>;
@@ -140,6 +140,8 @@ declare module '@moss/shared/state/atoms' {
   export const splitNavigateToNoteAtom: WritableAtom<null, [string], void>;
   export const splitGoBackAtom: WritableAtom<null, [], void>;
   export const splitGoForwardAtom: WritableAtom<null, [], void>;
+  export const closeSplitPaneAtom: WritableAtom<null, ['left' | 'right'], void>;
+  export const openBrowserSplitAtom: WritableAtom<null, [{ url: string }], void>;
 }
 
 declare module '@moss/shared/state/note-atoms' {

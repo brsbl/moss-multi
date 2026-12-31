@@ -8,13 +8,13 @@
 // the page or the note's pane asks first (landing.ts).
 import { $findTableNode, $isTableCellNode, type TableCellNode, type TableNode } from '@lexical/table';
 import { $findMatchingParent } from '@lexical/utils';
-import { $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
+import { $getNodeByKey, $getRoot, $getSelection, $isNodeSelection, $isRangeSelection, type LexicalEditor, type LexicalNode } from 'lexical';
 import { DOC_ID_ATTR, EDITOR_PANE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { AnnouncedRefusal } from '../refusal.ts';
+import { AnnouncedRefusal, refuseInput } from '../refusal.ts';
 import { onPicked } from '../media/pick-slots.ts';
 import { UNTRACKED_TAG } from '../collab/origins.ts';
 import { trackSheetFill } from './landing.ts';
-import { $appendRow, $bodyCells, $isEmptyCell, $isSheetTable, $sheetTables, isSheetEditor, readIn } from './table.ts';
+import { $appendRow, $bodyCellAfter, $bodyCells, $isEmptyCell, $isHeaderCell, $isSheetTable, isSheetEditor, readIn } from './table.ts';
 
 const headless = (editor: LexicalEditor): boolean => (editor as unknown as { _headless?: boolean })._headless === true;
 
@@ -22,24 +22,41 @@ const headless = (editor: LexicalEditor): boolean => (editor as unknown as { _he
 export interface SheetFill {
   /** Lands the next medium now, or keeps its cell empty when its upload failed (null). */
   place(make: (() => LexicalNode) | null): void;
+  /** `name` did not land: its cell stays empty and, unless its failure was already announced (a refused upload), the
+   * notice band says so by name, one notice for all of them. */
+  fail(name: string, error: unknown): void;
+  /** Aborted once nothing more may land (released, or she left the note): uploads not begun don't start, and one on
+   * its way, or waiting to be sent again, stops. */
+  readonly signal: AbortSignal;
   /** No more are coming: every upload is done, or none was chosen. */
   release(): void;
 }
 
-/** The next empty body cell after the one at `after` (from the first when it is before them, from the last when past
- * them), adding rows at the end as needed when `grow`; null for a table with no columns, or with no such cell and not
- * `grow`. */
-function $nextEmptyCell(table: TableNode, after: number, grow: boolean): TableCellNode | null {
-  let cells = $bodyCells(table);
-  for (let at = Math.max(-1, Math.min(after, cells.length - 1)) + 1; ; at += 1) {
-    if (at >= cells.length) {
+/** A body cell and its place among them, in reading order. */
+interface Place { cell: TableCellNode; index: number }
+
+/** The first empty body cell from `cell` (at `index`) on, walking forward and adding rows at the end as needed when
+ * `grow`; null with none and not `grow`. */
+function $firstEmptyFrom(table: TableNode, from: TableCellNode | null, index: number, grow: boolean): Place | null {
+  let cell = from;
+  for (let at = index; ; at += 1) {
+    if (!cell) {
       if (!grow) return null;
-      $appendRow(table);
-      cells = $bodyCells(table);
-      if (at >= cells.length) return null;
+      cell = $appendRow(table);
     }
-    if ($isEmptyCell(cells[at]!)) return cells[at]!;
+    if ($isEmptyCell(cell)) return { cell, index: at };
+    cell = $bodyCellAfter(cell);
   }
+}
+
+/** The next empty body cell after `there`, the cell that was at `index`, walking on from it. With it gone, or a column
+ * title, it is found again by its place among the cells there are now (from the first when it is before them, from
+ * the last when past them). */
+function $nextEmptyAfter(table: TableNode, there: TableCellNode | null, index: number, grow: boolean): Place | null {
+  if (there && !$isHeaderCell(there)) return $firstEmptyFrom(table, $bodyCellAfter(there), index + 1, grow);
+  const cells = $bodyCells(table);
+  const at = Math.max(-1, Math.min(there ? -1 : index - 1, cells.length - 1)) + 1;
+  return $firstEmptyFrom(table, cells[at] ?? null, at, grow);
 }
 
 const $cellOf = (key: string | null): TableCellNode | null => {
@@ -76,6 +93,7 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
   });
   if (!held) return null;
   const fill = {};
+  const abort = new AbortController();
   const noteId = headless(editor) ? null : editor.getRootElement()?.closest(`[${EDITOR_PANE_ATTR}]`)?.getAttribute(DOC_ID_ATTR) ?? null;
   trackSheetFill(fill, noteId, release);
   let done = false;
@@ -86,6 +104,7 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     done = true;
     stopRoot();
     trackSheetFill(fill, null, null);
+    abort.abort();
   }
   /** The cell the last one took, and its place then; none yet: the cell held. */
   let last: { key: string; index: number } | null = null;
@@ -104,44 +123,64 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null): 
     else $getRoot().append(node);
     outside = node.getKey();
   };
-  /** The cell the next one takes, in the table held while it is on the page (never another table in its place). */
-  const $target = (grow: boolean) => {
-    const table = $sheetTables().find((sheet) => sheet.getKey() === held.table) ?? null;
-    if (!table) return null;
-    const there = $cellIn(table, last ? last.key : held.key);
-    const place = (cell: TableCellNode) => $bodyCells(table).findIndex((body) => body.is(cell));
-    const cell = !last && there && $contentsOf(there) === held.contents
-      ? there
-      : $nextEmptyCell(table, there ? place(there) : (last ? last.index : held.index) - 1, grow);
-    return cell ? { cell, index: place(cell) } : null;
+  /** The table held, while it is on the page (never another table in its place). */
+  const $table = (): TableNode | null => {
+    const table = $getNodeByKey(held.table);
+    return $isSheetTable(table) && table.isAttached() ? table : null;
   };
+  /** The cell the next one takes: the held one while it holds what it held, else the next empty one after the last's. */
+  const $target = (grow: boolean): Place | null => {
+    const table = $table();
+    if (!table) return null;
+    const from = last ?? { key: held.key, index: held.index };
+    const there = $cellIn(table, from.key);
+    if (!last && there && $contentsOf(there) === held.contents) return { cell: there, index: held.index };
+    return $nextEmptyAfter(table, there, from.index, grow);
+  };
+  const place = (make: (() => LexicalNode) | null) => {
+    if (done) return;
+    // A row the picture needs is added first, in an update no undo takes back: undoing the pictures takes out only
+    // them, and the row stays with whatever anyone has written in it since, online or not.
+    let found = null as { key: string; index: number } | null;
+    editor.update(() => {
+      const target = $target(true);
+      found = target && { key: target.cell.getKey(), index: target.index };
+    }, { discrete: true, tag: UNTRACKED_TAG });
+    editor.update(() => {
+      const node = make ? make() : null;
+      const table = $table();
+      const cell = table && found ? $cellIn(table, found.key) : null;
+      const target = cell && found ? { cell, index: found.index } : $target(false);
+      if (!target) {
+        if (node) $placeOutside(node);
+        return;
+      }
+      last = { key: target.cell.getKey(), index: target.index };
+      if (node) target.cell.append(node);
+    }, { discrete: true });
+  };
+  /** The files that couldn't be read, named in one notice. */
+  const unread: string[] = [];
   return {
     release,
-    place: (make) => {
+    place,
+    signal: abort.signal,
+    fail: (name, error) => {
       if (done) return;
-      // A row the picture needs is added first, in an update no undo takes back: undoing the pictures takes out only
-      // them, and the row stays with whatever anyone has written in it since, online or not.
-      editor.update(() => {
-        if (!$target(false)) $target(true);
-      }, { discrete: true, tag: UNTRACKED_TAG });
-      editor.update(() => {
-        const node = make ? make() : null;
-        const target = $target(false);
-        if (!target) {
-          if (node) $placeOutside(node);
-          return;
-        }
-        last = { key: target.cell.getKey(), index: target.index };
-        if (node) target.cell.append(node);
-      }, { discrete: true });
+      place(null);
+      if (error instanceof AnnouncedRefusal) return;
+      unread.push(`“${name || 'A pasted file'}”`);
+      refuseInput(`${unread.join(', ')} couldn’t be read, so ${unread.length === 1 ? 'it wasn’t' : 'they weren’t'} added.`);
     },
   };
 }
 
-/** The selection's anchor: the place a paste or a pick is held at. */
+/** The selection's anchor: the place a paste or a pick is held at. A picture she clicked (a node selection) holds its
+ * cell, as held-insertion.ts holds the point after it. */
 export const selectionAnchorKey = (editor: LexicalEditor): string | null => readIn(editor, () => {
   const selection = $getSelection();
-  return $isRangeSelection(selection) ? selection.anchor.key : null;
+  if ($isRangeSelection(selection)) return selection.anchor.key;
+  return $isNodeSelection(selection) ? (selection.getNodes().at(-1)?.getKey() ?? null) : null;
 });
 
 /**
@@ -150,7 +189,7 @@ export const selectionAnchorKey = (editor: LexicalEditor): string | null => read
  */
 export function pasteIntoSheet(
   editor: LexicalEditor, event: ClipboardEvent, files: readonly File[],
-  upload: (file: File) => Promise<(() => LexicalNode) | null>,
+  upload: (file: File, signal: AbortSignal) => Promise<(() => LexicalNode) | null>,
 ): boolean {
   if (files.length === 0) return false;
   const fill = holdSheetFill(editor, selectionAnchorKey(editor));
@@ -160,11 +199,13 @@ export function pasteIntoSheet(
   void (async () => {
     try {
       for (const file of files) {
-        let make: (() => LexicalNode) | null = null;
+        if (fill.signal.aborted) break;
+        let make: (() => LexicalNode) | null;
         try {
-          make = await upload(file);
+          make = await upload(file, fill.signal);
         } catch (error) {
-          if (!(error instanceof AnnouncedRefusal)) console.warn('[sheet] a pasted file did not upload:', error);
+          fill.fail(file.name, error);
+          continue;
         }
         fill.place(make);
       }
@@ -183,7 +224,7 @@ export function pasteIntoSheet(
 export function holdSheetPick<R extends object>(editor: LexicalEditor, make: (result: R) => LexicalNode): { release(): void } | null {
   const fill = holdSheetFill(editor, selectionAnchorKey(editor));
   if (!fill) return null;
-  const forget = onPicked<R>((result) => fill.place(result ? () => make(result) : null));
+  const forget = onPicked<R>((result) => fill.place(result ? () => make(result) : null), fill.signal);
   return {
     release: () => {
       forget();

@@ -6,13 +6,14 @@
 // or the note's pane asks first, and leaving anyway stops them. Several chosen at once land each as it uploads.
 // @p:note-8
 import { $createTableNodeWithDimensions, $isTableNode, type TableCellNode } from '@lexical/table';
-import { $createParagraphNode, $createTextNode, $getRoot, $isElementNode, type LexicalNode } from 'lexical';
+import { $createNodeSelection, $createParagraphNode, $createTextNode, $getRoot, $isElementNode, $setSelection, type LexicalNode } from 'lexical';
 import { unsavedHere } from '../collab/unacked.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConverterEditor } from '@moss-multi/sync/converter';
-import { createImagesApi } from '../media/uploads.ts';
+import { createImagesApi, pastedFileInput } from '../media/uploads.ts';
+import { AnnouncedRefusal, refusalMessage } from '../refusal.ts';
 import { onPicked, takePicked } from '../media/pick-slots.ts';
-import { holdSheetFill, holdSheetPick } from './fill.ts';
+import { holdSheetFill, holdSheetPick, pasteIntoSheet } from './fill.ts';
 import { leaveSheetNotes, trackSheetFill } from './landing.ts';
 import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
 
@@ -241,5 +242,111 @@ describe('several files chosen at once @p:note-8', () => {
     answer.get('a.png')!();
     await first;
     expect(rowsOf(editor)).toEqual([TITLES, ['[a.png]', '', ''], ['[b.png]', '', '']]);
+  });
+});
+
+const saved = (name: string) => new Response(JSON.stringify({ relativePath: `assets/${name}`, filename: name }), { status: 201 });
+const paste = { preventDefault: () => {}, stopPropagation: () => {} } as unknown as ClipboardEvent;
+
+describe('pasting several files @p:note-8', () => {
+  it('after clicking a picture, every file lands in order from its cell, each sent as the file itself', async () => {
+    const editor = sheet([TITLES, ['', '', ''], ['', '', '']]);
+    markSheetEditor(editor, true);
+    editor.update(() => {
+      const cell = $bodyCells($sheetTables()[0]!)[0]!;
+      const picture = medium('pic');
+      cell.append(picture);
+      const selection = $createNodeSelection();
+      selection.add(picture.getKey());
+      $setSelection(selection);
+    }, { discrete: true });
+    const files = ['a.png', 'b.png', 'c.png'].map((name) => new File([`bytes of ${name}`], name, { type: 'image/png' }));
+    const bodies: unknown[] = [];
+    const api = createImagesApi({
+      request: async (path, init) => {
+        bodies.push(init?.body);
+        return saved(new URLSearchParams(path.slice(path.indexOf('?'))).get('filename')!);
+      },
+      chooseFiles: async () => [], share: () => null,
+    });
+    expect(pasteIntoSheet(editor, paste, files, async (file, signal) => {
+      const result = await api.save(pastedFileInput(file, file.name, 'n', signal));
+      return () => medium(result.filename);
+    }), 'the Sheet takes the paste').toBe(true);
+    await vi.waitFor(() => expect(bodies).toHaveLength(3));
+    await vi.waitFor(() => expect(rowsOf(editor)).toEqual([TITLES, ['[pic]/[a.png]', '[b.png]', '[c.png]'], ['', '', '']]));
+    expect(bodies, 'the pasted files themselves, in order: no base64 round trip').toEqual(files);
+    bodies.forEach((body, index) => expect(body).toBe(files[index]));
+  });
+
+  it('a file that can\'t be read is named once in the notice band; it keeps its cell and the rest land', async () => {
+    const editor = sheet([TITLES, ['', '', ''], ['', '', '']]);
+    markSheetEditor(editor, true);
+    editor.update(() => $bodyCells($sheetTables()[0]!)[0]!.selectStart(), { discrete: true });
+    const files = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'].map((name) => new File(['x'], name, { type: 'image/png' }));
+    const unreadable = new Set(['b.png', 'd.png']);
+    pasteIntoSheet(editor, paste, files, async (file) => {
+      if (unreadable.has(file.name)) throw new DOMException('The file could not be read.', 'NotReadableError');
+      if (file.name === 'e.png') throw new AnnouncedRefusal('That file is too large to upload.');
+      return () => medium(file.name);
+    });
+    await vi.waitFor(() => expect(rowsOf(editor)).toEqual([TITLES, ['[a.png]', '', '[c.png]'], ['', '', '']]));
+    expect(refusalMessage()).toBe('“b.png”, “d.png” couldn’t be read, so they weren’t added.');
+  });
+
+  it('one unreadable dropped file is named alone; a refusal already announced is not named again', () => {
+    const editor = sheet([TITLES, ['', '', '']]);
+    markSheetEditor(editor, true);
+    const fill = holdSheetFill(editor, cellKey(editor, 0))!;
+    fill.place(() => medium('a'));
+    fill.fail('b.png', new DOMException('The file could not be read.', 'NotReadableError'));
+    fill.fail('c.png', new AnnouncedRefusal('That file is too large to upload.'));
+    fill.place(() => medium('d'));
+    fill.release();
+    expect(rowsOf(editor)).toEqual([TITLES, ['[a]', '', ''], ['[d]', '', '']]);
+    expect(refusalMessage()).toBe('“b.png” couldn’t be read, so it wasn’t added.');
+  });
+});
+
+describe('leaving stops the uploads @p:note-8', () => {
+  /** A pick on the first cell whose uploads answer when the test says; `first` is the first answer. */
+  function pickThree(first: () => Response) {
+    const editor = sheet([TITLES, ['', '', '']]);
+    markSheetEditor(editor, true);
+    editor.update(() => $bodyCells($sheetTables()[0]!)[0]!.selectStart(), { discrete: true });
+    const sent: string[] = [];
+    let answer: (response: Response) => void = () => {};
+    const api = createImagesApi({
+      request: (path, init) => new Promise<Response>((resolve, reject) => {
+        sent.push(new URLSearchParams(path.slice(path.indexOf('?'))).get('filename')!);
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+        answer = resolve;
+      }),
+      chooseFiles: async () => ['a.png', 'b.png', 'c.png'].map((name) => new File(['x'], name, { type: 'image/png' })),
+      share: () => null,
+    });
+    const hold = holdSheetPick<{ filename: string }>(editor, (result) => medium(result.filename))!;
+    const picking = api.pick({ noteId: 'n' }).finally(() => hold.release());
+    return { editor, sent, picking, hold, answerFirst: () => answer(first()) };
+  }
+
+  it('leaving while the first upload is on its way: no later upload starts', async () => {
+    const { editor, sent, picking, hold } = pickThree(() => saved('a.png'));
+    await vi.waitFor(() => expect(sent).toEqual(['a.png']));
+    hold.release(); // what leaving anyway does (landing.ts)
+    await picking;
+    expect(sent, 'nothing more is sent').toEqual(['a.png']);
+    expect(rowsOf(editor)).toEqual([TITLES, ['', '', '']]);
+  });
+
+  it('leaving while an upload waits to be sent again: it is not sent again, nor the rest', async () => {
+    const limited = () => new Response('{}', { status: 429, headers: { 'retry-after': '60' } });
+    const { sent, picking, hold, answerFirst } = pickThree(limited);
+    await vi.waitFor(() => expect(sent).toEqual(['a.png']));
+    answerFirst();
+    await new Promise((resolve) => setTimeout(resolve, 10)); // now in the 60 s wait
+    hold.release();
+    await picking;
+    expect(sent).toEqual(['a.png']);
   });
 });
