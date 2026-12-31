@@ -703,6 +703,17 @@ describe('an agent changing one Sheet width @p:agt-1 @p:tech-5', () => {
     expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(next);
   });
 
+  it('caps a width too large to write back, so the file keeps a widths comment that reads', () => {
+    const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
+    const base = exported(live);
+    const next = base.replace('400, 200, 300', () => '400, 200, 100000000000000000000');
+    expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true });
+    const capped = base.replace('400, 200, 300', () => '400, 200, 10000');
+    expect(exported(live)).toBe(capped);
+    expect(exported(docOf(exported(live))), 'and a reload reads the same').toBe(capped);
+    expect(Math.max(...([...sheetWidthsMap(live).values()] as number[]))).toBe(10_000);
+  });
+
   it('lands a width one pixel off what it was, as written', () => {
     const live = docOf(`${SHEET}${WIDTHS}\n${TABLE}`);
     const base = exported(live);

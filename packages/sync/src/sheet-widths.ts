@@ -25,7 +25,11 @@ const isTable = (node: LexicalNode | null | undefined): node is TableLike => !!n
 /** A Sheet's tables: every table at the top level of the note, in order. */
 export const $sheetTables = (): TableLike[] => $getRoot().getChildren().filter(isTable);
 
+/** The widest a column is kept: a larger number writes back to the file as an exponent (1e+21) no reader takes. */
+export const MAX_SHEET_WIDTH = 10_000;
+
 const isWidth = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+const capped = (width: number): number => Math.min(MAX_SHEET_WIDTH, width);
 
 /** Each column's identity: its cell in the table's first row, as Yjs knows it; null for a cell not yet synced. */
 export function $columnIds(binding: Binding, table: ElementNode): (string | null)[] {
@@ -40,10 +44,10 @@ export function $columnIds(binding: Binding, table: ElementNode): (string | null
 /** The widths shared for `ids`, a missing one as the others' average; null when none is shared. */
 export function sharedWidths(map: Y.Map<unknown>, ids: readonly (string | null)[]): number[] | null {
   const values = ids.map((id) => (id === null ? undefined : map.get(id)));
-  const known = values.filter(isWidth);
+  const known = values.filter(isWidth).map(capped);
   if (!ids.length || !known.length) return null;
   const average = Math.round(known.reduce((sum, width) => sum + width, 0) / known.length);
-  return values.map((value) => (isWidth(value) ? value : average));
+  return values.map((value) => (isWidth(value) ? capped(value) : average));
 }
 
 /** The widths shared for a table. */
@@ -87,17 +91,17 @@ export function writeWidths(
     held += stored ? stored[index]! : 0;
   });
   const scale = shown > 0 ? (stored ? held : FIRST_TOTAL) / shown : 1;
-  const next = new Map<number, number>(changed.map((index) => [index, Math.max(1, Math.round(after[index]! * scale))]));
+  const next = new Map<number, number>(changed.map((index) => [index, capped(Math.max(1, Math.round(after[index]! * scale)))]));
   // A column the map holds nothing for shows the others' average. A write that moves that average (one that changes
   // the columns' total, as the table's right edge does) leaves those columns at the widths they showed.
   const inferred = ids.flatMap((id, index) => (id !== null && !next.has(index) && !isWidth(map.get(id)) && isWidth(before[index]) ? [index] : []));
   if (inferred.length) {
     const known = ids.flatMap((id, index) => {
       const width = next.get(index) ?? (id === null ? undefined : map.get(id));
-      return isWidth(width) ? [width] : [];
+      return isWidth(width) ? [capped(width)] : [];
     });
     const average = Math.round(known.reduce((sum, width) => sum + width, 0) / known.length);
-    const showed = (index: number) => Math.max(1, Math.round(before[index]! * scale));
+    const showed = (index: number) => capped(Math.max(1, Math.round(before[index]! * scale)));
     if (inferred.some((index) => !near(showed(index), average, 1))) for (const index of inferred) next.set(index, showed(index));
   }
   for (const [index, width] of next) {
