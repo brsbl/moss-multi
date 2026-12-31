@@ -55,7 +55,7 @@
 }
 
 /* One lane for the title, the text and the table. */
-[data-editor-pane][data-page='sheet'] [data-editor-canvas] .max-w-canvas-prose:has(> [data-title-binding]),
+[data-editor-pane][data-page='sheet'] [data-editor-canvas] .relative.max-w-canvas-prose,
 [data-editor-pane][data-page='sheet'] [data-moss-note-editor-root='true'] > :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, hr) {
   max-width: var(--sheet-lane-max-width);
 }
@@ -82,18 +82,19 @@
 
 /* The gap between two columns is split between their cells (up to 12 columns), so columns of equal width hold equally
    wide content and the first and last sit flush with the page's edges. Past 12, each cell but the last keeps the whole
-   gap after it. */
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(2):last-child) { --sheet-columns: 2; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(3):last-child) { --sheet-columns: 3; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(4):last-child) { --sheet-columns: 4; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(5):last-child) { --sheet-columns: 5; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(6):last-child) { --sheet-columns: 6; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(7):last-child) { --sheet-columns: 7; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(8):last-child) { --sheet-columns: 8; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(9):last-child) { --sheet-columns: 9; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(10):last-child) { --sheet-columns: 10; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(11):last-child) { --sheet-columns: 11; }
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> :nth-child(12):last-child) { --sheet-columns: 12; }
+   gap after it. paint.ts marks the rows and cells this file reads: it has no has-selector, which WebKit re-checks on every insert in
+   any note. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='2'] { --sheet-columns: 2; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='3'] { --sheet-columns: 3; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='4'] { --sheet-columns: 4; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='5'] { --sheet-columns: 5; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='6'] { --sheet-columns: 6; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='7'] { --sheet-columns: 7; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='8'] { --sheet-columns: 8; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='9'] { --sheet-columns: 9; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='10'] { --sheet-columns: 10; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='11'] { --sheet-columns: 11; }
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-columns='12'] { --sheet-columns: 12; }
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(2) { --sheet-column-index: 1; }
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(3) { --sheet-column-index: 2; }
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(4) { --sheet-column-index: 3; }
@@ -106,7 +107,7 @@
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(11) { --sheet-column-index: 10; }
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > :nth-child(12) { --sheet-column-index: 11; }
 
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:where(:not(:has(> :nth-child(13)))) > :is(.moss-table-cell, .moss-table-cell-header) {
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:where([data-sheet-columns]) > :is(.moss-table-cell, .moss-table-cell-header) {
   padding-left: calc(var(--sheet-column-index, 0) * var(--sheet-column-gap) / var(--sheet-columns, 1));
   padding-right: calc((var(--sheet-columns, 1) - 1 - var(--sheet-column-index, 0)) * var(--sheet-column-gap) / var(--sheet-columns, 1));
 }
@@ -121,7 +122,7 @@
 }
 
 /* The empty line a cell keeps above a picture placed in it takes no room, so the picture sits under its title. */
-[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell > p:has(> br:only-child):has(+ * [data-block-decorator-key]) {
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell > p[data-sheet-gap] {
   height: 0;
   margin: 0;
   overflow: hidden;
@@ -182,35 +183,35 @@
     order: 1000;
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > *,
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > * {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > *,
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > * {
     order: 999;
   }
 
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(1) { order: 1; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(1) { order: 2; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(2) { order: 3; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(2) { order: 4; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(3) { order: 5; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(3) { order: 6; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(4) { order: 7; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(4) { order: 8; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(5) { order: 9; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(5) { order: 10; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(6) { order: 11; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(6) { order: 12; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(7) { order: 13; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(7) { order: 14; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(8) { order: 15; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(8) { order: 16; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(9) { order: 17; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(9) { order: 18; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(10) { order: 19; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(10) { order: 20; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(11) { order: 21; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(11) { order: 22; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) > :nth-child(12) { order: 23; }
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:has(> .moss-table-cell-header) + tr > :nth-child(12) { order: 24; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(1) { order: 1; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(1) { order: 2; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(2) { order: 3; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(2) { order: 4; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(3) { order: 5; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(3) { order: 6; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(4) { order: 7; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(4) { order: 8; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(5) { order: 9; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(5) { order: 10; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(6) { order: 11; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(6) { order: 12; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(7) { order: 13; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(7) { order: 14; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(8) { order: 15; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(8) { order: 16; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(9) { order: 17; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(9) { order: 18; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(10) { order: 19; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(10) { order: 20; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(11) { order: 21; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(11) { order: 22; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] > :nth-child(12) { order: 23; }
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr[data-sheet-header] + tr > :nth-child(12) { order: 24; }
 
   [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell {
     padding: 0 0 var(--sheet-stack-cell-gap);
@@ -231,12 +232,12 @@
   }
 
   /* A later row's empty cell shows no title over nothing: its empty line stays, to tap and write in. */
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell:has(> p:only-child > br:only-child)::before {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr > .moss-table-cell[data-sheet-empty]::before {
     content: none !important;
   }
 
   /* The first row's cells sit under the titles themselves. */
-  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:not(:has(> .moss-table-cell-header) + tr) > .moss-table-cell[data-sheet-title]:not([data-sheet-title=''])::before {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] > tr:not([data-sheet-header] + tr) > .moss-table-cell[data-sheet-title]:not([data-sheet-title=''])::before {
     content: attr(data-sheet-title);
     display: block;
     padding-bottom: var(--sheet-stack-title-to-divider);
