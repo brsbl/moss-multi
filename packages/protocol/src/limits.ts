@@ -150,6 +150,9 @@ export const SUGGEST_REVIEW_RATE = { max: 30, windowMs: 60_000 } as const;
 /** Suggestion previews per principal per window (O(doc) each; a panel previews each open card); 429 past it. */
 export const SUGGEST_PREVIEW_RATE = { max: 120, windowMs: 60_000 } as const;
 
+/** File conversions (POST /api/convert, O(file) each, nothing stored) per acting person per window; 429 past it. */
+export const CONVERT_RATE = { max: 300, windowMs: 60_000 } as const;
+
 /** Named versions per principal per window (each stores a copy of the doc); 429 past it. */
 export const NAMED_VERSION_RATE = { max: 10, windowMs: 60_000 } as const;
 

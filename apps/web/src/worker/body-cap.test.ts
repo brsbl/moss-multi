@@ -74,8 +74,8 @@ describe('the /api body cap', () => {
     expect(seen[1].body.length).toBe(JSON_BODY_CAP_BYTES);
   });
 
-  it('leaves a note create and a push to their own cap, read after admission (docs.ts, push.ts; doc-body-admission.test.ts)', async () => {
-    for (const path of ['/api/docs', '/api/docs/d1/push']) {
+  it('leaves a note create, a push and a conversion to their own cap, read after admission (docs.ts, push.ts, convert.ts)', async () => {
+    for (const path of ['/api/docs', '/api/docs/d1/push', '/api/convert']) {
       const { route, seen } = harness();
       expect((await route(path, declared(CREATE_BODY_MAX_BYTES + 1))).status, path).toBe(200);
       expect(seen[0].body.length, path).toBe(CREATE_BODY_MAX_BYTES + 1);
