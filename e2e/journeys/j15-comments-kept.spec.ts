@@ -31,9 +31,9 @@ const replyBox = (actor: Actor) => thread(actor).locator('[data-comment-reply-co
 const editBox = (actor: Actor) => thread(actor).locator('[data-comment-edit-composer] [contenteditable="true"]');
 const held = (actor: Actor) => actor.page.locator('[' + COMMENT_HELD_ATTR + ']');
 const FROM_EARLIER: Record<Kind, string> = {
-  words: 'This comment from earlier was not added.',
-  reply: 'This reply from earlier was not added.',
-  edit: 'These changes from earlier were not saved.',
+  words: 'You didn’t send this comment.',
+  reply: 'You didn’t send this reply.',
+  edit: 'You didn’t save this edit.',
 };
 
 /** The records kept on this page's device, and whether any shows `clear` in the clear. */

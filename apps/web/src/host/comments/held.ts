@@ -156,9 +156,9 @@ const BECAUSE: Record<HeldCause, Record<HeldKind, string>> = {
     comment: 'You can’t comment on this note now, so your comment was not added.',
   },
   kept: {
-    reply: 'This reply from earlier was not added.',
-    edit: 'These changes from earlier were not saved.',
-    comment: 'This comment from earlier was not added.',
+    reply: 'You didn’t send this reply.',
+    edit: 'You didn’t save this edit.',
+    comment: 'You didn’t send this comment.',
   },
 };
 
