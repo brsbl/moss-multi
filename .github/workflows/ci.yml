@@ -389,6 +389,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # j07-frame-bb-plugin runs Moss Next, the client as a bb plugin; it is packaged while the checkout is still clean.
+      - name: Package Moss Next
+        if: ${{ matrix.group == 'frame' || matrix.group == 'all' }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pnpm build:bb-plugin --out "$RUNNER_TEMP/moss-next"
+          echo "MOSS_NEXT_PACKAGE=$RUNNER_TEMP/moss-next" >> "$GITHUB_ENV"
       # j18 runs the built moss-multi CLI against the stack.
       - name: Build the CLI
         run: pnpm --filter @moss-multi/cli build

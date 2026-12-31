@@ -16,6 +16,9 @@ export interface WebAsset {
   relativePath: string;
 }
 
+/** A picture in the editor is never a shared note's upload, so one that fails to load says so at once (picture-arrival). */
+export const parseWebAssetUrl = (): WebAsset | null => null;
+
 /** Every distinct host-issued media URL in clipboard HTML, read back through the host's `parseUrl`. */
 export function webAssetsInHtml(html: string): WebAsset[] {
   const found: WebAsset[] = [];

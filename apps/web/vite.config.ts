@@ -43,6 +43,10 @@ if (HOST !== 'web' && !BASE_PATH) throw new Error(`MOSS_HOST=${HOST} needs MOSS_
 
 export default defineConfig({
   ...(BASE_PATH ? { base: BASE_PATH } : {}),
+  // The page shell is prerendered by fetching it from a preview server Vite starts on "localhost". Where localhost
+  // names both ::1 and 127.0.0.1 (CI's containers), the server can listen on one while the fetch goes to the other,
+  // and the build fails with ECONNREFUSED. One address for both.
+  ...(BASE_PATH ? { preview: { host: '127.0.0.1' } } : {}),
   define: { 'import.meta.env.MOSS_HOST': JSON.stringify(HOST) },
   plugins: [substitutes(), cloudflare({ viteEnvironment: { name: 'ssr' } }), tanstackStart(BASE_PATH ? { spa: { enabled: true } } : {}), viteReact(), provenance(repoRoot), recoverableImports()],
   resolve: {

@@ -1,5 +1,5 @@
 // The viewer bundle: one ESM entry, one stylesheet and moss's font files in dist/, plus viewer.json recording the
-// moss pin, the source commit and the bundle hash. Moss's aliases match apps/web's (A§2); two leaf modules are
+// moss pin, the source commit and the bundle hash. Moss's aliases match apps/web's (A§2); three modules are
 // substituted by absolute path (A§2.1), so the vendored files stay byte-identical.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -24,6 +24,7 @@ if (MOSS_VIEWER_INFO.version !== pkg.version) throw new Error(`MOSS_VIEWER_INFO.
 const SUBSTITUTES: Record<string, string> = {
   [`${editorUtils}/asset-url.ts`]: `${here}src/substitutes/asset-url.ts`,
   [`${editorUtils}/media-server-url.ts`]: `${here}src/substitutes/media-server-url.ts`,
+  [`${repoRoot}apps/web/src/host/media/picture-arrival.tsx`]: `${here}src/substitutes/picture-arrival.tsx`,
 };
 
 /** Serves a substitute's source in place of the vendored module's; `?pristine` still reaches moss's own bytes. */
