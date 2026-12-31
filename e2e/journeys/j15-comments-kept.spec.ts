@@ -295,5 +295,7 @@ test('j15-comments-kept: a box emptied or sent leaves nothing; a sign-out asks f
   await ui.signOutThroughSettings(ada);
   await expect(confirmation).toBeVisible({ timeout: PEER_TIMEOUT });
   await confirmation.getByRole('button', { name: 'Sign out anyway', exact: true }).click();
-  await expect.poll(() => ada.page.evaluate((prefix) => Object.keys(localStorage).filter((name) => name.startsWith(prefix)).length, COMMENT_JOURNAL), { message: 'signed out, the device lets them go', timeout: PEER_TIMEOUT }).toBe(0);
+  // Signed out, the page leaves for sign-in: a read that meets the navigation is read again.
+  const journal = () => ada.page.evaluate((prefix) => Object.keys(localStorage).filter((name) => name.startsWith(prefix)).length, COMMENT_JOURNAL).catch(() => -1);
+  await expect.poll(journal, { message: 'signed out, the device lets them go', timeout: PEER_TIMEOUT }).toBe(0);
 });
