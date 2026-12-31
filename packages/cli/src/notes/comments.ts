@@ -1,9 +1,125 @@
-// The per-note step for comments.json and the comment markers in a note's file, run after its body and media under
-// the folder's lock. It does nothing yet: the comment sync fills it in.
-import type { NoteHookContext } from './service.ts';
+// A note's comments.json and its comment markers, as the notes sync carries them (comments.md §13): the push carries the
+// file's comments.json, the one both sides last agreed on, and the text with its markers; the server merges them in the
+// push's own write and answers with its own files. These read the sidecar through the sync's one gate, compare two
+// copies of it, write the server's back only over what was read, and move the server's markers onto the file's own text.
+import { lstatSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { COMMENTS_SIDECAR_MAX_BYTES } from '@moss-multi/protocol/limits';
+import type { MossFiles } from '@moss-multi/protocol/push';
+import { markerMatches } from '@moss-multi/protocol/title-line';
+import { type Marker, parseMoss, remapMarkers, renderMoss } from '../moss-format.ts';
+import { confined, writeConfined } from '../workspace.ts';
+import { admitFile, hashOf } from './folder.ts';
 
-export async function noteComments(ctx: NoteHookContext, docId: string, rel: string): Promise<void> {
-  void ctx;
-  void docId;
-  void rel;
+export type Comments = Record<string, unknown>;
+
+/** The sidecar beside the note file rel. */
+export const sidecarOf = (rel: string): string => join(dirname(rel), 'comments.json');
+
+/** Key-sorted JSON, so two copies of one comments.json compare equal whatever order moss wrote their keys in. */
+export function stable(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
+  if (value && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map((key) => JSON.stringify(key) + ':' + stable((value as Comments)[key])).join(',') + '}';
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+export interface Sidecar {
+  /** 'missing': no file; 'unreadable': one the gate refuses or that is not a JSON object, never written over. */
+  state: 'read' | 'missing' | 'unreadable';
+  /** The comments it holds; {} unless it was read. A push of {} drops nothing on the server. */
+  value: Comments;
+  /** The bytes' hash when read. */
+  hash: string;
+}
+
+/** The note's comments.json, read through the gate at the sidecar bound. */
+export function readComments(root: string, rel: string): Sidecar {
+  const side = sidecarOf(rel);
+  try {
+    if (!lstatSync(join(root, confined(root, side)), { throwIfNoEntry: false })) return { state: 'missing', value: {}, hash: '' };
+    const bytes = admitFile(root, side, COMMENTS_SIDECAR_MAX_BYTES);
+    const value = JSON.parse(bytes.toString('utf8')) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { state: 'unreadable', value: {}, hash: '' };
+    return { state: 'read', value: value as Comments, hash: hashOf(bytes) };
+  } catch {
+    return { state: 'unreadable', value: {}, hash: '' };
+  }
+}
+
+/** comments.json's size, time and identity, or '' when there is none: a pass looks at these, not the bytes. */
+export function commentsSig(root: string, rel: string): string {
+  try {
+    const s = lstatSync(join(root, confined(root, sidecarOf(rel))), { throwIfNoEntry: false });
+    return s ? s.size + ':' + s.mtimeMs + ':' + s.ino : '';
+  } catch {
+    // A link, or a path the folder refuses: read as unreadable.
+    return 'refused';
+  }
+}
+
+/**
+ * Writes value as the note's comments.json when the file is still as it was read (still missing, or the same bytes);
+ * false when it changed meanwhile, or could not be read, so it is never written over.
+ */
+export function writeComments(root: string, rel: string, read: Sidecar, value: Comments): boolean {
+  const now = readComments(root, rel);
+  if (now.state !== read.state || now.hash !== read.hash) return false;
+  try {
+    writeConfined(root, sidecarOf(rel), Buffer.from(JSON.stringify(value, null, 2) + '\n'), read.state === 'missing' ? null : read.hash);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const idsOf = (token: string) => token.slice(4, token.lastIndexOf(':')).split(',').map((id) => id.trim());
+
+/**
+ * The file's text as the push sends it: no title line, and only the markers of comments the push carries, so markers of
+ * a comment comments.json does not hold stay out, as the file's server form leaves them out.
+ */
+export function markedText(file: string, comments: Comments): string {
+  const note = parseMoss(file);
+  let out = '';
+  let last = 0;
+  for (const marker of note.markers) {
+    if (!idsOf(marker.token).every((id) => Object.hasOwn(comments, id))) continue;
+    out += note.clean.slice(last, marker.at) + marker.token;
+    last = marker.at;
+  }
+  return out + note.clean.slice(last);
+}
+
+/**
+ * The file with the server's markers in place of its own, carried from the server's text onto the file's by a character
+ * diff, so the file keeps its own bytes everywhere else. A marker of a comment the server's comments.json does not name
+ * stays where it is. The file itself when they are already the same; null when the server's marked text is not its clean
+ * text with markers.
+ */
+export function withServerMarkers(file: string, moss: MossFiles): string | null {
+  const markers: Marker[] = [];
+  let clean = '';
+  let last = 0;
+  for (const match of markerMatches(moss.text)) {
+    clean += moss.text.slice(last, match.index);
+    markers.push({ at: clean.length, token: match.token });
+    last = match.index + match.token.length;
+  }
+  clean += moss.text.slice(last);
+  if (clean !== moss.base) return null;
+  const note = parseMoss(file);
+  const kept = note.markers.filter((marker) => !idsOf(marker.token).some((id) => Object.hasOwn(moss.comments, id)));
+  const moved = [...remapMarkers(markers, clean, note.clean), ...kept];
+  const key = (list: Marker[]) => stable([...list].sort((a, b) => a.at - b.at || (a.token < b.token ? -1 : 1)).map((m) => [m.at, m.token]));
+  if (key(moved) === key(note.markers)) return file;
+  return renderMoss(note.clean, note.title ?? '', moved);
+}
+
+/** On a pull, the server's comments with the file's held entries kept: the server never took them. */
+export function withHeld(server: Comments, file: Comments, held: readonly string[] | undefined): Comments {
+  const out: Comments = { ...server };
+  for (const id of held ?? []) if (Object.hasOwn(file, id) && !Object.hasOwn(out, id)) out[id] = file[id];
+  return out;
 }

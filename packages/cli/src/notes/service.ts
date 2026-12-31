@@ -13,12 +13,13 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, openSync, writeSync, fsyncSync, closeSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join } from 'node:path';
-import type { PushResponse } from '@moss-multi/protocol/push';
+import type { MossFiles, PushResponse } from '@moss-multi/protocol/push';
 import { parseMoss, renderMoss } from '../moss-format.ts';
 import { checkRoot, confined } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
 import { type Known, lineDiff, merge3, putBacks, replaceAt, type Forced } from './lines.ts';
 import { ensureId, hashOf, isMossRel, metaId, mtimeOf, readRaw, readText, Versions, walkNotes, withEndings } from './folder.ts';
+import { type Comments, commentsSig, markedText, readComments, type Sidecar, stable, withHeld, withServerMarkers, writeComments } from './comments.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
 import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
 
@@ -38,6 +39,15 @@ export interface Pending {
   X: string;
   /** The text the push started from, for the suggestion after it. */
   B: string;
+  /**
+   * A push's comments (key-sorted JSON): the file's comments.json and the agreed one, sent again as they were; the
+   * sidecar as it was read, so the answer is written only over that; deferNew for a put-back's clean text, whose new
+   * threads go up with the next save.
+   */
+  comments?: string;
+  baseComments?: string;
+  sidecar?: Sidecar;
+  deferNew?: boolean;
 }
 
 export interface NoteState {
@@ -68,6 +78,12 @@ export interface NoteState {
   heldPictures?: string[];
   mediaRetry?: string[];
   mediaRefused?: { name: string; why: string }[];
+  /** comments.json as both sides last agreed on it (key-sorted JSON); absent before the first, which drops nothing. */
+  agreedComments?: string;
+  /** comments.json's size, time and identity when last agreed. */
+  commentsSig?: string;
+  /** Entries of the file the server holds as they were and does not take (a picture, say): kept in the file on a pull. */
+  heldComments?: string[];
 }
 
 /** Stops the pass where it is (the folder replaced; a test's kill). Never caught per note. */
@@ -101,15 +117,6 @@ export interface Waiting {
 
 /** Faults a test plants to see that its checks catch them. */
 export type Fault = '' | WriteBackFault | 'no-put-back-guard' | 'no-late-check';
-
-/** The per-note step after the body and media, for comments.json and its markers (a seam another module fills). */
-export interface NoteHookContext {
-  root: string;
-  stateDir: string;
-  /** Writes rel when it still hashes to expectHash, keeping the earlier version first; false when it changed meanwhile. */
-  writeNote(rel: string, bytes: Uint8Array, expectHash: string): boolean;
-}
-export type NoteHook = (ctx: NoteHookContext, docId: string, rel: string) => Promise<void>;
 
 export interface NotesSyncOptions {
   root: string;
@@ -189,6 +196,8 @@ export class NotesSync {
   #docs: Map<string, RemoteDoc> | null = null;
   /** Each note's file as this pass read it. */
   #readNow = new Map<string, string>();
+  /** A comments push's answer, until the save it carried is agreed. */
+  #answers = new Map<string, { moss?: MossFiles; held?: { id: string }[] }>();
   readonly convert: Convert;
 
   constructor(options: NotesSyncOptions) {
@@ -285,15 +294,9 @@ export class NotesSync {
   /** The first copy: the note is created on the server under its meta.json id, with its comments.json. */
   async adopt(rel: string, docId: string): Promise<NoteState | null> {
     const F = this.read(rel);
-    const side = join(this.root, dirname(rel), 'comments.json');
-    let comments: Record<string, unknown> | undefined;
-    try {
-      const sideRel = join(dirname(rel), 'comments.json');
-      const parsed = existsSync(side) ? (JSON.parse(readRaw(this.root, sideRel)) as unknown) : undefined;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) comments = parsed as Record<string, unknown>;
-    } catch {
-      // A sidecar that does not parse, or a link, brings no comments.
-    }
+    // A sidecar that does not parse, or a link, brings no comments.
+    const side = readComments(this.root, rel);
+    const comments = side.state === 'read' ? side.value : undefined;
     let op = this.creating.get(docId);
     if (!op) {
       op = opId();
@@ -311,6 +314,8 @@ export class NotesSync {
     this.known.add(docId);
     const doc = (await this.docs(true)).get(docId);
     const st = this.fresh(docId, rel, F, made.content, doc);
+    st.agreedComments = stable(side.value);
+    st.commentsSig = commentsSig(this.root, rel);
     this.notes.set(docId, st);
     // A create sent again answers with the content it first made: a file saved since then is not that, and goes up as
     // a save against it.
@@ -465,14 +470,24 @@ export class NotesSync {
       await this.stop(st, 'the note was renamed on both sides, "' + fileTitle + '" on the Mac and "' + doc.title + '" in the app; pick one and give both the same name');
       return;
     }
-    if (F !== st.agreedFile) {
+    const side = readComments(this.root, st.rel);
+    if (this.#agreed(st) === null) {
+      await this.stop(st, 'the comments both sides last agreed on could not be read from the sync\'s own records');
+      return;
+    }
+    const pushes = F !== st.agreedFile || this.#commentsChanged(st, side);
+    // The app's comments are read with its text: a comment alone does not move the note in the server's listing.
+    const served = S !== st.agreedServer;
+    if (pushes) {
       if (fileRenamed && fileTitle) {
         await this.remote.rename(st.docId, fileTitle);
         st.title = fileTitle;
         st.seenTitle = fileTitle;
       }
-      await this.fileToServer(st, F, S);
-    } else if (S !== st.agreedServer) await this.serverToFile(st, S);
+      await this.fileToServer(st, F, S, side);
+    } else if (served) await this.serverToFile(st, S);
+    if (!pushes && served && !st.stopped) await this.takeComments(st, side);
+    if (!st.stopped && !st.pending && !this.#commentsChanged(st, readComments(this.root, st.rel))) st.commentsSig = commentsSig(this.root, st.rel);
     if (!st.stopped && titleBack && st.title !== undefined) {
       this.notice(st, 'stopped', 'the file put back an earlier title; the note keeps "' + st.title + '"');
       this.titleToFile(st, st.title, fileTitle);
@@ -492,11 +507,11 @@ export class NotesSync {
    * A file save goes up. B: the last agreed text; X: the file's server form. Put-backs keep her text and, with any
    * clash, become one suggestion of the file's version.
    */
-  async fileToServer(st: NoteState, F: string, S: string): Promise<void> {
+  async fileToServer(st: NoteState, F: string, S: string, side = readComments(this.root, st.rel)): Promise<void> {
     this.versions.save(st.docId, withEndings(st.agreedFile, this.raw(st.rel)));
     const X = await this.convert(F, true);
     const B = st.agreedServer;
-    if (X === B) {
+    if (X === B && !this.#commentsChanged(st, side)) {
       st.known.push({ file: F, server: X, from: 'file' });
       st.agreedFile = F;
       this.#stamp(st);
@@ -514,9 +529,14 @@ export class NotesSync {
     if (restored) forced = lineDiff(B.split('\n'), X.split('\n')).hunks.map((h) => ({ a0: h.a0, a1: h.a1, kind: 'putback' as const }));
     else if (this.fault === 'no-put-back-guard') forced = [];
     else forced = putBacks(st.known, B, X, RECENT);
-    // Her words go up where the file puts a passage back.
-    const next = forced.length ? merge3(B, B, X, forced).M : X;
-    st.pending = { op: opId(), kind: 'push', base: B, next, file: F, X, B };
+    // Her words go up where the file puts a passage back, as clean text: the new threads' markers go up with the next
+    // save. Otherwise the file's text goes up with its markers, beside its comments.json and the agreed one.
+    const putBack = forced.length > 0;
+    const next = putBack ? merge3(B, B, X, forced).M : markedText(F, side.value);
+    st.pending = {
+      op: opId(), kind: 'push', base: B, next, file: F, X, B, comments: stable(side.value), baseComments: st.agreedComments ?? '{}',
+      sidecar: { ...side, value: {} }, ...(putBack ? { deferNew: true } : {}),
+    };
     this.save(st);
     await this.send(st);
   }
@@ -529,11 +549,17 @@ export class NotesSync {
   async send(st: NoteState): Promise<void> {
     const p = st.pending!;
     if (p.kind === 'push') {
-      const v = await this.remote.push(st.docId, p.base, p.next, p.op);
+      const v = p.comments === undefined
+        ? await this.remote.push(st.docId, p.base, p.next, p.op)
+        : await this.remote.pushMoss(st.docId, {
+          base: p.base, next: p.next, comments: JSON.parse(p.comments) as Comments, baseComments: JSON.parse(p.baseComments ?? '{}') as Comments, op: p.op,
+          ...(p.deferNew ? { deferNew: true } : {}),
+        });
       if (!v.ok) {
         await this.stop(st, 'the app would not take the file\'s save (' + refusalOf(v) + ')');
         return;
       }
+      if (p.comments !== undefined && v.mode === 'edit') this.#answers.set(st.docId, { moss: v.moss, held: v.held });
       await this.afterPush(st);
       return;
     }
@@ -576,6 +602,57 @@ export class NotesSync {
     this.#stamp(st);
     this.save(st);
     if (S2 !== p.X) await this.serverToFile(st, S2);
+    const answer = this.#answers.get(st.docId);
+    this.#answers.delete(st.docId);
+    if (p.comments !== undefined && !p.deferNew && !st.stopped) await this.takeComments(st, p.sidecar ?? readComments(this.root, st.rel), answer ?? {});
+  }
+
+  /**
+   * The server's comments go to the file: comments.json is written over the copy that was read (never over one changed
+   * since, nor one that could not be read), and the server's markers are moved onto the file's own text when both still
+   * hold the agreed text and no entry is held. The comments are agreed as the server holds them either way. answer: the
+   * push's; without its files (a pull, or a push sent again after the note moved on) they are read from the server.
+   */
+  async takeComments(st: NoteState, read: Sidecar, answer?: { moss?: MossFiles; held?: { id: string }[] }): Promise<void> {
+    const moss = answer?.moss ?? (await this.remote.moss(st.docId));
+    if (!moss) return;
+    if (answer) st.heldComments = answer.held?.length ? answer.held.map((h) => h.id) : undefined;
+    const now = readComments(this.root, st.rel);
+    // A pushed answer already keeps the held entries as the file has them; a read copy does not hold them.
+    const value = answer?.moss ? moss.comments : withHeld(moss.comments, now.value, st.heldComments);
+    const next = stable(value);
+    if (stable(now.value) !== next && !(read.state === 'missing' && next === '{}')) writeComments(this.root, st.rel, read, value);
+    st.agreedComments = next;
+    if (!st.heldComments?.length && moss.base === st.agreedServer) {
+      let F: string | null = null;
+      try {
+        F = this.read(st.rel);
+      } catch (error) {
+        if (error instanceof Stop) throw error;
+      }
+      const G = F === st.agreedFile ? withServerMarkers(F, moss) : null;
+      if (F !== null && G !== null && G !== F && (await this.convert(G, true)) === st.agreedServer && this.writeFile(st, F, G) === 'written') {
+        st.known.push({ file: G, server: st.agreedServer, from: 'server' });
+        st.agreedFile = G;
+      }
+    }
+    this.save(st);
+  }
+
+  /** The agreed comments; {} before the first, null when the record of them is damaged. */
+  #agreed(st: NoteState): Comments | null {
+    if (st.agreedComments === undefined) return {};
+    try {
+      const value = JSON.parse(st.agreedComments) as unknown;
+      return value && typeof value === 'object' && !Array.isArray(value) ? (value as Comments) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether comments.json holds other comments than were agreed; one that cannot be read changed nothing. */
+  #commentsChanged(st: NoteState, side: Sidecar): boolean {
+    return side.state !== 'unreadable' && stable(side.value) !== (st.agreedComments ?? '{}');
   }
 
   /** Records the file's time, size and identity as agreed. */
@@ -595,7 +672,7 @@ export class NotesSync {
     if (!doc || st.pending || st.watch || st.mediaRetry?.length || st.heldPictures?.length) return false;
     if (doc.updatedAt !== st.seenUpdatedAt || doc.title !== st.seenTitle || (st.epoch && doc.createdAt !== st.epoch)) return false;
     const s = lstatOf(join(this.root, st.rel));
-    return !!s && s.mtimeMs === st.agreedMtime && s.size === st.agreedSize && s.ino === st.agreedIno;
+    return !!s && s.mtimeMs === st.agreedMtime && s.size === st.agreedSize && s.ino === st.agreedIno && commentsSig(this.root, st.rel) === (st.commentsSig ?? '');
   }
 
   /** Writes title into the file's title line, which reads `from` (the agreed title when absent). */
@@ -724,25 +801,6 @@ export class NotesSync {
 
   raw(rel: string): string {
     return readRaw(this.root, rel);
-  }
-
-  /** The note hook's write: a marker-only change, recorded as synced with the server text unchanged. */
-  writeNote(rel: string, bytes: Uint8Array, expectHash: string): boolean {
-    const st = [...this.notes.values()].find((n) => n.rel === rel && !n.gone && !n.stopped);
-    if (!st) return false;
-    let current: string;
-    try {
-      current = this.raw(rel);
-    } catch {
-      return false;
-    }
-    if (hashOf(current) !== expectHash) return false;
-    const text = norm(new TextDecoder().decode(bytes));
-    if (this.writeFile(st, norm(current), text) !== 'written') return false;
-    st.known.push({ file: text, server: st.agreedServer, from: 'server' });
-    st.agreedFile = text;
-    this.save(st);
-    return true;
   }
 
   async listNote(st: NoteState, text: string): Promise<string | null> {

@@ -375,7 +375,7 @@ describe('pictures', () => {
     }) as typeof fetch;
     const client = createApi({ serverUrl: 'http://notes.invalid', token: 'mm_sk_' + 'e'.repeat(64), fetchImpl });
     const log: string[] = [];
-    const service = new NotesService({ sync: b.sync, client, hook: async () => {}, log: (l) => log.push(l), sleep: async () => {} });
+    const service = new NotesService({ sync: b.sync, client, log: (l) => log.push(l), sleep: async () => {} });
     await service.pass();
     expect(held.size).toBe(0);
     expect(log.some((l) => l.startsWith('first copy complete'))).toBe(false);

@@ -2,7 +2,7 @@
 // so the origin gate passes it (A§18). Content is read as raw bytes: nothing here decodes, trims or appends.
 // No request follows a redirect: a 3xx is an error, so a credential is only ever sent to the configured server.
 import { MARKDOWN_MAX_BYTES } from '@moss-multi/protocol/limits';
-import { LIMIT_WORDS, type PushLimit, type PushRequest, type PushResponse } from '@moss-multi/protocol/push';
+import { LIMIT_WORDS, type MossFiles, type PushLimit, type PushRequest, type PushResponse } from '@moss-multi/protocol/push';
 import { CliError, NOT_SIGNED_IN } from './errors.ts';
 
 export interface DocRow {
@@ -221,6 +221,8 @@ export function createApi(options: ApiOptions) {
       }
       throw await refusal(response, 'that doc', text);
     },
+    /** The note in moss's own files (comments.md §13): marked text, comments.json, and the clean export. */
+    moss: async (id: string): Promise<MossFiles> => json<MossFiles>(`${doc(id)}/moss`),
     /** The sha256 of the doc's media file `name` (its ETag), or null when the doc has none by that name. */
     assetHash: async (id: string, name: string): Promise<string | null> => {
       const response = await call(`${doc(id)}/assets/${encodeURIComponent(name)}`, { method: 'HEAD' });

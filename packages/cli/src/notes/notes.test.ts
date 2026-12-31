@@ -182,12 +182,12 @@ describe('pictures and the upload limit', () => {
     const sync = {
       root: dir, stateDir: join(dir, 'state'), notices, copied: true, checkConfirmed: () => {}, unsynced: new Map(), save: () => {}, notes: new Map([['doc-1', st]]),
       scan: () => ({ files: new Map([['doc-1', st.rel]]), twice: new Map() }), read: (rel: string) => readFileSync(join(dir, rel), 'utf8'), waiting: () => st.mediaRefused ?? [],
-      round: async () => [st], syncNote: async () => {}, notice: (_st: NoteState, kind: string, message: string) => notices.push({ kind, message }), writeNote: async () => false,
+      round: async () => [st], syncNote: async () => {}, notice: (_st: NoteState, kind: string, message: string) => notices.push({ kind, message }),
     } as unknown as NotesSync;
     const { held, seen, client } = server();
     const waits: number[] = [];
     const log: string[] = [];
-    const service = new NotesService({ sync, client, hook: async () => {}, log: (l) => log.push(l), sleep: async (ms) => { waits.push(ms); } });
+    const service = new NotesService({ sync, client, log: (l) => log.push(l), sleep: async (ms) => { waits.push(ms); } });
     await service.pass();
     expect([...held.keys()].sort()).toEqual([...names].sort());
     expect([...held.values()].every((n) => n === 1), 'each picture sent once it is taken').toBe(true);

@@ -3,7 +3,7 @@
 // a suggestion and a create carry the op id the sync kept before sending them, so one sent again is answered as it
 // was the first time.
 import { createHash } from 'node:crypto';
-import type { PushResponse } from '@moss-multi/protocol/push';
+import type { MossFiles, PushResponse } from '@moss-multi/protocol/push';
 import { type Api, type CommentRow, pushRefusal } from '../api.ts';
 import { CliError } from '../errors.ts';
 import { RateLimited } from '../sync.ts';
@@ -41,6 +41,13 @@ export interface NotesRemote {
   /** Creates the note under id from a moss file; 'taken' when the id is another note's. */
   create(id: string, input: { markdown: string; comments?: Record<string, unknown> }, op: string): Promise<Created | 'taken'>;
   push(id: string, base: string, next: string, op: string): Promise<PushResponse>;
+  /**
+   * A push carrying moss's own files (comments.md §13): next keeps its markers, comments is the file's comments.json and
+   * baseComments the one both sides last agreed on. deferNew: next is clean text, so no new thread is made from it.
+   */
+  pushMoss(id: string, input: MossPush): Promise<PushResponse>;
+  /** The note in moss's own files; null when it is gone. */
+  moss(id: string): Promise<MossFiles | null>;
   /** The change from base to next as one suggestion. */
   suggest(id: string, base: string, next: string, op: string): Promise<Suggested>;
   rename(id: string, title: string): Promise<void>;
@@ -48,6 +55,15 @@ export interface NotesRemote {
   comment(id: string, text: string, quote?: string): Promise<string | null>;
   comments(id: string): Promise<CommentRow[]>;
   resolveComment(id: string, cid: string): Promise<void>;
+}
+
+export interface MossPush {
+  base: string;
+  next: string;
+  comments: Record<string, unknown>;
+  baseComments: Record<string, unknown>;
+  op: string;
+  deferNew?: boolean;
 }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -101,6 +117,26 @@ export function restRemote(client: Api, cacheSize = 2000): NotesRemote {
     },
     async push(id, base, next, op) {
       return limited(await client.push(id, { newText: next, baseHash: sha(base), baseText: base, opId: op }));
+    },
+    async pushMoss(id, input) {
+      try {
+        return limited(await client.push(id, {
+          newText: input.next, baseHash: sha(input.base), baseText: input.base, opId: input.op, comments: input.comments, baseComments: input.baseComments,
+          ...(input.deferNew ? { deferNew: true } : {}),
+        }));
+      } catch (error) {
+        // The note cannot hold the push's comments (comment-cap, too-many-markers): refused whole, nothing landed.
+        if (error instanceof CliError && (error.status === 409 || error.status === 413)) return { ok: false, reason: 'too-large', message: error.message };
+        return rethrowLimit(error);
+      }
+    },
+    async moss(id) {
+      try {
+        return await client.moss(id);
+      } catch (error) {
+        if (gone(error)) return null;
+        return rethrowLimit(error);
+      }
     },
     async suggest(id, base, next, op) {
       const v = limited(await client.push(id, { newText: next, baseHash: sha(base), baseText: base, suggest: true, force: true, opId: op }));

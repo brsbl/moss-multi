@@ -12,10 +12,9 @@ import { noteMedia } from '../media.ts';
 import { mediaRefs } from '../workspace.ts';
 import { CliError } from '../errors.ts';
 import { RateLimited } from '../sync.ts';
-import { noteComments } from './comments.ts';
 import { type MediaTally, patientMedia, tallyLine } from './media-wait.ts';
 import type { RemoteDoc } from './remote.ts';
-import { type NoteHook, type NoteState, type NotesSync, Stop } from './service.ts';
+import { type NoteState, type NotesSync, Stop } from './service.ts';
 
 /** How often the server is asked for the notes changed since its last answer. */
 export const POLL_MS = 2_000;
@@ -39,7 +38,6 @@ export interface ServiceOptions {
   scanMs?: number;
   /** The server's changed-since listing; remote.changed() when absent. A row's leftAt is when the app last said she left the note. */
   changes?: (since: number | null) => Promise<{ docs: Map<string, RemoteDoc & { leftAt?: number }>; next: number }>;
-  hook?: NoteHook;
   log?: (line: string) => void;
   /** The wait for the upload limit; a timer when absent. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -107,7 +105,7 @@ export class NotesService {
     setTimeout(() => this.schedule(st.docId, 'file'), wait).unref?.();
   }
 
-  /** The media step and the comments step, after the note's body. */
+  /** The media step, after the note's body. */
   async after(st: NoteState): Promise<void> {
     if (st.gone) return;
     const client = this.#client;
@@ -121,7 +119,7 @@ export class NotesService {
         }
       }
       this.#passing.clear();
-      const step = await noteMedia({ root: this.sync.root, client, signal: this.options.signal, download: true, upload: true, sends: (name) => !served.has(name) }, st.docId, st.rel);
+      const step = await noteMedia({ root: this.sync.root, client, signal: this.options.signal, download: true, upload: true, newNames: true, fromServer: (name) => served.has(name) }, st.docId, st.rel);
       // A transfer that failed for a passing reason is tried again every pass until it is in; one the server refused for
       // good is listed.
       const retry: string[] = [];
@@ -141,8 +139,6 @@ export class NotesService {
       // The file now references the names the server gave, or lines waited for their pictures: they go up now.
       if (step.renames.size > 0 || st.heldPictures?.length) await this.sync.syncNote(st);
     }
-    const hook = this.options.hook ?? noteComments;
-    await hook({ root: this.sync.root, stateDir: this.sync.stateDir, writeNote: (rel, bytes, hash) => this.sync.writeNote(rel, bytes, hash) }, st.docId, st.rel);
   }
 
   /** A full pass: new, moved and gone notes, and each note that changed (every note on the first pass). */
