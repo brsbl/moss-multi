@@ -1,12 +1,15 @@
 // The notes sync's write path and its edges: the swap that moves the old file aside and links the new one in, the
 // journal that puts a cut-short step right at the next start, identity before every send, agreement only after what
 // was written reads back, and the cases the reviews named, each made to happen.
-import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, closeSync, cpSync, existsSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { getEventListeners } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApi } from '../api.ts';
+import { contentName } from '../media.ts';
+import { writeConfined } from '../workspace.ts';
 import { RateLimited } from '../sync.ts';
 import { admitFile, cleanTemps, KEEP_VERSIONS_MS, lockFolder, swapFile, Versions, writeFaults } from './folder.ts';
 import { type Known, lineDiff, putBacks, TooManyLines } from './lines.ts';
@@ -581,5 +584,388 @@ describe('the service', () => {
     sync.remote = remote;
     await service.pass();
     expect(log.some((l) => l.startsWith('first copy complete'))).toBe(true);
+  });
+});
+
+describe('the second review', () => {
+  const other = '00000000-0000-4000-8000-0000000000bb';
+
+  it('a note put in place of another while its file is written never gets the words, nor gives its own', async () => {
+    const b = box({ Garden: 'Alpha one two.\n' });
+    let armed = false;
+    const sync = b.make({ hook: (point) => {
+      if (point !== 'before-write' || !armed) return;
+      armed = false;
+      writeFileSync(join(b.root, 'Garden', 'meta.json'), JSON.stringify({ id: other }));
+      writeFileSync(b.path('Garden'), '# Garden\n\nnewcomer words.\n');
+    } });
+    await sync.round();
+    const st = sync.noteOf(join('Garden', 'Garden.md'))!;
+    b.server.her(st.docId, (t) => t.replace('two.', 'two herwren.'));
+    armed = true;
+    await sync.syncNote(st);
+    await sync.round();
+    await sync.round();
+    expect(b.file('Garden')).toContain('newcomer');
+    expect(b.file('Garden')).not.toContain('herwren');
+    expect(b.server.docs.get(other)?.text ?? '').not.toContain('herwren');
+    expect(b.server.docs.get(st.docId)!.text).not.toContain('newcomer');
+  });
+
+  it('a note whose folder another note took has no media step: the other\'s pictures go nowhere', async () => {
+    const b = box({ Album: 'Text.\n' });
+    const sync = b.make();
+    const { held, client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    renameSync(join(b.root, 'Album'), join(dir, 'Album gone'));
+    mkdirSync(join(b.root, 'Album', 'assets'), { recursive: true });
+    writeFileSync(join(b.root, 'Album', 'meta.json'), JSON.stringify({ id: other }));
+    writeFileSync(join(b.root, 'Album', 'assets', 'q.png'), PNG);
+    writeFileSync(b.path('Album'), '# Album\n\n![](assets/q.png)\n');
+    await service.one(st);
+    expect(held.has(st.docId + '/q.png')).toBe(false);
+  });
+
+  it('a listing from before the copy in the app was replaced sends nothing to the new copy', async () => {
+    const b = box({ Plan: 'Alpha one.\n' });
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('Plan', 'Plan.md'))!;
+    const row = (await sync.remote.docs()).get(st.docId)!;
+    b.server.docs.get(st.docId)!.createdAt += 1000;
+    writeFileSync(b.path('Plan'), '# Plan\n\nAlpha one agentedit.\n');
+    await sync.syncNote(st, row);
+    expect(st.stopped?.why).toMatch(/replaced/);
+    expect(b.server.docs.get(st.docId)!.text).not.toContain('agentedit');
+  });
+
+  it('a title changed in the app since the listing, and in the file, stops the note', async () => {
+    const b = box({ Plan: 'Alpha one.\n' });
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('Plan', 'Plan.md'))!;
+    const row = (await sync.remote.docs()).get(st.docId)!;
+    const doc = b.server.docs.get(st.docId)!;
+    doc.title = 'App name';
+    doc.updatedAt += 1;
+    writeFileSync(b.path('Plan'), '# File name\n\nAlpha one.\n');
+    await sync.syncNote(st, row);
+    expect(st.stopped?.why).toMatch(/renamed on both sides/);
+    expect(b.server.docs.get(st.docId)!.title).toBe('App name');
+  });
+
+  it('a held comment stays when the sync stops after a suggestion and starts again', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Board'));
+    writeFileSync(b.path('Board'), '# Board\n\nSome %%m:p1:start%%words%%m:p1:end%% here.\n\nLine two.\n');
+    const entry = { text: 'On a photo', createdAt: 1, updatedAt: 1, source: 'user', imageUrl: 'assets/x.png' };
+    writeFileSync(join(b.root, 'Board', 'comments.json'), JSON.stringify({ p1: entry }));
+    let armed = false;
+    const sync = b.make({});
+    await sync.round();
+    const st = sync.noteOf(join('Board', 'Board.md'))!;
+    expect(st.heldComments).toEqual(['p1']);
+    b.server.her(st.docId, (t) => t.replace('Line two.', 'Line two herwren.'));
+    writeFileSync(b.path('Board'), '# Board\n\nSome %%m:p1:start%%words%%m:p1:end%% here.\n\nLine two agentedit.\n');
+    b.server.hook = (point) => {
+      if (point === 'after-suggest' && armed) {
+        armed = false;
+        throw new Stop('killed');
+      }
+    };
+    armed = true;
+    await sync.syncNote(st).catch(() => undefined);
+    b.server.hook = undefined;
+    const again = b.make();
+    await again.round();
+    await again.round();
+    expect(JSON.parse(readFileSync(join(b.root, 'Board', 'comments.json'), 'utf8')).p1).toEqual(entry);
+    expect(b.file('Board')).toContain('%%m:p1:start%%words%%m:p1:end%%');
+  });
+
+  it('an old save over a change to one of two repeated lines is a put-back, never taken silently', async () => {
+    const body = '## North\n\nStatus: Pending\n\n## Middle\n\nStatus: Approved\n\n## South\n\nStatus: Pending\n';
+    const b = box({ Board: body });
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('Board', 'Board.md'))!;
+    const old = b.file('Board');
+    b.server.her(st.docId, (t) => t.replace('Status: Pending', 'Status: Approved'));
+    await sync.syncNote(st);
+    expect(b.file('Board')).toMatch(/North\n\nStatus: Approved/);
+    writeFileSync(b.path('Board'), old);
+    await sync.syncNote(st);
+    expect(b.server.docs.get(st.docId)!.text).toMatch(/North\n\nStatus: Approved/);
+  });
+
+  it('an app picture not on the server yet is never replaced by a local file of that name', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Album', 'assets'), { recursive: true });
+    writeFileSync(b.path('Album'), '# Album\n\nText.\n');
+    writeFileSync(join(b.root, 'Album', 'assets', 'p.png'), Buffer.from('an unrelated picture'));
+    const sync = b.make();
+    const { calls, client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    b.server.her(st.docId, (t) => t + '\n![](assets/p.png)\n');
+    await service.pass();
+    await service.pass();
+    expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+    expect(b.server.docs.get(st.docId)!.text).toContain('assets/p.png');
+    expect(st.mediaRetry).toEqual(['p.png']);
+  });
+
+  it('a changed picture whose new name holds another file here is never pointed at on both sides', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Album', 'assets'), { recursive: true });
+    writeFileSync(join(b.root, 'Album', 'assets', 'p.png'), PNG);
+    writeFileSync(b.path('Album'), '# Album\n\n![](assets/p.png)\n');
+    const sync = b.make();
+    const { client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const edited = Buffer.concat([PNG, Buffer.from('edit')]);
+    writeFileSync(join(b.root, 'Album', 'assets', 'p.png'), edited);
+    const up = contentName('p.png', createHash('sha256').update(edited).digest('hex'));
+    writeFileSync(join(b.root, 'Album', 'assets', up), Buffer.from('another file'));
+    await service.pass(true);
+    await service.pass(true);
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    expect(b.file('Album')).toContain('assets/p.png');
+    expect(b.server.docs.get(st.docId)!.text).not.toContain(up);
+  });
+
+  it('two writes in one pass keep watching the first earlier file: a late save into it is the next save', async () => {
+    const b = box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
+    let now = 0;
+    let first = '';
+    const sync = b.make({ now: () => now, hook: (point) => {
+      const st = [...sync.notes.values()][0];
+      if (point === 'after-write' && st?.watch && !first) first = st.watch.aside;
+    } });
+    await sync.round();
+    const st = sync.noteOf(join('Diary', 'Diary.md'))!;
+    first = '';
+    const doc = b.server.docs.get(st.docId)!;
+    b.server.her(st.docId, (t) => t.replace('Bravo three', 'Bravo herwren three'));
+    doc.title = 'Journal';
+    await sync.syncNote(st);
+    expect(b.file('Diary')).toContain('# Journal');
+    expect(first).not.toBe('');
+    writeFileSync(first, '# Diary\n\nAlpha one two agentlate.\n\nBravo three four.\n');
+    now += 2_100;
+    for (let i = 0; i < 3; i++) await sync.syncNote(st);
+    expect(b.server.docs.get(st.docId)!.text).toContain('agentlate');
+  });
+
+  it('a program still writing into the earlier file is taken whole, not half', async () => {
+    const b = box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
+    let now = 0;
+    let fd = -1;
+    const sync = b.make({ now: () => now, hook: (point) => {
+      if (point === 'before-write' && fd === -1) {
+        fd = openSync(b.path('Diary'), 'r+');
+        ftruncateSync(fd, 0);
+        writeSync(fd, '# Diary\n\nAlpha one two agentfirst.\n');
+      }
+    } });
+    await sync.round();
+    const st = sync.noteOf(join('Diary', 'Diary.md'))!;
+    b.server.her(st.docId, (t) => t.replace('Bravo three', 'Bravo herwren three'));
+    await sync.syncNote(st);
+    // It finishes a moment after the sync is done with the note.
+    writeSync(fd, '\nBravo three four.\n\nCharlie agentsecond.\n');
+    closeSync(fd);
+    fd = -2;
+    now += 2_100;
+    for (let i = 0; i < 3; i++) await sync.syncNote(st);
+    const server = b.server.docs.get(st.docId)!.text;
+    expect(server).toContain('agentfirst');
+    expect(server).toContain('agentsecond');
+  });
+
+  it('a pull that met a rate limit is not taken as seen: the retry brings it in', async () => {
+    const b = box({ Plan: 'Alpha one.\n' });
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('Plan', 'Plan.md'))!;
+    b.server.her(st.docId, (t) => t.replace('one.', 'one herwren.'));
+    const row = (await sync.remote.docs()).get(st.docId)!;
+    const remote = sync.remote;
+    let limit = true;
+    sync.remote = { ...remote, convert: async (f, m) => {
+      if (limit) {
+        limit = false;
+        throw new RateLimited(1);
+      }
+      return remote.convert(f, m);
+    } };
+    await expect(sync.syncNote(st, row)).rejects.toThrow(/rate limited/);
+    expect(sync.unchanged(st, row)).toBe(false);
+    await sync.syncNote(st, row);
+    expect(b.file('Plan')).toContain('herwren');
+  });
+
+  it('comments.json saved while the note is created is read on the next quick pass', async () => {
+    const b = box({ Fresh: 'Alpha.\n' });
+    const sync = b.make();
+    b.server.hook = (point) => {
+      if (point !== 'after-create') return;
+      b.server.hook = undefined;
+      writeFileSync(join(b.root, 'Fresh', 'comments.json'), JSON.stringify({ c1: { text: 'Later', createdAt: 1, updatedAt: 1, source: 'user' } }));
+    };
+    await sync.round();
+    const st = sync.noteOf(join('Fresh', 'Fresh.md'))!;
+    expect(sync.unchanged(st, (await sync.remote.docs()).get(st.docId))).toBe(false);
+  });
+
+  it('a picture the note uses that arrives after it is sent on a quick pass', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Album'), { recursive: true });
+    writeFileSync(b.path('Album'), '# Album\n\n![](assets/late.png)\n');
+    const sync = b.make();
+    const { held, client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    expect(st.mediaAwaited).toEqual(['late.png']);
+    mkdirSync(join(b.root, 'Album', 'assets'));
+    writeFileSync(join(b.root, 'Album', 'assets', 'late.png'), PNG);
+    await service.pass(true);
+    expect(held.has(st.docId + '/late.png')).toBe(true);
+  });
+
+  it('a file written where none was expected never replaces one that appeared', () => {
+    const b = box({ A: 'one\n' });
+    writeFileSync(join(b.root, 'A', 'comments.json'), '{"mine":1}');
+    expect(() => writeConfined(b.root, join('A', 'comments.json'), Buffer.from('{}'), null)).toThrow(/changed/);
+    expect(readFileSync(join(b.root, 'A', 'comments.json'), 'utf8')).toBe('{"mine":1}');
+    expect(() => writeConfined(b.root, join('A', 'comments.json'), Buffer.from('{}'), 'another hash')).toThrow(/changed/);
+    expect(readFileSync(join(b.root, 'A', 'comments.json'), 'utf8')).toBe('{"mine":1}');
+  });
+
+  it('a create sent again goes with the words it first went with; the later save goes up after it', async () => {
+    const b = box({ Fresh: 'Alpha.\n' });
+    const sync = b.make();
+    const remote = sync.remote;
+    const sent: string[] = [];
+    let drop = true;
+    sync.remote = { ...remote, create: async (id, input, op) => {
+      sent.push(input.markdown);
+      const made = await remote.create(id, input, op);
+      if (drop) {
+        drop = false;
+        throw new Error('the network went away');
+      }
+      return made;
+    } };
+    await sync.round().catch(() => undefined);
+    writeFileSync(b.path('Fresh'), '# Fresh\n\nAlpha agentlater.\n');
+    await sync.round();
+    await sync.round();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+    const st = sync.noteOf(join('Fresh', 'Fresh.md'))!;
+    expect(b.server.docs.get(st.docId)!.text).toContain('agentlater');
+  });
+
+  it('before the first copy, a note already copied that changed since she confirmed it stops the copy', async () => {
+    const b = box({ Plan: 'Intro.\n' });
+    const confirmed = new Map([[join('Plan', 'Plan.md'), createHash('sha256').update(readFileSync(b.path('Plan'))).digest('hex')]]);
+    const sync = b.make({ confirmed });
+    await sync.round();
+    writeFileSync(b.path('Plan'), '# Plan\n\nIntro agentedit.\n');
+    await expect(sync.round()).rejects.toThrow(/changed since you confirmed/);
+    const st = sync.noteOf(join('Plan', 'Plan.md'))!;
+    expect(b.server.docs.get(st.docId)!.text).not.toContain('agentedit');
+  });
+});
+
+describe('the first review', () => {
+  it('a late save found at the next start goes up against what it was made on: her edit stays, no suggestion undoes it', async () => {
+    const b = box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
+    let armed = false;
+    const sync = b.make({ hook: (point) => {
+      if (point === 'after-write' && armed) {
+        armed = false;
+        throw new Stop('killed');
+      }
+    } });
+    await sync.round();
+    const st = sync.noteOf(join('Diary', 'Diary.md'))!;
+    b.server.her(st.docId, (t) => t.replace('Bravo three', 'Bravo herwren three'));
+    armed = true;
+    await sync.syncNote(st).catch(() => undefined);
+    writeFileSync(st.watch!.aside, '# Diary\n\nAlpha one two agentlate.\n\nBravo three four.\n');
+    const again = b.make();
+    for (let i = 0; i < 3; i++) await again.round();
+    const server = b.server.docs.get(st.docId)!.text;
+    expect(server).toContain('agentlate');
+    expect(server).toContain('herwren');
+    expect(b.server.listText(st.docId)).toBe('');
+  });
+
+  it('a save that comes in as the sync rewrites picture names stays in the file, and the note goes on', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Album', 'assets'), { recursive: true });
+    writeFileSync(join(b.root, 'Album', 'assets', 'p.png'), PNG);
+    writeFileSync(b.path('Album'), '# Album\n\nAlpha one.\n\n![](assets/p.png)\n');
+    let now = 0;
+    let armed = false;
+    const sync = b.make({ now: () => now, hook: (point) => {
+      if (point !== 'before-write' || !armed) return;
+      armed = false;
+      writeFileSync(b.path('Album') + '.x', readFileSync(b.path('Album'), 'utf8').replace('one.', 'one herlast.'));
+      renameSync(b.path('Album') + '.x', b.path('Album'));
+    } });
+    const { client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    writeFileSync(join(b.root, 'Album', 'assets', 'p.png'), Buffer.concat([PNG, Buffer.from('edit')]));
+    armed = true;
+    await service.pass(true);
+    now += 2_100;
+    await service.pass(true);
+    await service.pass(true);
+    expect(st.stopped).toBeUndefined();
+    expect(b.file('Album')).toContain('herlast');
+    expect(b.server.docs.get(st.docId)!.text).toContain('herlast');
+  });
+
+  it('an old save over a paragraph she moved in the app is a put-back, never taken silently', async () => {
+    const b = box({ List: 'one\n\ntwo\n\nthree\n' });
+    const sync = b.make();
+    await sync.round();
+    const st = sync.noteOf(join('List', 'List.md'))!;
+    const old = b.file('List');
+    b.server.her(st.docId, () => 'three\n\none\n\ntwo\n');
+    await sync.syncNote(st);
+    expect(b.file('List')).toContain('three\n\none');
+    writeFileSync(b.path('List'), old);
+    await sync.syncNote(st);
+    const server = b.server.docs.get(st.docId)!.text;
+    expect(server.indexOf('three')).toBeLessThan(server.indexOf('one'));
+  });
+
+  it('a note renamed while its earlier file is watched gets no stale copy back under its old name', async () => {
+    const b = box({ Diary: 'Alpha one two.\n' });
+    let now = 0;
+    const sync = b.make({ now: () => now });
+    await sync.round();
+    const st = sync.noteOf(join('Diary', 'Diary.md'))!;
+    b.server.her(st.docId, (t) => t.replace('two.', 'two herwren.'));
+    await sync.syncNote(st);
+    expect(st.watch).toBeDefined();
+    renameSync(join(b.root, 'Diary'), join(b.root, 'Journal'));
+    renameSync(join(b.root, 'Journal', 'Diary.md'), join(b.root, 'Journal', 'Journal.md'));
+    now += 2_100;
+    await sync.round();
+    await sync.round();
+    expect(existsSync(join(b.root, 'Journal', 'Diary.md'))).toBe(false);
+    expect(readdirSync(join(b.root, 'Journal')).filter((n) => n.endsWith('.aside'))).toEqual([]);
   });
 });
