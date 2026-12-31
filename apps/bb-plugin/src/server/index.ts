@@ -13,7 +13,7 @@ import { API_PATH, SOCKET_PATH, crossSite, innerPath, ownHost, refuseCall, refus
 import { PageKeys, Tickets } from './keys.ts';
 import { appPage, frameDocument, notice } from './page.ts';
 import { loadPinnedClient, type PinnedClient } from './pin.ts';
-import type { BbPluginApi, HttpContext } from './sdk.ts';
+import type { BbPluginApi, HttpContext, PluginSocket } from './sdk.ts';
 import { SessionStore } from './session.ts';
 import { Queue, RETRY, relay } from './sockets.ts';
 import { SITE_SETTING, parseSite } from './site.ts';
@@ -67,9 +67,31 @@ export default function mossNext(bb: BbPluginApi): void {
   }
   const pinned = client;
   const pageKeys = new PageKeys(bb.storage.kv);
-  // Signing out, or the site address changing, ends every page's key with the session.
-  const session = new SessionStore(bb.storage.kv, () => pageKeys.clear());
   const tickets = new Tickets();
+  /** The pages' open sockets: a session that ends closes them, so none stays on a site or session left behind. */
+  const sockets = new Set<PluginSocket>();
+  // Signing out, or the site address changing, ends every page's key, ticket and socket with the session.
+  const session = new SessionStore(bb.storage.kv, async () => {
+    tickets.clear();
+    for (const socket of [...sockets]) {
+      sockets.delete(socket);
+      try {
+        socket.close(RETRY, 'session ended');
+      } catch {
+        // already closed
+      }
+    }
+    await pageKeys.clear();
+  });
+  /** The address no longer names the site the session was made on: the session ends, and every page with it. */
+  const moved = async (origin: string | null): Promise<boolean> => {
+    const held = await session.site();
+    if (held === null || held === origin) return false;
+    await session.clear();
+    return true;
+  };
+  settings.onChange(() => void site().then(moved).catch(() => undefined));
+  const ended: Refusal = { status: 403, reason: 'page-ended' };
   const owner = (context: HttpContext) => bb.http.experimental_caller(context).kind === 'owner';
   const log = (message: string) => bb.log.warn(message);
 
@@ -120,6 +142,8 @@ export default function mossNext(bb: BbPluginApi): void {
     const refusal = refuseCall(request.method, request.headers, owner(context), await pageKeys.valid(request.headers.get(PAGE_KEY_HEADER)), inner);
     if (refusal) return refusedCall(refusal);
     const origin = await site();
+    // A page of the old address is ended before anything of it reaches the new one.
+    if (await moved(origin)) return refusedCall(ended);
     if (origin === null) return new Response(JSON.stringify({ error: 'moss-site-unset' }), { status: 503, headers: { 'content-type': 'application/json' } });
     if (inner === null) return new Response('Not found', { status: 404 });
     return forward(request, inner, { site: origin, base: BASE, session, log });
@@ -136,6 +160,7 @@ export default function mossNext(bb: BbPluginApi): void {
     const request = context.req.raw;
     const refusal = refuseCall('POST', request.headers, owner(context), await pageKeys.valid(request.headers.get(PAGE_KEY_HEADER)), null);
     if (refusal) return refusedCall(refusal);
+    if (await moved(await site())) return refusedCall(ended);
     const body = (await request.json().catch(() => null)) as { p?: unknown } | null;
     const path = innerPath(typeof body?.p === 'string' ? body.p : null, SOCKET_PATH);
     if (path === null) return new Response('Not found', { status: 404 });
@@ -145,7 +170,8 @@ export default function mossNext(bb: BbPluginApi): void {
   bb.http.experimental_websocket(ROUTES.socket, (context) => {
     const path = innerPath(context.url.searchParams.get('p'), SOCKET_PATH);
     const admitted = path !== null && !crossSite(context.headers) && tickets.spend(context.url.searchParams.get('t'), path);
-    if (!admitted || path === null) return { onOpen: (socket) => socket.close(4403, 'refused') };
+    // Never Moss's own refusal (4403, access lost): a ticket that came late or not at all is tried again.
+    if (!admitted || path === null) return { onOpen: (socket) => socket.close(RETRY, 'refused') };
     // The app's own query rides along: the protocol, a share link, the account.
     const query = new URLSearchParams(context.url.searchParams);
     query.delete('p');
@@ -154,13 +180,14 @@ export default function mossNext(bb: BbPluginApi): void {
     let handlers: ReturnType<typeof relay> | null = null;
     // What the page sends before the site's socket is set up is passed on once it is.
     const early = new Queue();
-    let ended: { code: number; reason: string } | null = null;
+    let closed: { code: number; reason: string } | null = null;
     return {
       async onOpen(socket) {
         const origin = await site();
-        if (origin === null) { socket.close(4403, 'refused'); return; }
+        if (origin === null || (await moved(origin))) { socket.close(RETRY, 'refused'); return; }
         const headers = { origin, ...(await session.headers(origin)) };
-        if (ended) return;
+        if (closed) return;
+        sockets.add(socket);
         handlers = relay(`${origin.replace(/^http/, 'ws')}${path}${search ? `?${search}` : ''}`, headers, log);
         handlers.onOpen?.(socket);
         for (const data of early.drain()) void handlers.onMessage?.(socket, data);
@@ -170,7 +197,8 @@ export default function mossNext(bb: BbPluginApi): void {
         if (!early.push(data)) socket.close(RETRY, 'backlog');
       },
       onClose: (socket, event) => {
-        ended = event;
+        closed = event;
+        sockets.delete(socket);
         return handlers?.onClose?.(socket, event);
       },
     };
