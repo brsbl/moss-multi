@@ -4,11 +4,10 @@
 // with sever.hold and delivered after, never raced, except in the leg at a person's pace. With nobody else typing,
 // Cmd+Z behaves as before. A tab whose doc socket speaks the previous client protocol is stopped, and the text it
 // had not sent is offered back in the next tab on the note.
-import type { LexicalEditor } from 'lexical';
 import type { Actor } from '../lib/actors.ts';
-import { CONNECTION_BANNER_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR, BODY_BINDING_ATTR, DOC_SOCKET_PATH } from '../lib/contract.ts';
+import { CONNECTION_BANNER_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR, DOC_SOCKET_PATH } from '../lib/contract.ts';
 import {
-  adaNewLine, afterReload, benTypesHeld, caretAtEnd, count, deliverBen, docText, NEW_STEP_MS, pageErrors, paragraph, PEER_TIMEOUT, pressUntil, REDO,
+  adaNewLine, afterReload, benTypesHeld, caretAtEnd, deliverBen, docText, NEW_STEP_MS, pageErrors, paragraph, PEER_TIMEOUT, pressUntil, REDO,
   screens, selectAcross, shared, UNDO, WORDS,
 } from '../lib/keep.ts';
 import { expect, test, ui } from '../lib/test.ts';
@@ -166,7 +165,7 @@ function olderProtocol({ path, param, flag, protocol }: { path: string; param: s
   };
 }
 
-test('j01 keep: a tab whose doc socket speaks protocol 2 is closed 4426 and shows the update; the text it had not sent is offered back in the next tab on the note', async ({ actors, stack }) => {
+test('j01 keep: a tab whose doc socket speaks protocol 2 is closed 4426 and shows the update; once it is closed, the next tab on the note sends the text it had not sent, once', async ({ actors, stack }) => {
   const { ada, ben, id } = await shared(actors, stack.baseUrl, 'Intro line.', {
     benSeverable: true,
     benInit: async (actor: Actor) => {
@@ -192,29 +191,16 @@ test('j01 keep: a tab whose doc socket speaks protocol 2 is closed 4426 and show
   await ada.page.waitForTimeout(1_000);
   expect(await docText(ada, id), 'nothing of the stopped tab reached the note').toBe('Intro line.');
 
-  // The next tab on the note, in the same browser: the note as the server has it, and the unsent text offered back.
+  // He closes the stopped tab; the next tab on the note, in the same browser, sends what the device kept of it.
+  await ben.page.close({ runBeforeUnload: false });
   const next = await ben.context.newPage();
-  await next.goto(`/d/${id}`);
+  await next.goto('/d/' + id);
   const pane = next.locator(paneSelector(id));
   await expect(pane, 'the next tab opens the note').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: 15_000 });
-  const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
-  await expect(body).toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: 15_000 });
-  const nextText = () => body.evaluate((element) => {
-    const editor = (element as HTMLElement & { __lexicalEditor: LexicalEditor }).__lexicalEditor;
-    return editor.getEditorState().read(() => editor.getEditorState()._nodeMap.get('root')!.getTextContent());
-  });
-  expect(await nextText(), 'the next tab shows the note as the server has it').toBe('Intro line.');
-  const recover = pane.getByRole('button', { name: 'Recover unsaved text (1)', exact: true });
-  const show = pane.getByRole('button', { name: 'Show text', exact: true });
-  await expect(show.or(recover).first(), 'the next tab offers the unsent text back').toBeVisible({ timeout: PEER_TIMEOUT });
-  if (await recover.isVisible()) await recover.click();
-  await show.first().click();
-  const offered = await pane.locator('pre').allInnerTexts();
-  expect(offered.map((text) => count(text, UNSENT.trim())), 'the unsent text, once, in the card').toEqual([1]);
+  await expect.poll(() => docText(ada, id), { message: 'the unsent text reaches the note, once', timeout: PEER_TIMEOUT }).toBe('Intro line.' + UNSENT);
   await next.close();
-  // Ben's stopped tab still holds the text and would ask before a reload; only Ada reloads.
   ada.observations.clear();
   await ada.page.reload();
   await ui.waitLive(ada, id);
-  expect(await docText(ada, id), 'after a reload the note is as the server has it').toBe('Intro line.');
+  expect(await docText(ada, id), 'after a reload the note is as the server has it').toBe('Intro line.' + UNSENT);
 });
