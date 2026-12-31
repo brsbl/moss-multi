@@ -11,7 +11,7 @@ import { heldSessionOf, subscribeDocOwners } from '../collab/doc-session.ts';
 import { liveEditorOf, subscribeLiveEditors } from '../history/restore-passage.ts';
 import { pastedFileInput } from '../media/uploads.ts';
 import { holdSheetFill, refusedForGood, tableIdentity } from './fill.ts';
-import { isVideo, photos, type KeptPhoto, type Photos } from './kept-photos.ts';
+import { isVideo, photos, unsavedHere, type KeptPhoto, type Photos } from './kept-photos.ts';
 import { $bodyCells, $sheetTables, readIn } from './table.ts';
 
 /** The tab's photos; the note's editor once she can write in it, else null; an upload. */
@@ -47,6 +47,23 @@ export async function keptToOffer(doc: string, deps = tab): Promise<KeptPhoto[] 
   const editor = await deps.ready(doc);
   if (!editor) return undefined;
   return (await deps.photos.left(doc, new Set(mediaIn(editor).keys())))?.filter((row) => !row.landed) ?? null;
+}
+
+/**
+ * The card's words: those she can add (`offered`), then those neither kept nor uploaded (`lost`), named so they never
+ * just go. On a phone she adds them again from her photo library.
+ */
+export function keptWords(offered: number, lost: number, phone: boolean): string {
+  const photosOf = (n: number) => (n === 1 ? '1 photo' : n + ' photos');
+  const here = phone ? 'phone' : 'computer';
+  const again = phone ? ' again from your library.' : ' again.';
+  const first = offered ? photosOf(offered) + ' didn’t finish uploading.' : '';
+  if (!lost) return first;
+  const were = lost === 1 ? 'wasn’t' : 'weren’t';
+  const second = offered
+    ? lost + ' more ' + were + ' saved on this ' + here + '. Add ' + (lost === 1 ? 'that one' : 'those') + again
+    : photosOf(lost) + ' ' + were + ' saved on this ' + here + '. Add ' + (lost === 1 ? 'it' : 'them') + again;
+  return first ? first + ' ' + second : second;
 }
 
 /** Calls `listener` when the note may have become ready: its session's state, its editor, its body's binding, its
@@ -95,7 +112,8 @@ export async function addKept(doc: string, deps = tab): Promise<void> {
     const batches = new Map<string, KeptPhoto[]>();
     for (const row of left.rows.sort((a, b) => a.at - b.at || a.order - b.order)) batches.set(row.batch, [...(batches.get(row.batch) ?? []), row]);
     for (const rows of batches.values()) {
-      const rest = rows.filter((row) => !row.landed);
+      // One neither kept nor uploaded can't be added from here: the card names it until she lets it go.
+      const rest = rows.filter((row) => !row.landed && !unsavedHere(row));
       if (!rest.length) continue;
       const resumed = (await deps.ready(doc)) === left.editor ? await deps.photos.resume(doc, rows) : null;
       if (!resumed) break;

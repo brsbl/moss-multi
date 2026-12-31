@@ -6,11 +6,12 @@ import { AlertTriangle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Banner } from '../../../../../packages/ui/src/Banner.tsx';
 import { NOTICE_ACTION, NOTICE_DISMISS } from '../notice-stack.ts';
-import { photos } from './kept-photos.ts';
-import { addKept, keptToOffer, onReadiness } from './kept-resume.ts';
+import { TOUCH_QUERY } from '../viewport.ts';
+import { photos, unsavedHere } from './kept-photos.ts';
+import { addKept, keptToOffer, keptWords, onReadiness } from './kept-resume.ts';
 
 export function KeptPhotosCard({ docId }: { docId: string }) {
-  const [shown, setShown] = useState({ docId, keys: [] as number[] });
+  const [shown, setShown] = useState({ docId, keys: [] as number[], lost: 0 });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let [live, looking, again] = [true, false, false];
@@ -21,7 +22,7 @@ export function KeptPhotosCard({ docId }: { docId: string }) {
       do {
         again = false;
         const rows = await keptToOffer(docId).catch(() => undefined);
-        if (live) setShown({ docId, keys: rows?.map((row) => row.key) ?? [] });
+        if (live) setShown({ docId, keys: rows?.map((row) => row.key) ?? [], lost: rows?.filter(unsavedHere).length ?? 0 });
         // Another tab owns them: look again once it lets go. Not ready yet: onReadiness says when.
         if (live && rows === null) void photos.released(docId).then(() => live && void look());
       } while (again && live);
@@ -35,7 +36,7 @@ export function KeptPhotosCard({ docId }: { docId: string }) {
       window.removeEventListener('focus', look);
     };
   }, [docId]);
-  const keys = shown.docId === docId ? shown.keys : [];
+  const [keys, lost] = shown.docId === docId ? [shown.keys, shown.lost] : [[], 0];
   if (keys.length === 0 || busy) return null;
   const act = (run: () => Promise<unknown>) => () => {
     setBusy(true);
@@ -44,11 +45,11 @@ export function KeptPhotosCard({ docId }: { docId: string }) {
   return (
     <Banner {...{ [KEPT_PHOTOS_ATTR]: '', role: 'alert' }} icon={<AlertTriangle aria-hidden className="h-3.5 w-3.5 shrink-0 text-accent-terracotta/80" />} action={
       <>
-        <button type="button" className={NOTICE_ACTION} onClick={act(() => addKept(docId))}>Add them</button>
+        {keys.length > lost && <button type="button" className={NOTICE_ACTION} onClick={act(() => addKept(docId))}>Add them</button>}
         <button type="button" className={NOTICE_DISMISS} onClick={act(() => photos.dismiss(docId, keys))}>Dismiss</button>
       </>
     }>
-      {keys.length === 1 ? '1 photo didn’t finish uploading.' : keys.length + ' photos didn’t finish uploading.'}
+      {keptWords(keys.length - lost, lost, typeof window !== 'undefined' && window.matchMedia?.(TOUCH_QUERY).matches === true)}
     </Banner>
   );
 }

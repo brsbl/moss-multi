@@ -26,6 +26,9 @@ changing it signs Moss Next out.
 - `src/server/`: the plugin's routes on bb (see `index.ts`). bb matches plugin routes by exact path, so the app's
   own path rides in `?p=`: the page is `/m?p=/d/<id>`, its API calls go to `/m-api?p=/api/...`.
 - `src/app/app.tsx`: one entry in bb's navigation that frames the page.
+- Theme: with Moss's theme on System, the page follows bb's, not the device's. bb marks its page dark with a `dark`
+  class on its `<html>`; the frame, on bb's own address, reads it at first paint and watches it
+  (`apps/web/src/host/platform/bb-theme.ts`). Light or Dark chosen in Moss still win.
 
 If the Moss site has moved past the plugin's client protocol, the page says Moss Next needs an update; it never reloads
 in a loop.

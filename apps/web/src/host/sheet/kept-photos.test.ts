@@ -14,8 +14,8 @@ import { memoryLocks, sealerFor, type Device, type Locks } from '../collab/unsen
 import type { Sealed } from '../collab/unsent/store.ts';
 import { AnnouncedRefusal } from '../refusal.ts';
 import { holdSheetFill } from './fill.ts';
-import { createPhotos, isVideo, KEPT_DAYS, openPhotoStore, type NewRecord, type PhotoRecord, type PhotoStore, type Photos } from './kept-photos.ts';
-import { addKept, keptToOffer, type KeptDeps } from './kept-resume.ts';
+import { createPhotos, isVideo, KEPT_DAYS, openPhotoStore, unsavedHere, WAIT_MS, type NewRecord, type PhotoRecord, type PhotoStore, type Photos } from './kept-photos.ts';
+import { addKept, keptToOffer, type KeptDeps, keptWords } from './kept-resume.ts';
 import { leaveSheetNotes, SHEET_FILL_LEAVE, SHEET_FILL_LEAVE_KEPT } from './landing.ts';
 import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
 
@@ -37,19 +37,30 @@ class MemoryPhotos implements PhotoStore {
       throw new Error('The write failed.');
     }
   }
-  async add(record: NewRecord, bytes: Sealed) {
-    if (this.full) throw new DOMException('No room.', 'QuotaExceededError');
+  async add(record: NewRecord, bytes: Sealed | null) {
+    if (this.full && bytes) throw new DOMException('No room.', 'QuotaExceededError');
     await this.writing();
     const key = this.next++;
     this.records.set(key, structuredClone({ ...record, key }));
-    this.kept.set(key, structuredClone(bytes));
+    if (bytes) this.kept.set(key, structuredClone(bytes));
     return key;
   }
   async put(record: PhotoRecord) {
     await this.writing();
-    if (!this.records.has(record.key)) return;
-    this.records.set(record.key, structuredClone(record));
+    const found = this.records.get(record.key);
+    if (!found) return;
+    const { unsaved, ...rest } = record;
+    this.records.set(record.key, structuredClone(unsaved && found.unsaved ? record : rest));
     if (record.landed) this.kept.delete(record.key);
+  }
+  async hold(key: number, bytes: Sealed) {
+    if (this.full) throw new DOMException('No room.', 'QuotaExceededError');
+    await this.writing();
+    const found = this.records.get(key);
+    if (!found || found.landed) return false;
+    delete found.unsaved;
+    this.kept.set(key, structuredClone(bytes));
+    return true;
   }
   async bytes(key: number) {
     const bytes = this.kept.get(key);
@@ -141,7 +152,7 @@ class Page {
     };
     const s = world.store;
     this.store = {
-      add: slow((record, bytes) => s.add(record, bytes)), put: slow((record) => s.put(record)), bytes: gate((key) => s.bytes(key)), drop: slow((keys) => s.drop(keys)), list: gate((account, doc) => s.list(account, doc)),
+      add: slow((record, bytes) => s.add(record, bytes)), put: slow((record) => s.put(record)), hold: slow((key, bytes) => s.hold(key, bytes)), bytes: gate((key) => s.bytes(key)), drop: slow((keys) => s.drop(keys)), list: gate((account, doc) => s.list(account, doc)),
     };
     const device = { account: 'ana', locks, ...world.sealer } as unknown as Device;
     this.photos = createPhotos(async () => ({ device, store: this.store }));
@@ -404,7 +415,7 @@ describe('photos kept on the device until they land @p:note-8', () => {
     const big = Object.defineProperty(new File(['x'], 'big.jpg', { type: 'image/jpeg' }), 'size', { value: 11_000_000 });
     const dropped = world.drop(0, ['a.jpg', big]);
     await settle();
-    expect([...world.store.records.keys()]).toHaveLength(1);
+    expect([...world.store.records.values()].map((record) => record.unsaved === true), 'the big one only named').toEqual([false, true]);
     leaveSheetNotes(DOC);
     expect(confirm).toHaveBeenLastCalledWith(SHEET_FILL_LEAVE);
     await world.finishAll();
@@ -459,10 +470,10 @@ describe('photos kept on the device until they land @p:note-8', () => {
       }
     }
     const world = new World(50);
-    const add = world.store.add.bind(world.store);
-    world.store.add = async (record, bytes) => {
+    const hold = world.store.hold.bind(world.store);
+    world.store.hold = async (key, bytes) => {
       holding -= bytes.data.byteLength;
-      return add(record, bytes);
+      return hold(key, bytes);
     };
     const files = Array.from({ length: 50 }, (_, at) => new Counted([new Uint8Array(SIZE)], 'p' + at + '.jpg', { type: 'image/jpeg' }));
     world.store.read = 0;
@@ -599,7 +610,8 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     void world.drop(0, ['a.jpg', broken, 'c.jpg']);
     await settle(40);
     await world.reload();
-    expect(await world.offered()).toEqual(['a.jpg', 'c.jpg']);
+    const rows = (await keptToOffer(DOC, world.page.deps))!;
+    expect(rows.map((row) => [row.name, unsavedHere(row)]), 'it is named, never just gone').toEqual([['a.jpg', false], ['broken.jpg', true], ['c.jpg', false]]);
   });
 
   it('storage the phone closed while the page slept is opened again', async () => {
@@ -662,6 +674,72 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     expect(await photos.left(DOC, new Set())).toEqual([]);
     expect(await photos.claim(DOC)).toBeNull();
     expect(released, 'no wait on a lock that can\'t be had').not.toHaveBeenCalled();
+  });
+
+  it('a page gone before its photos are kept, as a phone reload asks nothing first: the rest are named, never just gone', async () => {
+    const world = new World(3);
+    world.store.delay = 4;
+    void world.drop(0, ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
+    while (world.pending.length === 0) await settle(1);
+    expect(world.store.records.size, 'a small record of each first').toBe(4);
+    await world.reload();
+    world.store.delay = 0;
+    const rows = (await keptToOffer(DOC, world.page.deps))!;
+    expect(rows.map((row) => [row.name, unsavedHere(row)])).toEqual([['a.jpg', false], ['b.jpg', true], ['c.jpg', true], ['d.jpg', true]]);
+    const adding = addKept(DOC, world.page.deps);
+    await world.finishAll();
+    await adding;
+    expect(photosIn(world.editor), 'Add them adds the one kept').toEqual(['a.jpg']);
+    const named = (await keptToOffer(DOC, world.page.deps))!;
+    expect(named.map((row) => row.name), 'the rest stay named until she lets them go').toEqual(['b.jpg', 'c.jpg', 'd.jpg']);
+    await world.page.photos.dismiss(DOC, named.map((row) => row.key));
+    await keptToOffer(DOC, world.page.deps);
+    expect(world.store.records.size, 'gone once she let them go').toBe(0);
+  });
+
+  it('one not kept that lands anyway is never named; one whose bytes were kept meanwhile is never marked unsaved again', async () => {
+    const world = new World(3);
+    world.store.full = true;
+    void world.drop(0, ['a.jpg', 'b.jpg']);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    world.finish();
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    await world.reload();
+    expect((await keptToOffer(DOC, world.page.deps))!.map((row) => [row.name, unsavedHere(row)])).toEqual([['b.jpg', true]]);
+    const store = world.store;
+    const record = [...store.records.values()].find((row) => !row.landed);
+    await store.hold(record!.key, { iv: new Uint8Array(0), data: new Uint8Array([1]) }).catch(() => false);
+    store.full = false;
+    expect(await store.hold(record!.key, { iv: new Uint8Array(0), data: new Uint8Array([1]) })).toBe(true);
+    await store.put({ ...record!, unsaved: true });
+    expect(store.records.get(record!.key)!.unsaved, 'a late write can\'t say its bytes are gone').toBeUndefined();
+  });
+
+  it('the card names those it can\'t add, in its own words', () => {
+    expect(keptWords(6, 0, true)).toBe('6 photos didn’t finish uploading.');
+    expect(keptWords(0, 2, true)).toBe('2 photos weren’t saved on this phone. Add them again from your library.');
+    expect(keptWords(0, 1, false)).toBe('1 photo wasn’t saved on this computer. Add it again.');
+    expect(keptWords(24, 2, true)).toBe('24 photos didn’t finish uploading. 2 more weren’t saved on this phone. Add those again from your library.');
+    expect(keptWords(1, 1, false)).toBe('1 photo didn’t finish uploading. 1 more wasn’t saved on this computer. Add that one again.');
+  });
+
+  it('Add them waits for a tab that never lets go only so long, then gives up and the card offers them again', async () => {
+    const world = new World(3);
+    void world.drop(0, ['a.jpg']);
+    await settle();
+    await world.reload();
+    const frozen = await world.base.tryHold('moss-multi:photos:ana:' + DOC);
+    vi.useFakeTimers();
+    try {
+      const adding = addKept(DOC, world.page.deps);
+      await vi.advanceTimersByTimeAsync(WAIT_MS + 1);
+      await adding;
+    } finally {
+      vi.useRealTimers();
+      frozen?.();
+    }
+    expect(world.pending, 'nothing uploaded').toHaveLength(0);
+    expect(await world.offered()).toEqual(['a.jpg']);
   });
 
   it('sign-out counts the photos another tab is keeping', async () => {
@@ -804,10 +882,14 @@ describe('a random mix: every photo is in the note once, or offered, or she let 
       await world.reload();
       say('end');
       const why = '\n' + trace.join('\n');
-      expect(await world.offered(), 'nothing left to offer' + why).toEqual([]);
+      // What is left is named for her to add again from her library, and she lets it go.
+      const left = (await keptToOffer(DOC, world.page.deps)) ?? [];
+      expect(left.filter((row) => !unsavedHere(row)).map((row) => row.name), 'nothing left to add' + why).toEqual([]);
+      const lost = new Set(left.map((row) => row.name));
       const shown = photosIn(world.editor);
+      expect(shown.filter((name) => lost.has(name)), 'none named as lost is in the note' + why).toEqual([]);
       expect(shown.length, 'none twice: ' + shown.join(' ') + why).toBe(new Set(shown).size);
-      const owed = Array.from({ length: named }, (_, at) => 'ph' + (at + 1)).filter((name) => !letGo.has(name));
+      const owed = Array.from({ length: named }, (_, at) => 'ph' + (at + 1)).filter((name) => !letGo.has(name) && !lost.has(name));
       expect(owed.filter((name) => !shown.includes(name)), 'every photo owed is in the note' + why).toEqual([]);
       expect(shown.filter((name) => undone.has(name)), 'one she took back never comes back' + why).toEqual([]);
       for (const [name, table] of tablesOf(world.editor)) expect(table, name + ' is on the board it was dropped on' + why).toBe(droppedOn.get(name));

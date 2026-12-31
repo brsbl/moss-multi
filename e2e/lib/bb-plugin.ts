@@ -20,8 +20,8 @@ interface SocketHandlers {
 type SocketRoute = (context: { request: Request; url: URL; headers: Headers }) => SocketHandlers;
 
 export interface BbPluginHost {
-  /** bb's page for Moss Next, framing the plugin's page at the app path `path`. */
-  page(path?: string): string;
+  /** bb's page for Moss Next, framing the plugin's page at the app path `path`; `dark` as bb's theme marks it. */
+  page(path?: string, options?: { dark?: boolean }): string;
   /** What the plugin logged as a warning or an error. */
   readonly logged: string[];
   close(): Promise<void>;
@@ -62,7 +62,8 @@ export async function serveBbPlugin(packageDir: string, site: string): Promise<B
     if (url.pathname === '/') {
       const path = url.searchParams.get('p') ?? '/';
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end('<!doctype html><title>bb</title><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style>' +
+      // bb marks its page dark with a class on its <html> (its useTheme), set before the frame loads.
+      response.end('<!doctype html>' + (url.searchParams.has('dark') ? '<html class="dark">' : '') + '<title>bb</title><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style>' +
         '<iframe title="Moss Next" src="' + BASE + '/m?p=' + encodeURIComponent(path) + '"></iframe>');
       return;
     }
@@ -110,7 +111,7 @@ export async function serveBbPlugin(packageDir: string, site: string): Promise<B
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   return {
-    page: (path = '/') => origin + '/?p=' + encodeURIComponent(path),
+    page: (path = '/', options = {}) => origin + '/?p=' + encodeURIComponent(path) + (options.dark ? '&dark' : ''),
     logged,
     close: () => new Promise<void>((resolve) => {
       for (const client of upgrades.clients) client.terminate();

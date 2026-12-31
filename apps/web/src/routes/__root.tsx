@@ -1,6 +1,7 @@
 import { BUILD_META } from '@moss-multi/protocol/dom-contract';
 import { HeadContent, Scripts, ScriptOnce, createRootRoute } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+import { BB_THEME_SCRIPT } from '../host/platform/bb-theme.ts';
 import { VIEWPORT_SCRIPT } from '../host/viewport.ts';
 import { buildMeta } from '../provenance.ts';
 import mossIcon from '../../../../vendor/moss/logos/moss-sprout-icon.png';
@@ -10,6 +11,8 @@ import appCss from '../styles.css?url';
 // first paint. ScriptOnce renders it with the request's CSP nonce and removes it before hydration.
 const THEME_SCRIPT =
   "!function(){var c='system';try{c=localStorage.getItem('moss_theme')||'system'}catch(e){}if(c!=='system'&&c!=='light'&&c!=='dark')c='system';var m=false;try{m=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches}catch(e){}document.documentElement.dataset.theme=c==='system'?(m?'dark':'light'):c}()";
+
+const BB_HOST = typeof import.meta.env !== 'undefined' && import.meta.env.MOSS_HOST === 'bb-plugin';
 
 export const Route = createRootRoute({
   head: () => ({
@@ -29,6 +32,8 @@ function RootDocument({ children }: { children: ReactNode }) {
   return (
     <html lang="en" data-app-state="booting" suppressHydrationWarning>
       <head>
+        {/* In bb, System is bb's theme (host/platform/bb-theme.ts): set before the guard asks. */}
+        {BB_HOST && <ScriptOnce>{BB_THEME_SCRIPT}</ScriptOnce>}
         <ScriptOnce>{THEME_SCRIPT}</ScriptOnce>
         <meta name={BUILD_META} content={buildMeta()} />
         <HeadContent />

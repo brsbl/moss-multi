@@ -238,8 +238,11 @@ export function holdSheetFill(editor: LexicalEditor, anchorKey: string | null, o
       // A kept one goes in only once its path is kept, and while she can still edit: else it stays offered.
       if (kept && !(path && (await batch.uploaded(order, path)))) return;
       if (done || (kept && !editor.isEditable())) return;
+      // One not kept keeps its path as well: in the note, it is known by it, even if the write saying it landed fails.
+      if (!saved && make && path) await batch.uploaded(order, path);
+      if (done) return;
       land(make);
-      if (!saved) return;
+      // Its record says how it went, kept or not: one not kept that landed is never named as lost.
       if (make) batch.landed(order);
       else batch.failed(order, forGood);
     });
