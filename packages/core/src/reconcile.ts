@@ -35,6 +35,13 @@ export interface ReconcileOptions {
    * payload and its other props are updated in place, so it keeps its node and payload id.
    */
   payloads?: Readonly<Record<string, PayloadReconciler>>;
+  /**
+   * A moved unchanged subtree is removed and created anew where it now is instead of refused (CrossingMove): its
+   * items are new, so anchors on it orphan and an insert into its old items is lost.
+   */
+  moves?: boolean;
+  /** With `moves`: called once a move is found, before anything is written, so the caller can keep the note first. */
+  onMove?: () => void;
   /** Set by $reconcileRoot: the picture files found once in the note before the edit and once after it. */
   singleFiles?: ReadonlySet<string>;
   /** Set while reconciling a table's rows: how its columns pair, target cell index to live cell index. */
@@ -737,12 +744,26 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
     return;
   }
   const exact = align(liveFull, targetFull);
-  if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
+  if (crossesExact(liveFull, targetFull, exact)) {
+    if (!options.moves) throw new CrossingMove();
+    options.onMove?.();
+  }
 
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
   // pairs whose text is most alike so an edited block keeps its own items.
-  const liveId = live.map((node, i) => (isUnsure(liveFull[i]!) ? liveFull[i]! : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
-  const targetId = targets.map((json, i) => (isUnsure(targetFull[i]!) ? targetFull[i]! : identityOf(ownOf(json), kindOf(json), options)));
+  // A block that moves (its whole subtree is on both sides, but out of order) is made anew where it now is, and pairs
+  // with nothing in the gaps: paired with a neighbour by likeness, a comment on its words would go to the other block.
+  const crossing = { live: new Set<number>(), target: new Set<number>() };
+  if (options.moves) {
+    const exactL = new Set(exact.map(([li]) => li));
+    const exactT = new Set(exact.map(([, ti]) => ti));
+    const leftT = new Set(targetFull.filter((_, ti) => !exactT.has(ti)));
+    const leftL = new Set(liveFull.filter((_, li) => !exactL.has(li)));
+    liveFull.forEach((full, li) => void (!exactL.has(li) && leftT.has(full) && crossing.live.add(li)));
+    targetFull.forEach((full, ti) => void (!exactT.has(ti) && leftL.has(full) && crossing.target.add(ti)));
+  }
+  const liveId = live.map((node, i) => (crossing.live.has(i) ? `\u0000crossing-live-${i}` : isUnsure(liveFull[i]!) ? liveFull[i]! : identityOf(liveOwn[i]!, $kindOfNode(node), options)));
+  const targetId = targets.map((json, i) => (crossing.target.has(i) ? `\u0000crossing-target-${i}` : isUnsure(targetFull[i]!) ? targetFull[i]! : identityOf(ownOf(json), kindOf(json), options)));
   // A table row is known by its pictures first (sameFiles, held below), then by its unchanged cells, then by its place
   // between matched rows: one that lost or changed its picture is still the same row, its cells changed in place.
   const cellsOf = (fulls: readonly string[]) => {
@@ -897,7 +918,10 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
 
   // Within a gap too: a live subtree left unpaired that equals a target subtree left unmatched would be recreated.
   const created = new Set(targetFull.filter((_, ti) => !match.has(ti)));
-  if (created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) throw new CrossingMove();
+  if (created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) {
+    if (!options.moves) throw new CrossingMove();
+    options.onMove?.();
+  }
   // A table row the push moved and edited: a row left unpaired, or paired by place with one that kept none of its filled
   // cells, that keeps a cell with something in it of a row created elsewhere would be recreated without what others
   // typed in it.

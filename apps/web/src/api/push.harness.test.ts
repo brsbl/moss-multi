@@ -174,21 +174,24 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(merged).toContain('Echo five was pushed.');
   });
 
-  it('refuses a push deleting most of the doc unless forced, and lands CRLF as LF', async () => {
+  it('lands a push deleting most of a doc unchanged since its base, refuses an empty file unless forced, and lands CRLF as LF', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const docId = await seeded(ada, BODY);
     const base = await content(docId, cookieOf(ada));
-    const refused = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.', baseHash: sha(base), baseText: base });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect(refused.body.deletedRatio).toBeGreaterThan(0.6);
-    expect(await content(docId, cookieOf(ada))).toBe(base);
     const emptied = await push(docId, cookieOf(ada), { newText: '', baseHash: sha(base), baseText: base });
+    expect(emptied.status).toBe(409);
     expect(emptied.body).toMatchObject({ ok: false, reason: 'degenerate' });
+    expect(await content(docId, cookieOf(ada))).toBe(base);
+    const most = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.', baseHash: sha(base), baseText: base });
+    expect(most.status).toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe('Alpha one stays.');
 
-    const forced = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.\r\n\r\nNew tail.', baseHash: sha(base), baseText: base, force: true });
-    expect(forced.status).toBe(200);
+    const crlf = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.\r\n\r\nNew tail.', baseHash: sha('Alpha one stays.'), baseText: 'Alpha one stays.' });
+    expect(crlf.status).toBe(200);
     expect(await content(docId, cookieOf(ada))).toBe('Alpha one stays.\n\nNew tail.');
+    const forced = await push(docId, cookieOf(ada), { newText: '', baseHash: sha('Alpha one stays.\n\nNew tail.'), baseText: 'Alpha one stays.\n\nNew tail.', force: true });
+    expect(forced.status, 'forced, an empty file lands').toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe('');
   });
 
   it('refuses a drifted push whose merge with a person\'s deletion deletes most of the doc, unless forced (B354)', async () => {
@@ -222,21 +225,20 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(await content(benign.docId, cookieOf(ada))).toBe(benign.kept.replace('the squash that follows', 'the pumpkins that follow'));
   });
 
-  it('lands an undrifted push of thousands of slightly changed paragraphs without --force; a deletion of most of them is refused (B338)', async () => {
+  it('lands an undrifted push of thousands of slightly changed paragraphs without --force, and one deleting most of them (B338)', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const paragraphs = Array.from({ length: 2_000 }, (_, i) => `Row ${String(i).padStart(4, '0')} carries a long and steady sentence about the garden beds.`);
     const docId = await seeded(ada, paragraphs.join('\n\n'));
     const base = await content(docId, cookieOf(ada));
     const most = base.split('\n\n').slice(0, 500).join('\n\n').split('steady').join('Steady');
-    const refused = await push(docId, cookieOf(ada), { newText: most, baseHash: sha(base) });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect(await content(docId, cookieOf(ada))).toBe(base);
     // One character of every paragraph: no line survives unchanged, which a line diff alone cannot tell from a rewrite.
     const next = base.split('steady').join('Steady');
     const landed = await push(docId, cookieOf(ada), { newText: next, baseHash: sha(base) });
     expect(landed.status, JSON.stringify(landed.body).slice(0, 300)).toBe(200);
     expect(await content(docId, cookieOf(ada))).toBe(next);
+    const cut = await push(docId, cookieOf(ada), { newText: most, baseHash: sha(next), baseText: next });
+    expect(cut.status, JSON.stringify(cut.body).slice(0, 300)).toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe(most);
   }, 60_000);
 
   it('refuses with 409 push-unverified, naming the block, a push that would change words it did not edit', async () => {

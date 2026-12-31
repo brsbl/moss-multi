@@ -1,7 +1,7 @@
 // The one access resolver (A§8): a principal's role on a doc is the MAX of ownership, its grant on the doc, its grants
 // on every folder up to the vault, and a presented share link, folded by protocol/roles.ts (the link is a ceiling).
 // Agents act with their owner's access, and a grant to the agent itself adds by MAX, but never above editor.
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import { foldRole, type Role } from '@moss-multi/protocol/roles';
 import type { Principal } from '../auth/principal.ts';
 import { inJson, type Db } from '../db/client.ts';
@@ -444,13 +444,14 @@ export function foldFolderRoles<R extends FolderRow>(principal: Principal, rows:
  * that is read then. Link grants do not imply discovery.
  */
 export async function accessibleDocs(db: Db, principal: Principal, folders: Awaited<ReturnType<typeof accessibleFolders>>,
-  only: readonly string[] | null = null) {
+  only: readonly string[] | null = null, changedSince: number | null = null) {
   const ids = grantees(principal);
   const grants = ids.length ? await db.select().from(docMembers)
     .where(and(inArray(docMembers.principalId, ids), only ? inJson(docMembers.docId, only) : undefined)) : [];
   const folderIds = folders.map((folder) => folder.id);
   const ownerId = actingUserId(principal);
-  const rows = await db.select().from(docs).where(and(isNull(docs.deletedAt), only ? inJson(docs.id, only) : undefined, or(
+  const rows = await db.select().from(docs).where(and(isNull(docs.deletedAt), only ? inJson(docs.id, only) : undefined,
+    changedSince !== null ? gte(docs.updatedAt, changedSince) : undefined, or(
     ownerId ? eq(docs.ownerUserId, ownerId) : sql`0`,
     inJson(docs.id, grants.map((grant) => grant.docId)),
     inJson(docs.folderId, folderIds),

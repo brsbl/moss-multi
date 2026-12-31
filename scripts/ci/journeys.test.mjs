@@ -31,7 +31,7 @@ describe('groupOf', () => {
     expect(groupOf('j11-media.spec.ts')).toBe('media');
     expect(groupOf('j04-hibernation.spec.ts')).toBe('hibernation');
     expect(groupOf('j05-trash.spec.ts')).toBe('workspace');
-    expect(groupOf('j18-agents.spec.ts')).toBe('cli');
+    expect(groupOf('j18-agents.spec.ts')).toBe('agents');
     expect(groupOf('j18-other.spec.ts')).toBe('meaning');
   });
 

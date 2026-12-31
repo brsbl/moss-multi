@@ -252,15 +252,21 @@ test('j18-agents size: a push to the text limit lands and stays typeable; pushes
   }
 });
 
-test('j18-agents degenerate: a push deleting most of the doc is refused without --force @p:agt-1 @p:tech-7', async ({ actors, stack }) => {
+// A push against the note as it is lands however much it deletes (the note as it was is kept as a version first); one
+// that merges with edits made since its pull keeps the degenerate guard.
+test('j18-agents degenerate: a push deleting most of a doc changed since its pull is refused without --force @p:agt-1 @p:tech-7', async ({ actors, stack }) => {
   actors.solo(SOLO);
   const ada = await actors.session(await actors.principal('ada'));
   const body = ['Beans in April.', 'Peas in May.', 'Squash in June.', 'Basil in July.', 'Garlic in October.'].join('\n\n');
   const docId = await importNote(ada, stack, 'Planting calendar', body);
   const key = await agentKey(ada, stack);
   const cli = workspace(stack, key);
+  const other = workspace(stack, key);
   try {
     expect((await cli.run('pull', docId, 'calendar.md')).code).toBe(0);
+    expect((await other.run('pull', docId, 'calendar.md')).code).toBe(0);
+    other.write('calendar.md', `${other.read('calendar.md')}\n\nKale in March.`);
+    expect((await other.run('push', 'calendar.md')).code, 'declared setup: the note changes after the first pull').toBe(0);
     const before = await served(stack, docId, key);
     cli.write('calendar.md', 'Beans in April.');
     const refused = await cli.run('push', 'calendar.md');
@@ -269,6 +275,25 @@ test('j18-agents degenerate: a push deleting most of the doc is refused without 
     expect(await served(stack, docId, key), 'the doc is untouched').toBe(before);
     const forced = await cli.run('push', 'calendar.md', '--force');
     expect(forced.code, forced.stderr).toBe(0);
+    expect(await served(stack, docId, key)).toBe('Beans in April.\n\nKale in March.');
+  } finally {
+    cli.dispose();
+    other.dispose();
+  }
+});
+
+test('j18-agents whole: a push deleting most of a doc unchanged since its pull lands @p:agt-1 @p:tech-7', async ({ actors, stack }) => {
+  actors.solo(SOLO);
+  const ada = await actors.session(await actors.principal('ada'));
+  const body = ['Beans in April.', 'Peas in May.', 'Squash in June.', 'Basil in July.', 'Garlic in October.'].join('\n\n');
+  const docId = await importNote(ada, stack, 'Planting calendar', body);
+  const key = await agentKey(ada, stack);
+  const cli = workspace(stack, key);
+  try {
+    expect((await cli.run('pull', docId, 'calendar.md')).code).toBe(0);
+    cli.write('calendar.md', 'Beans in April.');
+    const pushed = await cli.run('push', 'calendar.md');
+    expect(pushed.code, pushed.stderr).toBe(0);
     expect(await served(stack, docId, key)).toBe('Beans in April.');
   } finally {
     cli.dispose();

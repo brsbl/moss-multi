@@ -92,8 +92,10 @@ export const GROUPS = {
   sheetStacked: ['j23-sheet-stacked'],
   // Comments and agents.
   meaning: ['j15', 'j18'],
-  // The built CLI against the stack, and its pushes into notes being typed in.
-  cli: ['j18-cli', 'j18-agents'],
+  // The built CLI against the stack.
+  cli: ['j18-cli'],
+  // The CLI's pushes into notes being typed in (cli's WebKit shard is full).
+  agents: ['j18-agents'],
   // The folder-watch daemon and sync against the stack.
   sync: ['j18-sync'],
   // The pilot's Mac and Linux replicas, with the Mac offline (T7.P3).

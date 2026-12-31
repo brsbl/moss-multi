@@ -3,8 +3,8 @@
 // Every write to Y.Map('comments') goes through #writer.
 import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
-import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
-import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/core/comment-units';
+import { AnchorEngine, mintAnchor, MAX_QUOTE, OVERLAP_CAP, positionItem, type Anchor, type Unit } from '@moss-multi/core/anchor-frame';
+import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText, walkUnits } from '@moss-multi/core/comment-units';
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, toBase64, type TextQuote } from '@moss-multi/core/tree-anchor';
 import { pictureCopy, pictureOn, picturesWithSource } from '@moss-multi/core/picture-comment';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
@@ -173,6 +173,121 @@ export class DocComments {
   /** The places the next client frame names for the comments it moved, or none. */
   expectMoves(moves: readonly (readonly [string, string, string])[] | undefined): void {
     this.#moves = moves ? new Map(moves.map(([id, start, end]) => [id, [start, end]])) : undefined;
+  }
+
+  /**
+   * Before a write that may move blocks: each anchored comment's block as it reads now, and where in it the comment
+   * starts and ends, so that `followMoved` can tell a comment carried into another block from one that stayed in its
+   * own, and carry a comment whose block moved unchanged.
+   */
+  blocksOfComments(): MovedBefore {
+    const places = new Map<string, Place>();
+    const anchored: [string, Anchor][] = [];
+    for (const [key, value] of this.doc.getMap<Anchor>('comments')) if (key.startsWith('a:') && value?.status === 'anchored') anchored.push([key.slice(2), value]);
+    if (!anchored.length) return { places, counts: new Map() };
+    const blocks = this.#blocks();
+    const ords = this.#ordinals(anchored.map(([, anchor]) => anchor));
+    for (const [id, anchor] of anchored) {
+      const block = this.#blockText(anchor.start);
+      if (block === null) continue;
+      const range = blocks.ranges.get(this.#topOf(anchor.start)!);
+      const s = ords.get(unitKeyOf(anchor.start));
+      const e = ords.get(unitKeyOf(anchor.end));
+      const same = range && s !== undefined && e !== undefined && range[0] <= s && s <= e && e < range[1];
+      places.set(id, { block, ...(same ? { from: s - range[0], to: e - range[0] } : {}) });
+    }
+    return { places, counts: blocks.counts };
+  }
+
+  /**
+   * After a write that moved blocks, before flush. A comment whose block reads the same, found once in the note before
+   * and once after, stays on the same words of that block wherever it went. Any other comment the write re-placed
+   * into a block that does not read as its own detaches: two blocks that swap places look alike to the frame, which
+   * maps by the words a gap kept, so only a comment clearly on the same block stays.
+   */
+  followMoved(before: MovedBefore): void {
+    if (!before.places.size) return;
+    const after = this.#blocks();
+    const anchors = this.doc.getMap<Anchor>('comments');
+    const now = new Map<string, Anchor>();
+    const wanted = new Map<string, [number, number]>();
+    for (const [id, place] of before.places) {
+      const anchor = this.#pending.get(id) ?? anchors.get(`a:${id}`);
+      if (!anchor) continue;
+      now.set(id, anchor);
+      const block = place.from === undefined || before.counts.get(place.block) !== 1 || after.counts.get(place.block) !== 1 ? undefined : after.only.get(place.block);
+      const range = block && after.ranges.get(block);
+      if (range && range[0] + place.to! < range[1]) wanted.set(id, [range[0] + place.from!, range[0] + place.to!]);
+    }
+    const ords = this.#ordinals([...wanted.keys()].map((id) => now.get(id)!));
+    const units = unitsAt(this.doc, [...wanted.values()].flat());
+    for (const [id, anchor] of now) {
+      const to = wanted.get(id);
+      const first = to && units.get(to[0]);
+      const last = to && units.get(to[1]);
+      if (to && first && last) {
+        const there = anchor.status === 'anchored' && ords.get(unitKeyOf(anchor.start)) === to[0] && ords.get(unitKeyOf(anchor.end)) === to[1];
+        if (!there) this.#pending.set(id, mintAnchor(first, last, anchor.kind));
+        continue;
+      }
+      if (this.#pending.has(id) && anchor.status === 'anchored' && this.#blockText(anchor.start) !== before.places.get(id)!.block) this.#pending.set(id, { ...anchor, status: 'orphaned' });
+    }
+  }
+
+  /** The note's top-level blocks: how many read each way, the one block that reads so, and each block's run of units. */
+  #blocks(): { counts: Map<string, number>; only: Map<string, Y.Item>; ranges: Map<Y.Item, [number, number]> } {
+    const root = this.doc.get('root', Y.XmlText);
+    const counts = new Map<string, number>();
+    const only = new Map<string, Y.Item>();
+    for (let item = root._start; item; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
+      const text = item.content.type.toString();
+      counts.set(text, (counts.get(text) ?? 0) + 1);
+      only.set(text, item);
+    }
+    const ranges = new Map<Y.Item, [number, number]>();
+    walkUnits(this.doc, (item, count, ordinal) => {
+      let top: Y.Item | null = item;
+      while (top && top.parent !== root) top = (top.parent as Y.AbstractType<unknown>)._item;
+      if (!top) return;
+      const range = ranges.get(top);
+      if (range) range[1] = ordinal + count;
+      else ranges.set(top, [ordinal, ordinal + count]);
+    });
+    return { counts, only, ranges };
+  }
+
+  /** The unit ordinals of the anchors' starts and ends, by item key. */
+  #ordinals(anchors: readonly Anchor[]): Map<string, number> {
+    const ids: Y.ID[] = [];
+    for (const anchor of anchors) for (const position of [anchor.start, anchor.end]) {
+      const id = positionItem(position);
+      if (id) ids.push(id);
+    }
+    return ordinalsOf(this.doc, ids);
+  }
+
+  /** The top-level block holding the item a position names. */
+  #topOf(position: string): Y.Item | null {
+    const id = safeItem(position);
+    if (!id) return null;
+    const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
+    const root = this.doc.get('root', Y.XmlText);
+    let item: Y.Item | null = struct instanceof Y.Item ? struct : null;
+    while (item && item.parent !== root) item = (item.parent as Y.AbstractType<unknown>)._item;
+    return item;
+  }
+
+  /** The top-level block holding the item a position names, as it reads; null when it does not resolve. */
+  #blockText(position: string): string | null {
+    const id = safeItem(position);
+    if (!id) return null;
+    const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
+    const root = this.doc.get('root', Y.XmlText);
+    let item: Y.Item | null = struct instanceof Y.Item ? struct : null;
+    while (item && item.parent !== root) item = (item.parent as Y.AbstractType<unknown>)._item;
+    if (!item || item.deleted || !(item.content instanceof Y.ContentType)) return null;
+    return item.content.type.toString();
   }
 
   /** Gate 2b (comments.md §3): null admits the frame. */
@@ -648,6 +763,24 @@ function coerceReactions(value: unknown): Record<string, string[]> {
   }
   return out;
 }
+
+/** Where a comment was before a write that moved blocks: its block as it read, and its first and last unit in it. */
+interface Place {
+  block: string;
+  from?: number;
+  to?: number;
+}
+
+/** What `blocksOfComments` keeps for `followMoved`. */
+export interface MovedBefore {
+  places: Map<string, Place>;
+  counts: Map<string, number>;
+}
+
+const unitKeyOf = (position: string): string => {
+  const id = positionItem(position);
+  return id ? `${id.client}:${id.clock}` : '';
+};
 
 function safeItem(value: string): Y.ID | null {
   try {
