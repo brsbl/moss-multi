@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- moss-multi notes watch as a launchd agent: the notes sync for one folder of moss notes, started at login. Replace
-     /Users/YOU with your home folder and NOTES_FOLDER with the folder, install to ~/Library/LaunchAgents/, then:
-     launchctl bootstrap gui/$(id -u) <plist>. The sync keeps its state and the notes' earlier versions outside the folder. -->
+     /Users/YOU with your home folder, put the folder's path on the first line of ~/.config/moss-multi/notes.folder,
+     install to ~/Library/LaunchAgents/, then: launchctl bootstrap gui/$(id -u) <plist>. The sync keeps its state and
+     the notes' earlier versions outside the folder. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -12,7 +13,7 @@
     <string>/bin/sh</string>
     <string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string>
     <string>/Users/YOU/.config/moss-multi/notes.env</string>
-    <string>NOTES_FOLDER</string>
+    <string>/Users/YOU/.config/moss-multi/notes.folder</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

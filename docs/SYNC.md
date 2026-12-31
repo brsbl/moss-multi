@@ -181,9 +181,11 @@ retrying; launchd retries every 10 seconds until you fix it.
   then, the save lands whole, moves and rewrites included, and the app keeps the version before it. Otherwise the
   two are merged; where both changed the same words, the app keeps its own and the file's version becomes one
   suggestion. A save that puts back an earlier title keeps the recent one.
-- Changes in the app are written into the file. The file is replaced, never edited in place, and its earlier
-  version is kept by a link: a program still writing to the old file writes into the kept copy, and the sync reads
-  that as the next save, at once and again a little later.
+- Changes in the app are written into the file. The file is replaced, never edited in place: the new file is written
+  first, the old one is moved aside, and the new one takes its place. A save that lands in between is never lost: it
+  is read as the next save. The earlier version is kept by a link, so a program still writing to the old file writes
+  into the kept copy, and the sync reads that as the next save, at once and again two seconds later. A write cut off
+  midway is put right when the sync starts again.
 - A note the sync is unsure of stops: a title or the same property changed on both sides, each its own way, a
   suggestion the app keeps only part of, or a change it cannot write exactly. Nothing is written or sent for it, both
   versions stay as they are, and the note is listed with the reason, as a comment in the app and in
@@ -193,9 +195,9 @@ retrying; launchd retries every 10 seconds until you fix it.
 - The sync asks the server every few seconds for the notes that changed, and lists every note every few minutes. A
   note moved to the Trash in the app shows up within those few minutes; a note deleted or moved out on either side
   is reported and never brought back, and the other side keeps its copy.
-- Every earlier version of a file the sync replaced is kept outside the folder, with the sync's state (in
-  `~/Library/Application Support/moss-multi/notes/` on macOS). `moss-multi notes versions <folder> <note.md>` lists
-  them; copy one over the note to put it back.
+- Every earlier version of a file the sync replaced is kept for 30 days outside the folder, with the sync's state (in
+  `~/Library/Application Support/moss-multi/notes/` on macOS), then deleted. `moss-multi notes versions <folder>
+  <note.md>` lists them; copy one over the note to put it back.
 - Before the first copy, nothing is sent until you confirm what will be. `moss-multi notes dry-run <folder>` lists every
   note and picture it would send, with sizes, and a code; `moss-multi notes confirm <folder> <code>` confirms that exact
   list. Until the first copy is complete the sync sends nothing else: if a note or picture outside the list appears, it
@@ -228,10 +230,16 @@ installed as in step 1, replace `/path/to/notes-folder` with the folder:
    moss-multi notes confirm /path/to/notes-folder <code>
    ```
 
-3. Install and start (it starts again at every login):
+3. Put the folder's full path on the first line of its own file, so any folder name works as it is:
 
    ```sh
-   install -m 755 ~/moss-multi-cli/moss-multi-notes.sh ~/.local/lib/moss-multi/ && mkdir -p ~/Library/Logs/moss-multi ~/Library/LaunchAgents && sed -e "s#/Users/YOU#$HOME#g" -e "s#NOTES_FOLDER#/path/to/notes-folder#" ~/moss-multi-cli/app.moss-multi.notes.plist > ~/Library/LaunchAgents/app.moss-multi.notes.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.moss-multi.notes.plist
+   ${EDITOR:-nano} ~/.config/moss-multi/notes.folder
+   ```
+
+4. Install and start (it starts again at every login):
+
+   ```sh
+   install -m 755 ~/moss-multi-cli/moss-multi-notes.sh ~/.local/lib/moss-multi/ && mkdir -p ~/Library/Logs/moss-multi ~/Library/LaunchAgents && sed -e "s#/Users/YOU#$HOME#g" ~/moss-multi-cli/app.moss-multi.notes.plist > ~/Library/LaunchAgents/app.moss-multi.notes.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.moss-multi.notes.plist
    ```
 
 To stop it:
@@ -245,5 +253,5 @@ The notes and their `meta.json` files stay as they are, and so do the saved earl
 are, and how to revoke the key (Settings, Agents, in Moss Next), which stops it working on the server:
 
 ```sh
-launchctl bootout gui/$(id -u)/app.moss-multi.notes 2>/dev/null; rm -f ~/Library/LaunchAgents/app.moss-multi.notes.plist ~/.local/lib/moss-multi/moss-multi-notes.sh ~/Library/Logs/moss-multi/notes.log ~/.config/moss-multi/notes.env; moss-multi notes undo /path/to/notes-folder
+launchctl bootout gui/$(id -u)/app.moss-multi.notes 2>/dev/null; rm -f ~/Library/LaunchAgents/app.moss-multi.notes.plist ~/.local/lib/moss-multi/moss-multi-notes.sh ~/Library/Logs/moss-multi/notes.log ~/.config/moss-multi/notes.env ~/.config/moss-multi/notes.folder; moss-multi notes undo /path/to/notes-folder
 ```

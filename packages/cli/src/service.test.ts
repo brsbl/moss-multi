@@ -107,11 +107,27 @@ describe('the notes sync service', () => {
     expect(refused.stdout).toBe('');
   });
 
+  it('takes the folder from a file, so any folder name works', () => {
+    const envFile = join(dir, 'notes.env');
+    writeFileSync(envFile, 'MOSS_MULTI_SERVER=https://notes.example.invalid\nMOSS_MULTI_API_KEY=' + KEY + '\n');
+    chmodSync(envFile, 0o600);
+    const stub = join(dir, 'stub.mjs');
+    writeFileSync(stub, 'console.log(JSON.stringify(process.argv.slice(2)));\n');
+    const folder = join(dir, 'Notes & <Ideas> #1 "$HOME" \'x\' \x60y\x60');
+    const folderFile = join(dir, 'notes.folder');
+    writeFileSync(folderFile, folder + '\n');
+    const run = spawnSync('sh', [join(SERVICE, 'moss-multi-notes.sh'), envFile, folderFile], {
+      env: { PATH: process.env.PATH ?? '', HOME: dir, MOSS_MULTI_NODE: process.execPath, MOSS_MULTI_CLI: stub }, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual(['notes', 'watch', folder]);
+  });
+
   it('the launchd agent starts at login, restarts after a failure and names a placeholder folder', () => {
     const plist = readFileSync(join(SERVICE, 'app.moss-multi.notes.plist'), 'utf8').replace(/\s+/g, ' ');
     expect(plist).toContain('<key>RunAtLoad</key> <true/>');
     expect(plist).toContain('<key>KeepAlive</key> <dict> <key>SuccessfulExit</key> <false/> </dict>');
-    expect(plist).toContain('<string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string> <string>/Users/YOU/.config/moss-multi/notes.env</string> <string>NOTES_FOLDER</string>');
+    expect(plist).toContain('<string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string> <string>/Users/YOU/.config/moss-multi/notes.env</string> <string>/Users/YOU/.config/moss-multi/notes.folder</string>');
   });
 
   it('docs/SYNC.md section 4 needs no login, gives the key its own file, confirms the list first, and undo removes what it made', () => {

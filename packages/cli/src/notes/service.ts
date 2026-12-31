@@ -73,6 +73,8 @@ export interface Watch {
   next: { file: string; server: string };
   /** Until the swap is done: a stop before then is put right at the next start. */
   placed?: boolean;
+  /** A write to the file alone (picture names), which agrees on nothing. */
+  fileOnly?: boolean;
 }
 
 export interface NoteState {
@@ -271,6 +273,8 @@ export class NotesSync {
   unsynced = new Map<string, string>();
   /** Of those, the ones that failed for a passing reason (the network, say): the first copy is not complete while any is. */
   retrying = new Set<string>();
+  /** Notes the last pass left for the rate limit, with its retry-after in seconds. */
+  limited = new Map<string, number>();
   /** Creates sent and not yet answered, by note id: sent again under the same op id. */
   creating = new Map<string, string>();
   picturesFirst?: (st: NoteState, newNames: Set<string>) => Promise<Set<string>>;
@@ -546,7 +550,12 @@ export class NotesSync {
         await this.syncNote(st, docs.get(st.docId) ?? null);
         synced.push(st);
       } catch (error) {
-        if (error instanceof Stop || error instanceof RateLimited) throw error;
+        if (error instanceof Stop) throw error;
+        // The rate limit holds this note only: the pass goes on with the others.
+        if (error instanceof RateLimited) {
+          this.limited.set(st.docId, error.retryAfterSec);
+          continue;
+        }
         this.notice(st, 'stopped', 'this note did not sync this pass (' + (error instanceof Error ? error.message : String(error)) + '); it is tried again');
       }
     }
@@ -567,7 +576,7 @@ export class NotesSync {
         const st = await this.adopt(rel, docId);
         if (st) synced.push(st);
       } catch (error) {
-        if (error instanceof Stop || error instanceof RateLimited) throw error;
+        if (error instanceof Stop) throw error;
         this.unsynced.set(rel, 'it could not be copied to the app (' + (error instanceof Error ? error.message : String(error)) + '); it is tried again each pass');
         this.retrying.add(rel);
       }
@@ -995,7 +1004,7 @@ export class NotesSync {
    * written; answers whether it did. A write that would drop a held comment's markers stops the note. The swap leaves the
    * earlier file aside, watched for a late save into it; a save that came in between is taken as the next save.
    */
-  async #write(st: NoteState, expected: string, file: string, server: string): Promise<boolean> {
+  async #write(st: NoteState, expected: string, file: string, server: string | null): Promise<boolean> {
     const lost = heldLost(expected, file, st.heldComments ?? []);
     if (lost) {
       await this.stop(st, 'writing the app\'s changes into the file would drop the place of a comment the app does not hold (' + lost + ')');
@@ -1009,7 +1018,8 @@ export class NotesSync {
       return false;
     }
     const prior = { file: st.agreedFile, server: st.agreedServer };
-    st.watch = { aside: '', hash: hashOf(raw), until: 0, wrote: file, prior, next: { file, server } };
+    // A change to the file alone (server null) agrees on nothing: the next sync sends it.
+    st.watch = { aside: '', hash: hashOf(raw), until: 0, wrote: file, prior, next: server === null ? prior : { file, server }, ...(server === null ? { fileOnly: true } : {}) };
     const done = swapFile(this.root, st.rel, file, expected, (aside) => {
       st.watch!.aside = aside;
       this.save(st);
@@ -1034,20 +1044,32 @@ export class NotesSync {
       // Ours does not stand, or stands over a save that came in between: that save is the next one, and when ours
       // stands the server's changes go into the file over ours afterwards.
       st.watch = undefined;
-      if (done.displaced !== undefined) this.#takeEarlier(st, done.displaced, stands ? { file, server } : undefined);
       if (done.aside) this.versions.keep(st.docId, done.aside);
+      if (done.displaced !== undefined && server === null && stands) {
+        this.versions.save(st.docId, done.displaced);
+        await this.stop(st, 'a save came in as the sync rewrote the picture names in the file; it is kept in the saved versions');
+        return false;
+      }
+      if (done.displaced !== undefined) this.#takeEarlier(st, done.displaced, stands && server !== null ? { file, server } : undefined);
       this.save(st);
       return false;
     }
-    st.agreedFile = file;
-    st.agreedServer = server;
-    st.known.push({ file, server, from: 'server' });
-    this.#stamp(st);
+    if (server !== null) {
+      st.agreedFile = file;
+      st.agreedServer = server;
+      st.known.push({ file, server, from: 'server' });
+      this.#stamp(st);
+    }
     st.watch = { ...st.watch, aside: done.aside!, placed: true, until: this.now() + LATE_SAVE_MS };
     this.versions.link(st.docId, done.aside!);
     this.save(st);
     if (this.fault !== 'no-late-check') await this.lateSave(st);
-    return st.agreedFile === file;
+    return server === null ? !st.stopped && !st.earlier : st.agreedFile === file;
+  }
+
+  /** Writes next over the note's file when it holds expected, agreeing on nothing: the next sync sends the change. */
+  rewrite(st: NoteState, expected: string, next: string): Promise<boolean> {
+    return this.#write(st, expected, next, null);
   }
 
   /** A save the sync found aside: it goes up next, against what was agreed before; after, when given, is agreed then. */
@@ -1074,10 +1096,10 @@ export class NotesSync {
         // Gone: handled below as a changed file.
       }
       const after = { file: w.wrote, server: w.next.server };
-      if (file === w.wrote) this.#takeEarlier(st, now, after);
+      if (file === w.wrote && !w.fileOnly) this.#takeEarlier(st, now, after);
       st.watch = undefined;
       rmSync(w.aside, { force: true });
-      if (file !== w.wrote) {
+      if (file !== w.wrote || w.fileOnly) {
         await this.stop(st, 'a program wrote into the earlier file after the sync replaced it, and the file changed since; the earlier one is kept in the saved versions');
         return false;
       }

@@ -73,13 +73,16 @@ export function tallyLine(tally: MediaTally): string {
   return 'notes sync: ' + tally.uploaded + ' picture(s) in' + last + '; ' + tally.waits + ' wait(s) for the upload limit, ' + s(tally.waitedMs) + ' s in all';
 }
 
+/** A timer, ended early by the signal; it leaves no listener behind either way. */
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
+    const done = () => {
       clearTimeout(t);
+      signal?.removeEventListener('abort', done);
       resolve();
-    }, { once: true });
+    };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
   });
 }

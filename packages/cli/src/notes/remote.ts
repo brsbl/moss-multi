@@ -87,8 +87,12 @@ const rowOf = (row: { id: string; title: string; createdAt?: number; updatedAt: 
   ...(typeof row.commentsAt === 'number' ? { commentsAt: row.commentsAt } : {}),
 });
 
-export function restRemote(client: Api, cacheSize = 2000): NotesRemote {
+/** The conversion cache holds at most this many bytes of answers. */
+export const CONVERT_CACHE_BYTES = 16 * 1024 * 1024;
+
+export function restRemote(client: Api, cacheBytes = CONVERT_CACHE_BYTES): NotesRemote {
   const converted = new Map<string, string>();
+  let held = 0;
   const decoder = new TextDecoder();
   return {
     async docs() {
@@ -166,7 +170,13 @@ export function restRemote(client: Api, cacheSize = 2000): NotesRemote {
       }
       const out = await client.convert(file, moss).catch(rethrowLimit);
       converted.set(key, out);
-      if (converted.size > cacheSize) converted.delete(converted.keys().next().value!);
+      held += out.length;
+      // The oldest answers go once the cache holds more than its bytes.
+      for (const [k, v] of converted) {
+        if (held <= cacheBytes || converted.size === 1) break;
+        converted.delete(k);
+        held -= v.length;
+      }
       return out;
     },
     async comment(id, text, quote) {

@@ -55,12 +55,22 @@ export interface MediaContext {
   newNames?: boolean;
   /** Names the server gave the note: never uploaded under them. */
   fromServer?: (name: string) => boolean;
+  /**
+   * The note's media as last synced, kept by the caller (outside a workspace). With it, a local file goes up only as a
+   * proven change: one the record holds, changed since, or a name the doc does not hold yet. A local file under a name
+   * the doc holds other bytes for, that the record does not know, is reported and neither side changes.
+   */
+  record?: Record<string, MediaState>;
+  /** Writes the note's text with its references moved, over expected; the workspace's own write when absent. */
+  write?: (next: string, expected: string) => Promise<boolean>;
 }
 
 export interface MediaStep {
   results: SyncResult[];
   /** Files the server stored under another name; the note file now references the new names. */
   renames: Map<string, string>;
+  /** The media record after the step. */
+  record: Record<string, MediaState>;
 }
 
 /** A media name or folder as the volume compares it: one Unicode form, and one case where the volume folds case. */
@@ -134,8 +144,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const renames = new Map<string, string>();
   const original = readConfined(root, file);
   const text = original.toString('utf8');
-  const tracked = isWorkspace(root);
-  const record = tracked ? readMediaRecord(root, docId) : {};
+  const tracked = !ctx.record && isWorkspace(root);
+  const record = ctx.record ? { ...ctx.record } : tracked ? readMediaRecord(root, docId) : {};
   const before = JSON.stringify(record);
   const note = confined(root, file);
   const dir = join(dirname(note), ASSET_DIR);
@@ -168,6 +178,10 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       if (bytes && hash) {
         if (remote === hash) {
           record[name] = state(hash);
+          continue;
+        }
+        if (ctx.record && remote !== null && !known) {
+          failed(`${rel} is another file than the doc's picture of that name, and neither is known to have changed, so neither was changed; give one of them another name`);
           continue;
         }
         served ??= tracked ? taintCheck(root) : () => null;
@@ -260,7 +274,8 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
     try {
       // The names the server gave are the server's: recorded before the note references them.
       if (tracked) taintNames(root, note, renames.values());
-      writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+      if (!ctx.write) writeConfined(root, file, Buffer.from(rewriteRefs(text, renames)), sha256Hex(original));
+      else if (!(await ctx.write(rewriteRefs(text, renames).replace(/\r\n?/g, '\n'), text.replace(/\r\n?/g, '\n')))) throw new CliError(1, 'changed');
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
       // Edited meanwhile: the next pass finds the uploaded bytes bound under the new name and moves the references then.
@@ -268,7 +283,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       renames.clear();
     }
   }
-  return { results, renames };
+  return { results, renames, record };
 }
 
 /** The size and mtime of a regular file at `rel`, or null when there is none; a link or a path outside is refused. */

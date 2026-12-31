@@ -144,7 +144,7 @@ export async function notesCommand(args: string[], deps: NotesDeps): Promise<num
     // The service waits out the upload limit itself, counting each wait for her log.
     const client = deps.api(signal, { uploadRetries: 0 });
     const sync = open(client, confirmed);
-    const service = new NotesService({ sync, client, signal, log: deps.stderr });
+    const service = new NotesService({ sync, client, signal, lock, log: deps.stderr });
     if (sub === 'sync') {
       await service.pass();
       for (const n of sync.notices) deps.stderr(n.rel + ': ' + n.message);
