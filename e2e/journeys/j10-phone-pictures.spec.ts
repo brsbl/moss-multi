@@ -52,6 +52,17 @@ async function clearOfPicture(lightbox: Locator): Promise<void> {
   }
 }
 
+/** The close button is drawn no bigger than 32px, on the count's line, and a touch 5px past its edge still lands on it. */
+async function quietClose(lightbox: Locator): Promise<void> {
+  const close = lightbox.getByRole('button', { name: 'Close lightbox' });
+  const box = (await close.boundingBox())!;
+  const count = (await lightbox.locator('[data-lightbox-count]').boundingBox())!;
+  expect(Math.max(box.width, box.height), 'the close button is drawn small').toBeLessThanOrEqual(32.5);
+  expect(Math.abs(box.y + box.height / 2 - (count.y + count.height / 2)), 'the close button sits on the count\'s line').toBeLessThanOrEqual(1);
+  const reached = await close.evaluate((button, at) => button.contains(document.elementFromPoint(at.x, at.y)), { x: box.x - 5, y: box.y + box.height / 2 });
+  expect(reached, 'its touch area reaches past its drawn edge').toBe(true);
+}
+
 const center = async (target: Locator): Promise<{ x: number; y: number }> => {
   const box = (await target.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -122,6 +133,7 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   await expect(lightbox.getByRole('button', { name: 'Next image' })).toBeHidden();
   await expect(lightbox.getByRole('button', { name: 'Previous image' })).toBeHidden();
   await clearOfPicture(lightbox);
+  await quietClose(lightbox);
   expect(await backdropAlpha(lightbox), 'the backdrop').toBeGreaterThanOrEqual(0.9);
 
   if (browserName === 'chromium') {
