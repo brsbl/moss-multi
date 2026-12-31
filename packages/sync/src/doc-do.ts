@@ -57,6 +57,7 @@ import { captureContent, restoreContent, type RestoredSpans, type VersionContent
 import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type RestoredItems, type Remover } from './doc/removals.ts';
 import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
+import { OpAnswers } from './doc/op-answers.ts';
 import { landPush } from './push.ts';
 import { decodeRestoreBase, StaleBase, type DecodedBase } from './restore-base.ts';
 import {
@@ -164,6 +165,8 @@ export interface CreateDocInput {
   /** Moss's comments.json for `markdown`'s `%%m:` markers (moss interchange); records are authored by `author`. */
   comments?: Record<string, unknown>;
   author?: string;
+  /** The client's id for this create (A§17): a create sent again under it is answered with the note it made. */
+  opId?: string;
 }
 
 /** What a recheck revokes (A§5.1, A§8): principals and share tokens close 4403, sessions 4402. */
@@ -608,6 +611,7 @@ export class DocDO extends YServer<SyncEnv> {
   /** People one of whose sockets showed the note in a pane during this visit (A§14): their leaving is seeing it. */
   readonly #viewed = new Set<string>();
   #bases: BaseCache | null = null;
+  #ops: OpAnswers<PushVerdict> | null = null;
   /** Updates since the last auto version, and who made them; persisted in meta so a wake keeps them (A§14). */
   #versionUpdates = 0;
   #stagedRetry: ReturnType<typeof setTimeout> | null = null;
@@ -650,6 +654,7 @@ export class DocDO extends YServer<SyncEnv> {
     this.#versions = new VersionStore(this.ctx.storage.sql, this.name, () => Doc.versionBlobs(this.env), Doc.versionSpillBytes,
       (run) => this.ctx.storage.transactionSync(run), () => Doc.versionBounds);
     this.#bases = new BaseCache(this.ctx.storage.sql);
+    this.#ops = new OpAnswers(this.ctx.storage.sql);
     this.#removals = new Removals(new RemovalLog(this.ctx.storage.sql, () => Doc.removalBounds), {
       capture: () => this.#capture(),
       saveBefore: (content, at) => this.#saveBefore(content, at),
@@ -1475,6 +1480,8 @@ export class DocDO extends YServer<SyncEnv> {
     }
     // POST /api/docs wrote a provisional row; the title and its filename arrive through the projection.
     if (title) this.#writeTitle(store, title);
+    // Written, not yet finished: a create sent again writes the same note over it and finishes it.
+    store.setMeta('create-written', '1');
     // Taken before the first await, so no later write can reach it.
     const markdown = exportDocMarkdown(this.document, this.name);
     this.#exported = markdown;
@@ -1483,9 +1490,35 @@ export class DocDO extends YServer<SyncEnv> {
     store.setMeta('owner', input.ownerId);
     if (!title) this.#projections?.initializeEmpty();
     await this.#projections?.flush();
+    const hash = await sha256Hex(markdown);
+    if (input.opId) {
+      store.setMeta('create-op', input.opId);
+      store.setMeta('create-hash', hash);
+    }
     store.setMeta('created', '1');
-    this.#bases?.put(await sha256Hex(markdown), markdown);
+    this.#bases?.put(hash, markdown);
     return markdown;
+  }
+
+  /**
+   * How far a create got, for POST /api/docs: `empty` (nothing written, so its row may go), `partial` (written, not
+   * finished: a create sent again finishes it) or `created`; with the op id the create was made under.
+   */
+  async createState(): Promise<{ state: 'empty' | 'partial' | 'created'; opId: string | null }> {
+    const store = await this.#ready();
+    const state = store.meta('created') !== null ? 'created' : store.meta('create-written') !== null ? 'partial' : 'empty';
+    return { state, opId: store.meta('create-op') };
+  }
+
+  /**
+   * The created revision's export for a create sent again under `opId`, the answer it was first given; null when the
+   * note was made under another op id or none, or not yet; `content` null once that export has left the base cache.
+   */
+  async createdUnder(opId: string): Promise<{ content: string | null } | null> {
+    const store = await this.#ready();
+    if (store.meta('created') === null || store.meta('create-op') !== opId) return null;
+    const hash = store.meta('create-hash');
+    return { content: hash ? (this.#bases?.get(hash) ?? null) : null };
   }
 
   /**
@@ -1909,6 +1942,7 @@ export class DocDO extends YServer<SyncEnv> {
     this.#suggestions?.write(() => this.document.getMap(SUGGESTIONS).clear());
     store.setMeta('folder', input.folderId);
     store.setMeta('owner', input.ownerId);
+    store.setMeta('create-written', '1');
     await this.#projections?.flush();
     store.setMeta('created', '1');
   }
@@ -2076,6 +2110,8 @@ export class DocDO extends YServer<SyncEnv> {
   async push(input: {
     newText: string; baseHash: string; baseText?: string; force?: boolean; suggest?: boolean; authorName?: string;
     presence?: { id: string; name: string }; reviewer: Reviewer; actor?: CommentActor;
+    /** The client's id for this push: sent again under it, a push that landed is answered as it was, never landed twice. */
+    opId?: string;
   }): Promise<PushVerdict> {
     const store = await this.#ready();
     const bases = this.#bases;
@@ -2084,45 +2120,69 @@ export class DocDO extends YServer<SyncEnv> {
     if (supplied !== null) {
       if ((await sha256Hex(supplied)) !== input.baseHash) return { ok: false, status: 400, reason: 'base-mismatch' };
     }
+    // The request an op id stands for: the same id with another text, base or mode is refused.
+    const fingerprint = input.opId ? await sha256Hex(JSON.stringify([input.newText, input.baseHash, input.suggest === true, input.force === true])) : '';
     const landed = { changed: false };
+    // The note as it was, kept as a version before a push that replaces most of it or moves its blocks.
+    let before: VersionContent | undefined;
     const verdict = await this.#review(input, input.suggest ? 'suggester' : 'editor', (reviewer): PushVerdict => {
-      const base = supplied ?? bases.get(input.baseHash);
-      if (base === null) return { ok: false, status: 409, reason: 'base-missing' };
-      try {
-        if (input.suggest) {
-          const suggested = this.#suggestPush(reviewer, input.authorName ?? reviewer.id, { base, newText: input.newText, force: input.force === true });
-          if (suggested.ok && suggested.suggestionId) {
-            if (supplied !== null) bases.put(input.baseHash, supplied);
-            landed.changed = true;
-          }
-          return suggested;
-        }
-        const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
-          (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
-        // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
-        const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
-        const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
-        if (!outcome.ok) {
-          return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
-        }
-        if (supplied !== null) bases.put(input.baseHash, supplied);
-        landed.changed = outcome.changed;
-        if (outcome.changed) {
-          this.#comments?.flush();
-          this.#projections?.touch();
-          this.#removals?.log.changed(reviewer.id, Date.now());
-          if (!this.#versionAuthors.has(reviewer.id)) {
-            this.#versionAuthors.add(reviewer.id);
-            store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
-          }
-        }
-        return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
-      } catch (error) {
-        if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
-        if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
-        throw error;
+      const ops = this.#ops;
+      if (input.opId && ops) {
+        const seen = ops.get(input.opId, reviewer.id, fingerprint);
+        if (seen.kind === 'answer') return seen.answer;
+        if (seen.kind === 'reused') return { ok: false, status: 409, reason: 'op-reused' };
       }
+      const once = (): PushVerdict => {
+        const base = supplied ?? bases.get(input.baseHash);
+        if (base === null) return { ok: false, status: 409, reason: 'base-missing' };
+        try {
+          if (input.suggest) {
+            const suggested = this.#suggestPush(reviewer, input.authorName ?? reviewer.id, { base, newText: input.newText, force: input.force === true });
+            if (suggested.ok && suggested.suggestionId) {
+              if (supplied !== null) bases.put(input.baseHash, supplied);
+              landed.changed = true;
+            }
+            return suggested;
+          }
+          const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true, keepBefore: () => { before ??= this.#capture(); } }, CLI_PUSH,
+            (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+          // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
+          const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
+          const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
+          if (!outcome.ok) {
+            return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
+          }
+          if (supplied !== null) bases.put(input.baseHash, supplied);
+          landed.changed = outcome.changed;
+          if (outcome.changed) {
+            this.#comments?.flush();
+            this.#projections?.touch();
+            this.#removals?.log.changed(reviewer.id, Date.now());
+            if (!this.#versionAuthors.has(reviewer.id)) {
+              this.#versionAuthors.add(reviewer.id);
+              store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
+            }
+          }
+          return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
+        } catch (error) {
+          if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
+          if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
+          throw error;
+        }
+      };
+      const verdict = once();
+      // Stored in the turn that landed the change, so an answer is never lost while its change stays.
+      if (input.opId && ops && verdict.ok && landed.changed) ops.put(input.opId, reviewer.id, fingerprint, verdict);
+      return verdict;
     });
+    if (landed.changed && before && this.#versions) {
+      try {
+        await this.#versions.add('auto', before, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
+        await this.#versionsChanged();
+      } catch (error) {
+        console.error('DocDO could not keep the note as it was before a push', error);
+      }
+    }
     if (landed.changed && input.presence) this.#showAgent(input.presence);
     if (landed.changed && !input.suggest) await this.#autoVersion(store, input.reviewer.id);
     return verdict;

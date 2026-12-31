@@ -2,6 +2,9 @@
 import { MARKDOWN_MAX_BYTES, STATE_CAP_BYTES, STRUCT_CAP, TEXT_CHAR_CAP } from './limits.ts';
 import type { DocLimit } from './sync.ts';
 
+/** An op id a client chooses for a push or a create: 8 to 128 letters, digits, `-` and `_`. */
+export const OP_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
 export interface PushRequest {
   newText: string;
   /** sha-256 hex of the pulled base text. */
@@ -12,6 +15,11 @@ export interface PushRequest {
   suggest?: boolean;
   /** Push even when the change deletes most of the doc. */
   force?: boolean;
+  /**
+   * The client's id for this push, 8 to 128 of `A-Za-z0-9_-`: sent again under the same id, a push that landed is
+   * answered as it was and lands nothing more. The same id with another request is refused (`op-reused`).
+   */
+  opId?: string;
 }
 
 export type PushResponse =
@@ -20,6 +28,8 @@ export type PushResponse =
   | { ok: true; mode: 'suggest'; suggestionId: string; failedHunks?: string[] }
   | { ok: false; reason: 'degenerate'; deletedRatio: number }
   | { ok: false; reason: 'base-missing' }
+  /** The op id was already used for another request, or by someone else: nothing landed. */
+  | { ok: false; reason: 'op-reused' }
   /** The result would differ from the merged file somewhere (the converter cannot store a block exactly): nothing landed. */
   | { ok: false; reason: 'push-unverified'; message: string }
   /** The suggestion ingest refused the change (a cap, or a change a suggestion cannot hold): nothing was suggested. */
