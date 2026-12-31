@@ -1,8 +1,352 @@
 diff --git a/dist/yjs.cjs b/dist/yjs.cjs
-index 5b5690eb2f172cd99d244ff33394ff59f44fe103..84e0502914e51d7db1b51d377b050a712fd6a31f 100644
+index 5b5690eb2f172cd99d244ff33394ff59f44fe103..5651babca3857214309adcd6696103ae410db7ae 100644
 --- a/dist/yjs.cjs
 +++ b/dist/yjs.cjs
-@@ -3246,22 +3246,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -257,11 +257,11 @@ const createDeleteSetFromStructStore = ss => {
+     const dsitems = [];
+     for (let i = 0; i < structs.length; i++) {
+       const struct = structs[i];
+-      if (struct.deleted) {
++      if (isNamed(struct)) { // moss-multi patch (T9.57): a spared home is named too
+         const clock = struct.id.clock;
+         let len = struct.length;
+         if (i + 1 < structs.length) {
+-          for (let next = structs[i + 1]; i + 1 < structs.length && next.deleted; next = structs[++i + 1]) {
++          for (let next = structs[i + 1]; i + 1 < structs.length && isNamed(next); next = structs[++i + 1]) {
+             len += next.length;
+           }
+         }
+@@ -329,6 +329,263 @@ const readDeleteSet = decoder => {
+  * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
+  */
+ 
++// moss-multi patch (T9.57) KEEP_AT_MERGE: a delete removes what its author's copy held, and nothing else.
++//
++// A "home" is a text type embedded in a sequence (a block of the note: a Y.XmlText in its parent's text). Yjs deleted
++// every child a home had when a delete of it arrived, and every child that arrived later, so text typed into a block
++// while someone else deleted it was destroyed on every copy. The rule here, a function of two sets that only grow
++// (the structs a copy holds and the ids its delete sets have named), so every copy that holds the same sets reads the
++// same note whatever order they arrived in:
++//
++//   a home is deleted  <=>  it is named AND none of its sequence children is live
++//
++// - A delete made on this copy (the Yjs API) still deletes a home with everything in it: the author saw all of it,
++//   and every child is named in the update it sends.
++// - A delete set that arrives names ids only. A named home that still holds a live child is "spared": it stays, marked
++//   NAMED, with its attributes. It dies as soon as its last live child is deleted.
++// - A child that arrives under a deleted home revives that home (and its deleted ancestors), with its attributes.
++// - A home, the items in it and its current attributes are never collected into GC structs (text content still is),
++//   so a late child can always find its parent and a revived home still knows what it was.
++// - NAMED homes are written into every delete set this copy encodes, so the name reaches every copy.
++const NAMED_BIT = 16; // Item.info bit 5: named in a delete set, alive because it holds content the deleter never saw
++const DELETED_BIT = 4; // Item.info bit 3
++const DIED_HERE_BIT = 32; // Item.info bit 6: this copy's own change ended the home (a bit, not a property: no Item grows a field)
++
++/** @param {any} struct */
++const isHome = struct => struct.constructor === Item && struct.parentSub === null && struct.content.constructor === ContentType && struct.content.type instanceof YText;
++/** @param {any} type */
++const isHomeType = type => type !== null && type._item != null && isHome(type._item);
++/** @param {any} struct */
++const isNamedLive = struct => struct.constructor === Item && (struct.info & NAMED_BIT) !== 0 && !struct.deleted;
++/** Named, as a delete set must carry it: deleted, or spared. @param {any} struct */
++const isNamed = struct => struct.deleted || (struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
++/** A deleted item whose content must outlive the delete: a home, or the current value of a home's attribute. @param {any} item */
++/** The homes collectHomes is collecting now, whose retention it lifts. @type {Set<any>|null} */
++let collecting = null;
++/** The home an item is, or holds an attribute of. @param {any} item */
++const homeOf = item => isHome(item) ? item : (item.parentSub !== null && item.parent !== null && item.parent._item != null ? item.parent._item : null);
++const isRetained = item => !(collecting !== null && collecting.has(homeOf(item))) && (isHome(item) || (item.parentSub !== null && item.right === null && item.content.constructor !== ContentType && isHomeType(item.parent)));
++
++/**
++ * moss-multi patch (T9.57): collects dead homes in place, as published Yjs would have when they died: each home stays a
++ * deleted item and everything in it becomes GC structs. The host calls it once no copy can still put text into them
++ * (every window confirmed their death, or gave up). Writes nothing and emits nothing: no update, no event.
++ * @param {Doc} doc @param {Array<any>} homes
++ * @return {number} how many it collected
++ */
++const collectHomes = (doc, homes) => {
++  const ds = new DeleteSet();
++  const add = (/** @type {any} */ item) => addToDeleteSet(ds, item.id.client, item.id.clock, item.length);
++  const walk = (/** @type {any} */ type) => {
++    for (let child = type._start; child !== null; child = child.right) {
++      add(child);
++      if (child.content.constructor === ContentType) {
++        walk(child.content.type);
++      }
++    }
++    type._map.forEach((/** @type {any} */ entry) => {
++      for (let at = entry; at !== null; at = at.left) {
++        add(at);
++        if (at.content.constructor === ContentType) {
++          walk(at.content.type);
++        }
++      }
++    });
++  };
++  collecting = new Set();
++  let count = 0;
++  try {
++    for (let i = 0; i < homes.length; i++) {
++      const home = homes[i];
++      if (!isHome(home) || !home.deleted || (home.info & NAMED_BIT) !== 0) {
++        continue
++      }
++      collecting.add(home);
++      add(home);
++      walk(home.content.type);
++      count++;
++    }
++    if (count > 0) {
++      sortAndMergeDeleteSet(ds);
++      tryGcDeleteSet(ds, doc.store, doc.gcFilter);
++      tryMergeDeleteSet(ds, doc.store);
++    }
++  } finally {
++    collecting = null;
++  }
++  return count
++};
++
++/** @param {any} type */
++const hasLiveChild = type => {
++  for (let child = type._start; child !== null; child = child.right) {
++    if (!child.deleted && child.countable) {
++      return true
++    }
++  }
++  return false
++};
++
++/** Takes one single-clock entry out of an unsorted delete set. @param {any} ds @param {any} id */
++const dropFromDeleteSet = (ds, id) => {
++  const items = ds.clients.get(id.client);
++  if (items === undefined) {
++    return false
++  }
++  for (let i = items.length - 1; i >= 0; i--) {
++    if (items[i].clock === id.clock && items[i].len === 1) {
++      items.splice(i, 1);
++      if (items.length === 0) {
++        ds.clients.delete(id.client);
++      }
++      return true
++    }
++  }
++  return false
++};
++
++/** An item deleted before this transaction is live again in it. @param {any} transaction @param {any} item */
++const markRevived = (transaction, item) => {
++  item.info &= ~DELETED_BIT;
++  if (!dropFromDeleteSet(transaction.deleteSet, item.id)) {
++    (transaction._revived || (transaction._revived = new Set())).add(item);
++  }
++};
++
++/** The current value of each attribute of a live home is live. @param {any} transaction @param {any} item @param {boolean} announce */
++const restoreAttributes = (transaction, item, announce) => {
++  const type = item.content.type;
++  type._map.forEach((/** @type {any} */ entry, /** @type {any} */ key) => {
++    if (entry.deleted && entry.content.constructor !== ContentDeleted && entry.content.constructor !== ContentType) {
++      markRevived(transaction, entry);
++      if (announce) {
++        addChangedTypeToTransaction(transaction, type, key);
++      }
++    }
++  });
++};
++
++/**
++ * A child arrived under deleted home `item`: the home, and each deleted home above it, is live again.
++ * False when something above it is deleted and is not a home (a replaced map value): the child is then deleted.
++ * @param {any} transaction @param {any} item
++ */
++const reviveHome = (transaction, item) => {
++  if (!isHome(item)) {
++    return false
++  }
++  const parent = item.parent;
++  const above = parent._item;
++  if (above !== null && above.deleted && !reviveHome(transaction, above)) {
++    return false
++  }
++  markRevived(transaction, item);
++  item.info |= NAMED_BIT;
++  if (item.countable) {
++    parent._length += item.length;
++  }
++  if (parent._searchMarker) {
++    parent._searchMarker.length = 0;
++  }
++  // Its own index cache dates from before it was deleted; nothing kept it current while it was.
++  if (item.content.type._searchMarker) {
++    item.content.type._searchMarker.length = 0;
++  }
++  addChangedTypeToTransaction(transaction, parent, null);
++  restoreAttributes(transaction, item, false);
++  (transaction._kept || (transaction._kept = new Set())).add(item);
++  return true
++};
++
++/**
++ * True when a child put back into deleted home `item` would revive it (`reviveHome`): it, and every deleted item above
++ * it, is a home whose content was never collected.
++ * @param {any} item
++ */
++const canReviveHome = item => {
++  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
++    if (!isHome(at)) {
++      return false
++    }
++  }
++  return true
++};
++
++/** A delete set names `struct`. @param {any} transaction @param {any} struct */
++const deleteNamed = (transaction, struct) => {
++  if (isHome(struct)) {
++    // Already named and spared: a copy syncing again names it again, which changes nothing. Its last child's delete
++    // queues it to be decided again.
++    if ((struct.info & NAMED_BIT) !== 0) {
++      return
++    }
++    struct.info |= NAMED_BIT;
++    (transaction._named || (transaction._named = new Set())).add(struct);
++    (transaction._namedNow || (transaction._namedNow = [])).push(struct);
++  } else if (struct.constructor === Item && struct.parentSub !== null && struct.right === null && struct.content.constructor !== ContentType && isHomeType(struct.parent)) {
++    // The current value of a home's attribute follows its home.
++    (transaction._namedAttrs || (transaction._namedAttrs = [])).push(struct);
++  } else {
++    struct.delete(transaction);
++  }
++};
++
++/**
++ * Decides every named home this transaction touched: deleted when no child of it is live, spared otherwise.
++ * @param {any} transaction
++ */
++const settleNamed = transaction => {
++  while (transaction._named !== null && transaction._named.size > 0) {
++    const round = transaction._named;
++    transaction._named = null;
++    round.forEach((/** @type {any} */ item) => {
++      if (item.deleted || (item.info & NAMED_BIT) === 0) {
++        return
++      }
++      if (hasLiveChild(item.content.type)) {
++        restoreAttributes(transaction, item, true);
++        (transaction._kept || (transaction._kept = new Set())).add(item);
++      } else {
++        item.info &= ~NAMED_BIT;
++        item.delete(transaction); // its attributes go with it; a NAMED home above it is looked at in the next round
++        if (transaction._localDeaths === true) {
++          item.info |= DIED_HERE_BIT;
++        }
++      }
++    });
++  }
++  const attrs = transaction._namedAttrs;
++  if (attrs !== null) {
++    transaction._namedAttrs = null;
++    for (let i = 0; i < attrs.length; i++) {
++      const entry = attrs[i];
++      const home = entry.parent._item;
++      if (!entry.deleted && !home.deleted && (home.info & NAMED_BIT) === 0) {
++        entry.delete(transaction); // an attribute deleted on its own, in a home nobody named
++      }
++    }
++  }
++};
++
++/** The ids this transaction's update must name beside its deletes: each home a delete set named and this copy spared. @param {any} transaction */
++const sparedDeleteSet = transaction => {
++  const namedNow = transaction._namedNow;
++  if (namedNow === null) {
++    return null
++  }
++  let ds = null;
++  for (let i = 0; i < namedNow.length; i++) {
++    const item = namedNow[i];
++    if (isNamedLive(item)) {
++      if (ds === null) {
++        ds = new DeleteSet();
++      }
++      addToDeleteSet(ds, item.id.client, item.id.clock, item.length);
++    }
++  }
++  return ds
++};
++
+ /**
+  * @param {DSDecoderV1 | DSDecoderV2} decoder
+  * @param {Transaction} transaction
+@@ -374,7 +631,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+               if (clockEnd < struct.id.clock + struct.length) {
+                 structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
+               }
+-              struct.delete(transaction);
++              deleteNamed(transaction, struct); // moss-multi patch (T9.57)
+             }
+           } else {
+             break
+@@ -3152,6 +3409,21 @@ class Transaction {
+      * @type {boolean}
+      */
+     this._needFormattingCleanup = false;
++    // moss-multi patch (T9.57): named homes still to decide, the ones a delete set named in this transaction, named
++    // attributes of homes, and the items that were deleted before this transaction and are live again in it.
++    /** @type {Set<any>|null} */
++    this._named = null;
++    /** @type {Array<any>|null} */
++    this._namedNow = null;
++    /** @type {Array<any>|null} */
++    this._namedAttrs = null;
++    /** moss-multi patch (T9.57): set on the follow-up that settles a local transaction's named homes. */
++    this._localDeaths = false;
++    /** @type {Set<any>|null} */
++    this._revived = null;
++    // Homes this transaction spared or revived: words kept that their deleter never saw. The host reads it.
++    /** @type {Set<any>|null} */
++    this._kept = null;
+   }
+ }
+ 
+@@ -3161,12 +3433,13 @@ class Transaction {
+  * @return {boolean} Whether data was written.
+  */
+ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+-  if (transaction.deleteSet.clients.size === 0 && !map__namespace.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
++  const spared = sparedDeleteSet(transaction); // moss-multi patch (T9.57)
++  if (spared === null && transaction.deleteSet.clients.size === 0 && !map__namespace.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
+     return false
+   }
+   sortAndMergeDeleteSet(transaction.deleteSet);
+   writeStructsFromTransaction(encoder, transaction);
+-  writeDeleteSet(encoder, transaction.deleteSet);
++  writeDeleteSet(encoder, spared === null ? transaction.deleteSet : mergeDeleteSets([transaction.deleteSet, spared]));
+   return true
+ };
+ 
+@@ -3180,7 +3453,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+  */
+ const addChangedTypeToTransaction = (transaction, type, parentSub) => {
+   const item = type._item;
+-  if (item === null || (item.id.clock < (transaction.beforeState.get(item.id.client) || 0) && !item.deleted)) {
++  // moss-multi patch (T9.57): a home revived in this transaction reads as inserted, so it has no event of its own.
++  if (item === null || (item.id.clock < (transaction.beforeState.get(item.id.client) || 0) && !item.deleted && !(transaction._revived !== null && transaction._revived.has(item)))) {
+     map__namespace.setIfUndefined(transaction.changed, type, set__namespace.create).add(parentSub);
+   }
+ };
+@@ -3233,7 +3507,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+         if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
+           break
+         }
+-        if (struct instanceof Item && struct.deleted && !struct.keep && gcFilter(struct)) {
++        if (struct instanceof Item && struct.deleted && !struct.keep && gcFilter(struct) && !isRetained(struct)) { // moss-multi patch (T9.57)
+           struct.gc(store, false);
+         }
+       }
+@@ -3246,22 +3520,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -51,11 +395,625 @@ index 5b5690eb2f172cd99d244ff33394ff59f44fe103..84e0502914e51d7db1b51d377b050a71
    });
  };
  
+@@ -3287,6 +3575,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+     const ds = transaction.deleteSet;
+     const mergeStructs = transaction._mergeStructs;
+     try {
++      // moss-multi patch (T9.57)
++      if (transaction._named !== null || transaction._namedAttrs !== null) {
++        if (transaction.local && transaction._named !== null) {
++          const named = transaction._named;
++          transaction._named = null;
++          transact(doc, tr => {
++            // moss-multi patch (T9.57): a home that dies here died of this copy's own change.
++            tr._localDeaths = true;
++            named.forEach((/** @type {any} */ item) => (tr._named || (tr._named = new Set())).add(item));
++          }, null, false);
++        }
++        settleNamed(transaction);
++      }
+       sortAndMergeDeleteSet(ds);
+       transaction.afterState = getStateVector(transaction.doc.store);
+       doc.emit('beforeObserverCalls', [transaction, doc]);
+@@ -3554,11 +3855,22 @@ const popStackItem = (undoManager, stack, eventType) => {
+       // parents, so we have more information available when items are filtered.
+       for (let i = itemsToDelete.length - 1; i >= 0; i--) {
+         const item = itemsToDelete[i];
++        // moss-multi patch (T9.57): every other copy keeps the only value of a kept home's attribute, so this one does too.
++        // The step is still spent: the undo does not run on into the one before.
++        if (item.parentSub !== null && item.right === null && item.left === null && isHomeType(item.parent) && (item.parent._item.info & NAMED_BIT) !== 0) {
++          performedChange = true;
++          continue
++        }
+         if (undoManager.deleteFilter(item)) {
+           item.delete(transaction);
+           performedChange = true;
+         }
+       }
++      // moss-multi patch (T9.57): the host tidies what the step left, inside the same transaction, so the stack item
++      // of the step holds it and nothing the host writes after the step clears the other stack.
++      if (typeof /** @type {any} */ (undoManager)._tidy === 'function') {
++        /** @type {any} */ (undoManager)._tidy(transaction);
++      }
+       undoManager.currStackItem = performedChange ? stackItem : null;
+     }
+     transaction.changed.forEach((subProps, type) => {
+@@ -4685,7 +4997,8 @@ class YEvent {
+    * @return {boolean}
+    */
+   adds (struct) {
+-    return struct.id.clock >= (this.transaction.beforeState.get(struct.id.client) || 0)
++    // moss-multi patch (T9.57): an item deleted before this transaction and live again in it reads as added.
++    return struct.id.clock >= (this.transaction.beforeState.get(struct.id.client) || 0) || (this.transaction._revived !== null && this.transaction._revived.has(struct))
+   }
+ 
+   /**
+@@ -9651,6 +9964,104 @@ const splitItem = (transaction, leftItem, diff) => {
+  */
+ const isDeletedByUndoStack = (stack, id) => array__namespace.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
+ 
++/**
++ * moss-multi patch (T9.57): `item` and every dead home above it are homes this copy's own changes ended, never collected
++ * here: the server holds such a home's insides while this window is open (keep-room.ts), so a redo may revive it.
++ * One a co-editor's change ended (a kept line whose last words they removed) may already be collected: it is copied.
++ * @param {any} item
++ */
++const diedHere = item => {
++  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
++    if (!isHome(at) || (at.info & DIED_HERE_BIT) === 0) {
++      return false
++    }
++  }
++  return true
++};
++
++/**
++ * moss-multi patch (T9.57): an empty line comes back as a copy (nothing in it would carry a revival to the others: a
++ * named home with no live child is deleted). When a later redo step puts something back inside that line, it goes into
++ * the home itself, while the window allows it (doc._redoInPlace) and the home died here, and the empty copy goes:
++ * words a co-editor typed into the home unseen then stand in the same line as hers. False when the copy is not one
++ * this window made and left empty.
++ * @param {Transaction} transaction @param {any} home
++ */
++const dropEmptyCopy = (transaction, home) => {
++  const doc = transaction.doc;
++  if (/** @type {any} */ (doc)._redoInPlace !== true || !isHome(home) || !diedHere(home)) {
++    return false
++  }
++  const copy = getItem(doc.store, home.redone);
++  if (!isHome(copy) || copy.deleted || copy.id.client !== doc.clientID || copy.redone !== null || hasLiveChild(copy.content.type)) {
++    return false
++  }
++  copy.delete(transaction);
++  home.redone = null;
++  return true
++};
++
++/** The homes a redo step puts something back inside, per step. @type {WeakMap<Set<any>, Set<any>>} */
++const insideOfStep = new WeakMap();
++/** moss-multi patch (T9.57): whether this redo step puts back a sequence child of `home`. @param {Set<any>} redoitems @param {any} home */
++const redoesInside = (redoitems, home) => {
++  let homes = insideOfStep.get(redoitems);
++  if (homes === undefined) {
++    homes = new Set();
++    redoitems.forEach((/** @type {any} */ struct) => {
++      if (struct.parentSub === null && struct.countable && struct.parent !== null && struct.parent._item != null) {
++        homes.add(struct.parent._item);
++      }
++    });
++    insideOfStep.set(redoitems, homes);
++  }
++  return homes.has(home)
++};
++
++/**
++ * moss-multi patch (T9.57): redoes a dead home as a copy in its place (and each dead home above it), and gives the copy
++ * the home's current attributes, which a kept home's death left in place and no undo step holds.
++ * @param {Transaction} transaction @param {Item} home @param {Set<Item>} redoitems @param {DeleteSet} itemsToDelete
++ * @param {boolean} ignoreRemoteMapChanges @param {any} um
++ * @return {Item|null}
++ */
++const redoHomeCopy = (transaction, home, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) => {
++  const copy = redoItem(transaction, home, redoitems, itemsToDelete, ignoreRemoteMapChanges, um);
++  if (copy === null) {
++    return null
++  }
++  copyAttributes(transaction, home, copy, redoitems);
++  return copy
++};
++
++/** Attribute values a home's copy took from the home: an older value the same redo step holds does not replace them. */
++const copiedAttributes = new WeakSet();
++
++/**
++ * moss-multi patch (T9.57): gives a dead home's copy the home's current attributes (some may have been set while it was
++ * kept, by a change no undo step of this copy holds).
++ * Every key, also one whose current value the redo step holds: a value under a dead home is not redone on its
++ * own (its parent is dead), so the copy would read without its type. redoItem then returns the copied value.
++ * @param {Transaction} transaction @param {Item} home @param {Item} copy @param {Set<any>} redoitems
++ */
++const copyAttributes = (transaction, home, copy, redoitems) => {
++  const from = /** @type {any} */ (home.content).type;
++  const to = /** @type {any} */ (copy.content).type;
++  from._map.forEach((/** @type {any} */ entry, /** @type {string} */ key) => {
++    if (to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
++      return
++    }
++    const values = entry.content.getContent();
++    if (values.length > 0) {
++      typeMapSet(transaction, to, key, values[values.length - 1]);
++      const set = to._map.get(key);
++      if (set) {
++        copiedAttributes.add(set);
++      }
++    }
++  });
++};
++
+ /**
+  * Redoes the effect of this operation.
+  *
+@@ -9673,6 +10084,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   if (redone !== null) {
+     return getItemCleanStart(transaction, redone)
+   }
++  // moss-multi patch (T9.57): an item of the step that is live again (a home kept for words its deleter never saw,
++  // and its attributes) is still here: what the step deleted inside it goes back into it in place, not into a copy.
++  if (!item.deleted) {
++    return item
++  }
++  // moss-multi patch (T9.57): while the window allows it (it sets doc._redoInPlace: its socket is live and a co-editor
++  // is in the note), a dead home whose insides this step puts back comes back to life in place, by them, not as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
++  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
++  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
++  if (redoitems.has(item) && /** @type {any} */ (doc)._redoInPlace === true && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
++    return item
++  }
+   let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
+   /**
+    * @type {Item|null}
+@@ -9686,10 +10109,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   if (parentItem !== null && parentItem.deleted === true) {
+     // try to undo parent if it will be undone anyway
+     if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
+-      return null
++      // moss-multi patch (T9.57): a character (or embed) whose home is deleted, by a delete this step does not hold
++      // (a kept line dies with its last character, by a delete no undo step holds; or a co-editor removed the line),
++      // goes back into a copy of that home made in its place, with its attributes. Never into the dead home itself:
++      // the server may have collected it once every copy confirmed its death.
++      // moss-multi patch (T9.57): while the window allows it, a child goes back into a home this copy's own change
++      // ended (its last words deleted, the home dying with them in the follow-up), reviving it in place, as when the
++      // step itself holds the home.
++      const inPlace = item.parentSub === null && item.countable && /** @type {any} */ (doc)._redoInPlace === true && isHome(parentItem) && diedHere(parentItem);
++      if (!inPlace) {
++        if (redoitems.has(parentItem) || item.parentSub !== null || !item.countable || !canReviveHome(parentItem) || redoHomeCopy(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null) {
++          return null
++        }
++      }
+     }
+-    while (parentItem.redone !== null) {
+-      parentItem = getItemCleanStart(transaction, parentItem.redone);
++    // moss-multi patch (T9.57): a dead home an earlier redo step put back as an empty copy takes this child itself.
++    if (!(item.parentSub === null && item.countable && parentItem.redone !== null && dropEmptyCopy(transaction, parentItem))) {
++      while (parentItem.redone !== null) {
++        parentItem = getItemCleanStart(transaction, parentItem.redone);
++      }
+     }
+   }
+   const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
+@@ -9731,6 +10169,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+     }
+   } else {
+     right = null;
++    // moss-multi patch (T9.57): the home's copy already holds this key's current value.
++    const current = parentType._map.get(item.parentSub);
++    if (current !== undefined && copiedAttributes.has(current)) {
++      return current
++    }
+     if (item.right && !ignoreRemoteMapChanges) {
+       left = item;
+       // Iterate right while right is in itemsToDelete
+@@ -9766,6 +10209,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   item.redone = nextId;
+   keepItem(redoneItem, true);
+   redoneItem.integrate(transaction, 0);
++  // moss-multi patch (T9.57): a dead home redone as a copy takes the home's current attributes.
++  if (isHome(item) && !redoneItem.deleted) {
++    copyAttributes(transaction, item, redoneItem, redoitems);
++  }
+   return redoneItem
+ };
+ 
+@@ -10047,9 +10494,17 @@ class Item extends AbstractStruct {
+       this.content.integrate(transaction, this);
+       // add parent to transaction.changed
+       addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
+-      if ((/** @type {AbstractType<any>} */ (this.parent)._item !== null && /** @type {AbstractType<any>} */ (this.parent)._item.deleted) || (this.parentSub !== null && this.right !== null)) {
+-        // delete if parent is deleted or if this is not the current attribute value of parent
++      if (this.parentSub !== null && this.right !== null) {
++        // delete if this is not the current attribute value of parent
+         this.delete(transaction);
++      } else if (/** @type {AbstractType<any>} */ (this.parent)._item !== null && /** @type {AbstractType<any>} */ (this.parent)._item.deleted) {
++        // moss-multi patch (T9.57): a sequence child that arrives under a deleted home revives it; anything else is
++        // deleted with its parent, as before.
++        if (this.parentSub === null && this.countable && !this.deleted && reviveHome(transaction, /** @type {AbstractType<any>} */ (this.parent)._item)) {
++          addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), null);
++        } else {
++          this.delete(transaction);
++        }
+       }
+     } else {
+       // parent is not defined. Integrate GC struct instead
+@@ -10149,6 +10604,12 @@ class Item extends AbstractStruct {
+       addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
+       addChangedTypeToTransaction(transaction, parent, this.parentSub);
+       this.content.delete(transaction);
++      // moss-multi patch (T9.57): whether this copy's own change ended the home, which only then redoes it in place.
++      if (transaction.local) this.info |= DIED_HERE_BIT; else this.info &= ~DIED_HERE_BIT;
++      // moss-multi patch (T9.57)
++      if (this.parentSub === null && parent._item != null && (parent._item.info & NAMED_BIT) !== 0 && !parent._item.deleted) {
++        (transaction._named || (transaction._named = new Set())).add(parent._item);
++      }
+     }
+   }
+ 
+@@ -10398,6 +10859,7 @@ exports.emptySnapshot = emptySnapshot;
+ exports.encodeRelativePosition = encodeRelativePosition;
+ exports.encodeSnapshot = encodeSnapshot;
+ exports.encodeSnapshotV2 = encodeSnapshotV2;
++exports.collectHomes = collectHomes;
+ exports.encodeStateAsUpdate = encodeStateAsUpdate;
+ exports.encodeStateAsUpdateV2 = encodeStateAsUpdateV2;
+ exports.encodeStateVector = encodeStateVector;
 diff --git a/dist/yjs.mjs b/dist/yjs.mjs
-index 10d633d8e71171b2702c45376553832504921877..67462f317e0de5da7e4ded5295d51554c4481245 100644
+index 10d633d8e71171b2702c45376553832504921877..4d91024093000694adeb172983ebe9e752442ef6 100644
 --- a/dist/yjs.mjs
 +++ b/dist/yjs.mjs
-@@ -3209,22 +3209,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+@@ -220,11 +220,11 @@ const createDeleteSetFromStructStore = ss => {
+     const dsitems = [];
+     for (let i = 0; i < structs.length; i++) {
+       const struct = structs[i];
+-      if (struct.deleted) {
++      if (isNamed(struct)) { // moss-multi patch (T9.57): a spared home is named too
+         const clock = struct.id.clock;
+         let len = struct.length;
+         if (i + 1 < structs.length) {
+-          for (let next = structs[i + 1]; i + 1 < structs.length && next.deleted; next = structs[++i + 1]) {
++          for (let next = structs[i + 1]; i + 1 < structs.length && isNamed(next); next = structs[++i + 1]) {
+             len += next.length;
+           }
+         }
+@@ -292,6 +292,263 @@ const readDeleteSet = decoder => {
+  * @todo YDecoder also contains references to String and other Decoders. Would make sense to exchange YDecoder.toUint8Array for YDecoder.DsToUint8Array()..
+  */
+ 
++// moss-multi patch (T9.57) KEEP_AT_MERGE: a delete removes what its author's copy held, and nothing else.
++//
++// A "home" is a text type embedded in a sequence (a block of the note: a Y.XmlText in its parent's text). Yjs deleted
++// every child a home had when a delete of it arrived, and every child that arrived later, so text typed into a block
++// while someone else deleted it was destroyed on every copy. The rule here, a function of two sets that only grow
++// (the structs a copy holds and the ids its delete sets have named), so every copy that holds the same sets reads the
++// same note whatever order they arrived in:
++//
++//   a home is deleted  <=>  it is named AND none of its sequence children is live
++//
++// - A delete made on this copy (the Yjs API) still deletes a home with everything in it: the author saw all of it,
++//   and every child is named in the update it sends.
++// - A delete set that arrives names ids only. A named home that still holds a live child is "spared": it stays, marked
++//   NAMED, with its attributes. It dies as soon as its last live child is deleted.
++// - A child that arrives under a deleted home revives that home (and its deleted ancestors), with its attributes.
++// - A home, the items in it and its current attributes are never collected into GC structs (text content still is),
++//   so a late child can always find its parent and a revived home still knows what it was.
++// - NAMED homes are written into every delete set this copy encodes, so the name reaches every copy.
++const NAMED_BIT = 16; // Item.info bit 5: named in a delete set, alive because it holds content the deleter never saw
++const DELETED_BIT = 4; // Item.info bit 3
++const DIED_HERE_BIT = 32; // Item.info bit 6: this copy's own change ended the home (a bit, not a property: no Item grows a field)
++
++/** @param {any} struct */
++const isHome = struct => struct.constructor === Item && struct.parentSub === null && struct.content.constructor === ContentType && struct.content.type instanceof YText;
++/** @param {any} type */
++const isHomeType = type => type !== null && type._item != null && isHome(type._item);
++/** @param {any} struct */
++const isNamedLive = struct => struct.constructor === Item && (struct.info & NAMED_BIT) !== 0 && !struct.deleted;
++/** Named, as a delete set must carry it: deleted, or spared. @param {any} struct */
++const isNamed = struct => struct.deleted || (struct.constructor === Item && (struct.info & NAMED_BIT) !== 0);
++/** A deleted item whose content must outlive the delete: a home, or the current value of a home's attribute. @param {any} item */
++/** The homes collectHomes is collecting now, whose retention it lifts. @type {Set<any>|null} */
++let collecting = null;
++/** The home an item is, or holds an attribute of. @param {any} item */
++const homeOf = item => isHome(item) ? item : (item.parentSub !== null && item.parent !== null && item.parent._item != null ? item.parent._item : null);
++const isRetained = item => !(collecting !== null && collecting.has(homeOf(item))) && (isHome(item) || (item.parentSub !== null && item.right === null && item.content.constructor !== ContentType && isHomeType(item.parent)));
++
++/**
++ * moss-multi patch (T9.57): collects dead homes in place, as published Yjs would have when they died: each home stays a
++ * deleted item and everything in it becomes GC structs. The host calls it once no copy can still put text into them
++ * (every window confirmed their death, or gave up). Writes nothing and emits nothing: no update, no event.
++ * @param {Doc} doc @param {Array<any>} homes
++ * @return {number} how many it collected
++ */
++const collectHomes = (doc, homes) => {
++  const ds = new DeleteSet();
++  const add = (/** @type {any} */ item) => addToDeleteSet(ds, item.id.client, item.id.clock, item.length);
++  const walk = (/** @type {any} */ type) => {
++    for (let child = type._start; child !== null; child = child.right) {
++      add(child);
++      if (child.content.constructor === ContentType) {
++        walk(child.content.type);
++      }
++    }
++    type._map.forEach((/** @type {any} */ entry) => {
++      for (let at = entry; at !== null; at = at.left) {
++        add(at);
++        if (at.content.constructor === ContentType) {
++          walk(at.content.type);
++        }
++      }
++    });
++  };
++  collecting = new Set();
++  let count = 0;
++  try {
++    for (let i = 0; i < homes.length; i++) {
++      const home = homes[i];
++      if (!isHome(home) || !home.deleted || (home.info & NAMED_BIT) !== 0) {
++        continue
++      }
++      collecting.add(home);
++      add(home);
++      walk(home.content.type);
++      count++;
++    }
++    if (count > 0) {
++      sortAndMergeDeleteSet(ds);
++      tryGcDeleteSet(ds, doc.store, doc.gcFilter);
++      tryMergeDeleteSet(ds, doc.store);
++    }
++  } finally {
++    collecting = null;
++  }
++  return count
++};
++
++/** @param {any} type */
++const hasLiveChild = type => {
++  for (let child = type._start; child !== null; child = child.right) {
++    if (!child.deleted && child.countable) {
++      return true
++    }
++  }
++  return false
++};
++
++/** Takes one single-clock entry out of an unsorted delete set. @param {any} ds @param {any} id */
++const dropFromDeleteSet = (ds, id) => {
++  const items = ds.clients.get(id.client);
++  if (items === undefined) {
++    return false
++  }
++  for (let i = items.length - 1; i >= 0; i--) {
++    if (items[i].clock === id.clock && items[i].len === 1) {
++      items.splice(i, 1);
++      if (items.length === 0) {
++        ds.clients.delete(id.client);
++      }
++      return true
++    }
++  }
++  return false
++};
++
++/** An item deleted before this transaction is live again in it. @param {any} transaction @param {any} item */
++const markRevived = (transaction, item) => {
++  item.info &= ~DELETED_BIT;
++  if (!dropFromDeleteSet(transaction.deleteSet, item.id)) {
++    (transaction._revived || (transaction._revived = new Set())).add(item);
++  }
++};
++
++/** The current value of each attribute of a live home is live. @param {any} transaction @param {any} item @param {boolean} announce */
++const restoreAttributes = (transaction, item, announce) => {
++  const type = item.content.type;
++  type._map.forEach((/** @type {any} */ entry, /** @type {any} */ key) => {
++    if (entry.deleted && entry.content.constructor !== ContentDeleted && entry.content.constructor !== ContentType) {
++      markRevived(transaction, entry);
++      if (announce) {
++        addChangedTypeToTransaction(transaction, type, key);
++      }
++    }
++  });
++};
++
++/**
++ * A child arrived under deleted home `item`: the home, and each deleted home above it, is live again.
++ * False when something above it is deleted and is not a home (a replaced map value): the child is then deleted.
++ * @param {any} transaction @param {any} item
++ */
++const reviveHome = (transaction, item) => {
++  if (!isHome(item)) {
++    return false
++  }
++  const parent = item.parent;
++  const above = parent._item;
++  if (above !== null && above.deleted && !reviveHome(transaction, above)) {
++    return false
++  }
++  markRevived(transaction, item);
++  item.info |= NAMED_BIT;
++  if (item.countable) {
++    parent._length += item.length;
++  }
++  if (parent._searchMarker) {
++    parent._searchMarker.length = 0;
++  }
++  // Its own index cache dates from before it was deleted; nothing kept it current while it was.
++  if (item.content.type._searchMarker) {
++    item.content.type._searchMarker.length = 0;
++  }
++  addChangedTypeToTransaction(transaction, parent, null);
++  restoreAttributes(transaction, item, false);
++  (transaction._kept || (transaction._kept = new Set())).add(item);
++  return true
++};
++
++/**
++ * True when a child put back into deleted home `item` would revive it (`reviveHome`): it, and every deleted item above
++ * it, is a home whose content was never collected.
++ * @param {any} item
++ */
++const canReviveHome = item => {
++  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
++    if (!isHome(at)) {
++      return false
++    }
++  }
++  return true
++};
++
++/** A delete set names `struct`. @param {any} transaction @param {any} struct */
++const deleteNamed = (transaction, struct) => {
++  if (isHome(struct)) {
++    // Already named and spared: a copy syncing again names it again, which changes nothing. Its last child's delete
++    // queues it to be decided again.
++    if ((struct.info & NAMED_BIT) !== 0) {
++      return
++    }
++    struct.info |= NAMED_BIT;
++    (transaction._named || (transaction._named = new Set())).add(struct);
++    (transaction._namedNow || (transaction._namedNow = [])).push(struct);
++  } else if (struct.constructor === Item && struct.parentSub !== null && struct.right === null && struct.content.constructor !== ContentType && isHomeType(struct.parent)) {
++    // The current value of a home's attribute follows its home.
++    (transaction._namedAttrs || (transaction._namedAttrs = [])).push(struct);
++  } else {
++    struct.delete(transaction);
++  }
++};
++
++/**
++ * Decides every named home this transaction touched: deleted when no child of it is live, spared otherwise.
++ * @param {any} transaction
++ */
++const settleNamed = transaction => {
++  while (transaction._named !== null && transaction._named.size > 0) {
++    const round = transaction._named;
++    transaction._named = null;
++    round.forEach((/** @type {any} */ item) => {
++      if (item.deleted || (item.info & NAMED_BIT) === 0) {
++        return
++      }
++      if (hasLiveChild(item.content.type)) {
++        restoreAttributes(transaction, item, true);
++        (transaction._kept || (transaction._kept = new Set())).add(item);
++      } else {
++        item.info &= ~NAMED_BIT;
++        item.delete(transaction); // its attributes go with it; a NAMED home above it is looked at in the next round
++        if (transaction._localDeaths === true) {
++          item.info |= DIED_HERE_BIT;
++        }
++      }
++    });
++  }
++  const attrs = transaction._namedAttrs;
++  if (attrs !== null) {
++    transaction._namedAttrs = null;
++    for (let i = 0; i < attrs.length; i++) {
++      const entry = attrs[i];
++      const home = entry.parent._item;
++      if (!entry.deleted && !home.deleted && (home.info & NAMED_BIT) === 0) {
++        entry.delete(transaction); // an attribute deleted on its own, in a home nobody named
++      }
++    }
++  }
++};
++
++/** The ids this transaction's update must name beside its deletes: each home a delete set named and this copy spared. @param {any} transaction */
++const sparedDeleteSet = transaction => {
++  const namedNow = transaction._namedNow;
++  if (namedNow === null) {
++    return null
++  }
++  let ds = null;
++  for (let i = 0; i < namedNow.length; i++) {
++    const item = namedNow[i];
++    if (isNamedLive(item)) {
++      if (ds === null) {
++        ds = new DeleteSet();
++      }
++      addToDeleteSet(ds, item.id.client, item.id.clock, item.length);
++    }
++  }
++  return ds
++};
++
+ /**
+  * @param {DSDecoderV1 | DSDecoderV2} decoder
+  * @param {Transaction} transaction
+@@ -337,7 +594,7 @@ const readAndApplyDeleteSet = (decoder, transaction, store) => {
+               if (clockEnd < struct.id.clock + struct.length) {
+                 structs.splice(index, 0, splitItem(transaction, struct, clockEnd - struct.id.clock));
+               }
+-              struct.delete(transaction);
++              deleteNamed(transaction, struct); // moss-multi patch (T9.57)
+             }
+           } else {
+             break
+@@ -3115,6 +3372,21 @@ class Transaction {
+      * @type {boolean}
+      */
+     this._needFormattingCleanup = false;
++    // moss-multi patch (T9.57): named homes still to decide, the ones a delete set named in this transaction, named
++    // attributes of homes, and the items that were deleted before this transaction and are live again in it.
++    /** @type {Set<any>|null} */
++    this._named = null;
++    /** @type {Array<any>|null} */
++    this._namedNow = null;
++    /** @type {Array<any>|null} */
++    this._namedAttrs = null;
++    /** moss-multi patch (T9.57): set on the follow-up that settles a local transaction's named homes. */
++    this._localDeaths = false;
++    /** @type {Set<any>|null} */
++    this._revived = null;
++    // Homes this transaction spared or revived: words kept that their deleter never saw. The host reads it.
++    /** @type {Set<any>|null} */
++    this._kept = null;
+   }
+ }
+ 
+@@ -3124,12 +3396,13 @@ class Transaction {
+  * @return {boolean} Whether data was written.
+  */
+ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+-  if (transaction.deleteSet.clients.size === 0 && !map.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
++  const spared = sparedDeleteSet(transaction); // moss-multi patch (T9.57)
++  if (spared === null && transaction.deleteSet.clients.size === 0 && !map.any(transaction.afterState, (clock, client) => transaction.beforeState.get(client) !== clock)) {
+     return false
+   }
+   sortAndMergeDeleteSet(transaction.deleteSet);
+   writeStructsFromTransaction(encoder, transaction);
+-  writeDeleteSet(encoder, transaction.deleteSet);
++  writeDeleteSet(encoder, spared === null ? transaction.deleteSet : mergeDeleteSets([transaction.deleteSet, spared]));
+   return true
+ };
+ 
+@@ -3143,7 +3416,8 @@ const writeUpdateMessageFromTransaction = (encoder, transaction) => {
+  */
+ const addChangedTypeToTransaction = (transaction, type, parentSub) => {
+   const item = type._item;
+-  if (item === null || (item.id.clock < (transaction.beforeState.get(item.id.client) || 0) && !item.deleted)) {
++  // moss-multi patch (T9.57): a home revived in this transaction reads as inserted, so it has no event of its own.
++  if (item === null || (item.id.clock < (transaction.beforeState.get(item.id.client) || 0) && !item.deleted && !(transaction._revived !== null && transaction._revived.has(item)))) {
+     map.setIfUndefined(transaction.changed, type, set.create).add(parentSub);
+   }
+ };
+@@ -3196,7 +3470,7 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
+         if (deleteItem.clock + deleteItem.len <= struct.id.clock) {
+           break
+         }
+-        if (struct instanceof Item && struct.deleted && !struct.keep && gcFilter(struct)) {
++        if (struct instanceof Item && struct.deleted && !struct.keep && gcFilter(struct) && !isRetained(struct)) { // moss-multi patch (T9.57)
+           struct.gc(store, false);
+         }
+       }
+@@ -3209,22 +3483,36 @@ const tryGcDeleteSet = (ds, store, gcFilter) => {
   * @param {StructStore} store
   */
  const tryMergeDeleteSet = (ds, store) => {
@@ -104,3 +1062,272 @@ index 10d633d8e71171b2702c45376553832504921877..67462f317e0de5da7e4ded5295d51554
    });
  };
  
+@@ -3250,6 +3538,19 @@ const cleanupTransactions = (transactionCleanups, i) => {
+     const ds = transaction.deleteSet;
+     const mergeStructs = transaction._mergeStructs;
+     try {
++      // moss-multi patch (T9.57)
++      if (transaction._named !== null || transaction._namedAttrs !== null) {
++        if (transaction.local && transaction._named !== null) {
++          const named = transaction._named;
++          transaction._named = null;
++          transact(doc, tr => {
++            // moss-multi patch (T9.57): a home that dies here died of this copy's own change.
++            tr._localDeaths = true;
++            named.forEach((/** @type {any} */ item) => (tr._named || (tr._named = new Set())).add(item));
++          }, null, false);
++        }
++        settleNamed(transaction);
++      }
+       sortAndMergeDeleteSet(ds);
+       transaction.afterState = getStateVector(transaction.doc.store);
+       doc.emit('beforeObserverCalls', [transaction, doc]);
+@@ -3517,11 +3818,22 @@ const popStackItem = (undoManager, stack, eventType) => {
+       // parents, so we have more information available when items are filtered.
+       for (let i = itemsToDelete.length - 1; i >= 0; i--) {
+         const item = itemsToDelete[i];
++        // moss-multi patch (T9.57): every other copy keeps the only value of a kept home's attribute, so this one does too.
++        // The step is still spent: the undo does not run on into the one before.
++        if (item.parentSub !== null && item.right === null && item.left === null && isHomeType(item.parent) && (item.parent._item.info & NAMED_BIT) !== 0) {
++          performedChange = true;
++          continue
++        }
+         if (undoManager.deleteFilter(item)) {
+           item.delete(transaction);
+           performedChange = true;
+         }
+       }
++      // moss-multi patch (T9.57): the host tidies what the step left, inside the same transaction, so the stack item
++      // of the step holds it and nothing the host writes after the step clears the other stack.
++      if (typeof /** @type {any} */ (undoManager)._tidy === 'function') {
++        /** @type {any} */ (undoManager)._tidy(transaction);
++      }
+       undoManager.currStackItem = performedChange ? stackItem : null;
+     }
+     transaction.changed.forEach((subProps, type) => {
+@@ -4648,7 +4960,8 @@ class YEvent {
+    * @return {boolean}
+    */
+   adds (struct) {
+-    return struct.id.clock >= (this.transaction.beforeState.get(struct.id.client) || 0)
++    // moss-multi patch (T9.57): an item deleted before this transaction and live again in it reads as added.
++    return struct.id.clock >= (this.transaction.beforeState.get(struct.id.client) || 0) || (this.transaction._revived !== null && this.transaction._revived.has(struct))
+   }
+ 
+   /**
+@@ -9614,6 +9927,104 @@ const splitItem = (transaction, leftItem, diff) => {
+  */
+ const isDeletedByUndoStack = (stack, id) => array.some(stack, /** @param {StackItem} s */ s => isDeleted(s.deletions, id));
+ 
++/**
++ * moss-multi patch (T9.57): `item` and every dead home above it are homes this copy's own changes ended, never collected
++ * here: the server holds such a home's insides while this window is open (keep-room.ts), so a redo may revive it.
++ * One a co-editor's change ended (a kept line whose last words they removed) may already be collected: it is copied.
++ * @param {any} item
++ */
++const diedHere = item => {
++  for (let at = item; at !== null && at.deleted; at = at.parent._item) {
++    if (!isHome(at) || (at.info & DIED_HERE_BIT) === 0) {
++      return false
++    }
++  }
++  return true
++};
++
++/**
++ * moss-multi patch (T9.57): an empty line comes back as a copy (nothing in it would carry a revival to the others: a
++ * named home with no live child is deleted). When a later redo step puts something back inside that line, it goes into
++ * the home itself, while the window allows it (doc._redoInPlace) and the home died here, and the empty copy goes:
++ * words a co-editor typed into the home unseen then stand in the same line as hers. False when the copy is not one
++ * this window made and left empty.
++ * @param {Transaction} transaction @param {any} home
++ */
++const dropEmptyCopy = (transaction, home) => {
++  const doc = transaction.doc;
++  if (/** @type {any} */ (doc)._redoInPlace !== true || !isHome(home) || !diedHere(home)) {
++    return false
++  }
++  const copy = getItem(doc.store, home.redone);
++  if (!isHome(copy) || copy.deleted || copy.id.client !== doc.clientID || copy.redone !== null || hasLiveChild(copy.content.type)) {
++    return false
++  }
++  copy.delete(transaction);
++  home.redone = null;
++  return true
++};
++
++/** The homes a redo step puts something back inside, per step. @type {WeakMap<Set<any>, Set<any>>} */
++const insideOfStep = new WeakMap();
++/** moss-multi patch (T9.57): whether this redo step puts back a sequence child of `home`. @param {Set<any>} redoitems @param {any} home */
++const redoesInside = (redoitems, home) => {
++  let homes = insideOfStep.get(redoitems);
++  if (homes === undefined) {
++    homes = new Set();
++    redoitems.forEach((/** @type {any} */ struct) => {
++      if (struct.parentSub === null && struct.countable && struct.parent !== null && struct.parent._item != null) {
++        homes.add(struct.parent._item);
++      }
++    });
++    insideOfStep.set(redoitems, homes);
++  }
++  return homes.has(home)
++};
++
++/**
++ * moss-multi patch (T9.57): redoes a dead home as a copy in its place (and each dead home above it), and gives the copy
++ * the home's current attributes, which a kept home's death left in place and no undo step holds.
++ * @param {Transaction} transaction @param {Item} home @param {Set<Item>} redoitems @param {DeleteSet} itemsToDelete
++ * @param {boolean} ignoreRemoteMapChanges @param {any} um
++ * @return {Item|null}
++ */
++const redoHomeCopy = (transaction, home, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) => {
++  const copy = redoItem(transaction, home, redoitems, itemsToDelete, ignoreRemoteMapChanges, um);
++  if (copy === null) {
++    return null
++  }
++  copyAttributes(transaction, home, copy, redoitems);
++  return copy
++};
++
++/** Attribute values a home's copy took from the home: an older value the same redo step holds does not replace them. */
++const copiedAttributes = new WeakSet();
++
++/**
++ * moss-multi patch (T9.57): gives a dead home's copy the home's current attributes (some may have been set while it was
++ * kept, by a change no undo step of this copy holds).
++ * Every key, also one whose current value the redo step holds: a value under a dead home is not redone on its
++ * own (its parent is dead), so the copy would read without its type. redoItem then returns the copied value.
++ * @param {Transaction} transaction @param {Item} home @param {Item} copy @param {Set<any>} redoitems
++ */
++const copyAttributes = (transaction, home, copy, redoitems) => {
++  const from = /** @type {any} */ (home.content).type;
++  const to = /** @type {any} */ (copy.content).type;
++  from._map.forEach((/** @type {any} */ entry, /** @type {string} */ key) => {
++    if (to._map.has(key) || entry.content.constructor === ContentDeleted || entry.content.constructor === ContentType) {
++      return
++    }
++    const values = entry.content.getContent();
++    if (values.length > 0) {
++      typeMapSet(transaction, to, key, values[values.length - 1]);
++      const set = to._map.get(key);
++      if (set) {
++        copiedAttributes.add(set);
++      }
++    }
++  });
++};
++
+ /**
+  * Redoes the effect of this operation.
+  *
+@@ -9636,6 +10047,18 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   if (redone !== null) {
+     return getItemCleanStart(transaction, redone)
+   }
++  // moss-multi patch (T9.57): an item of the step that is live again (a home kept for words its deleter never saw,
++  // and its attributes) is still here: what the step deleted inside it goes back into it in place, not into a copy.
++  if (!item.deleted) {
++    return item
++  }
++  // moss-multi patch (T9.57): while the window allows it (it sets doc._redoInPlace: its socket is live and a co-editor
++  // is in the note), a dead home whose insides this step puts back comes back to life in place, by them, not as a copy: words a co-editor typed into it unseen, arriving before or after, then stand in the same line. The server
++  // keeps a home's insides while its deleter's window is open (packages/sync/src/doc/keep-room.ts). A home with nothing
++  // of its own to put back (an empty line) is still redone as a copy: nothing would carry its revival to the others.
++  if (redoitems.has(item) && /** @type {any} */ (doc)._redoInPlace === true && isHome(item) && diedHere(item) && redoesInside(redoitems, item)) {
++    return item
++  }
+   let parentItem = /** @type {AbstractType<any>} */ (item.parent)._item;
+   /**
+    * @type {Item|null}
+@@ -9649,10 +10072,25 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   if (parentItem !== null && parentItem.deleted === true) {
+     // try to undo parent if it will be undone anyway
+     if (parentItem.redone === null && (!redoitems.has(parentItem) || redoItem(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null)) {
+-      return null
++      // moss-multi patch (T9.57): a character (or embed) whose home is deleted, by a delete this step does not hold
++      // (a kept line dies with its last character, by a delete no undo step holds; or a co-editor removed the line),
++      // goes back into a copy of that home made in its place, with its attributes. Never into the dead home itself:
++      // the server may have collected it once every copy confirmed its death.
++      // moss-multi patch (T9.57): while the window allows it, a child goes back into a home this copy's own change
++      // ended (its last words deleted, the home dying with them in the follow-up), reviving it in place, as when the
++      // step itself holds the home.
++      const inPlace = item.parentSub === null && item.countable && /** @type {any} */ (doc)._redoInPlace === true && isHome(parentItem) && diedHere(parentItem);
++      if (!inPlace) {
++        if (redoitems.has(parentItem) || item.parentSub !== null || !item.countable || !canReviveHome(parentItem) || redoHomeCopy(transaction, parentItem, redoitems, itemsToDelete, ignoreRemoteMapChanges, um) === null) {
++          return null
++        }
++      }
+     }
+-    while (parentItem.redone !== null) {
+-      parentItem = getItemCleanStart(transaction, parentItem.redone);
++    // moss-multi patch (T9.57): a dead home an earlier redo step put back as an empty copy takes this child itself.
++    if (!(item.parentSub === null && item.countable && parentItem.redone !== null && dropEmptyCopy(transaction, parentItem))) {
++      while (parentItem.redone !== null) {
++        parentItem = getItemCleanStart(transaction, parentItem.redone);
++      }
+     }
+   }
+   const parentType = parentItem === null ? /** @type {AbstractType<any>} */ (item.parent) : /** @type {ContentType} */ (parentItem.content).type;
+@@ -9694,6 +10132,11 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+     }
+   } else {
+     right = null;
++    // moss-multi patch (T9.57): the home's copy already holds this key's current value.
++    const current = parentType._map.get(item.parentSub);
++    if (current !== undefined && copiedAttributes.has(current)) {
++      return current
++    }
+     if (item.right && !ignoreRemoteMapChanges) {
+       left = item;
+       // Iterate right while right is in itemsToDelete
+@@ -9729,6 +10172,10 @@ const redoItem = (transaction, item, redoitems, itemsToDelete, ignoreRemoteMapCh
+   item.redone = nextId;
+   keepItem(redoneItem, true);
+   redoneItem.integrate(transaction, 0);
++  // moss-multi patch (T9.57): a dead home redone as a copy takes the home's current attributes.
++  if (isHome(item) && !redoneItem.deleted) {
++    copyAttributes(transaction, item, redoneItem, redoitems);
++  }
+   return redoneItem
+ };
+ 
+@@ -10010,9 +10457,17 @@ class Item extends AbstractStruct {
+       this.content.integrate(transaction, this);
+       // add parent to transaction.changed
+       addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), this.parentSub);
+-      if ((/** @type {AbstractType<any>} */ (this.parent)._item !== null && /** @type {AbstractType<any>} */ (this.parent)._item.deleted) || (this.parentSub !== null && this.right !== null)) {
+-        // delete if parent is deleted or if this is not the current attribute value of parent
++      if (this.parentSub !== null && this.right !== null) {
++        // delete if this is not the current attribute value of parent
+         this.delete(transaction);
++      } else if (/** @type {AbstractType<any>} */ (this.parent)._item !== null && /** @type {AbstractType<any>} */ (this.parent)._item.deleted) {
++        // moss-multi patch (T9.57): a sequence child that arrives under a deleted home revives it; anything else is
++        // deleted with its parent, as before.
++        if (this.parentSub === null && this.countable && !this.deleted && reviveHome(transaction, /** @type {AbstractType<any>} */ (this.parent)._item)) {
++          addChangedTypeToTransaction(transaction, /** @type {AbstractType<any>} */ (this.parent), null);
++        } else {
++          this.delete(transaction);
++        }
+       }
+     } else {
+       // parent is not defined. Integrate GC struct instead
+@@ -10112,6 +10567,12 @@ class Item extends AbstractStruct {
+       addToDeleteSet(transaction.deleteSet, this.id.client, this.id.clock, this.length);
+       addChangedTypeToTransaction(transaction, parent, this.parentSub);
+       this.content.delete(transaction);
++      // moss-multi patch (T9.57): whether this copy's own change ended the home, which only then redoes it in place.
++      if (transaction.local) this.info |= DIED_HERE_BIT; else this.info &= ~DIED_HERE_BIT;
++      // moss-multi patch (T9.57)
++      if (this.parentSub === null && parent._item != null && (parent._item.info & NAMED_BIT) !== 0 && !parent._item.deleted) {
++        (transaction._named || (transaction._named = new Set())).add(parent._item);
++      }
+     }
+   }
+ 
+@@ -10295,5 +10756,5 @@ if (glo[importIdentifier] === true) {
+ }
+ glo[importIdentifier] = true;
+ 
+-export { AbsolutePosition, AbstractConnector, AbstractStruct, AbstractType, YArray as Array, ContentAny, ContentBinary, ContentDeleted, ContentDoc, ContentEmbed, ContentFormat, ContentJSON, ContentString, ContentType, Doc, GC, ID, Item, YMap as Map, PermanentUserData, RelativePosition, Skip, Snapshot, YText as Text, Transaction, UndoManager, UpdateDecoderV1, UpdateDecoderV2, UpdateEncoderV1, UpdateEncoderV2, YXmlElement as XmlElement, YXmlFragment as XmlFragment, YXmlHook as XmlHook, YXmlText as XmlText, YArrayEvent, YEvent, YMapEvent, YTextEvent, YXmlEvent, applyUpdate, applyUpdateV2, cleanupYTextFormatting, compareIDs, compareRelativePositions, convertUpdateFormatV1ToV2, convertUpdateFormatV2ToV1, createAbsolutePositionFromRelativePosition, createDeleteSet, createDeleteSetFromStructStore, createDocFromSnapshot, createID, createRelativePositionFromJSON, createRelativePositionFromTypeIndex, createSnapshot, decodeRelativePosition, decodeSnapshot, decodeSnapshotV2, decodeStateVector, decodeUpdate, decodeUpdateV2, diffUpdate, diffUpdateV2, emptySnapshot, encodeRelativePosition, encodeSnapshot, encodeSnapshotV2, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, encodeStateVectorFromUpdate, encodeStateVectorFromUpdateV2, equalDeleteSets, equalSnapshots, findIndexSS, findRootTypeKey, getItem, getItemCleanEnd, getItemCleanStart, getState, getTypeChildren, isDeleted, isParentOf, iterateDeletedStructs, logType, logUpdate, logUpdateV2, mergeDeleteSets, mergeUpdates, mergeUpdatesV2, obfuscateUpdate, obfuscateUpdateV2, parseUpdateMeta, parseUpdateMetaV2, readUpdate, readUpdateV2, relativePositionToJSON, snapshot, snapshotContainsUpdate, transact, tryGc, typeListToArraySnapshot, typeMapGetAllSnapshot, typeMapGetSnapshot };
++export { AbsolutePosition, AbstractConnector, AbstractStruct, AbstractType, YArray as Array, ContentAny, ContentBinary, ContentDeleted, ContentDoc, ContentEmbed, ContentFormat, ContentJSON, ContentString, ContentType, Doc, GC, ID, Item, YMap as Map, PermanentUserData, RelativePosition, Skip, Snapshot, YText as Text, Transaction, UndoManager, UpdateDecoderV1, UpdateDecoderV2, UpdateEncoderV1, UpdateEncoderV2, YXmlElement as XmlElement, YXmlFragment as XmlFragment, YXmlHook as XmlHook, YXmlText as XmlText, YArrayEvent, YEvent, YMapEvent, YTextEvent, YXmlEvent, applyUpdate, applyUpdateV2, cleanupYTextFormatting, collectHomes, compareIDs, compareRelativePositions, convertUpdateFormatV1ToV2, convertUpdateFormatV2ToV1, createAbsolutePositionFromRelativePosition, createDeleteSet, createDeleteSetFromStructStore, createDocFromSnapshot, createID, createRelativePositionFromJSON, createRelativePositionFromTypeIndex, createSnapshot, decodeRelativePosition, decodeSnapshot, decodeSnapshotV2, decodeStateVector, decodeUpdate, decodeUpdateV2, diffUpdate, diffUpdateV2, emptySnapshot, encodeRelativePosition, encodeSnapshot, encodeSnapshotV2, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, encodeStateVectorFromUpdate, encodeStateVectorFromUpdateV2, equalDeleteSets, equalSnapshots, findIndexSS, findRootTypeKey, getItem, getItemCleanEnd, getItemCleanStart, getState, getTypeChildren, isDeleted, isParentOf, iterateDeletedStructs, logType, logUpdate, logUpdateV2, mergeDeleteSets, mergeUpdates, mergeUpdatesV2, obfuscateUpdate, obfuscateUpdateV2, parseUpdateMeta, parseUpdateMetaV2, readUpdate, readUpdateV2, relativePositionToJSON, snapshot, snapshotContainsUpdate, transact, tryGc, typeListToArraySnapshot, typeMapGetAllSnapshot, typeMapGetSnapshot };
+ //# sourceMappingURL=yjs.mjs.map

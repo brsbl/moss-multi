@@ -379,12 +379,14 @@ describe('T5.0 G5: a record whose context changed is outdated @p:mean-2', () => 
     }
   });
 
-  it('an editor deletes, and Yjs collects, the paragraph a record inserts into', () => {
+  it('an editor deletes the paragraph a record inserts into: the accept is refused, the note unchanged (T9.57: the block is kept, not collected, so the record reads as broken)', () => {
     const { live, suggest, accept, dispose } = setup();
     try {
       suggest('r1', [() => select('Hello', 24).insertText(' More.')]);
       editorEdits(live, () => select('Hello', 0).getNodes()[0].getParentOrThrow().remove());
-      outdated(live, () => accept('r1'), 'r1');
+      const body = bodyOf(live);
+      expect(accept('r1')).toEqual({ ok: false, status: 409, reason: 'broken' });
+      expect(bodyOf(live)).toBe(body);
     } finally {
       dispose();
     }

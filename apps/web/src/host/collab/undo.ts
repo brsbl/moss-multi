@@ -23,6 +23,8 @@ export const UNDO_CAPTURE_TIMEOUT_MS = 1_000;
 export const MOSS_HISTORY_DELAY_MS = 1_000;
 /** Copy-list entries read, written or compared; tests hold a large undo to O(K log K). */
 export const copyBookkeeping = { work: 0 };
+/** The items and delete ranges the undo steps' text-map tidy looks at (T9.57), for its cost tests. */
+export const tidyBookkeeping = { work: 0 };
 type StackItem = UndoManager['undoStack'][number];
 
 /**
@@ -148,6 +150,85 @@ export function markUndoStep(binding: Binding, update: LexicalUpdate): void {
  * restores what a step both created and deleted, so a peer's characters deleted in the step that created their line
  * would come back without their paragraph or text node; those containers are restored with them.
  */
+/** A text node's map: the Y.Map a run of a block's characters follows, as the binding writes it. */
+const isTextMap = (item: Item): boolean => !item.deleted && item.parentSub === null && item.content instanceof ContentType
+  && item.content.type instanceof YMap && (item.content.type as YMap<unknown>).get('__type') === 'text';
+const propsOf = (item: Item): string => {
+  const json = ((item.content as ContentType).type as YMap<unknown>).toJSON();
+  return JSON.stringify(Object.keys(json).sort().map((key) => [key, json[key]]));
+};
+/** The transaction's delete ranges by client, sorted and merged once (its delete set is not sorted yet). */
+type DeleteIndex = Map<number, { starts: number[]; ends: number[] }>;
+function deleteIndex(transaction: Transaction): DeleteIndex {
+  const index: DeleteIndex = new Map();
+  transaction.deleteSet.clients.forEach((ranges, client) => {
+    const sorted = ranges.map((range) => [range.clock, range.clock + range.len] as const).sort((a, b) => a[0] - b[0]);
+    const starts: number[] = []; const ends: number[] = [];
+    for (const [start, end] of sorted) {
+      if (ends.length && start <= ends[ends.length - 1]!) ends[ends.length - 1] = Math.max(ends[ends.length - 1]!, end);
+      else { starts.push(start); ends.push(end); }
+    }
+    index.set(client, { starts, ends });
+  });
+  return index;
+}
+/** Whether the transaction wrote or deleted the item. */
+const changedIn = (transaction: Transaction, index: DeleteIndex, item: Item): boolean => {
+  if (item.id.clock >= (transaction.beforeState.get(item.id.client) ?? 0)) return true;
+  const ranges = index.get(item.id.client);
+  if (!ranges) return false;
+  // The first range that ends past the item's start.
+  let low = 0; let high = ranges.ends.length;
+  while (low < high) {
+    tidyBookkeeping.work += 1;
+    const mid = (low + high) >> 1;
+    if (ranges.ends[mid]! <= item.id.clock) low = mid + 1; else high = mid;
+  }
+  return low < ranges.starts.length && ranges.starts[low]! < item.id.clock + item.length;
+};
+const isNew = (transaction: Transaction, item: Item): boolean => item.id.clock >= (transaction.beforeState.get(item.id.client) ?? 0);
+
+/**
+ * Run inside each undo and redo step (T9.57), on the blocks it changed, as Lexical would normalize the text nodes after
+ * it: a text node's map whose characters the step emptied goes with them, and a map the step left right after a run of
+ * characters with the same properties goes, so the two runs are one text node. The map may be another client's (a
+ * binding gives bare text its map when its properties change), which no step of this client holds. Done in the step,
+ * the stack item holds it; Lexical doing it after would write under the binding's origin and clear the other stack.
+ */
+function tidyTextMaps(transaction: Transaction): void {
+  let index: DeleteIndex | null = null;
+  const changed = (item: Item) => changedIn(transaction, index ??= deleteIndex(transaction), item);
+  transaction.changed.forEach((_keys, type) => {
+    // The note's root holds blocks only, never a run of characters.
+    if (!(type instanceof XmlText) || type._item === null) return;
+    let map: Item | null = null; let live = false; let touched = false;
+    const close = () => { if (map && !live && touched && !isNew(transaction, map)) map.delete(transaction); };
+    for (let item = type._start; item; item = item.right) {
+      tidyBookkeeping.work += 1;
+      if (item.content instanceof ContentString) {
+        if (!item.deleted) live = true;
+        if (changed(item)) touched = true;
+        continue;
+      }
+      if (item.deleted) { if (changed(item)) touched = true; continue; }
+      if (!item.countable) continue;
+      if (isTextMap(item)) {
+        if (map && live && (touched || changed(item)) && propsOf(map) === propsOf(item)) {
+          item.delete(transaction);
+          touched = true;
+          continue;
+        }
+        close();
+        map = item; live = false; touched = changed(item);
+        continue;
+      }
+      close();
+      map = null; live = false; touched = false;
+    }
+    close();
+  });
+}
+
 function createRootUndoManager(binding: Binding): UndoManager {
   const { doc } = binding;
   const trackedOrigins = new Set<unknown>([binding]);
@@ -340,6 +421,7 @@ function createRootUndoManager(binding: Binding): UndoManager {
     captureTimeout: UNDO_CAPTURE_TIMEOUT_MS,
     deleteFilter,
   });
+  (undo as UndoManager & { _tidy?: (transaction: Transaction) => void })._tidy = tidyTextMaps;
   const following = (read: () => StackItem[], run: () => StackItem | null) => () => {
     const steps = stack = read(); popped = stack.slice();
     steps.pop = () => { const step = Array.prototype.pop.call(steps) as StackItem | undefined; if (step) restoreStructure(step); return step; };

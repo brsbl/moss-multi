@@ -5,8 +5,8 @@ import * as Y from 'yjs';
 import { NAME_MAX_CHARS } from '@moss-multi/protocol/limits';
 import { isRole, type Role } from '@moss-multi/protocol/roles';
 import {
-  CLOSE, decodeMovesFrame, decodePartyPrincipal, decodePayloadFrame, MOVES_MESSAGE, PAYLOAD_MESSAGE, TRUSTED, type AnchorMove, type PayloadFrame,
-  type PrincipalKind,
+  CLOSE, decodeFollowFrame, decodeMovesFrame, decodePartyPrincipal, decodePayloadFrame, FOLLOW_MESSAGE, MOVES_MESSAGE, PAYLOAD_MESSAGE, TRUSTED,
+  type AnchorMove, type PayloadFrame, type PictureFollow, type PrincipalKind,
 } from '@moss-multi/protocol/sync';
 import type { Revoked } from './persistence.ts';
 
@@ -33,6 +33,8 @@ export interface Attachment {
   pending?: boolean;
   /** The withheld payload ids this socket has written (digests), so a wake keeps counting them; absent: none. */
   withheld?: string[];
+  /** The editor window this socket serves (T9.57 receipts): one per client doc, across its reconnects. */
+  window?: string;
 }
 
 /** The Worker's trusted headers, or null with no principal or no known role. */
@@ -97,6 +99,8 @@ export type Frame =
   | { kind: 'payload'; payload: PayloadFrame }
   /** Where a finished paste moved commented text, for the next sync frame (T4.W). */
   | { kind: 'moves'; moves: AnchorMove[] }
+  /** Pictures this socket put in that a cut or moved picture's comments may follow (comments.md §15). */
+  | { kind: 'follow'; follows: PictureFollow[] }
   | { kind: 'other' };
 
 /** The y-protocols envelope: message type 0 is sync (step 1, step 2, update), 1 is awareness; 7 is a payload's sync. */
@@ -113,6 +117,10 @@ export function parseFrame(message: ArrayBuffer | ArrayBufferView): Frame {
     if (type === MOVES_MESSAGE) {
       const moves = decodeMovesFrame(bytes);
       return moves ? { kind: 'moves', moves } : { kind: 'other' };
+    }
+    if (type === FOLLOW_MESSAGE) {
+      const follows = decodeFollowFrame(bytes);
+      return follows ? { kind: 'follow', follows } : { kind: 'other' };
     }
     if (type !== 0) return { kind: 'other' };
     const step = decoding.readVarUint(decoder);
@@ -201,6 +209,14 @@ function missing(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet)
  * items the delete scan stops: `exhausted`.
  */
 function changes(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet, budget: number): 'changed' | 'inert' | 'exhausted' {
+  // KEEP_AT_MERGE (the patched yjs, T9.57): a block a delete set named and the doc spared, because it holds text the
+  // deleter never saw, is not deleted here but is already named; naming it again changes nothing. Nor does deleting the
+  // current value of its attribute, which follows it.
+  const homeNamed = (type: unknown): boolean => {
+    const item = (type as Y.AbstractType<unknown> | null)?._item;
+    return !!item && (item.info & 16) !== 0;
+  };
+  const named = (struct: Y.Item | Y.GC): boolean => struct.deleted || (struct instanceof Y.Item && ((struct.info & 16) !== 0 || (struct.parentSub !== null && struct.right === null && homeNamed(struct.parent))));
   for (const struct of structs) {
     if (struct instanceof Y.Skip) continue;
     if (Y.getState(doc.store, struct.id.client) < struct.id.clock + struct.length) return 'changed';
@@ -213,7 +229,7 @@ function changes(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet,
       if (len <= 0) continue;
       if (clock + len > state) return 'changed';
       for (let i = Y.findIndexSS(known, clock); i < known.length && known[i].id.clock < clock + len; i += 1) {
-        if (!known[i].deleted) return 'changed';
+        if (!named(known[i])) return 'changed';
         if (++scanned > budget) return 'exhausted';
       }
     }

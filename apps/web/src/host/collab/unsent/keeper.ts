@@ -10,6 +10,7 @@ import * as Y from 'yjs';
 import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
+import type { PasteRecord, PasteSpan } from '@moss-multi/sync/paste-rollback';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
 import { adoptJournal, announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
 import { offerBodies } from './handback.ts';
@@ -230,10 +231,14 @@ export class UnsentKeeper {
     this.#publish();
   }
 
-  /** What this session keeps goes, unsent and not offered back: a cut paste is rolled back instead (T3.B32). */
-  discard(): void {
+  /**
+   * What this session keeps goes, unsent and not offered back: a cut paste is rolled back instead (T3.B32). Given the
+   * pastes' records, only their own writes go; the rest stays kept, to be offered back.
+   */
+  discard(pastes?: readonly PasteRecord[]): void {
     const all = [...new Set(this.#kept.values())];
-    if (all.length) this.#settle(all);
+    const gone = pastes ? all.filter((kept) => pasted(kept.body, pastes)) : all;
+    if (gone.length) this.#settle(gone);
   }
 
   #keep(id: Uint8Array, body: EditBody): void {
@@ -452,9 +457,12 @@ export class UnsentKeeper {
     }
     const named = namedPayloadIds(this.doc);
     const gone: number[] = [];
+    // Loaded only when there is something to restore: it stays out of the editor's first load.
+    const { lostOnArrival } = writes.length ? await import('@moss-multi/sync/keep-rule') : { lostOnArrival: () => false };
     const apply = (doc: Y.Doc, item: Claimed) => {
       const update = item.body.update;
-      if (!update || !integrates(doc, update)) {
+      // Words for a block collected since (T9.57) would land where nothing shows them, and go out that way: offered back.
+      if (!update || !integrates(doc, update) || lostOnArrival(doc, Y.decodeUpdate(update).structs)) {
         handBack('unresolved', item);
         return;
       }
@@ -557,4 +565,16 @@ export async function handBackLeftovers(device: Device, docId: string, reason: H
   } finally {
     keeper.dispose();
   }
+}
+
+/** Whether a kept write is one a paste made: every item it adds lies in the paste's span of its doc. */
+function pasted(body: EditBody, pastes: readonly PasteRecord[]): boolean {
+  const within = (span: PasteSpan | undefined) => {
+    if (!span || !body.update) return false;
+    const { from, to } = Y.parseUpdateMeta(body.update);
+    if (to.size === 0) return false;
+    for (const [client, end] of to) if (client !== span.client || (from.get(client) ?? 0) < span.from || end > span.to) return false;
+    return true;
+  };
+  return pastes.some((paste) => within(body.kind === 'note' ? paste.note : body.payload === undefined ? undefined : paste.payloads[body.payload]));
 }

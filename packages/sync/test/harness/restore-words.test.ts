@@ -344,9 +344,11 @@ describe('T9.64 a restore leaves no comment on stray letters or on other words @
   it.each([
     ['P3', true], ['C2', true], ['S', true], ['RW1', true], ['RW2', true],
     ['H', false], ['D1', false], ['D6', false], ['D7', false], ['X1', false], ['X4', false], ['X6', false],
-  ] as Array<[string, boolean]>)('a held restore goes through or is refused exactly as today: %s goes through: %s', async (name, through) => {
+  ] as Array<[string, boolean]>)('a held restore goes through and keeps every word the co-editor delivered (T9.57; before it, %s went through: %s)', async (name) => {
     const out = await restore(CASES[name]!, true);
-    expect(out.result).toMatchObject(through ? { ok: true } : { ok: false, status: 409, reason: 'restore-unverified' });
+    // Its delete names only what the restore's base held, so the co-editor's words stay where they were typed.
+    expect(out.result).toMatchObject({ ok: true });
+    for (const peer of out.peers) expect(peer.inNote, 'the co-editor\'s word is in the note').toBe(true);
   });
 
   it.each([

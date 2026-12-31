@@ -5,6 +5,7 @@ import { $getRoot, $isElementNode, $isRootNode, SKIP_DOM_SELECTION_TAG, type Edi
 import { $isTableNode } from '@lexical/table';
 import { getState } from 'yjs';
 import { publishBinding } from './binding-registry.ts';
+import { keepLinesUnderCaret } from './kept-caret.ts';
 
 interface Tabs extends LexicalNode {
   getTabWidths(): (number | null)[];
@@ -25,7 +26,10 @@ const isLayout = (value: unknown): value is Layout => !!value && typeof value ==
 
 /** Yjs item identities survive reloads and peer insertions; Lexical keys and ordinals do not. */
 export function bindLocalLayout(editor: LexicalEditor, binding: Binding): () => void {
-  const unpublish = publishBinding(editor, binding);
+  const published = publishBinding(editor, binding);
+  // T9.57: a kept line emptied under the caret stays a line.
+  const keepLines = keepLinesUnderCaret(editor, binding);
+  const unpublish = () => { keepLines(); published(); };
   const identityKey = keyFor(binding.id);
   const legacyKey = `moss-multi:layout:${binding.id}`;
   const stored: Record<string, string | null> = { [identityKey]: read(identityKey), [legacyKey]: read(legacyKey) };

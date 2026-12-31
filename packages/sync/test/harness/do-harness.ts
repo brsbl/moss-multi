@@ -1,6 +1,6 @@
 // The real DocDO class in Node (L§4.7): opened over a Backing, clients connect through its fetch upgrade and send
 // frames through the hibernation entry point, and a wake is a fresh instance over the same storage and sockets.
-import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider } from '@lexical/yjs';
+import { createBinding, syncLexicalUpdateToYjs, syncYjsChangesToLexical, type Provider, type Binding } from '@lexical/yjs';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { $createParagraphNode, $createTextNode, $getRoot, type ElementNode, type LexicalEditor } from 'lexical';
@@ -232,6 +232,7 @@ const stubProvider = {
 /** A headless V1 binding with moss's nodes, as a client editor holds one. Bind before syncing. */
 export interface BoundLexical {
   editor: LexicalEditor;
+  binding: Binding;
   flush: () => void;
   /** Appends text to the last block. */
   type: (text: string) => void;
@@ -251,6 +252,7 @@ export function bindLexical(doc: Y.Doc): BoundLexical {
   const flush = () => editor.update(noop, { discrete: true });
   return {
     editor,
+    binding,
     flush,
     type: (text) => {
       flush();

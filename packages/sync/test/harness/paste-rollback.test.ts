@@ -130,6 +130,37 @@ async function fresh(cut: Cut): Promise<string[]> {
 
 const nothingPasted = (paragraphs: string[]) => paragraphs.filter((text) => /Alpha|print/.test(text));
 
+
+describe('a large pasted block', () => {
+  it('a cut list of 23,000 items rolls back whole, without running out of stack', () => {
+    const doc = new Y.Doc();
+    const root = doc.get('root', Y.XmlText);
+    const list = new Y.XmlText();
+    root.insertEmbed(0, list);
+    doc.transact(() => {
+      for (let i = 0; i < 23_000; i += 1) {
+        // As @lexical/yjs writes a list item: its properties, a text node's map, then the text.
+        const item = new Y.XmlText();
+        list.insertEmbed(i, item);
+        item.setAttribute('__type', 'listitem');
+        item.setAttribute('__value', i + 1);
+        const text = new Y.Map();
+        item.insertEmbed(0, text);
+        text.set('__type', 'text');
+        text.set('__format', 0);
+        item.insert(1, 'item ' + i);
+      }
+    });
+    const span = { client: doc.clientID, from: 0, to: Y.getState(doc.store, doc.clientID) };
+    expect(doc.store.clients.get(doc.clientID)!.length, 'as many structs as the cut list held').toBeGreaterThan(138_000);
+    const { updates, kept } = use().rollbackPlan(doc, span);
+    expect(kept).toBe(0);
+    for (const update of updates) Y.applyUpdate(doc, update);
+    expect(root.toDelta().filter((op: { insert: unknown }) => op.insert instanceof Y.XmlText), 'the list is gone').toHaveLength(0);
+    doc.destroy();
+  });
+});
+
 describe('a cut paste rolled back (T3.B32)', () => {
   it('leaves the note as it was before the paste plus the other writer\'s lines, its code block\'s text too; every batch is admitted at the structure guard and both peers converge', async () => {
     const cut = await cutPaste();
@@ -153,7 +184,7 @@ describe('a cut paste rolled back (T3.B32)', () => {
     } finally { again.dispose(); cut.ben.dispose(); }
   });
 
-  it('deletes only whole top-level blocks, the last first, each batch whole blocks', async () => {
+  it('deletes only whole top-level blocks, the last first, each batch whole blocks, naming every item in them (T9.57)', async () => {
     const { rollbackUpdates } = use();
     const cut = await cutPaste();
     const again = await LiveClient.open(cut.doc, { id: 'ada' });
@@ -172,8 +203,11 @@ describe('a cut paste rolled back (T3.B32)', () => {
           for (const { clock, len } of items) {
             for (let c = clock; c < clock + len; c += 1) {
               const item = Y.getItem(again.doc.store, Y.createID(client, c)) as Y.Item;
-              expect(item.parent, 'a top-level block, never a part of one').toBe(root);
-              deleted.push(order.get(item)!);
+              // Each item named is a top-level block or inside one: the keep rule removes only what a delete names.
+              let block = item;
+              while (block.parent !== root) block = (block.parent as Y.AbstractType<unknown>)._item!;
+              expect(order.has(block), 'in a top-level block').toBe(true);
+              deleted.push(order.get(block)!);
             }
           }
         });

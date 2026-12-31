@@ -12,6 +12,7 @@ import { serverWrite } from '../../src/server-doc.ts';
 import { captureRestoreBase } from '../../src/restore-base.ts';
 import { openDoc, start } from './do-harness.ts';
 import { LiveClient, syncAll } from './live-client.ts';
+import { typeAfter } from './keep-harness.ts';
 
 const OWNER = { reviewer: { id: 'ada', role: 'owner' as const } };
 const HALL = '| Hall | ![The tiles](assets/tiles.png) | warm grey |';
@@ -88,6 +89,21 @@ describe('a push moves table rows @p:agt-1', () => {
     expect(await doc.push(next)).toMatchObject({ ok: true, failedHunks: [] });
     expect(await doc.now()).toBe(next);
     expect(await doc.comments()).toEqual(ALL_ON);
+  });
+
+  it('words typed offline in a row the push moved meanwhile come back where the row was, and the move lands (T9.57)', async () => {
+    const doc = await note();
+    const ben = await LiveClient.open(doc.opened, { id: 'ben', name: 'Ben', role: 'editor' });
+    await syncAll(ben);
+    typeAfter(ben.editor, 'cosy', ' BEN OFFLINE');
+    const moved = board([HALL, BATH, LOFT, DEN]);
+    expect(await doc.push(moved)).toMatchObject({ ok: true, failedHunks: [] });
+    await syncAll(ben);
+    await syncAll(ben);
+    const after = await doc.now();
+    // The move lands; the old row, which he typed into unseen, stays where it was holding his words.
+    expect(after).toContain('| Bath | ![The site](assets/site.png) | too dark |\n| BEN OFFLINE |\n| Loft | empty | later |\n| Den | plain | cosy |');
+    ben.dispose();
   });
 
   it('a row she typed in since the base is not moved, and her words stay; typing elsewhere lets the move land', async () => {

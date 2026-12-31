@@ -395,7 +395,7 @@ describe('deletions (coordinator ruling 2)', () => {
     } finally { ada.dispose(); }
   });
 
-  it('deleting whole lines as the editor does, a selection from one line\'s start to another\'s, lands in a note at the ceiling', async () => {
+  it('deleting whole lines as the editor does, a selection from one line\'s start to another\'s, is refused whole in a note at the ceiling while a co-editor may still type into them (T9.57)', async () => {
     const { Doc, limits } = capped({ structHeadroom: 20 });
     const doc = await opened(Doc);
     const ada = await LiveClient.open(doc, { id: 'ada' });
@@ -418,10 +418,11 @@ describe('deletions (coordinator ruling 2)', () => {
         selection.removeText();
       }, { discrete: true });
       await syncAll(ada, ben);
-      expect(refusals(ada), 'the deletion lands').toEqual([]);
+      // The lines it deletes stay until Ben confirms he saw them go, and the binding writes the last line's text again:
+      // the write adds structs, so at the ceiling it is refused whole, with the limit named; nothing is lost.
+      expect(refusals(ada)).toEqual([{ t: 'write-refused', reason: 'doc-cap', limit: 'structure' }]);
       expect((await doc.dobj.noteSize()).structs).toBeLessThanOrEqual(ceiling);
-      expect(ben.paragraphs().filter((text) => text.startsWith('Row'))).toHaveLength(8);
-      expect(await doc.dobj.exportMarkdown()).not.toContain('Row 5 words');
+      expect(await doc.dobj.exportMarkdown()).toContain('Row 5 words');
     } finally { ada.dispose(); ben.dispose(); }
   });
 

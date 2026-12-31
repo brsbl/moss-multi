@@ -1,0 +1,184 @@
+// The deleter's undo with a co-editor in the note (docs/ARCHITECTURE.md §10.12, table U, U1), with the note's own
+// Cmd+Z (createBindingUndoManager) over the real DocDO: the browser legs of e2e/journeys/j01-keep*.spec.ts and the
+// paragraph leg of j01-undo's "deletes the whole paragraph" case, without a browser. Ben's held frames are edits he has
+// made but not sent.
+import { $getRoot, type TextNode } from 'lexical';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as Y from 'yjs';
+import { openDoc, start, type Opened } from '../../../../../packages/sync/test/harness/do-harness.ts';
+import { ADA, BEN, edit, Pane, removeHolding, typeAfter } from '../../../../../packages/sync/test/harness/keep-harness.ts';
+import { $createParagraphNode, $createTextNode, type ElementNode } from 'lexical';
+import { createBindingUndoManager } from './undo.ts';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+
+const WORDS = ' BEN typed this';
+
+async function note(markdown: string): Promise<Opened> {
+  const opened = await start(openDoc());
+  await opened.dobj.create({ folderId: 'folder-1', ownerId: 'ada', markdown });
+  return opened;
+}
+
+/** A window with someone else in the note: its undo puts a block back in place (doc-session's #redoFlag). */
+async function pane(opened: Opened, who: typeof ADA, window: string) {
+  const at = await Pane.open(opened, who, window);
+  (at.doc as Y.Doc & { _redoInPlace?: boolean })._redoInPlace = true;
+  const undo = createBindingUndoManager(at.lexical.binding);
+  onTestFinished(() => { undo.destroy(); at.doc.destroy(); });
+  const press = (key: 'undo' | 'redo', times = 1) => { for (let i = 0; i < times; i++) { if (key === 'undo') undo.undo(); else undo.redo(); } at.lexical.flush(); };
+  return { at, undo, press, step: (fn: () => void) => { edit(at.editor, fn); undo.stopCapturing(); } };
+}
+
+async function both(ada: Pane, ben: Pane, want: string, message: string) {
+  for (let round = 0; round < 3; round += 1) { await ada.sync(); await ben.sync(); }
+  expect.soft(ada.text(), message + " (ada)").toBe(want);
+  expect.soft(ben.text(), message + " (ben)").toBe(want);
+}
+
+
+
+
+const block = (index: number) => $getRoot().getChildAtIndex(index) as ElementNode;
+
+describe('the deleter\'s undo with a co-editor in the note, over the server', () => {
+  it('j01-keep: her undo and redo of her new line (Enter, then typing) before his words in it arrive: one line', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    ada.step(() => $getRoot().append($createParagraphNode()));
+    ada.step(() => block(1).append($createTextNode('Alpha')));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    typeAfter(ben.at.editor, 'Alpha', WORDS);
+    ben.at.lexical.flush();
+    const steps = ada.undo.undoStack.length;
+    ada.press('undo', steps);
+    await ada.at.sync();
+    ada.press('redo', steps);
+    await ada.at.sync();
+    expect.soft(ada.at.text(), 'her redo brings her line back').toBe('Intro line.\n\nAlpha');
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha' + WORDS, 'her word and his words, once each, in one line');
+  });
+
+  it('j01-keep-undo: her Cmd+Z puts "Alpha" back in front of his unseen words; her Cmd+Shift+Z deletes only what she deleted', async () => {
+    const opened = await note('Intro line.\n\nAlpha\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    typeAfter(ben.at.editor, 'Alpha', ' BEN');
+    ben.at.lexical.flush();
+    removeHolding(ada.at.editor, 'Alpha', 'line');
+    ada.undo.stopCapturing();
+    await ada.at.sync();
+    await both(ada.at, ben.at, 'Intro line.\n\n BEN', 'the line comes back holding only his words');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha BEN', 'her Cmd+Z: one line');
+    ada.press('redo');
+    await both(ada.at, ben.at, 'Intro line.\n\n BEN', 'her Cmd+Shift+Z deletes only what she deleted');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha BEN', 'her Cmd+Z again');
+  });
+
+  it('j01-keep-undo: his second Cmd+Z takes his kept words, and the line with them', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    ada.step(() => (block(0).getFirstChild() as TextNode).spliceText(11, 0, ' ada'));
+    ada.step(() => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line. ada\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(5, 0, WORDS));
+    ada.press('undo');
+    await ada.at.sync();
+    const kept = 'Intro line. ada\n\n' + WORDS;
+    await both(ada.at, ben.at, kept, 'his words are kept where her line was');
+    ben.step(() => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, '!'); });
+    await both(ada.at, ben.at, kept + '!', 'his next key');
+    ben.press('undo');
+    await both(ada.at, ben.at, kept, 'his first Cmd+Z takes his last key');
+    ben.press('undo');
+    await both(ada.at, ben.at, 'Intro line. ada', 'his second Cmd+Z takes his kept words, and the line with them');
+    ben.press('redo');
+    await both(ada.at, ben.at, kept, 'his Cmd+Shift+Z brings them back');
+  });
+
+  it('j01-undo col-3: a line she created and deleted whole, paragraph and all, within one step keeps his words through her Cmd+Z', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    edit(ada.at.editor, () => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(0, 0, 'BEN '));
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN Alpha', 'his words reach her');
+    edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
+    edit(ada.at.editor, () => block(1).remove());
+    await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    expect.soft(ada.undo.undoStack.length, 'one step').toBe(1);
+    ada.undo.stopCapturing();
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
+    ada.press('redo');
+    await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words');
+  });
+
+  it('j01-undo col-3, the server releasing the line after her redo: her second Cmd+Z still keeps his words', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    edit(ada.at.editor, () => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(0, 0, 'BEN '));
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN Alpha', 'his words reach her');
+    edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
+    edit(ada.at.editor, () => block(1).remove());
+    await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    expect.soft(ada.undo.undoStack.length, 'one step').toBe(1);
+    ada.undo.stopCapturing();
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words');
+    ada.press('redo');
+    await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete');
+    for (let round = 0; round < 4; round += 1) {
+      vi.advanceTimersByTime(2_000);
+      await ada.at.sync(); await ben.at.sync();
+      if (ben.at.marks().length) await ben.at.seen();
+      if (ada.at.marks().length) await ada.at.seen();
+      await ada.at.release();
+    }
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words, released after the redo');
+  });
+
+  it('j01-undo col-3, once the server released the line to her: her Cmd+Z still keeps his words', async () => {
+    const opened = await note('Intro line.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    edit(ada.at.editor, () => $getRoot().append($createParagraphNode().append($createTextNode('Alpha'))));
+    await both(ada.at, ben.at, 'Intro line.\n\nAlpha', 'her line reaches him');
+    ben.step(() => (block(1).getFirstChild() as TextNode).spliceText(0, 0, 'BEN '));
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN Alpha', 'his words reach her');
+    edit(ada.at.editor, () => { const text = block(1).getLastChild() as TextNode; text.spliceText(text.getTextContentSize(), 0, 'x'); });
+    edit(ada.at.editor, () => block(1).remove());
+    await both(ada.at, ben.at, 'Intro line.', 'her delete');
+    for (let round = 0; round < 4; round += 1) {
+      vi.advanceTimersByTime(2_000);
+      await ada.at.sync(); await ben.at.sync();
+      if (ben.at.marks().length) await ben.at.seen();
+      if (ada.at.marks().length) await ada.at.seen();
+      await ada.at.release();
+    }
+    ada.undo.stopCapturing();
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'her Cmd+Z keeps his words, after the release');
+    ada.press('redo');
+    await both(ada.at, ben.at, 'Intro line.', 'redo replays her delete, after the release');
+    ada.press('undo');
+    await both(ada.at, ben.at, 'Intro line.\n\nBEN ', 'a second undo keeps his words, after the release');
+  });
+});

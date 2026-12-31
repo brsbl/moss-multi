@@ -9,6 +9,7 @@
     "./convert-note": "./src/convert-note.ts",
     "./excluded-properties": "./src/excluded-properties.ts",
     "./lean-defaults": "./src/lean-defaults.ts",
+    "./keep-rule": "./src/keep-rule.ts",
     "./note-size": "./src/note-size.ts",
     "./payload-docs": "./src/payload-docs.ts",
     "./projections": "./src/doc/projections.ts",

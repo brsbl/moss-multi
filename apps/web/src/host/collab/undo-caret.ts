@@ -13,7 +13,10 @@ import type { StepCarets } from '@moss-multi/sync/payload-docs';
 interface Caret { anchor: RelativePosition; focus: RelativePosition; format: number; style: string }
 type Entries = Parameters<StepCarets['restore']>[1];
 /** The parts of @lexical/yjs's collab nodes a position needs (CollabTextNode, CollabElementNode). */
-interface CollabNode { getSharedType(): AbstractType<unknown>; getOffset?(): number; _parent?: { _xmlText?: AbstractType<unknown> } }
+interface CollabNode { getSharedType(): AbstractType<unknown>; getOffset?(): number; _parent?: { _xmlText?: AbstractType<unknown> }; _bare?: boolean }
+
+/** A text node is its property map (one item) and then its characters; a bare one (T9.57, kept text) has no map. */
+const mapSize = (collab: CollabNode | undefined): number => (collab?._bare ? 0 : 1);
 
 /** A selection point as a position in the Y.XmlText that holds it, as @lexical/yjs's own createRelativePosition. */
 function $relative(binding: Binding, point: PointType, assoc: number): RelativePosition | null {
@@ -23,15 +26,14 @@ function $relative(binding: Binding, point: PointType, assoc: number): RelativeP
     const text = collab._parent?._xmlText;
     const offset = collab.getOffset?.() ?? -1;
     if (!text || offset === -1) return null;
-    // A text node is its property map (one item) and then its characters.
-    return createRelativePositionFromTypeIndex(text, offset + 1 + point.offset, assoc);
+    return createRelativePositionFromTypeIndex(text, offset + mapSize(collab) + point.offset, assoc);
   }
   const parent = point.getNode();
   if (!$isElementNode(parent)) return null;
   let at = 0;
   let i = 0;
   for (let node = parent.getFirstChild(); node !== null && i++ < point.offset; node = node.getNextSibling()) {
-    at += $isTextNode(node) ? node.getTextContentSize() + 1 : 1;
+    at += $isTextNode(node) ? node.getTextContentSize() + mapSize(binding.collabNodeMap.get(node.getKey()) as unknown as CollabNode | undefined) : 1;
   }
   return createRelativePositionFromTypeIndex(collab.getSharedType(), at, assoc);
 }

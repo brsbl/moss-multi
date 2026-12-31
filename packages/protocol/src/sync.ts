@@ -6,6 +6,8 @@ import type { SuggestReply } from './suggest.ts';
 /** Close codes, defined once. 1001, 1006, 1011-1013, 4408 and 4420 are transient; the 44xx below are designed. */
 export const CLOSE = {
   normal: 1000,
+  /** The page leaves with edits the server has not acked (the device keeps them): its window may come back with words (T9.57). */
+  leftUnsent: 4000,
   noPrincipal: 4401,
   sessionEnded: 4402,
   revoked: 4403,
@@ -119,6 +121,16 @@ export type ServerEvent =
    * vector, so `sv` alone cannot say a delete has landed.
    */
   | { t: 'ack'; sv: string; ds?: string; p?: Record<string, PayloadAck>; pb?: number }
+  /**
+   * The server's position in the note's writes (T9.57 receipts). The window answers {t:'seen', n} once it has applied
+   * everything before it and sent everything it typed before applying it; a deleted block goes once every window has.
+   */
+  | { t: 'mark'; n: number }
+  /**
+   * To the window that removed these blocks (T9.57): no other window can still type into them, so its undo is to put
+   * them back as copies from now on. Answered with {t:'seen', n, r}, naming the release; the blocks go once it is.
+   */
+  | { t: 'release'; n: number; r: number; homes: [client: number, clock: number][] }
   /**
    * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
    * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads
@@ -249,8 +261,18 @@ const MOVES_MAX_BYTES = 128 * 1024;
 export type AnchorMove = [id: string, start: string, end: string];
 
 export function encodeMovesFrame(moves: AnchorMove[]): Uint8Array {
-  const body = new TextEncoder().encode(JSON.stringify(moves.slice(0, MOVES_MAX)));
-  const head = [MOVES_MESSAGE];
+  return encodeTriples(MOVES_MESSAGE, moves.slice(0, MOVES_MAX));
+}
+
+/** The moves a frame names, or null when it is not a well-formed moves frame. */
+export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
+  return decodeTriples(MOVES_MESSAGE, bytes, MOVES_MAX, MOVES_MAX_BYTES);
+}
+
+/** `[tag, length, UTF-8 JSON]` of a list of string triples: a moves or a follow frame. */
+function encodeTriples(tag: number, list: readonly (readonly [string, string, string])[]): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify(list));
+  const head = [tag];
   writeVarUint(head, body.length);
   const frame = new Uint8Array(head.length + body.length);
   frame.set(head);
@@ -258,9 +280,9 @@ export function encodeMovesFrame(moves: AnchorMove[]): Uint8Array {
   return frame;
 }
 
-/** The moves a frame names, or null when it is not a well-formed moves frame. */
-export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
-  if (bytes[0] !== MOVES_MESSAGE || bytes.length > MOVES_MAX_BYTES) return null;
+/** The triples a `tag` frame holds, at most `max` of strings of at most 200 characters, or null. */
+function decodeTriples<T extends [string, string, string]>(tag: number, bytes: Uint8Array, max: number, maxBytes: number): T[] | null {
+  if (bytes[0] !== tag || bytes.length > maxBytes) return null;
   let at = 1;
   let size = 0;
   for (let scale = 1; ; scale *= 0x80) {
@@ -272,12 +294,41 @@ export function decodeMovesFrame(bytes: Uint8Array): AnchorMove[] | null {
   if (at + size !== bytes.length) return null;
   try {
     const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(at)));
-    if (!Array.isArray(parsed) || parsed.length > MOVES_MAX) return null;
-    const ok = parsed.every((move) => Array.isArray(move) && move.length === 3 && move.every((part) => typeof part === 'string' && part.length <= 200));
-    return ok ? (parsed as AnchorMove[]) : null;
+    if (!Array.isArray(parsed) || parsed.length > max) return null;
+    const ok = parsed.every((one) => Array.isArray(one) && one.length === 3 && one.every((part) => typeof part === 'string' && part.length <= 200));
+    return ok ? (parsed as T[]) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Comments on pictures this tab cut, to follow the pictures its paste of that cut put back (comments.md §15):
+ * `[FOLLOW_MESSAGE, length, UTF-8 JSON [[commentId, position, removed], …]]`, `position` naming the new picture's
+ * embed and `removed` the one the cut took, as the comment's anchor named it. At most FOLLOW_MAX a frame: a larger
+ * paste sends several.
+ */
+export const FOLLOW_MESSAGE = 9;
+export const FOLLOW_MAX = 64;
+const FOLLOW_MAX_BYTES = 48 * 1024;
+
+export type PictureFollow = [id: string, position: string, removed: string];
+
+export function encodeFollowFrame(follows: readonly PictureFollow[]): Uint8Array {
+  if (follows.length > FOLLOW_MAX) throw new RangeError('at most FOLLOW_MAX follows a frame');
+  return encodeTriples(FOLLOW_MESSAGE, follows);
+}
+
+/** `follows` in as many frames as FOLLOW_MAX takes. */
+export function encodeFollowFrames(follows: readonly PictureFollow[]): Uint8Array[] {
+  const frames: Uint8Array[] = [];
+  for (let at = 0; at < follows.length; at += FOLLOW_MAX) frames.push(encodeFollowFrame(follows.slice(at, at + FOLLOW_MAX)));
+  return frames;
+}
+
+/** The follows a frame names, or null when it is not a well-formed follow frame. */
+export function decodeFollowFrame(bytes: Uint8Array): PictureFollow[] | null {
+  return decodeTriples(FOLLOW_MESSAGE, bytes, FOLLOW_MAX, FOLLOW_MAX_BYTES);
 }
 
 /** Headers the Worker sets after stripping every client `x-moss-*` and `x-partykit-*` header. */

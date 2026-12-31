@@ -18,7 +18,7 @@ import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-mu
 import type { Spot } from '@moss-multi/core/suggest/apply';
 import {
   bytesToBase64, CLOSE, encodePayloadFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_STEP1, PAYLOAD_STEP2, PAYLOAD_UPDATE, SUGGEST_COOLDOWN_REASON, type PayloadAck, type PayloadFrame,
-  type AnchorMove, type DocLimit, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
+  type AnchorMove, type DocLimit, type PictureFollow, type RenameRefusal, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import {
   attachmentFrom, classifySync, connectCode, deletesCovered, EVERYONE, parseFrame, revocationCode, stateBytesAfter, windowed, WriteRate, type Attachment, type DeleteSet,
@@ -27,6 +27,8 @@ import { attach, attachmentOf, awarenessTooLarge, awarenessFrame, hasPresence, r
 import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from '@moss-multi/protocol/presence';
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
+import { isWindowId, KeepRoom, RETIRES_PARAM, WINDOW_PARAM } from './doc/keep-room.ts';
+import { diedIn, isHome, keptIn, lostOnArrival } from './keep-rule.ts';
 import {
   coerceSidecar, commentSpans, readFileComments, sidecarOf, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource, type HeldReason, type MovedBefore, type PlanCreated,
@@ -71,6 +73,11 @@ import {
 
 /** A restore's server write (A§14). */
 export const VERSION_RESTORE = 'version-restore';
+
+/** Marks for one burst of deaths go out together. */
+const MARK_DELAY_MS = 150;
+/** A receipt is a few dozen characters. */
+const SEEN_MAX_CHARS = 64;
 
 /** A CLI push's server write (A§17). */
 export const CLI_PUSH = 'cli-push';
@@ -141,6 +148,11 @@ export interface DocLimits {
   structCap: number;
   /** How far past it a write of only deletions, or only formats and properties, may take the note (STRUCT_HEADROOM). */
   structHeadroom: number;
+  /**
+   * The structs kept blocks may hold beyond the note's own (T9.57; STRUCT_CAP, so twice it in all). Past it the oldest
+   * are taken back whatever their age or window.
+   */
+  heldStructCap: number;
   maxConnections: number;
   writeRate: { max: number; windowMs: number };
   awarenessMaxBytes: number;
@@ -367,6 +379,9 @@ function clientStates(store: Y.Doc['store'], structs: ReturnType<typeof Y.decode
 
 const isOpen = (connection: Connection) => connection.readyState === undefined || connection.readyState === 1;
 
+/** Who a removed picture's comments may follow (comments.md §15): a principal in one sign-in session, else one socket. */
+const followerOf = (attachment: Attachment): string => `${attachment.principalId}:${attachment.sessionId ?? attachment.nonce ?? ''}`;
+
 /** Who a socket's removals are named for: a person, or an agent writing directly. */
 const removerOf = (attachment: Attachment): Remover => ({
   id: attachment.principalId, name: attachment.name, kind: attachment.kind === 'agent' ? 'agent' : 'user',
@@ -478,6 +493,7 @@ export class DocDO extends YServer<SyncEnv> {
     textCharCap: TEXT_CHAR_CAP,
     structCap: STRUCT_CAP,
     structHeadroom: STRUCT_HEADROOM,
+    heldStructCap: STRUCT_CAP,
     maxConnections: MAX_CONNECTIONS,
     writeRate: WRITE_RATE,
     awarenessMaxBytes: AWARENESS_MAX_BYTES,
@@ -556,6 +572,11 @@ export class DocDO extends YServer<SyncEnv> {
   }
 
   #store: DocStore | null = null;
+  /** When deleted blocks may go, and which windows could still type into them (T9.57, doc/keep-room.ts). */
+  #keep: KeepRoom | null = null;
+  /** Stored note writes whose blocks are decided once every transaction of the turn is over (#settleKeep). */
+  #keepWork: { txn: Y.Transaction; origin: unknown; seq: number }[] = [];
+  #markTimer: ReturnType<typeof setTimeout> | undefined;
   #comments: DocComments | null = null;
   /** Where a socket's finished paste moved commented text, for its next sync frame (T4.W). */
   readonly #moves = new WeakMap<Connection, AnchorMove[]>();
@@ -704,13 +725,20 @@ export class DocDO extends YServer<SyncEnv> {
       },
     });
     store.load(this.document);
+    // Before anything counts the note: the load retains every dead block, and only those a window may still type
+    // into stay (T9.57). A note nobody has edited since the update then holds exactly what the earlier build held.
+    const keep = new KeepRoom(this.ctx.storage.sql, this.document);
+    keep.loaded(new Set([...this.#all()].map((connection) => attachmentOf(connection)?.window).filter(isWindowId)), Date.now());
+    this.#keep = keep;
     // The note's text is counted once the replay is in, then kept exact per transaction and re-counted per compaction.
     const text = new TextCount(this.document);
     store.compacted = () => text.recount();
     this.#text = text;
     this.#store = store;
     this.#payloads = payloads;
-    this.document.on('update', (update: Uint8Array, origin: unknown) => this.#persist(store, update, origin));
+    this.document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, txn: Y.Transaction) => this.#persist(store, update, origin, txn));
+    // Blocks that died or were kept are decided once the turn's transactions are over, never inside one (T9.57).
+    this.document.on('afterAllTransactions', () => this.#settleKeep());
     this.document.on('afterTransaction', (txn: Y.Transaction) => {
       if (txn.deleteSet.clients.size > 0) this.#deleted = null;
       if (isConnection(txn.origin)) this.#rowEdits.note(txn);
@@ -805,7 +833,8 @@ export class DocDO extends YServer<SyncEnv> {
       return;
     }
     const started = Date.now();
-    if (this.#store && this.#store.pendingRows > 0) this.#store.compact(this.document);
+    const wrote = !!this.#store && this.#store.pendingRows > 0;
+    if (this.#store && wrote) this.#store.compact(this.document);
     await this.#feedSearch();
     if (this.#store) await this.#activityVersion(this.#store);
     this.#saveMs = Date.now() - started;
@@ -847,6 +876,11 @@ export class DocDO extends YServer<SyncEnv> {
     }
     const check = this.#accessCheck();
     // Pending until validated: no broadcast reaches it and none of its frames apply before then (A§8).
+    const params = new URL(ctx.request.url).searchParams;
+    // A client that names no window (a script, a test client) is a window per socket: it may type too.
+    const named = params.get(WINDOW_PARAM);
+    const window = !roleAtLeast(attachment.role, 'editor') ? undefined
+      : isWindowId(named) ? named : `s-${crypto.randomUUID()}`;
     attach(connection, { ...attachment, nonce: crypto.randomUUID(), admittedAt: Date.now(), pending: check !== null });
     this.#register(connection, attachment, store);
     if (attachment.kind !== 'anonymous') this.#removals?.log.visited(attachment.principalId, Date.now());
@@ -863,6 +897,15 @@ export class DocDO extends YServer<SyncEnv> {
       if (!isOpen(connection)) return;
       this.#tickAt ??= Date.now() + ACCESS_TICK_MS;
     }
+    // An editor window could type into what dies from here on (T9.57), once its access is checked; one the server
+    // knows keeps its position.
+    if (window) {
+      attach(connection, { ...attachmentOf(connection)!, window });
+      const retires = params.get(RETIRES_PARAM);
+      // A window past the cutoff is given up before it opens, whether or not the alarm has run: it gets no hold back.
+      this.#keep?.collectStable(Date.now());
+      this.#keep?.opened(window, attachment.principalId, store.lastSeq, isWindowId(retires) ? retires : null);
+    }
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, 0);
     writeSyncStep1(encoder, this.document);
@@ -870,6 +913,8 @@ export class DocDO extends YServer<SyncEnv> {
     // The payload bytes the cap counts, withheld ones too (a client holds only the payloads its tree names); none: 0.
     const payloadBytes = this.#payloads?.totalBytes ?? 0;
     if (payloadBytes > 0) this.sendCustomMessage(connection, JSON.stringify({ t: 'usage', pb: payloadBytes } satisfies ServerEvent));
+    // A window that comes back behind a death confirms it once its backlog is in (receipts, T9.57).
+    this.#sendMarks(connection);
     // History's dot (A§14): sent only when someone else changed the note since this person last saw it; no dot
     // is the default, so a socket with nothing new hears nothing.
     const removals = this.#removals?.log;
@@ -1058,6 +1103,14 @@ export class DocDO extends YServer<SyncEnv> {
       if (roleAtLeast(attachment.role, 'editor')) this.#moves.set(connection, frame.moves);
       return;
     }
+    if (frame.kind === 'follow') {
+      if (!this.#rate.allow(connection)) {
+        connection.close(CLOSE.writeRate, 'write rate');
+        return;
+      }
+      if (roleAtLeast(attachment.role, 'editor') && !this.isReadOnly(connection)) this.#follow(connection, attachment, store, frame.follows);
+      return;
+    }
     if (frame.kind === 'awareness') {
       if (!awarenessTooLarge(frame.bytes, this.#limits.awarenessMaxBytes)) receivePresence(this.document.awareness, connection, message, [...this.getConnections()], (id) => this.#botClient(id));
       return;
@@ -1092,7 +1145,13 @@ export class DocDO extends YServer<SyncEnv> {
       const guarded = () => !!this.#comments?.check(decoded);
       // Only the DocDO writes `suggestions` (I2), and a leased client id only ever writes a record (A§5.1 step 4).
       const leased = () => !!this.#suggestions?.touches(decoded) || !!this.#ingest?.namesLease(frame.update);
-      if (changes && this.#refused(connection, attachment, () => this.#noteLimit(store, frame.update), missing, guarded, leased)) return;
+      if (changes && this.#refused(connection, attachment, () => this.#noteLimit(store, frame.update, decoded.structs), missing, guarded, leased)) return;
+      // Words for a block the server has collected would be stored as empty placeholders: refused out loud instead,
+      // so the window offers them back (T9.57). A frame that only names what the doc holds is never one.
+      if (changes && lostOnArrival(this.document, decoded.structs)) {
+        this.#refuse(connection, 'unresolved', CLOSE.writeRefused);
+        return;
+      }
       // Gate 2b on every step 2 or update, inert or not, whatever the role: no client frame reaches `comments`
       // (comments.md §3, I1). O(frame · log); it follows no references.
       if (!changes && guarded()) {
@@ -1108,6 +1167,7 @@ export class DocDO extends YServer<SyncEnv> {
       if (changes && !this.isReadOnly(connection)) applying = decoded;
     }
     if (moves && applying) this.#comments?.expectMoves(this.#ownMoves(connection, moves));
+    if (applying) this.#comments?.removing(followerOf(attachment));
     const before = applying ? clientStates(this.document.store, applying.structs) : null;
     // A frame that removes words is read before it applies: once applied, a deleted block forgets its text.
     if (applying && applying.ds.clients.size > 0) {
@@ -1122,6 +1182,7 @@ export class DocDO extends YServer<SyncEnv> {
     } finally {
       this.#frameDeletes = undefined;
       this.#comments?.expectMoves(undefined);
+      this.#comments?.removing(null);
       if (before) this.#noteWritten(connection, before);
     }
     if (frame.kind === 'sync') this.#afterFrame(connection, store, applying ? applying.structs : []);
@@ -1145,6 +1206,18 @@ export class DocDO extends YServer<SyncEnv> {
       if (ranges.length > WRITTEN_RANGES) ranges.shift();
       written.set(client, ranges);
     }
+  }
+
+  /**
+   * Comments a picture's removal detached follow the pictures its remover's paste put back (comments.md §15). The
+   * remover is a principal in one sign-in session, so a reconnect of the tab still counts; DocComments checks the rest.
+   */
+  #follow(connection: Connection, attachment: Attachment, store: DocStore, follows: PictureFollow[]): void {
+    if (!this.#comments || holdsOf(store).size > 0 || store.meta('deleted') === '1') return;
+    const written = this.#written.get(connection);
+    const own = (item: Y.Item) => this.#removals?.log.writerOf(item.id.client) === attachment.principalId
+      || !!written?.get(item.id.client)?.some(([from, to]) => item.id.clock >= from && item.id.clock < to);
+    this.#comments.follow(followerOf(attachment), follows, own);
   }
 
   /**
@@ -1203,6 +1276,16 @@ export class DocDO extends YServer<SyncEnv> {
     const attachment = attachmentOf(connection);
     const ingest = this.#ingest;
     if (!attachment || !ingest) return;
+    // A window's receipt (T9.57): small, answered by nothing, never counted as a write.
+    if (message.length <= SEEN_MAX_CHARS && message.startsWith('{"t":"seen"')) {
+      try {
+        const receipt = JSON.parse(message) as { n?: unknown; r?: unknown };
+        this.#seen(connection, receipt.n, receipt.r);
+      } catch {
+        // A malformed receipt confirms nothing.
+      }
+      return;
+    }
     // The person left the note: their edits, already in, are announced now. It writes only a touch still due, and only
     // once per socket that typed since, so neither a reader nor a repeated frame hurries the touch.
     if (message === LEFT_FRAME) {
@@ -1287,8 +1370,20 @@ export class DocDO extends YServer<SyncEnv> {
     return false;
   }
 
-  override async onClose(connection: Connection): Promise<void> {
+  override async onClose(connection: Connection, code?: number): Promise<void> {
     const nonce = attachmentOf(connection)?.nonce;
+    // The window's last socket: a clean close ends it, any other may come back with words (T9.57).
+    const closing = attachmentOf(connection);
+    const window = closing?.window;
+    const same = (other: Connection) => attachmentOf(other)?.window === window && attachmentOf(other)?.principalId === closing?.principalId;
+    if (closing && window && ![...this.#all()].some((other) => other !== connection && isOpen(other) && same(other))) {
+      // A window per socket cannot come back: its close ends it whatever the code.
+      this.#keep?.closed(window, closing.principalId, window.startsWith('s-') ? 1000 : (code ?? 1006), Date.now());
+      this.#keep?.collectStable(Date.now());
+      this.#markSoon();
+      // A dropped window is given up at its cutoff, which may come before the alarm now set.
+      if (this.#store) this.#schedule(holdsOf(this.#store), connection).catch((error) => console.error('DocDO could not reschedule its alarm', error));
+    }
     if (nonce) this.#ingest?.expireConnection(nonce);
     // A person's last socket leaving settles their removals and, when one of their sockets showed the note in a pane
     // (it had presence: a caret), marks the note seen by them as it is (A§14). A socket with no pane (one sending unsent
@@ -1907,6 +2002,9 @@ export class DocDO extends YServer<SyncEnv> {
       }
     }
     await this.#recover(store, now);
+    // Windows gone past the cutoff are given up, and what only they could still type into goes (T9.57).
+    this.#keep?.collectStable(now);
+    this.#sendMarks();
     await this.#schedule(holdsOf(store));
   }
 
@@ -3077,6 +3175,8 @@ export class DocDO extends YServer<SyncEnv> {
     if (this.#tickAt !== null) due.push(this.#tickAt);
     if (this.#idleAt !== null) due.push(this.#idleAt);
     if (this.#feedRetryAt !== null) due.push(this.#feedRetryAt);
+    const cutoff = this.#keep?.nextCutoff();
+    if (cutoff != null) due.push(cutoff);
     for (const connection of this.#all()) {
       const attachment = connection === closing ? null : attachmentOf(connection);
       if (attachment) due.push(agesAt(attachment));
@@ -3163,11 +3263,19 @@ export class DocDO extends YServer<SyncEnv> {
     store.setMeta('seeded', '1');
   }
 
-  #persist(store: DocStore, update: Uint8Array, origin: unknown): void {
+  #persist(store: DocStore, update: Uint8Array, origin: unknown, txn?: Y.Transaction): void {
     this.#exported = null;
     this.#working = null;
     if (origin === PERSISTENCE) return;
-    store.record(update);
+    try {
+      store.record(update);
+    } catch (error) {
+      // An edit the rows lack is never acknowledged: the instance goes, the next one wakes from what was stored, and
+      // each window sends again what it has not had acked.
+      console.error('DocDO: could not store an update; dropping the instance', error);
+      this.ctx.abort('the note could not be stored');
+    }
+    if (txn) this.#keepWork.push({ txn, origin, seq: store.lastSeq });
     this.#edited(store);
     this.#versionTouched(store, origin);
     if (isConnection(origin)) {
@@ -3179,6 +3287,68 @@ export class DocDO extends YServer<SyncEnv> {
       // Server writes run with nothing parked: every client frame's leftovers were purged when it applied. A lean-key
       // repair runs inside a client frame's apply, before that purge, so the frame's own #afterFrame compacts.
       store.compactIfDue(this.document);
+    }
+  }
+
+  /**
+   * After the turn's transactions (T9.57): blocks that died while another window could still type into them are
+   * kept until every such window has confirmed it saw them die; alone, they are collected at once.
+   */
+  #settleKeep(): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    const work = this.#keepWork.splice(0);
+    if (!keep || !store || work.length === 0) return;
+    const now = Date.now();
+    let marks = false;
+    for (const { txn, origin, seq } of work) {
+      const writer = isConnection(origin) ? attachmentOf(origin) : null;
+      // Words arrived for a block that had died: it leaves the list.
+      for (const home of keptIn(txn)) keep.revived(home);
+      const died = diedIn(txn).filter((home) => isHome(home));
+      if (died.length && keep.died(died, seq, now, writer?.window ?? null)) marks = true;
+    }
+    if (marks) this.#markSoon();
+  }
+
+  /** A mark to every editor window that has not confirmed the newest death, soon (receipts, keep-room.ts). */
+  #markSoon(): void {
+    if (this.#markTimer !== undefined) return;
+    this.#markTimer = setTimeout(() => {
+      this.#markTimer = undefined;
+      this.#sendMarks();
+    }, MARK_DELAY_MS);
+  }
+
+  #sendMarks(only?: Connection): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    if (!keep || !store) return;
+    const behind = keep.behind();
+    const released = keep.releasable();
+    if (behind.size === 0 && released.size === 0) return;
+    const event = JSON.stringify({ t: 'mark', n: store.lastSeq } satisfies ServerEvent);
+    for (const connection of only ? [only] : this.getConnections()) {
+      const window = attachmentOf(connection)?.window;
+      if (!window) continue;
+      const due = released.get(window);
+      // A release is a mark too: one answer covers both.
+      if (due) this.sendCustomMessage(connection, JSON.stringify({ t: 'release', n: store.lastSeq, r: due.r, homes: due.homes } satisfies ServerEvent));
+      else if (behind.has(window)) this.sendCustomMessage(connection, event);
+    }
+  }
+
+  /** A window's answer to a mark (T9.57): blocks every window has now seen die are collected. */
+  #seen(connection: Connection, n: unknown, r?: unknown): void {
+    const keep = this.#keep;
+    const store = this.#store;
+    const attachment = attachmentOf(connection);
+    const window = attachment?.window;
+    if (!keep || !store || !attachment || !window || typeof n !== 'number') return;
+    if (keep.seen(window, attachment.principalId, n, store.lastSeq, typeof r === 'number' ? r : null)) {
+      keep.collectStable(Date.now());
+      // Another window's answer may leave blocks only their deleter's window holds: it is told.
+      this.#markSoon();
     }
   }
 
@@ -3294,6 +3464,7 @@ export class DocDO extends YServer<SyncEnv> {
    * is admitted. `extra`: bytes a write still to come adds (create's title, admitted with its body).
    */
   #admitServerWrite(store: DocStore, diff: Uint8Array, payloads: [string, Uint8Array][], extra = 0): void {
+    this.#capHeld();
     const before = this.#size();
     const after = this.#sizeAfter(before, diff);
     const limit = this.#serverWriteLimit(before, after.size, payloads, after.headroom && !payloads.length);
@@ -3315,7 +3486,9 @@ export class DocDO extends YServer<SyncEnv> {
   /** The note's size now (A§5.1 Limits). */
   #size(): NoteSize {
     const named = this.#payloads?.namedSize() ?? { chars: 0, structs: 0 };
-    return { chars: (this.#text?.chars ?? 0) + named.chars, structs: structCount(this.document) + named.structs };
+    // Blocks kept for words their deleter never saw are left out: the note is held to its limits as m9 holds it (T9.57).
+    const held = this.#keep?.heldStructs() ?? 0;
+    return { chars: (this.#text?.chars ?? 0) + named.chars, structs: structCount(this.document) - held + named.structs };
   }
 
   /**
@@ -3362,13 +3535,27 @@ export class DocDO extends YServer<SyncEnv> {
    * Which limit a client's note frame would pass (text, structure, then the stored bytes), or null. A frame of only
    * deletions is held to the structure guard and its headroom alone, so a note stored past the byte cap can shrink.
    */
-  #noteLimit(store: DocStore, update: Uint8Array): DocLimit | null {
+  /**
+   * The hard ceiling on what kept blocks hold (heldStructCap): past it the oldest are taken back whatever their age or
+   * window, until within it. A window that later sends words for one is refused and offered its text back.
+   */
+  #capHeld(): void {
+    const keep = this.#keep;
+    if (!keep?.skeletonCount) return;
+    const over = keep.heldStructs() - this.#limits.heldStructCap;
+    if (over > 0) keep.takeBack(over);
+  }
+
+  #noteLimit(store: DocStore, update: Uint8Array, structs: readonly (Y.Item | Y.GC | Y.Skip)[]): DocLimit | null {
+    // The limits leave kept blocks out (#size); what they hold is bounded on its own (T9.57).
+    this.#capHeld();
     // The defaults keepLeanKeys would write back after it are counted with it: a struct and some bytes each.
     const repairs = predictRepairs(this.document, update, serverLeanDefaults());
     if (repairs.count > this.#limits.repairsPerFrame) return 'structure';
     const before = this.#size();
     const after = this.#sizeAfter(before, update);
-    after.size.structs += repairs.count;
+    // A kept block the frame brings back counts in full again (T9.57).
+    after.size.structs += repairs.count + (this.#keep?.revivedBy(structs) ?? 0);
     const limit = this.#limitMet(before, after.size, after.headroom);
     if (limit || (after.deletes && !repairs.count)) return limit;
     return this.#overCap(store, update, repairs.bytes) ? 'state' : null;

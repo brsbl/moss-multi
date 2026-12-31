@@ -2,7 +2,7 @@
 // and its comment list: a block comment's start names the decorator's one embed, and an ImageNode's fields are that
 // XmlElement's attributes as @lexical/yjs writes them (`__type`, `__src`, `__altText`).
 import * as Y from 'yjs';
-import type { Anchor } from './anchor-frame.ts';
+import { removedPicture, type Anchor } from './anchor-frame.ts';
 import { fromBase64 } from './tree-anchor.ts';
 
 export interface PictureFields {
@@ -18,7 +18,7 @@ export function pictureOf(type: unknown): PictureFields | null {
   return typeof src === 'string' ? { src, alt: typeof alt === 'string' ? alt : '' } : null;
 }
 
-function itemNamed(doc: Y.Doc, position: string): Y.Item | null {
+function itemNamed(doc: Y.Doc, position: string, deleted = false): Y.Item | null {
   let id: Y.ID | null;
   try {
     id = position ? Y.decodeRelativePosition(fromBase64(position)).item : null;
@@ -27,7 +27,22 @@ function itemNamed(doc: Y.Doc, position: string): Y.Item | null {
   }
   if (!id || id.clock >= Y.getState(doc.store, id.client)) return null;
   const item = Y.getItem(doc.store, id);
-  return item instanceof Y.Item && !item.deleted ? item : null;
+  return item instanceof Y.Item && (deleted || !item.deleted) ? item : null;
+}
+
+/**
+ * The file of the picture a block comment's start names, live or deleted in the transaction being read (before garbage
+ * collection): what a removal took, for a comment it detached to follow (comments.md §15).
+ */
+export function pictureRemoved(doc: Y.Doc, position: string): string | null {
+  const item = itemNamed(doc, position, true);
+  return item ? removedPicture(item) : null;
+}
+
+/** The live picture decorator `position` names itself, or null. */
+export function pictureItemAt(doc: Y.Doc, position: string): Y.Item | null {
+  const item = itemNamed(doc, position);
+  return item && item.content instanceof Y.ContentType && pictureOf(item.content.type) ? item : null;
 }
 
 /** The picture an anchored block comment is on, or null for any other anchor or a picture no longer there. */

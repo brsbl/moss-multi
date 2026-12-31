@@ -508,10 +508,11 @@ describe('rules: a peer\'s block change keeps the waiting caret on its words @p:
   }
 
   for (const keys of [1, 3, 12, 200]) {
-    it(`U4 ${keys} typed characters in flight and a conversion: before the words on the right; the keys are gone (storage limit, PROGRESS.md T9.47)`, async () => {
+    it(`U4 ${keys} typed characters in flight and a conversion: before the words on the right; the keys are kept in the old block before it (T9.57)`, async () => {
       const outcome = await run({ md: PLAIN, ben: [LINE, MID], flight: () => $range().insertText('k'.repeat(keys)), ada: [heading()] });
       expect(outcome.where).toMatchObject(caret('heading', LINE, MID));
-      expect(outcome.after).toEqual({ ada: [['paragraph', PREV], ['heading', LINE], ['paragraph', NEXT]], ben: [['paragraph', PREV], ['heading', LINE], ['paragraph', NEXT]] });
+      const kept = [['paragraph', PREV], ['paragraph', 'k'.repeat(keys)], ['heading', LINE], ['paragraph', NEXT]];
+      expect(outcome.after).toEqual({ ada: kept, ben: kept });
     });
   }
   it('U4 two Backspaces in flight and a conversion: before the words on the right; the characters are back on the left', async () => {
@@ -520,10 +521,10 @@ describe('rules: a peer\'s block change keeps the waiting caret on its words @p:
     expect(outcome.after?.ben).toEqual([['paragraph', PREV], ['heading', LINE], ['paragraph', NEXT]]);
     expect(outcome.after?.ada).toEqual(outcome.after?.ben);
   });
-  it('U4 typing at the end of the line in flight and a conversion: the end of the new block; the keys are gone', async () => {
+  it('U4 typing at the end of the line in flight and a conversion: the keys are kept in the old block before the new one, the caret after them (T9.57)', async () => {
     const outcome = await run({ md: PLAIN, ben: [LINE, LINE.length], flight: () => $range().insertText(' and'), ada: [heading()] });
-    expect(outcome.where).toMatchObject(caret('heading', LINE, LINE.length));
-    expect(outcome.after?.ben).toEqual([['paragraph', PREV], ['heading', LINE], ['paragraph', NEXT]]);
+    expect(outcome.where).toMatchObject(caret('paragraph', ' and', 4));
+    expect(outcome.after?.ben).toEqual([['paragraph', PREV], ['paragraph', ' and'], ['heading', LINE], ['paragraph', NEXT]]);
     expect(outcome.after?.ada).toEqual(outcome.after?.ben);
   });
   it('U4 abc in flight and Enter before the caret: the new block before the words on the right; abc stays in the first block', async () => {
