@@ -114,6 +114,22 @@ describe('usePictureArrival', () => {
     expect(message()).toBe(false);
   });
 
+  it('lets a picture asking for a file whose last ask was just withdrawn start its own', async () => {
+    fetchMock.mockImplementation((_: string, init: RequestInit) => new Promise((done, fail) => {
+      init.signal?.addEventListener('abort', () => fail(new DOMException('withdrawn', 'AbortError')));
+      if (fetchMock.mock.calls.length > 1) done(new Response(null, { status: 200 }));
+    }));
+    render({ src: url('shared.png') }, { src: url('other.png') });
+    fire(container.querySelector(`img[src="${url('shared.png')}"]`), 'error');
+    await settle();
+    render({ src: url('moved.png') }, { src: url('other.png') });
+    render({ src: url('moved.png') }, { src: url('shared.png') });
+    fire(container.querySelector(`img[src="${url('shared.png')}"]`), 'error');
+    await settle();
+    expect(fetchMock, 'a fresh ask for the file').toHaveBeenCalledTimes(2);
+    expect(hidden()?.getAttribute('src'), 'and its answer arrives').toBe(`${url('shared.png')}?v=1`);
+  });
+
   it('shows the message about two minutes after the failure by the clock, a stalled ask included', async () => {
     fetchMock.mockImplementation((_: string, init: RequestInit) => new Promise((_, fail) => {
       init.signal?.addEventListener('abort', () => fail(new DOMException('stalled', 'AbortError')));
