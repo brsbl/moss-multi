@@ -32,7 +32,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  import {
    BlockNodeShell,
    MediaLightbox,
-@@ -31,21 +12,18 @@ import {
+@@ -31,21 +12,20 @@ import {
    useMediaNodeActions
  } from '../components/media-primitives';
  import { ToolbarTextInput } from '../components/ToolbarTextInput';
@@ -61,12 +61,14 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 +// moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
 +import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
++// moss-multi seam: picture-arrival (deviation 51): a picture whose file is not on the server yet waits for it
++import { PictureLoading, usePictureArrival } from '@moss-multi/host/media/picture-arrival';
 +export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
 +export type { SerializedImageNode } from './ImageNode';
  
  /**
   * Navigation (arrow keys, enter, backspace, delete) is handled by DecoratorBlockPlugin
-@@ -68,6 +46,7 @@ function ImageComponent({
+@@ -68,6 +48,7 @@ function ImageComponent({
    const noteId = useCurrentNoteId();
    const [isSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
    const { handleDelete, handleGapClick } = useMediaNodeActions(nodeKey);
@@ -74,7 +76,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
    const { isFullscreen, enterFullscreen, exitFullscreen } = useMediaFullscreen();
    const [hasError, setHasError] = useState(false);
    const [imageVersion, setImageVersion] = useState(0);
-@@ -76,6 +55,9 @@ function ImageComponent({
+@@ -76,6 +57,9 @@ function ImageComponent({
    const imageRef = useRef<HTMLImageElement>(null);
    const altTextInputRef = useRef<HTMLInputElement>(null);
    const altTextEditorContainerRef = useRef<HTMLDivElement>(null);
@@ -84,7 +86,19 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
    // Convert src to displayable URL
    const displaySrc = toDisplaySrc(src, noteId);
-@@ -186,7 +168,10 @@ function ImageComponent({
+@@ -83,6 +67,11 @@ function ImageComponent({
+     imageVersion > 0
+       ? `${displaySrc}${displaySrc.includes('?') ? '&' : '?'}v=${imageVersion}`
+       : displaySrc;
++  const arrival = usePictureArrival( // moss-multi seam: picture-arrival
++    displaySrc,
++    () => setImageVersion((current) => current + 1),
++    () => setHasError(true),
++  );
+ 
+   // Reset error state when src changes (e.g., after remote image gets localized)
+   useEffect(() => {
+@@ -186,7 +175,14 @@ function ImageComponent({
  
    // Render error state — still selectable and removable: a missing asset must
    // not leave an undeletable block in the note.
@@ -92,11 +106,15 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +  // moss-multi seam: web-assets (A§16): uploaded media loads from its asset route; a file only moss desktop has (an
 +  // absolute or nested local path) is never requested through Electron's protocol, and says why it is missing.
 +  const desktopAsset = displaySrc.startsWith('moss-asset:');
++  // moss-multi seam: picture-arrival
++  if (arrival.waiting && !hasError && !desktopAsset) {
++    return <PictureLoading arrival={arrival} src={versionedDisplaySrc} nodeKey={nodeKey} selected={isSelected} onClick={handleContainerClick} onGapClick={handleGapClick} />;
++  }
 +  if (hasError || desktopAsset) {
      const missingLabel = (obsidianRef || src).trim();
      return (
        <div
-@@ -194,9 +179,10 @@ function ImageComponent({
+@@ -194,9 +190,10 @@ function ImageComponent({
          data-block-decorator-key={nodeKey}
          onClick={handleContainerClick}
        >
@@ -109,7 +127,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -206,8 +192,8 @@ function ImageComponent({
+@@ -206,8 +203,8 @@ function ImageComponent({
              }}
            >
              Retry
@@ -120,7 +138,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -216,7 +202,7 @@ function ImageComponent({
+@@ -216,7 +213,7 @@ function ImageComponent({
              }}
            >
              Remove
@@ -129,7 +147,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
          </span>
        </div>
      );
-@@ -226,9 +212,13 @@ function ImageComponent({
+@@ -226,9 +223,12 @@ function ImageComponent({
  
    return (
      <div
@@ -139,11 +157,10 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
        onClick={handleContainerClick}
 +      // moss-multi seam: picture-touch
 +      {...pictureTouch.handlers}
-+      data-picture-touch={pictureTouch.touch ? '' : undefined}
      >
        <div className="mx-auto w-full max-w-canvas-prose">
          <BlockNodeShell
-@@ -239,11 +229,12 @@ function ImageComponent({
+@@ -239,33 +239,37 @@ function ImageComponent({
            className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
          >
            <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
@@ -157,7 +174,14 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              <img
                ref={imageRef}
-@@ -256,16 +247,18 @@ function ImageComponent({
++              data-note-picture="" // moss-multi seam: picture-touch
+               src={versionedDisplaySrc}
+               alt={altText}
+-              onError={() => setHasError(true)}
++              onError={arrival.failed /* moss-multi seam: picture-arrival */}
+               onClick={(e) => {
+                 e.stopPropagation();
+                 if (isAltTextEditing) {
                    cancelAltTextEditing();
                    return;
                  }
@@ -177,7 +201,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              {isAltTextEditing ? (
                <div
-@@ -319,148 +312,8 @@ function ImageComponent({
+@@ -319,148 +323,8 @@ function ImageComponent({
    );
  }
  
@@ -328,7 +352,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      return (
        <ImageComponent
          src={this.__src}
-@@ -470,29 +323,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
+@@ -470,29 +334,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
          commentIds={this.__commentIds}
        />
      );
