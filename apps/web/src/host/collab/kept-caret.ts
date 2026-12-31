@@ -5,7 +5,8 @@
 // block of the same kind in the same place, with the caret where it was: an empty line, as an ordinary line would be.
 //
 // The type dies in the patch's follow-up transaction (marked _localDeaths), which is not local, so the binding takes
-// the block off screen in it. What to put back is read before the binding's observers run.
+// the block off screen in it. What to put back is read before the binding's observers run. Only a block that was kept
+// before the write qualifies: a line her own undo takes away dies the same way, and goes.
 import type { Binding } from '@lexical/yjs';
 import {
   $getNodeByKey, $getSelection, $isElementNode, $isRangeSelection, $parseSerializedNode, type LexicalEditor, type SerializedLexicalNode,
@@ -39,6 +40,8 @@ interface Stranded {
 
 const ownWrite = (transaction: Transaction) =>
   transaction.local || (transaction as unknown as { _localDeaths?: boolean })._localDeaths === true;
+/** The blocks a transaction kept for words their deleter never saw (the patch's _kept; keep-rule.ts keptIn). */
+const keptBy = (transaction: Transaction): Set<Item> | null => (transaction as unknown as { _kept?: Set<Item> | null })._kept ?? null;
 
 function strandedOf(editor: LexicalEditor, keys: string[]): Stranded[] {
   return editor.getEditorState().read(() => {
@@ -67,14 +70,20 @@ function strandedOf(editor: LexicalEditor, keys: string[]): Stranded[] {
 export function keepLinesUnderCaret(editor: LexicalEditor, binding: Binding): () => void {
   const doc = binding.doc;
   const due = new WeakMap<Transaction, Stranded[]>();
+  // Every block some transaction kept: only these, emptied, are put back.
+  const kept = new WeakSet<Item>();
   const before = (transaction: Transaction) => {
     if (!ownWrite(transaction)) return;
-    const keys = strandedKeys(binding, transaction);
+    const keys = strandedKeys(binding, transaction).filter((key) => {
+      const item = (binding.collabNodeMap.get(key) as unknown as CollabLike | undefined)?.getSharedType?.()?._item;
+      return item instanceof Item && kept.has(item);
+    });
     if (!keys.length) return;
     const stranded = strandedOf(editor, keys);
     if (stranded.length) due.set(transaction, stranded);
   };
   const after = (transaction: Transaction) => {
+    keptBy(transaction)?.forEach((item) => kept.add(item));
     const stranded = due.get(transaction);
     if (!stranded) return;
     // Queued after the binding's observers, so the binding's own update is committed first; this one is written to
