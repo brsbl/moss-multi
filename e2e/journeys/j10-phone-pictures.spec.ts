@@ -1,13 +1,15 @@
 // j10-phone-pictures (deviation 48): a note's pictures on a touch phone, at 390x844. A tap on a picture opens Moss's
 // full view on the note's pictures at the one tapped, the picture the screen's whole width (or height, for a tall one)
-// with no arrows, where a sideways swipe goes between them and a pinch zooms; the picture's bar (Add comment, Fullscreen, Delete) stays away after the tap and shows on a long press, whole on
+// with no arrows drawn (a screen reader still finds Previous and Next), where a sideways swipe goes between them and a
+// pinch zooms; a copy of a picture and Fullscreen from its bar show it at the same size; a keyboard's arrows go between
+// the pictures and leave the note under them alone; the picture's bar (Add comment, Fullscreen, Delete) stays away after the tap and shows on a long press, whole on
 // the screen and clear of the picture. A picture past a table's right edge loads without the table being scrolled
 // sideways. A picture whose file reaches the server after the note opens shows a loading shape, then itself, unreloaded
 // (deviation 51).
 //
 // Emulated, not a phone: the swipe, the pinch and the long press are CDP touches in Chromium only; WebKit covers the
 // tap, the full view's layout, the arrow keys, the close and the table.
-// journey-legs: 2
+// journey-legs: 3
 import { readFileSync } from 'node:fs';
 import type { CDPSession, Locator } from '@playwright/test';
 import type { Actor, Actors } from '../lib/actors.ts';
@@ -130,8 +132,16 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   // Under a finger the wide picture takes the screen's whole width, with no arrows: the count, the close button and
   // Comment stand clear of it, over a backdrop dark enough that the note behind does not compete.
   await expect.poll(async () => Math.round((await lightbox.locator('img').boundingBox())?.width ?? 0), { message: 'the picture takes the whole width' }).toBe(PHONE.width);
-  await expect(lightbox.getByRole('button', { name: 'Next image' })).toBeHidden();
-  await expect(lightbox.getByRole('button', { name: 'Previous image' })).toBeHidden();
+  // The arrows are not drawn, yet a screen reader finds them and they go between the pictures.
+  for (const name of ['Next image', 'Previous image']) {
+    const arrow = lightbox.getByRole('button', { name });
+    await expect(arrow, `${name}: a screen reader finds it`).toHaveCount(1);
+    expect((await arrow.boundingBox())?.width ?? 0, `${name}: not drawn`).toBeLessThanOrEqual(1);
+  }
+  await lightbox.getByRole('button', { name: 'Next image' }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(lightbox, 'Next, as a screen reader presses it').toContainText('2 / 4');
+  await lightbox.getByRole('button', { name: 'Previous image' }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(lightbox, 'and Previous').toContainText('1 / 4');
   await clearOfPicture(lightbox);
   await quietClose(lightbox);
   expect(await backdropAlpha(lightbox), 'the backdrop').toBeGreaterThanOrEqual(0.9);
@@ -187,7 +197,7 @@ test('j10-phone-pictures: a tall picture\'s full view takes the screen\'s height
   actors.solo('one person on a phone opens a tall picture');
   const ada = await actors.session(await actors.principal('ada'), { viewport: PHONE });
   const created = await ada.context.request.post('/api/docs', {
-    headers: { origin: stack.baseUrl }, data: { markdown: 'A tall made-up picture.\n\n![tall](assets/tall.png)' },
+    headers: { origin: stack.baseUrl }, data: { markdown: 'A tall made-up picture.\n\n![tall](assets/tall.png)\n\n![tall again](assets/tall.png)' },
   });
   expect(created.status()).toBe(201);
   const { doc: { id } } = await created.json() as { doc: { id: string } };
@@ -212,6 +222,21 @@ test('j10-phone-pictures: a tall picture\'s full view takes the screen\'s height
   expect(Math.round(photo.width), 'at its own shape').toBe(Math.round((room * 160) / 400));
   await clearOfPicture(lightbox);
   expect(await backdropAlpha(lightbox)).toBeGreaterThanOrEqual(0.9);
+  const height = async () => Math.round((await lightbox.locator('img').boundingBox())?.height ?? 0);
+
+  // Its copy, the next picture on the same file, comes at the same size.
+  await lightbox.getByRole('button', { name: 'Next image', includeHidden: true }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(lightbox).toContainText('2 / 2');
+  await page.waitForTimeout(300);
+  expect(await height(), 'the copy takes the height too').toBe(room);
+
+  // Fullscreen from the picture's bar shows it at that size as well.
+  await lightbox.getByRole('button', { name: 'Close lightbox' }).tap();
+  await expect(lightbox).toHaveCount(0);
+  const block = ui.body(ada, id).locator('[data-block-decorator-key]:has(img[alt="tall"])');
+  await block.getByRole('button', { name: 'Fullscreen', includeHidden: true }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(lightbox).toBeVisible();
+  await expect.poll(height, { message: 'Fullscreen from the bar takes the height' }).toBe(room);
 
   // A mouse: Moss's own view, its picture within 90% of the screen and the close button over its corner.
   await page.mouse.move(10, 10);
@@ -219,6 +244,34 @@ test('j10-phone-pictures: a tall picture\'s full view takes the screen\'s height
   await expect.poll(async () => Math.round((await lightbox.locator('img').boundingBox())?.height ?? 0), { message: 'a mouse keeps Moss\'s view' }).toBeLessThan(room);
   await page.keyboard.press('Escape');
   await expect(lightbox).toHaveCount(0);
+});
+
+test('j10-phone-pictures: with the caret in the note, a keyboard\'s arrows go between the full view\'s pictures and leave the note alone @p:tech-9', async ({ actors, stack }) => {
+  actors.solo('one person on a phone with a keyboard reads her own reference pictures');
+  const { id, ada } = await board(actors, stack.baseUrl);
+  const page = ada.page;
+  const body = ui.body(ada, id);
+  // The caret in the note's first line, then a tap on a picture: its full view covers the note.
+  const intro = body.getByText('Reference pictures for a made-up board.');
+  const at = (await intro.boundingBox())!;
+  await page.touchscreen.tap(at.x + 40, at.y + at.height / 2);
+  const caret = () => page.evaluate(() => { const s = document.getSelection(); return `${s?.anchorNode?.textContent?.slice(0, 20)}@${s?.anchorOffset}`; });
+  const text = await body.innerText();
+  const before = await caret();
+  const front = body.locator('img[alt="front"]');
+  await front.scrollIntoViewIfNeeded();
+  await page.touchscreen.tap(...Object.values(await center(front)) as [number, number]);
+  const lightbox = page.locator(LIGHTBOX);
+  await expect(lightbox).toContainText('1 / 4');
+  await page.keyboard.press('ArrowRight');
+  await expect(lightbox, 'ArrowRight goes to the next picture').toContainText('2 / 4');
+  await expect(lightbox.locator('img')).toHaveAttribute('src', /side\.png/);
+  await page.keyboard.press('ArrowLeft');
+  await expect(lightbox, 'ArrowLeft back').toContainText('1 / 4');
+  await page.keyboard.press('Escape');
+  await expect(lightbox).toHaveCount(0);
+  expect(await body.innerText(), 'the note under it is unchanged').toBe(text);
+  expect(await caret(), 'and its caret stayed put').toBe(before);
 });
 
 test('j10-phone-pictures: a picture uploaded after its note opens shows a loading shape, then itself @p:tech-9', async ({ actors, stack }) => {

@@ -115,8 +115,10 @@ export function ImageLightbox({
   // moss-multi seam: picture-touch: the hook runs on every render, so it stands before the early returns.
   const shownIndex = state?.kind === 'carousel' ? state.index : 0;
   const shownCount = state?.kind === 'carousel' ? state.sources.length : 1;
+  const shownSrc = state ? (state.kind === 'carousel' ? state.sources[shownIndex] ?? '' : state.src) : '';
   const gestures = useLightboxGestures(
-    state ? (state.kind === 'carousel' ? `${shownIndex}:${state.sources[shownIndex] ?? ''}` : state.src) : '',
+    state?.kind === 'carousel' ? `${shownIndex}:${shownSrc}` : shownSrc,
+    shownSrc,
     shownCount > 1 ? (by) => goTo(shownIndex + by) : undefined
   );
 

@@ -9,7 +9,7 @@ import { panned, useLightboxGestures } from './lightbox-gestures.ts';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function Viewed() {
-  const gestures = useLightboxGestures('picture', () => undefined);
+  const gestures = useLightboxGestures('picture', 'picture.png', () => undefined);
   const { style, ...handlers } = gestures;
   return createElement('div', { 'data-picture': '', style, ...handlers });
 }
@@ -35,8 +35,8 @@ beforeEach(() => {
   Object.defineProperty(picture(), 'offsetHeight', { get: () => { reads += 1; return size.height; } });
 });
 it("takes the picture's shape when it loads, so a finger's full view can size it to the screen, and forgets it for the next", () => {
-  function Shown({ src }: { src: string }) {
-    return createElement('img', { 'data-shown': '', src, ...useLightboxGestures(src) });
+  function Shown({ src, slide = src }: { src: string; slide?: string }) {
+    return createElement('img', { 'data-shown': '', src, ...useLightboxGestures(slide, src) });
   }
   const host = document.body.appendChild(document.createElement('div'));
   const shown = createRoot(host);
@@ -47,6 +47,10 @@ it("takes the picture's shape when it loads, so a finger's full view can size it
   Object.defineProperties(img(), { naturalWidth: { value: 320 }, naturalHeight: { value: 180 } });
   act(() => { img().dispatchEvent(new Event('load')); });
   expect(Number(ratio())).toBeCloseTo(320 / 180);
+  // Another slide on the same file, a copy of it or the same picture moved along by one that arrived before it: the
+  // browser loads nothing new, so the shape it has stays.
+  act(() => shown.render(createElement(Shown, { src: 'wide.png', slide: '1:wide.png' })));
+  expect(Number(ratio()), 'a copy of the picture keeps its shape').toBeCloseTo(320 / 180);
   act(() => shown.render(createElement(Shown, { src: 'tall.png' })));
   expect(ratio(), 'the next picture starts unknown').toBe('');
   act(() => shown.unmount());

@@ -32,7 +32,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  import {
    BlockNodeShell,
    MediaLightbox,
-@@ -31,21 +12,20 @@ import {
+@@ -31,21 +12,22 @@ import {
    useMediaNodeActions
  } from '../components/media-primitives';
  import { ToolbarTextInput } from '../components/ToolbarTextInput';
@@ -61,6 +61,8 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 +// moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
 +import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
++// moss-multi seam: picture-full-size: Fullscreen from the bar sizes a picture to the screen as a tap's full view does
++import { usePictureShape } from '@moss-multi/host/media/lightbox-gestures';
 +// moss-multi seam: picture-arrival (deviation 51): a picture whose file is not on the server yet waits for it
 +import { PictureLoading, usePictureArrival } from '@moss-multi/host/media/picture-arrival';
 +export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
@@ -68,7 +70,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
  /**
   * Navigation (arrow keys, enter, backspace, delete) is handled by DecoratorBlockPlugin
-@@ -68,6 +48,7 @@ function ImageComponent({
+@@ -68,6 +50,7 @@ function ImageComponent({
    const noteId = useCurrentNoteId();
    const [isSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
    const { handleDelete, handleGapClick } = useMediaNodeActions(nodeKey);
@@ -76,7 +78,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
    const { isFullscreen, enterFullscreen, exitFullscreen } = useMediaFullscreen();
    const [hasError, setHasError] = useState(false);
    const [imageVersion, setImageVersion] = useState(0);
-@@ -76,6 +57,9 @@ function ImageComponent({
+@@ -76,6 +59,9 @@ function ImageComponent({
    const imageRef = useRef<HTMLImageElement>(null);
    const altTextInputRef = useRef<HTMLInputElement>(null);
    const altTextEditorContainerRef = useRef<HTMLDivElement>(null);
@@ -86,7 +88,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
    // Convert src to displayable URL
    const displaySrc = toDisplaySrc(src, noteId);
-@@ -83,6 +67,11 @@ function ImageComponent({
+@@ -83,6 +69,12 @@ function ImageComponent({
      imageVersion > 0
        ? `${displaySrc}${displaySrc.includes('?') ? '&' : '?'}v=${imageVersion}`
        : displaySrc;
@@ -95,10 +97,11 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
 +    () => setImageVersion((current) => current + 1),
 +    () => setHasError(true),
 +  );
++  const fullShape = usePictureShape(versionedDisplaySrc); // moss-multi seam: picture-full-size
  
    // Reset error state when src changes (e.g., after remote image gets localized)
    useEffect(() => {
-@@ -186,7 +175,14 @@ function ImageComponent({
+@@ -186,7 +178,14 @@ function ImageComponent({
  
    // Render error state — still selectable and removable: a missing asset must
    // not leave an undeletable block in the note.
@@ -114,7 +117,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      const missingLabel = (obsidianRef || src).trim();
      return (
        <div
-@@ -194,9 +190,10 @@ function ImageComponent({
+@@ -194,9 +193,10 @@ function ImageComponent({
          data-block-decorator-key={nodeKey}
          onClick={handleContainerClick}
        >
@@ -127,7 +130,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -206,8 +203,8 @@ function ImageComponent({
+@@ -206,8 +206,8 @@ function ImageComponent({
              }}
            >
              Retry
@@ -138,7 +141,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -216,7 +213,7 @@ function ImageComponent({
+@@ -216,7 +216,7 @@ function ImageComponent({
              }}
            >
              Remove
@@ -147,7 +150,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
          </span>
        </div>
      );
-@@ -226,9 +223,12 @@ function ImageComponent({
+@@ -226,9 +226,12 @@ function ImageComponent({
  
    return (
      <div
@@ -160,7 +163,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      >
        <div className="mx-auto w-full max-w-canvas-prose">
          <BlockNodeShell
-@@ -239,33 +239,37 @@ function ImageComponent({
+@@ -239,33 +242,37 @@ function ImageComponent({
            className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
          >
            <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
@@ -201,7 +204,15 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
  
              {isAltTextEditing ? (
                <div
-@@ -319,148 +323,8 @@ function ImageComponent({
+@@ -312,6 +319,7 @@ function ImageComponent({
+           alt={altText}
+           className="mx-auto block max-h-[90vh] w-auto max-w-full object-contain"
+           draggable={false}
++          {...fullShape /* moss-multi seam: picture-full-size */}
+         />
+       </MediaLightbox>
+ 
+@@ -319,148 +327,8 @@ function ImageComponent({
    );
  }
  
@@ -352,7 +363,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      return (
        <ImageComponent
          src={this.__src}
-@@ -470,29 +334,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
+@@ -470,29 +338,4 @@ export class ImageNode extends DecoratorNode<JSX.Element> {
          commentIds={this.__commentIds}
        />
      );

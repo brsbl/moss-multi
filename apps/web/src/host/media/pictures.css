@@ -78,8 +78,14 @@
 [data-picture-finger] [data-moss-media-lightbox] img[style*='--picture-ratio'] {
   width: min(100vw, calc(var(--lightbox-room) * var(--picture-ratio)));
 }
+/* No arrows drawn under a finger, a swipe goes instead; a screen reader still finds Previous and Next. */
 [data-picture-finger] [data-lightbox-nav] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 /* The count and the close button share one line near the top. */
 [data-picture-finger] [data-lightbox-count],

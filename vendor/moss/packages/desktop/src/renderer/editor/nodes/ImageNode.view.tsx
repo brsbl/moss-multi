@@ -23,6 +23,8 @@ import { useBlockCanEdit } from '@moss-multi/host/capabilities';
 import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 // moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
 import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
+// moss-multi seam: picture-full-size: Fullscreen from the bar sizes a picture to the screen as a tap's full view does
+import { usePictureShape } from '@moss-multi/host/media/lightbox-gestures';
 // moss-multi seam: picture-arrival (deviation 51): a picture whose file is not on the server yet waits for it
 import { PictureLoading, usePictureArrival } from '@moss-multi/host/media/picture-arrival';
 export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
@@ -73,6 +75,7 @@ function ImageComponent({
     () => setImageVersion((current) => current + 1),
     () => setHasError(true),
   );
+  const fullShape = usePictureShape(versionedDisplaySrc); // moss-multi seam: picture-full-size
 
   // Reset error state when src changes (e.g., after remote image gets localized)
   useEffect(() => {
@@ -317,6 +320,7 @@ function ImageComponent({
           alt={altText}
           className="mx-auto block max-h-[90vh] w-auto max-w-full object-contain"
           draggable={false}
+          {...fullShape /* moss-multi seam: picture-full-size */}
         />
       </MediaLightbox>
 
