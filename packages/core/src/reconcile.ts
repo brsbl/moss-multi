@@ -810,8 +810,10 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
       for (let o = pl + 1; o < nl; o++) {
         if (o !== l && !paired.has(o) && liveCells[o] && asAlike(o, t) && (holds(l) || holds(o))) alike = true;
       }
+      // A copy of the same row is no other choice: either way the note is the same.
+      const copyOf = (o: number) => targetRowCells[o]!.join('\u0000') === targetRowCells[t]!.join('\u0000');
       for (let o = pt + 1; o < nt; o++) {
-        if (o !== t && !match.has(o) && targets[o]!.type === 'tablerow' && asAlike(l, o) && holds(l)) alike = true;
+        if (o !== t && !match.has(o) && targets[o]!.type === 'tablerow' && !copyOf(o) && asAlike(l, o) && holds(l)) alike = true;
       }
       if (!alike) return;
       if (shared > 0) throw new CrossingMove(AMBIGUOUS_ROWS);

@@ -410,19 +410,29 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     return live;
   }
 
-  // The file has the photo twice, so it cannot say which copy is the row she typed in: the push is refused, never a guess.
+  // A copy of a row: either copy is the old row, and the note is the same whichever. Her words stay, in one of them. A
+  // dropped photo's cell keeps an empty line the file cannot say, so a copy of it cannot be stored as written: refused.
   for (const dropped of [true, false]) {
-    it(`refuses a push that copies a row with a photo${dropped ? '' : ' not dropped'}, and words typed meanwhile in it stay`, () => {
+    it(`a push that copies a row with a photo${dropped ? ' dropped there is refused' : ' lands'}, and words typed meanwhile in it stay`, () => {
       const start = [['Belt', PHOTO('01'), 'Linen'], ['Coat', PHOTO('02'), 'Wool'], ['Hat', PHOTO('03'), 'Felt']];
       const live = dropped ? sheetOf(start) : docOf(`${SHEET}| Coats | Shoes | Bags |\n| --- | --- | --- |\n${start.map(lineOf).join('\n')}\n`);
       const base = exported(live);
       const { ben } = typedInto(live, 2, 2, 'Typed');
       const row = base.split('\n').find((line) => line.startsWith('| Coat '))!;
       const next = base.replace(row, `${row}\n${row}`);
-      expect(() => landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toThrow(ReconcileRefused);
-      expect(exported(live), 'nothing lands').toBe(base);
+      if (dropped) {
+        expect(() => landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toThrow(ReconcileRefused);
+        expect(exported(live), 'nothing lands').toBe(base);
+        exchange(live, ben);
+        expect(exported(live), 'her words stay in her row').toBe(base.replace('| Wool |', '| Wool Typed |'));
+        return;
+      }
+      expect(landPush(live, NOTE, { base, newText: next, force: false }, PUSH)).toMatchObject({ ok: true, changed: true });
       exchange(live, ben);
-      expect(exported(live), 'her words stay in her row').toBe(base.replace('| Wool |', '| Wool Typed |'));
+      const merged = exported(live);
+      expect(merged.split('Typed').length - 1, 'her words, once').toBe(1);
+      expect([next.replace('| Wool |', '| Wool Typed |'), next.replace(/(\| Wool \|[^]*)\| Wool \|/, '$1| Wool Typed |')], 'in one of the two copies').toContain(merged);
+      expect(exported(ben)).toBe(merged);
     });
   }
 
