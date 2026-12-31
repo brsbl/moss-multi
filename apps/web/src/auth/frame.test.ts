@@ -23,7 +23,7 @@ beforeAll(async () => {
   d1 = await migratedD1();
   // No PrincipalDO: sign-out ends no live sockets here (auth.test.ts and the session-ended harness cover that).
   plain = { DB: d1.db, BETTER_AUTH_SECRET: 'b'.repeat(64), BETTER_AUTH_URL: BASE, DocDO: {} as never, PrincipalDO: undefined as never };
-  framing = { ...plain, MOSS_FRAME_ANCESTORS: `${EMBEDDER} http://localhost:47180` };
+  framing = { ...plain, MOSS_FRAME_ANCESTORS: `${EMBEDDER} http://localhost:17180` };
 }, 60_000);
 afterAll(() => d1?.dispose());
 
