@@ -3,7 +3,7 @@
 // `suggest-delete` validation, continuations, merge, undelete and withdraw, and the cost of ingest and of the
 // body-frame lease check, which grows with neither the doc nor its closed records.
 import * as encoding from 'lib0/encoding';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { STATE_CAP_BYTES, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { deleteUpdate, recordDigest, type Spot } from '@moss-multi/core/suggest/apply';
@@ -617,8 +617,9 @@ function deletedRun(client: number, n: number): Uint8Array {
 }
 
 /** Ingest of one fixed `suggest-ops` frame after `closed` closed records, aimed at a chain `depth` accepts deep. */
-function fixedFrameRun(closed: number, depth: number): { first: number; median: number; bytes: number } {
-  const live = seededBody();
+function fixedFrameRun(closed: number, depth: number, seed = seededBody()): { first: number; median: number; bytes: number } {
+  const live = new Y.Doc();
+  Y.applyUpdate(live, Y.encodeStateAsUpdate(seed));
   // As in the DocDO: records are written under S, so a close drops S clocks.
   new SuggestionsWriter(live, newSuggestionsClient(live));
   let n = 0;
@@ -670,8 +671,28 @@ function fixedFrameRun(closed: number, depth: number): { first: number; median: 
 }
 
 /** The first frame is a single sample, so a GC pause can swamp it: keep the best of `n` runs. */
+/**
+ * Yjs writes a client id as a varint, so one below 2^28 takes a byte less in every struct that names it. A frame names
+ * its lease's client and the seed's, both random, so scenarios compared for one frame size start from one seed, and
+ * the lease and record clients are drawn from a fixed sequence of numbers at or above 2^31.
+ */
+const FRAME_SEED = seededBody();
+
+function sameLengthClients<T>(run: () => T): T {
+  let next = 0;
+  const draws = vi.spyOn(crypto, 'getRandomValues').mockImplementation(<A extends ArrayBufferView | null>(array: A): A => {
+    if (array instanceof Uint32Array) for (let i = 0; i < array.length; i += 1) array[i] = (0x8000_0000 | (Math.imul((next += 1), 0x9e37_79b1) >>> 1)) >>> 0;
+    return array;
+  });
+  try {
+    return run();
+  } finally {
+    draws.mockRestore();
+  }
+}
+
 function fixedFrameBest(closed: number, depth: number, n = 3): { first: number; median: number; bytes: number } {
-  const runs = Array.from({ length: n }, () => fixedFrameRun(closed, depth));
+  const runs = Array.from({ length: n }, () => sameLengthClients(() => fixedFrameRun(closed, depth, FRAME_SEED)));
   return { first: Math.min(...runs.map((r) => r.first)), median: Math.min(...runs.map((r) => r.median)), bytes: Math.max(...runs.map((r) => r.bytes)) };
 }
 
