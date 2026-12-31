@@ -3,7 +3,7 @@
 // is answered as it was first answered and lands once; a create whose answer was lost keeps its row and is finished or
 // answered when sent again; a note id that is someone else's is 409 id-taken and changes nothing.
 import { createHash } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { liveCredentials } from '../../../../packages/sync/src/access-epoch.ts';
 import { DocDO } from '../../../../packages/sync/src/doc-do.ts';
 import { d1Projections } from '../../../../packages/sync/src/doc/projections.ts';
@@ -201,6 +201,32 @@ describe('GET /api/docs?changedSince', () => {
     const since = await answer(call('GET', `/api/docs?changedSince=${old + 1}`, ada));
     expect((since.body.docs as { id: string }[]).map((doc) => doc.id)).toEqual([busyId]);
     expect((await call('GET', '/api/docs?changedSince=soon', ada)).status).toBe(400);
+  });
+
+  it('lists a note whose comment changed, without making it look edited', async () => {
+    const ada = await signedUpUser(env, 'ops-since-comment', 'Ada');
+    const made = (await answer(call('POST', '/api/docs', ada, { markdown: BODY }))).body;
+    const id = (made.doc as { id: string }).id;
+    const old = Date.now() - 10 * 60_000;
+    await d1.db.prepare('UPDATE docs SET updated_at = ? WHERE id = ?').bind(old, id).run();
+    const listed = async () => (await answer(call('GET', `/api/docs?changedSince=${old + 1}`, ada))).body.docs as { id: string; updatedAt: number; commentsAt?: number }[];
+    expect(await listed()).toEqual([]);
+    expect((await call('POST', `/api/docs/${id}/comments`, ada, { id: 'since-c1', text: 'Too early?', anchor: { quote: 'Bravo two stays' } })).status).toBe(201);
+    // The time is projected just after the comment's own write.
+    await vi.waitFor(async () => expect(await listed()).toHaveLength(1));
+    const [row] = await listed();
+    expect(row).toMatchObject({ id, updatedAt: old });
+    expect(row!.commentsAt).toBeGreaterThan(old);
+    // A push that changes only comments stamps the same time, and still not updatedAt.
+    const content = made.content as string;
+    const at = row!.commentsAt!;
+    const pushed = await call('POST', `/api/docs/${id}/push`, ada, {
+      newText: content.replace('Alpha one', '%%m:c2:start%%Alpha one%%m:c2:end%%'), baseHash: sha(content), baseText: content,
+      comments: { c2: { text: 'Why first?', createdAt: 1, updatedAt: 1 } }, baseComments: {},
+    });
+    expect(pushed.status).toBe(200);
+    await vi.waitFor(async () => expect((await listed())[0]!.commentsAt).toBeGreaterThan(at));
+    expect((await listed())[0]).toMatchObject({ updatedAt: old });
   });
 });
 

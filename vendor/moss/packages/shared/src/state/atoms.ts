@@ -1,5 +1,8 @@
 // ported-from: packages/shared/src/state/atoms.ts @ 762abb777
 import { atom } from 'jotai';
+// moss-multi seam: sheet-page (docs/design/sheet-page.md): the split pane asks before it leaves a note pictures are
+// still uploading to, whichever way it goes; Cancel keeps the note there
+import { leaveSheetNotes } from '@moss-multi/host/sheet/landing';
 
 import type { MockNote } from '../mocks';
 import {
@@ -730,6 +733,8 @@ export const splitCanGoForwardAtom = atom((get) => {
 export const openSplitTabAtom = atom(null, (get, set, noteId: string) => {
   const activeId = get(activeNoteIdAtom);
   if (noteId === activeId) return;
+  const shown = get(splitTabNoteIdAtom); // moss-multi seam: sheet-page
+  if (noteId !== shown && !leaveSheetNotes(shown)) return;
   set(splitTabNoteIdAtom, noteId);
   set(splitNavHistoryAtom, { stack: [noteId], index: 0 });
   // A note split replaces any browser split (single split slot).
@@ -762,6 +767,8 @@ export const closeSplitPaneAtom = atom(null, (get, set, pane: 'left' | 'right') 
     }
     return;
   }
+  // moss-multi seam: sheet-page: the split's note leaves its pane, and closing the left pane takes that pane's note away
+  if (!leaveSheetNotes(get(splitTabNoteIdAtom), pane === 'left' ? get(activeNoteIdAtom) : null)) return;
 
   if (pane === 'left') {
     const splitNoteId = get(splitTabNoteIdAtom);
@@ -787,6 +794,7 @@ export const splitNavigateToNoteAtom = atom(
     // Don't navigate to the same note as the left pane
     const activeId = get(activeNoteIdAtom);
     if (noteId === activeId) return;
+    if (noteId !== currentId && !leaveSheetNotes(currentId)) return; // moss-multi seam: sheet-page
     set(splitTabNoteIdAtom, noteId);
     set(splitNavHistoryAtom, (prev) => {
       const newStack = prev.index >= 0
@@ -822,6 +830,8 @@ export const splitGoBackAtom = atom(null, (get, set) => {
   const newIndex = hist.index - 1;
   const targetNoteId = hist.stack[newIndex];
   if (targetNoteId) {
+    const shown = get(splitTabNoteIdAtom); // moss-multi seam: sheet-page
+    if (targetNoteId !== shown && !leaveSheetNotes(shown)) return;
     // moss-multi seam: one-doc-split (A§10.1): back to the left pane's note closes the split, as moss's sidebar does
     if (targetNoteId === get(activeNoteIdAtom)) {
       set(closeSplitTabAtom);
@@ -845,6 +855,8 @@ export const splitGoForwardAtom = atom(null, (get, set) => {
   const newIndex = hist.index + 1;
   const targetNoteId = hist.stack[newIndex];
   if (targetNoteId) {
+    const shown = get(splitTabNoteIdAtom); // moss-multi seam: sheet-page
+    if (targetNoteId !== shown && !leaveSheetNotes(shown)) return;
     // moss-multi seam: one-doc-split (A§10.1): forward to the left pane's note closes the split, as moss's sidebar does
     if (targetNoteId === get(activeNoteIdAtom)) {
       set(closeSplitTabAtom);
@@ -980,6 +992,7 @@ const resolveBrowserTarget = (
  * WebContentsView reports its navigation state.
  */
 export const openBrowserSplitAtom = atom(null, (get, set, request: WebEmbedOpenRequest) => {
+  if (!leaveSheetNotes(get(splitTabNoteIdAtom))) return; // moss-multi seam: sheet-page: it replaces a note split
   set(browserSplitTargetAtom, resolveBrowserTarget(request, request.sourceNoteId ?? get(activeNoteIdAtom)));
   set(browserSplitNavigationRequestIdStateAtom, (requestId) => requestId + 1);
   set(browserSplitFocusRequestIdStateAtom, 0);

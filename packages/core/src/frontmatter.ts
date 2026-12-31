@@ -92,6 +92,9 @@ function loadInner(inner: string): { data: Frontmatter; repaired: boolean } {
   return { data: normalizeDates(parsed) as Frontmatter, repaired };
 }
 
+/** A Sheet (docs/design/sheet-page.md) is a note whose frontmatter says `page: sheet`. */
+export const isSheetPage = (data: Frontmatter): boolean => data?.page === 'sheet';
+
 /** Accept both the old fenced storage format and YAML from a file's frontmatter block. */
 export function parseFrontmatter(yaml: string): Frontmatter {
   try { return loadInner(innerYaml(yaml)).data; } catch { return null; }

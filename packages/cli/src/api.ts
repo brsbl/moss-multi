@@ -43,6 +43,15 @@ export interface CommentRow {
   status: 'anchored' | 'orphaned' | null;
   resolved: boolean;
   createdAt: number;
+  /** A root on a picture: its source and alt text as they are now. */
+  /** Which copy it is, when the note holds several: copy `copy` of `copies` in reading order. */
+  picture?: { src: string; alt: string; copy?: number; copies?: number };
+  /** The part of the picture it covers, in 0 to 1 from its top-left; absent on a whole-picture comment. */
+  area?: { x: number; y: number; w: number; h: number };
+  /** The picture was replaced after the area was drawn. */
+  pictureChanged?: boolean;
+  /** A root on a picture: its name when it was commented on, kept once the comment is detached. */
+  pictureLabel?: string;
 }
 
 export interface SuggestionRow {
@@ -71,7 +80,13 @@ export interface ApiOptions {
    * aborted once sent, so its answer can be recorded; nor is a read marked `finish`, which records one.
    */
   signal?: AbortSignal;
+  /** Waits before an upload the server's rate refused is sent again; it ends early once `signal` aborts. */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
+
+/** Uploads past the per-minute rate wait for the server's Retry-After and go again, so a board of many pictures lands
+ * in one run. */
+export const UPLOAD_RATE_RETRIES = 3;
 
 export type Api = ReturnType<typeof createApi>;
 
@@ -145,6 +160,18 @@ export async function fetchNoRedirect(fetchImpl: typeof fetch, url: string, init
   }
   return response;
 }
+
+/** Waits `ms`, or until `signal` aborts. */
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((done) => {
+  if (signal?.aborted) return done();
+  const finish = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', finish);
+    done();
+  };
+  const timer = setTimeout(finish, ms);
+  signal?.addEventListener('abort', finish, { once: true });
+});
 
 export function createApi(options: ApiOptions) {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -240,7 +267,16 @@ export function createApi(options: ApiOptions) {
     },
     /** Uploads `bytes` into the doc as `name`; answers the name the doc stores them under, which may differ. */
     uploadAsset: async (id: string, name: string, bytes: Uint8Array, contentType: string): Promise<string> => {
-      const response = await call(`${doc(id)}/assets?filename=${encodeURIComponent(name)}`, { method: 'POST', body: bytes as NonNullable<RequestInit['body']>, headers: { 'content-type': contentType } });
+      const send = () => call(`${doc(id)}/assets?filename=${encodeURIComponent(name)}`, { method: 'POST', body: bytes as NonNullable<RequestInit['body']>, headers: { 'content-type': contentType } });
+      let response = await send();
+      for (let attempt = 0; response.status === 429 && attempt < UPLOAD_RATE_RETRIES && !options.signal?.aborted; attempt += 1) {
+        const seconds = Number(response.headers.get('retry-after'));
+        await response.body?.cancel().catch(() => undefined);
+        await (options.wait ?? sleep)(Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000, options.signal);
+        // Stopped during the wait (Ctrl+C): nothing more is sent.
+        if (options.signal?.aborted) throw new CliError(1, 'stopped');
+        response = await send();
+      }
       const text = await response.text();
       if (!response.ok) {
         const message = messageOf(text);
@@ -269,7 +305,10 @@ export function createApi(options: ApiOptions) {
     versions: async (id: string) => (await json<{ versions: VersionRow[] }>(`${doc(id)}/versions`)).versions,
     snapshot: async (id: string, name: string) =>
       (await json<{ version: VersionRow }>(`${doc(id)}/versions`, { method: 'POST', body: body({ name }) })).version,
-    comment: async (id: string, input: { id: string; text: string; parentId?: string; anchor?: { quote: string } }) =>
+    comment: async (id: string, input: {
+      id: string; text: string; parentId?: string; anchor?: { quote: string } | { kind: 'block'; picture: string };
+      area?: { x: number; y: number; w: number; h: number };
+    }) =>
       (await json<{ comment: { id: string; quote: string | null } }>(`${doc(id)}/comments`, { method: 'POST', body: body(input) })).comment,
     comments: async (id: string) => (await json<{ comments: CommentRow[] }>(`${doc(id)}/comments`)).comments,
     suggestions: async (id: string) => (await json<{ suggestions: SuggestionRow[] }>(`${doc(id)}/suggestions`)).suggestions,

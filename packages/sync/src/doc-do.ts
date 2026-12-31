@@ -49,7 +49,7 @@ import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork }
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
-  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, readMarks, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, readMarks, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, seedSheetIntro, serverLeanDefaults,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -174,6 +174,8 @@ export interface CreateDocInput {
   title?: string;
   /** A body to import through the one converter instead of the seed's empty paragraph. */
   markdown?: string;
+  /** A Sheet's `markdown` that opens with a table gets an empty line above it, for an intro ("+ Note"'s Sheet). */
+  intro?: boolean;
   /** Moss's comments.json for `markdown`'s `%%m:` markers (moss interchange); records are authored by `author`. */
   comments?: Record<string, unknown>;
   author?: string;
@@ -1478,6 +1480,7 @@ export class DocDO extends YServer<SyncEnv> {
           this.document, hasFrontmatter ? parts.body : input.markdown, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes), frontmatter,
           sidecar, this.#limits.structCap - this.#size().structs,
         );
+        if (input.intro) seedSheetIntro(this.document, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes));
       } catch (error) {
         // Markdown of more lines or cells than the converter's work budget or the structure guard holds is refused whole
         // too, as structure; frontmatter past its expansion budget, as bytes.
@@ -1603,10 +1606,15 @@ export class DocDO extends YServer<SyncEnv> {
     return this.#commentWrite(input.actor, (_store, comments) => this.#commentLimit(1, true) ?? comments.resolve(input.id, input.resolved, input.by));
   }
 
-  /** Edits a comment's text; `author` is the Worker's principal and must be the comment's author (comments.md §12). */
-  editComment(input: { id: string; author: string; text: string; actor?: CommentActor }): Promise<CommentResult> {
+  /**
+   * Edits a comment's text, or with `area` the part of the picture it covers (comments.md §12, §15); `author` is the
+   * Worker's principal and must be the comment's author.
+   */
+  editComment(input: { id: string; author: string; text?: string; area?: unknown; actor?: CommentActor }): Promise<CommentResult> {
     return this.#commentWrite(input.actor, (store, comments) =>
-      this.#commentLimit(1) ?? comments.edit(input.id, input.author, input.text, this.#commentRoom(store.stateBytes)));
+      this.#commentLimit(1) ?? (input.area !== undefined
+        ? comments.reshape(input.id, input.author, input.area, this.#commentRoom(store.stateBytes))
+        : comments.edit(input.id, input.author, input.text ?? '', this.#commentRoom(store.stateBytes))));
   }
 
   /**
@@ -1722,7 +1730,9 @@ export class DocDO extends YServer<SyncEnv> {
       }
       // A trash holds the doc closed to every write (A§8), and a settled one leaves it deleted.
       if (holdsOf(store).size > 0 || store.meta('deleted') === '1') return { ok: false, status: 404, error: 'trashed' };
-      return write(store, comments);
+      const result = write(store, comments);
+      if (result.ok) this.#projections?.commented();
+      return result;
     });
   }
 
@@ -2230,6 +2240,7 @@ export class DocDO extends YServer<SyncEnv> {
             const placed = plan.length ? this.#placeComments(plan, split, reviewer.id, exported) : { wrote: 0, created: [] };
             created = placed.created;
             landed.changed = outcome.changed || placed.wrote > 0;
+            if (placed.wrote > 0) this.#projections?.commented();
           } else {
             landed.changed = outcome.changed;
           }

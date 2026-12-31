@@ -1,0 +1,15 @@
+diff --git a/packages/shared/src/state/note-atoms.ts b/packages/shared/src/state/note-atoms.ts
+--- a/packages/shared/src/state/note-atoms.ts
++++ b/packages/shared/src/state/note-atoms.ts
+@@ -269,7 +269,10 @@ export function applyCommentDeletion(
+     return { map: next, changed: true, removedAnchorIds: [commentId] };
+   }
+ 
+-  const promotedRoot = { ...promoted, id: commentId };
++  // moss-multi seam: picture-areas (comments.md §15): the reply that takes the thread over keeps where it is, the part
++  // of a picture and the picture's name
++  const { area, pictureLabel } = target as { area?: unknown; pictureLabel?: unknown };
++  const promotedRoot = { ...promoted, id: commentId, ...(area ? { area } : {}), ...(typeof pictureLabel === 'string' ? { pictureLabel } : {}) };
+   delete promotedRoot.parentId;
+   next[commentId] = promotedRoot;
+   delete next[promoted.id];
