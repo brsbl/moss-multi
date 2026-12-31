@@ -21,10 +21,35 @@ export interface PushRequest {
    * stored answer has expired, the request is answered `op-done` and is not run again.
    */
   opId?: string;
+  /**
+   * Moss's own files (comments.md §13): `newText` keeps its `%%m:` markers, `comments` is the note's comments.json and
+   * `baseComments` the one both sides last agreed on. The server merges them into the note's comments in the push's
+   * own write and answers with `moss`. Not with `suggest`.
+   */
+  comments?: Record<string, unknown>;
+  baseComments?: Record<string, unknown>;
+  /** `newText` is clean text whose markers come with a later push: no new thread is made from this one. */
+  deferNew?: boolean;
+}
+
+/**
+ * A note in moss's own files (comments.md §13): the export with its `%%m:` markers, its comments.json, the clean export
+ * (the next push's base) and that export's sha-256 hex. A thread whose words are gone carries `detached` and `quote`.
+ */
+export interface MossFiles {
+  text: string;
+  comments: Record<string, Record<string, unknown>>;
+  base: string;
+  contentHash: string;
 }
 
 export type PushResponse =
-  | { ok: true; mode: 'edit'; applied: number; failedHunks: string[] }
+  /**
+   * `moss`: the note's files after a push that carried comments; left out of a replayed answer once the note moved on.
+   * `held`: comments the file has that the server could not take (not moss's shape, past the comment cap, or holding a
+   * picture), each left as it is on the server and kept in `moss.comments` as the file has it.
+   */
+  | { ok: true; mode: 'edit'; applied: number; failedHunks: string[]; moss?: MossFiles; held?: { id: string; reason: 'invalid' | 'too-long' | 'picture' }[] }
   /** The change landed as an open suggestion; `failedHunks` were left out of it. */
   | { ok: true; mode: 'suggest'; suggestionId: string; failedHunks?: string[] }
   | { ok: false; reason: 'degenerate'; deletedRatio: number }

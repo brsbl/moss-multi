@@ -31,6 +31,7 @@ const target: ProjectionTarget = {
     if (touchGate) await touchGate;
     writes.push({ kind: 'touch', docId, value: at, at: Date.now() });
   },
+  commented: async () => undefined,
 };
 
 class ProjectingDoc extends DocDO {

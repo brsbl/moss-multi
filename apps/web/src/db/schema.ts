@@ -159,6 +159,8 @@ export const docs = sqliteTable(
     filename: text('filename').notNull(),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
+    /** When a comment last changed (made, edited, replied to, resolved, reopened, deleted): never updated_at, so a comment does not make the note look edited. */
+    commentsAt: integer('comments_at'),
     deletedAt: integer('deleted_at'),
     trashBatchId: text('trash_batch_id'),
   },
