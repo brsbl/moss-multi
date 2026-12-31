@@ -134,7 +134,8 @@ async function drop(actor: Actor, docId: string, files: Media[], target: { row: 
   const x = box.x + Math.min(24, box.width / 2);
   const y = box.y + Math.min(12, box.height / 2);
   await actor.page.mouse.move(x, y);
-  return actor.page.evaluate(async ({ files, x, y }) => {
+  // The point is found again from the cell as the drop is sent: another drop landing meanwhile moves the rows.
+  return cell.evaluate(async (target, { files }) => {
     const toFile = async (file: { name: string; type: string; base64: string; tall?: boolean }): Promise<File> => {
       if (!file.tall) return new File([Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))], file.name, { type: file.type });
       // A picture far taller than wide, drawn here.
@@ -151,6 +152,9 @@ async function drop(actor: Actor, docId: string, files: Media[], target: { row: 
     };
     const data = new DataTransfer();
     for (const file of files) data.items.add(await toFile(file));
+    const rect = target.getBoundingClientRect();
+    const x = rect.x + Math.min(24, rect.width / 2);
+    const y = rect.y + Math.min(12, rect.height / 2);
     const under = document.elementFromPoint(x, y);
     if (!under) throw new Error('nothing under the pointer');
     const init = { dataTransfer: data, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true };
@@ -159,7 +163,7 @@ async function drop(actor: Actor, docId: string, files: Media[], target: { row: 
     const event = new DragEvent('drop', init);
     under.dispatchEvent(event);
     return event.defaultPrevented;
-  }, { files: payload(files), x, y });
+  }, { files: payload(files) });
 }
 
 /**
@@ -360,21 +364,20 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   // added is not part of an undo, so it stays, empty: words anyone typed in it are never undone with the pictures.
   await ui.waitAcked(ada, docId);
   await caretInCell(ada, docId, 1, 1);
-  const press = async (keys: string, times: number) => {
-    for (let time = 0; time < times; time += 1) await ui.body(ada, docId).press(keys);
+  // After each press, exactly one picture has changed: the last landed goes first, and comes back last.
+  const steps = [
+    [TITLES, [PNG.name, 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], [JPG.name, WEBP.name, '']],
+    [TITLES, [PNG.name, 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], [JPG.name, '', '']],
+    [TITLES, [PNG.name, 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], ['', '', '']],
+    [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], ['', '', '']],
+  ];
+  const pressTo = async (keys: string, at: number, message: string) => {
+    await ui.body(ada, docId).press(keys);
+    await expect.poll(() => cells(ada, docId), { message, timeout: PEER_TIMEOUT }).toEqual(steps[at]);
   };
-  await press('ControlOrMeta+z', 3);
-  const undone = [TITLES, ['', 'Serif', 'Like one huge serif line.'], ['', 'Sans', 'Wide and quiet.'], ['', '', '']];
-  await expect.poll(() => cells(ada, docId), { message: 'undo takes back every dropped picture; the row it added stays', timeout: PEER_TIMEOUT }).toEqual(undone);
-  await press('ControlOrMeta+Shift+z', 3);
-  await expect.poll(() => cells(ada, docId), { message: 'redo puts every picture back', timeout: PEER_TIMEOUT }).toEqual([
-    TITLES,
-    [PNG.name, 'Serif', 'Like one huge serif line.'],
-    ['', 'Sans', 'Wide and quiet.'],
-    [JPG.name, WEBP.name, ''],
-  ]);
-  await press('ControlOrMeta+z', 3);
-  await expect.poll(() => cells(ada, docId), { timeout: PEER_TIMEOUT }).toEqual(undone);
+  for (let at = 1; at < steps.length; at += 1) await pressTo('ControlOrMeta+z', at, `undo ${at} takes back one picture; the row the drop added stays`);
+  for (let at = steps.length - 2; at >= 0; at -= 1) await pressTo('ControlOrMeta+Shift+z', at, 'each redo puts one picture back');
+  for (let at = 1; at < steps.length; at += 1) await pressTo('ControlOrMeta+z', at, 'and undo takes them back again, one each');
 
   // Two pictures pasted into an empty cell fill it and the next empty one.
   await caretInCell(ada, docId, 2, 0);

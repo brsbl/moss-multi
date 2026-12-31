@@ -17,7 +17,7 @@ import { bindRegisters } from '@moss-multi/sync/registers';
 import { publishBinding } from '../collab/binding-registry.ts';
 import { isOwnOrigin, syncUnderOrigin } from '../collab/origins.ts';
 import { $columnIds, sheetWidthsMap } from '@moss-multi/sync/sheet-widths';
-import { createBindingUndoManager } from '../collab/undo.ts';
+import { createBindingUndoManager, markUndoStep } from '../collab/undo.ts';
 import { holdSheetFill } from './fill.ts';
 import { $bodyCells, $sheetTables, markSheetEditor } from './table.ts';
 import { registerSheetPaint } from './paint.ts';
@@ -36,6 +36,8 @@ function peer(seed: Y.Doc | undefined, sheet: boolean) {
   markSheetEditor(editor, sheet);
   const stops = [bindRegisters(editor, doc), publishBinding(editor, binding), registerSheetWidths(editor, binding, () => sheet).stop];
   stops.push(editor.registerUpdateListener(({ prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags }) => {
+    // As the collaboration plugin does: an update Moss's history would push starts a new undo step.
+    markUndoStep(binding, { prevEditorState, editorState, dirtyLeaves, dirtyElements, tags });
     syncUnderOrigin(binding, tags, () => syncLexicalUpdateToYjs(binding, provider, prevEditorState, editorState, dirtyElements, dirtyLeaves, normalizedNodes, tags));
   }));
   const root = binding.root.getSharedType();
@@ -274,14 +276,27 @@ describe('undoing a drop that added a row @p:note-8 @p:col-1', () => {
         // Ben types in the row the drop added; offline, Ada undoes before his words reach her.
         ben.edit(() => ($cell(2, 2).getFirstChildOrThrow() as ElementNode).append($createTextNode('wool')));
         if (!offline) await exchange(ada, ben);
-        undo.undo();
-        await exchange(ada, ben);
-        expect(ada.read($filled), 'the people converge').toEqual(ben.read($filled));
-        expect(ben.read($filled), 'the pictures go, the row and his words stay where he typed them').toEqual([TITLES, ['', '', ''], ['', '', 'wool']]);
-        undo.redo();
-        await exchange(ada, ben);
-        expect(ben.read($filled), 'a redo brings the pictures back').toEqual([TITLES, ['[1]', '[2]', '[3]'], ['[4]', '', 'wool']]);
-        expect(ada.read($filled)).toEqual(ben.read($filled));
+        // Each picture is a step of its own: each undo takes back one, the last first, and each redo puts one back.
+        const steps = [
+          [TITLES, ['[1]', '[2]', '[3]'], ['[4]', '', 'wool']],
+          [TITLES, ['[1]', '[2]', '[3]'], ['', '', 'wool']],
+          [TITLES, ['[1]', '[2]', ''], ['', '', 'wool']],
+          [TITLES, ['[1]', '', ''], ['', '', 'wool']],
+          [TITLES, ['', '', ''], ['', '', 'wool']],
+        ];
+        for (let press = 1; press < steps.length; press++) {
+          undo.undo();
+          await exchange(ada, ben);
+          expect(ada.read($filled), 'the people converge').toEqual(ben.read($filled));
+          expect(ben.read($filled), `undo ${press} takes out one picture; the row and his words stay where he typed them`).toEqual(steps[press]);
+        }
+        expect(undo.canUndo(), 'nothing more to undo of the drop').toBe(false);
+        for (let press = steps.length - 2; press >= 0; press--) {
+          undo.redo();
+          await exchange(ada, ben);
+          expect(ben.read($filled), `a redo brings back one picture`).toEqual(steps[press]);
+          expect(ada.read($filled)).toEqual(ben.read($filled));
+        }
       } finally { undo.destroy(); dispose(); }
     });
   }
