@@ -6,6 +6,8 @@ import type { SuggestReply } from './suggest.ts';
 /** Close codes, defined once. 1001, 1006, 1011-1013, 4408 and 4420 are transient; the 44xx below are designed. */
 export const CLOSE = {
   normal: 1000,
+  /** The page leaves with edits the server has not acked (the device keeps them): its window may come back with words (T9.57). */
+  leftUnsent: 4000,
   noPrincipal: 4401,
   sessionEnded: 4402,
   revoked: 4403,
@@ -119,6 +121,16 @@ export type ServerEvent =
    * vector, so `sv` alone cannot say a delete has landed.
    */
   | { t: 'ack'; sv: string; ds?: string; p?: Record<string, PayloadAck>; pb?: number }
+  /**
+   * The server's position in the note's writes (T9.57 receipts). The window answers {t:'seen', n} once it has applied
+   * everything before it and sent everything it typed before applying it; a deleted block goes once every window has.
+   */
+  | { t: 'mark'; n: number }
+  /**
+   * To the window that removed these blocks (T9.57): no other window can still type into them, so its undo is to put
+   * them back as copies from now on. Answered with {t:'seen', n, r}, naming the release; the blocks go once it is.
+   */
+  | { t: 'release'; n: number; r: number; homes: [client: number, clock: number][] }
   /**
    * After the sync step 1 on connect: `pb` is the bytes of every payload doc the DocDO stores for the note, withheld
    * ones too, as it counts them against the state cap (A§5.1). Acks carry it as well. A client holds only the payloads

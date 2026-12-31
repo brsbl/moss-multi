@@ -672,6 +672,8 @@ export class BodyUndo extends Observable<StackEvent> {
           replayed = { step, entries, first };
           break;
         }
+        // Spent with nothing to replay: her undo of a kept block's first property, which every copy keeps (T9.57).
+        if (first != null) break;
       }
     } finally {
       this.#replaying = false;

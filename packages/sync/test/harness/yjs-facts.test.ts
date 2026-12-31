@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { importBody } from '../../src/server-doc.ts';
+import { collectHomes } from '../../src/keep-rule.ts';
 
 /** Root > paragraphs, as V1 writes them: a property map, then text. */
 function doc(...paragraphs: string[]): { doc: Y.Doc; root: Y.XmlText; blocks: Y.XmlText[] } {
@@ -39,7 +40,7 @@ function order(type: Y.XmlText): string[] {
 const same = (a: Y.ID | null, b: Y.ID | null) => a !== null && b !== null && a.client === b.client && a.clock === b.clock;
 
 describe('T4.0 pinned Yjs facts @p:tech-3', () => {
-  it('F1: afterTransaction runs before garbage collection, so a deleted block and its children are still readable', () => {
+  it('F1: afterTransaction runs before garbage collection, so a deleted block and its children are still readable; the keep rule collects a block only when the host says (T9.57)', () => {
     const { doc: ydoc, root, blocks } = doc('hello');
     const item = blocks[0]._item!;
     let seen = '';
@@ -51,7 +52,9 @@ describe('T4.0 pinned Yjs facts @p:tech-3', () => {
     });
     root.delete(0, 1);
     expect(seen).toBe('true:hello');
-    expect(item.content, 'collected after the hook').toBeInstanceOf(Y.ContentDeleted);
+    expect(item.content, 'kept after the hook, for words still in flight').toBeInstanceOf(Y.ContentType);
+    collectHomes(ydoc, [item]);
+    expect(item.content, 'collected once the host collects it').toBeInstanceOf(Y.ContentDeleted);
   });
 
   it("F2: an insert at a deleted span's index lands after the whole tombstone run (insert and insertEmbed)", () => {

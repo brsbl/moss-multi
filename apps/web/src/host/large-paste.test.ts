@@ -15,8 +15,11 @@ import { encodePayloadFrame, PAYLOAD_UPDATE } from '@moss-multi/protocol/sync';
 import { createConverterEditor } from '@moss-multi/sync/converter';
 import { seedPayload } from '@moss-multi/sync/payload-docs';
 import { MAP_REGISTERS } from '@moss-multi/sync/registers';
+import { STRUCT_CAP } from '@moss-multi/protocol/limits';
+import { collectHomes, skeletonsOf } from '@moss-multi/sync/keep-rule';
 import {
-  $insertBlocks, $keepElementPoints, $planPaste, $replaceEmptyNote, Measure, measurePayloads, Placer, scratchDoc, type PastePlan, type PayloadSeed,
+  $insertBlocks, $keepElementPoints, $planPaste, $replaceEmptyNote, heldSize, Measure, measurePayloads, PASTE_STRUCT_SLACK, pasteLimit, Placer,
+  scratchDoc, type PastePlan, type PayloadSeed,
 } from './large-paste.ts';
 
 const lexicalInsert = (nodes: LexicalNode[], selection: BaseSelection) => selection.insertNodes(nodes);
@@ -292,4 +295,38 @@ it('measures a paste as the live doc gains it, whatever its client id and clock 
     const added = gained.end() - before;
     expect(Math.abs(measured - added), `client ${clientID}: measured ${measured}, added ${added}`).toBeLessThanOrEqual(32);
   }
+});
+
+it('an open tab that heard many lines removed decides a paste as a fresh tab does (T9.57)', () => {
+  const lines = (doc: Y.Doc) => {
+    const root = doc.get('root', Y.XmlText);
+    doc.transact(() => {
+      for (let i = 0; i < 3_000; i += 1) {
+        const line = new Y.XmlText();
+        root.insertEmbed(i, line);
+        line.setAttribute('__type', 'paragraph');
+        const text = new Y.Map();
+        line.insertEmbed(0, text);
+        text.set('__type', 'text');
+        line.insert(1, 'Line ' + i + ' has a few words.');
+      }
+    });
+    return root;
+  };
+  const writer = new Y.Doc();
+  const root = lines(writer);
+  const open = new Y.Doc();
+  Y.applyUpdate(open, Y.encodeStateAsUpdate(writer));
+  // Someone else removes most of the note; the open tab hears it and holds the removed lines' insides.
+  root.delete(1, 2_900);
+  Y.applyUpdate(open, Y.encodeStateAsUpdate(writer, Y.encodeStateVector(open)));
+  // The server lets them go once every window answered; a fresh tab loads what it stores.
+  const server = new Y.Doc();
+  Y.applyUpdate(server, Y.encodeStateAsUpdate(writer));
+  collectHomes(server, skeletonsOf(server));
+  const fresh = new Y.Doc();
+  Y.applyUpdate(fresh, Y.encodeStateAsUpdate(server));
+  const adds = STRUCT_CAP - PASTE_STRUCT_SLACK - heldSize(fresh).structs - 50;
+  expect(pasteLimit(fresh, 0, 0, { chars: 0, structs: adds }), 'a fresh tab admits it').toBeNull();
+  expect(pasteLimit(open, 0, 0, { chars: 0, structs: adds }), 'and so does the open tab').toBeNull();
 });

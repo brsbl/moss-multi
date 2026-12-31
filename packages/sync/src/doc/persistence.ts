@@ -10,6 +10,8 @@ export const PERSISTENCE = 'persistence';
 export const COMPACT_MAX_ROWS = 500;
 export const COMPACT_MAX_BYTES = 1024 * 1024;
 export const STATE_CHUNK_BYTES = 1.5 * 1024 * 1024;
+/** An update that changes nothing (no structs, no deletions). */
+const EMPTY_UPDATE = new Uint8Array([0, 0]);
 
 export type RevocationKind = 'token' | 'session' | 'principal';
 /** Each revoked id with when it was revoked (epoch ms). */
@@ -37,6 +39,8 @@ export class DocStore {
   private rows = 0;
   private bytes = 0;
   #oversized = false;
+  /** The newest log row's seq: the server's position in the note's stream of writes (receipts, T9.57). */
+  lastSeq = 0;
   /** The encoded doc state: exact at load and at each compaction, plus each update's bytes in between. */
   stateBytes = 0;
   /** Runs after each compaction, which re-encodes the doc anyway: the suggestion share is measured afresh there. */
@@ -69,6 +73,8 @@ export class DocStore {
     for (const row of this.sql.exec<{ kind: string; id: string; at: number }>('SELECT kind, id, at FROM revocations').toArray()) {
       if (row.kind in this.revoked) this.revoked[row.kind as RevocationKind].set(row.id, Number(row.at));
     }
+    // The log's seq survives compaction (AUTOINCREMENT), so positions only grow.
+    this.lastSeq = Number(this.sql.exec<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'yupdates'").toArray()[0]?.seq ?? 0);
   }
 
   /** Persists a revocation before anyone acts on it; a principal keeps its latest time (A§8). */
@@ -88,12 +94,13 @@ export class DocStore {
    * (comments.md §3, I2). An update too large for one row is left to `compactIfDue`, which the DocDO runs next.
    */
   record(update: Uint8Array): void {
-    if (update.byteLength > STATE_CHUNK_BYTES) {
-      this.#oversized = true;
-      return;
-    }
-    this.sql.exec('INSERT INTO yupdates (data) VALUES (?)', blob(update));
+    const oversized = update.byteLength > STATE_CHUNK_BYTES;
+    if (oversized) this.#oversized = true;
+    // An update too large for a row still gets its own position (receipts, T9.57): an empty update's row holds it
+    // until the compaction that stores the update.
+    this.lastSeq = Number(this.sql.exec<{ seq: number }>('INSERT INTO yupdates (data) VALUES (?) RETURNING seq', blob(oversized ? EMPTY_UPDATE : update)).one().seq);
     this.rows += 1;
+    if (oversized) return;
     this.bytes += update.byteLength;
     this.stateBytes += update.byteLength;
   }
