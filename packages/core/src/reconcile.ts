@@ -35,6 +35,11 @@ export interface ReconcileOptions {
    * payload and its other props are updated in place, so it keeps its node and payload id.
    */
   payloads?: Readonly<Record<string, PayloadReconciler>>;
+  /**
+   * A moved unchanged subtree is removed and created anew where it now is instead of refused (CrossingMove): its
+   * items are new, so anchors on it orphan and an insert into its old items is lost.
+   */
+  moves?: boolean;
 }
 
 /** One replaced run of a text node, in the node's original offsets. */
@@ -529,7 +534,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
   const liveFull = live.map($fullOfNode);
   const targetFull = targets.map(fullOf);
   const exact = align(liveFull, targetFull);
-  if (crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
+  if (!options.moves && crossesExact(liveFull, targetFull, exact)) throw new CrossingMove();
 
   // Tier 2: in each gap between exact matches, children with the same identity reconcile in place, preferring the
   // pairs whose text is most alike so an edited block keeps its own items.
@@ -567,7 +572,7 @@ function $reconcileChildren(parent: ElementNode, targets: SerializedNode[], opti
 
   // Within a gap too: a live subtree left unpaired that equals a target subtree left unmatched would be recreated.
   const created = new Set(targetFull.filter((_, ti) => !match.has(ti)));
-  if (created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) throw new CrossingMove();
+  if (!options.moves && created.size && liveFull.some((full, li) => !paired.has(li) && created.has(full))) throw new CrossingMove();
 
   // Place the target's children in order: paired ones stay where they are (pairs never cross), new ones are created.
   let prev: LexicalNode | null = null;

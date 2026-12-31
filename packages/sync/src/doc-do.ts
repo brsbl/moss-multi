@@ -12,7 +12,7 @@ import {
   DOC_SOCKET_MAX_MS, MAX_CONNECTIONS, RESTORE_BASE_MAX_AGE_MS, STATE_CAP_BYTES, STRUCT_CAP, STRUCT_HEADROOM, TEXT_CHAR_CAP, WORKING_EXPORT_DOC_RATE,
   WRITE_RATE,
 } from '@moss-multi/protocol/limits';
-import { LIMIT_WORDS } from '@moss-multi/protocol/push';
+import { LIMIT_WORDS, type MossFiles } from '@moss-multi/protocol/push';
 import { ROLES, roleAtLeast, type Role } from '@moss-multi/protocol/roles';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { Spot } from '@moss-multi/core/suggest/apply';
@@ -28,8 +28,8 @@ import { AGENT_PRESENCE_MS, AGENT_PRESENCE_REFRESH_MS, colorOf, seedColor } from
 import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import {
-  coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
-  type CommentSource,
+  coerceSidecar, commentSpans, readFileComments, sidecarOf, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
+  type CommentSource, type HeldReason, type PlanCreated,
 } from './doc/comments.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
 import { handleSuggest, SqlLeases, SuggestIngest, type NoteLimit, type RecordGrowth, type Suggester } from './doc/suggest.ts';
@@ -49,7 +49,7 @@ import { JANITOR, migratePayloads, payloadSize, PayloadStore, type PayloadWork }
 import { SEARCH_DO_NAME, type IndexEntry } from './search-do.ts';
 import { keepLeanKeys, predictRepairs } from './lean-defaults.ts';
 import {
-  attachPayloadSource, exportDocMarkdown, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
+  attachPayloadSource, exportDocMarkdown, exportMarkedMarkdown, readMarks, ExportWroteError, IMPORT_STRUCTS_PAST, importBody, rootIsEmpty, SERVER_IMPORT, SERVER_SEED, seedEmptyParagraph, serverLeanDefaults,
 } from './server-doc.ts';
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
@@ -57,7 +57,11 @@ import { captureContent, restoreContent, type RestoredSpans, type VersionContent
 import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type RestoredItems, type Remover } from './doc/removals.ts';
 import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
+import { OpAnswers } from './doc/op-answers.ts';
 import { landPush } from './push.ts';
+import { planFileComments, type PlannedComment } from './doc/comment-merge.ts';
+import { remapRanges, renderMarkers, splitMarkers, type MarkerRange } from './moss-markers.ts';
+import { unitText } from '@moss-multi/core/comment-units';
 import { decodeRestoreBase, StaleBase, type DecodedBase } from './restore-base.ts';
 import {
   ACTIVITY_MS, ACTIVITY_UPDATES, VERSION_BOUNDS, VERSION_NAME_MAX, VERSION_SPILL_BYTES, VersionStore, type VersionBlobs,
@@ -72,8 +76,17 @@ export const CLI_PUSH = 'cli-push';
 
 /** What a push answers: the merge landed (possibly with hunks it could not place), or why it was refused. */
 export type PushVerdict =
-  /** `suggestionId`: a `--suggest` push landed as this open suggestion and the doc is unchanged. */
-  | { ok: true; applied: number; failedHunks: string[]; suggestionId?: string }
+  /**
+   * `suggestionId`: a `--suggest` push landed as this open suggestion and the doc is unchanged. `moss`: the note's files
+   * after a push that carried comments; `contentHash` is what an op id's stored answer keeps of them.
+   */
+  | {
+    ok: true; applied: number; failedHunks: string[]; suggestionId?: string; moss?: MossFiles; contentHash?: string;
+    /** Comments the file has that the server could not take, each left as it is on the server. */
+    held?: { id: string; reason: HeldReason }[];
+    /** The comments this push made, for the bell; never in a stored or replayed answer. */
+    created?: PlanCreated[];
+  }
   | { ok: false; status: number; reason: string; deletedRatio?: number; message?: string; limit?: DocLimit };
 
 /** The awareness origin of an agent's Bot-badged presence entry (A§10.7). */
@@ -164,6 +177,8 @@ export interface CreateDocInput {
   /** Moss's comments.json for `markdown`'s `%%m:` markers (moss interchange); records are authored by `author`. */
   comments?: Record<string, unknown>;
   author?: string;
+  /** The client's id for this create (A§17): a create sent again under it is answered with the note it made. */
+  opId?: string;
 }
 
 /** What a recheck revokes (A§5.1, A§8): principals and share tokens close 4403, sessions 4402. */
@@ -415,6 +430,10 @@ function missingShare(doc: Y.Doc, vector: Uint8Array): number {
   return total > 0 ? missing / total : 0;
 }
 
+const hexOf = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+/** The id a comment's words are kept under when they cannot go where a push's file put them: fixed by both. */
+const keptId = (id: string, text: string, n: number): string => 'k' + hexOf(sha256(new TextEncoder().encode(id + '\n' + text + (n ? `\n${n}` : '')))).slice(0, 20);
+
 /** A withheld id as an attachment keeps it: 72 bits of its SHA-256, so 64 of them fit beside the rest. */
 const withheldKey = (id: string): string => bytesToBase64(sha256(new TextEncoder().encode(id)).subarray(0, 9));
 
@@ -426,6 +445,8 @@ const MIN_TARGET_SHARE = 1 / 32;
 const SLOW_FRAME_MS = 1_000;
 /** The most structs one comment write adds to the note: a root's record and its anchor (A§5.1 Limits). */
 const COMMENT_STRUCTS = 2;
+/** Marker ranges a push may carry per comment the note can hold: past it the push is refused before any work on them. */
+const MARKER_RANGES_PER_COMMENT = 2;
 
 /** A slow save waits for this long without a client write. */
 const WRITE_PAUSE_MS = 2_000;
@@ -608,6 +629,7 @@ export class DocDO extends YServer<SyncEnv> {
   /** People one of whose sockets showed the note in a pane during this visit (A§14): their leaving is seeing it. */
   readonly #viewed = new Set<string>();
   #bases: BaseCache | null = null;
+  #ops: OpAnswers<PushVerdict> | null = null;
   /** Updates since the last auto version, and who made them; persisted in meta so a wake keeps them (A§14). */
   #versionUpdates = 0;
   #stagedRetry: ReturnType<typeof setTimeout> | null = null;
@@ -650,6 +672,7 @@ export class DocDO extends YServer<SyncEnv> {
     this.#versions = new VersionStore(this.ctx.storage.sql, this.name, () => Doc.versionBlobs(this.env), Doc.versionSpillBytes,
       (run) => this.ctx.storage.transactionSync(run), () => Doc.versionBounds);
     this.#bases = new BaseCache(this.ctx.storage.sql);
+    this.#ops = new OpAnswers(this.ctx.storage.sql);
     this.#removals = new Removals(new RemovalLog(this.ctx.storage.sql, () => Doc.removalBounds), {
       capture: () => this.#capture(),
       saveBefore: (content, at) => this.#saveBefore(content, at),
@@ -1475,6 +1498,8 @@ export class DocDO extends YServer<SyncEnv> {
     }
     // POST /api/docs wrote a provisional row; the title and its filename arrive through the projection.
     if (title) this.#writeTitle(store, title);
+    // Written, not yet finished: a create sent again writes the same note over it and finishes it.
+    store.setMeta('create-written', '1');
     // Taken before the first await, so no later write can reach it.
     const markdown = exportDocMarkdown(this.document, this.name);
     this.#exported = markdown;
@@ -1483,9 +1508,35 @@ export class DocDO extends YServer<SyncEnv> {
     store.setMeta('owner', input.ownerId);
     if (!title) this.#projections?.initializeEmpty();
     await this.#projections?.flush();
+    const hash = await sha256Hex(markdown);
+    if (input.opId) {
+      store.setMeta('create-op', input.opId);
+      store.setMeta('create-hash', hash);
+    }
     store.setMeta('created', '1');
-    this.#bases?.put(await sha256Hex(markdown), markdown);
+    this.#bases?.put(hash, markdown);
     return markdown;
+  }
+
+  /**
+   * How far a create got, for POST /api/docs: `empty` (nothing written, so its row may go), `partial` (written, not
+   * finished: a create sent again finishes it) or `created`; with the op id the create was made under.
+   */
+  async createState(): Promise<{ state: 'empty' | 'partial' | 'created'; opId: string | null }> {
+    const store = await this.#ready();
+    const state = store.meta('created') !== null ? 'created' : store.meta('create-written') !== null ? 'partial' : 'empty';
+    return { state, opId: store.meta('create-op') };
+  }
+
+  /**
+   * The created revision's export for a create sent again under `opId`, the answer it was first given; null when the
+   * note was made under another op id or none, or not yet; `content` null once that export has left the base cache.
+   */
+  async createdUnder(opId: string): Promise<{ content: string | null } | null> {
+    const store = await this.#ready();
+    if (store.meta('created') === null || store.meta('create-op') !== opId) return null;
+    const hash = store.meta('create-hash');
+    return { content: hash ? (this.#bases?.get(hash) ?? null) : null };
   }
 
   /**
@@ -1909,6 +1960,7 @@ export class DocDO extends YServer<SyncEnv> {
     this.#suggestions?.write(() => this.document.getMap(SUGGESTIONS).clear());
     store.setMeta('folder', input.folderId);
     store.setMeta('owner', input.ownerId);
+    store.setMeta('create-written', '1');
     await this.#projections?.flush();
     store.setMeta('created', '1');
   }
@@ -2076,7 +2128,39 @@ export class DocDO extends YServer<SyncEnv> {
   async push(input: {
     newText: string; baseHash: string; baseText?: string; force?: boolean; suggest?: boolean; authorName?: string;
     presence?: { id: string; name: string }; reviewer: Reviewer; actor?: CommentActor;
+    /** The client's id for this push: sent again under it, a push that landed is answered as it was, never landed twice. */
+    opId?: string;
+    /**
+     * Moss's files (comments.md §13): `newText` keeps its `%%m:` markers, `comments` is the file's comments.json and
+     * `baseComments` the one last agreed, merged into the doc's comments in this write. `keepsSource`: the file's
+     * `source` stands (a person's own sync); otherwise every comment is the pusher's as an agent. `deferNew`: clean
+     * text, so new threads wait for the push that carries their markers.
+     */
+    comments?: Record<string, unknown>;
+    baseComments?: Record<string, unknown>;
+    keepsSource?: boolean;
+    deferNew?: boolean;
   }): Promise<PushVerdict> {
+    const withComments = input.comments !== undefined;
+    if (withComments && input.suggest) return { ok: false, status: 400, reason: 'bad-request', message: 'a suggestion carries no comments' };
+    const read = withComments ? readFileComments(input.comments) : null;
+    const file = read?.file ?? null;
+    const held = read ? [...read.held].map(([id, reason]) => ({ id, reason })) : [];
+    // Only the markers of comments the file names are moss's; any other marker-shaped text is the note's.
+    const split = read ? splitMarkers(input.newText, (id) => read.file.has(id) || read.held.has(id)) : null;
+    if (split && split.ranges.length > MARKER_RANGES_PER_COMMENT * this.#limits.maxComments) {
+      return { ok: false, status: 413, reason: 'too-many-markers', message: 'the file carries more comment markers than the note can hold comments' };
+    }
+    const newText = split ? split.clean : input.newText;
+    const agreed = withComments ? new Map(coerceSidecar(input.baseComments ?? {})) : null;
+    /** The note's files, with each held entry as the file has it, so writing them back loses none. */
+    const files = (base?: string): MossFiles => {
+      const moss = this.#mossFiles(base);
+      if (!read?.raw.size) return moss;
+      const comments = Object.assign(Object.create(null) as Record<string, Record<string, unknown>>, moss.comments);
+      for (const [id, entry] of read.raw) if (entry && typeof entry === 'object') comments[id] = entry as Record<string, unknown>;
+      return { ...moss, comments };
+    };
     const store = await this.#ready();
     const bases = this.#bases;
     if (!bases) throw new Error('DocDO started without a base cache');
@@ -2084,48 +2168,165 @@ export class DocDO extends YServer<SyncEnv> {
     if (supplied !== null) {
       if ((await sha256Hex(supplied)) !== input.baseHash) return { ok: false, status: 400, reason: 'base-mismatch' };
     }
+    // The request an op id stands for: the same id with another text, base or mode is refused.
+    const fingerprint = input.opId ? await sha256Hex(JSON.stringify([
+      input.newText, input.baseHash, input.suggest === true, input.force === true,
+      ...(withComments ? [input.comments, input.baseComments ?? null, input.keepsSource === true, input.deferNew === true] : []),
+    ])) : '';
     const landed = { changed: false };
+    // The clean export after this push's comments landed, read once; and the comments it made.
+    let exported: string | undefined;
+    let created: PlanCreated[] = [];
+    // The note as it was, kept as a version before a push that replaces most of it or moves its blocks.
+    let before: VersionContent | undefined;
     const verdict = await this.#review(input, input.suggest ? 'suggester' : 'editor', (reviewer): PushVerdict => {
-      const base = supplied ?? bases.get(input.baseHash);
-      if (base === null) return { ok: false, status: 409, reason: 'base-missing' };
-      try {
-        if (input.suggest) {
-          const suggested = this.#suggestPush(reviewer, input.authorName ?? reviewer.id, { base, newText: input.newText, force: input.force === true });
-          if (suggested.ok && suggested.suggestionId) {
-            if (supplied !== null) bases.put(input.baseHash, supplied);
-            landed.changed = true;
-          }
-          return suggested;
+      const ops = this.#ops;
+      if (input.opId && ops) {
+        const seen = ops.get(input.opId, reviewer.id, fingerprint);
+        if (seen.kind === 'answer') {
+          // Sent again: the files come back only while the note is still as that push left it.
+          if (!withComments || !seen.answer.ok) return seen.answer;
+          const moss = files();
+          return moss.contentHash === seen.answer.contentHash ? { ...seen.answer, moss } : seen.answer;
         }
-        const land = () => landPush(this.document, this.name, { base, newText: input.newText, force: input.force === true }, CLI_PUSH,
-          (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
-        // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
-        const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
-        const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
-        if (!outcome.ok) {
-          return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
-        }
-        if (supplied !== null) bases.put(input.baseHash, supplied);
-        landed.changed = outcome.changed;
-        if (outcome.changed) {
-          this.#comments?.flush();
-          this.#projections?.touch();
-          this.#removals?.log.changed(reviewer.id, Date.now());
-          if (!this.#versionAuthors.has(reviewer.id)) {
-            this.#versionAuthors.add(reviewer.id);
-            store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
-          }
-        }
-        return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
-      } catch (error) {
-        if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
-        if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
-        throw error;
+        if (seen.kind === 'reused') return { ok: false, status: 409, reason: 'op-reused' };
       }
+      const once = (): PushVerdict => {
+        const base = supplied ?? bases.get(input.baseHash);
+        if (base === null) return { ok: false, status: 409, reason: 'base-missing' };
+        try {
+          if (input.suggest) {
+            const suggested = this.#suggestPush(reviewer, input.authorName ?? reviewer.id, { base, newText: input.newText, force: input.force === true });
+            if (suggested.ok && suggested.suggestionId) {
+              if (supplied !== null) bases.put(input.baseHash, supplied);
+              landed.changed = true;
+            }
+            return suggested;
+          }
+          // The push's comments are planned on the doc as it is and checked against its limits before anything lands.
+          let plan: PlannedComment[] = [];
+          if (file && agreed && this.#comments) {
+            plan = planFileComments(file, agreed, this.#comments.live(), { id: reviewer.id, keepsSource: input.keepsSource === true },
+              keptId, Math.floor(Date.now() / 1000), { deferNew: input.deferNew === true, held: read?.held ? new Set(read.held.keys()) : new Set() });
+            const added = plan.filter((item) => item.kind === 'root' || item.kind === 'reply').length;
+            const structs = this.#commentLimit(COMMENT_STRUCTS * added);
+            if (structs) return { ok: false, status: 413, reason: 'too-large', ...(structs.limit ? { limit: structs.limit } : {}) };
+            const refused = this.#comments.fits(plan, this.#limits.maxComments, this.#commentRoom(store.stateBytes));
+            if (refused && !refused.ok) return refused.status === 413 ? { ok: false, status: 413, reason: 'too-large', limit: 'state' } : { ok: false, status: refused.status, reason: refused.error };
+          }
+          const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore: () => { before ??= this.#capture(); } }, CLI_PUSH,
+            (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+          // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
+          const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
+          const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
+          if (!outcome.ok) {
+            return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
+          }
+          if (supplied !== null) bases.put(input.baseHash, supplied);
+          if (outcome.changed) this.#comments?.flush();
+          // On the text just landed, in the same write: a marker cannot meet other words or another picture meanwhile.
+          if (split) {
+            exported = this.#export();
+            const placed = plan.length ? this.#placeComments(plan, split, reviewer.id, exported) : { wrote: 0, created: [] };
+            created = placed.created;
+            landed.changed = outcome.changed || placed.wrote > 0;
+          } else {
+            landed.changed = outcome.changed;
+          }
+          if (outcome.changed) {
+            this.#projections?.touch();
+            this.#removals?.log.changed(reviewer.id, Date.now());
+            if (!this.#versionAuthors.has(reviewer.id)) {
+              this.#versionAuthors.add(reviewer.id);
+              store.setMeta('version-authors', JSON.stringify([...this.#versionAuthors]));
+            }
+          }
+          return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
+        } catch (error) {
+          if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
+          if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
+          throw error;
+        }
+      };
+      let verdict = once();
+      // The note's files are read in the same write, so they are the doc this push left.
+      if (verdict.ok && withComments) {
+        const moss = files(exported);
+        verdict = { ...verdict, moss, contentHash: moss.contentHash, ...(held.length ? { held } : {}) };
+      }
+      // Stored in the turn that landed the change, so an answer is never lost while its change stays; a push with
+      // comments is stored even when it changed nothing, so sent again later it does not merge against a newer note. The
+      // files are not stored, only the hash they had, nor what the bell needs.
+      if (input.opId && ops && verdict.ok && (landed.changed || withComments)) {
+        const { moss: _files, ...stored } = verdict;
+        void _files;
+        ops.put(input.opId, reviewer.id, fingerprint, stored);
+      }
+      return verdict.ok && created.length ? { ...verdict, created } : verdict;
     });
+    if (landed.changed && before && this.#versions) {
+      try {
+        await this.#versions.add('auto', before, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
+        await this.#versionsChanged();
+      } catch (error) {
+        console.error('DocDO could not keep the note as it was before a push', error);
+      }
+    }
     if (landed.changed && input.presence) this.#showAgent(input.presence);
     if (landed.changed && !input.suggest) await this.#autoVersion(store, input.reviewer.id);
     return verdict;
+  }
+
+  /**
+   * A push's planned comments on the text it just landed: each new thread's passage is the file's markers for it,
+   * carried from the file's text onto the doc's export by a character diff and read as an import reads them, so it
+   * lands on the same words or the same picture; one whose words are gone is kept orphaned with them.
+   */
+  #placeComments(plan: readonly PlannedComment[], split: { clean: string; ranges: MarkerRange[] }, author: string, exported: string): { wrote: number; created: PlanCreated[] } {
+    const comments = this.#comments;
+    if (!comments) return { wrote: 0, created: [] };
+    const passages = new Set(plan.flatMap((item) => (item.kind === 'root' ? [item.passage] : [])));
+    const ranges = split.ranges.filter((range) => passages.has(range.id));
+    const quotes = new Map<string, string>();
+    for (const range of ranges) if (!quotes.has(range.id)) quotes.set(range.id, split.clean.slice(range.from, range.to).replace(/\s+/g, ' ').trim());
+    const spans = new Map<string, { first: number; last: number; block: boolean }>();
+    if (ranges.length) {
+      const moved = remapRanges(ranges, split.clean, exported);
+      if (moved.length) {
+        // Read under placeholder ids, so an id the importer would treat specially (__proto__) reads like any other.
+        const names = [...new Set(moved.map((range) => range.id))];
+        const marked = renderMarkers(exported, moved.map((range) => ({ ...range, id: `m${names.indexOf(range.id)}` })));
+        const parts = splitFrontmatter(marked);
+        const ids = Object.fromEntries(names.map((_, at) => [`m${at}`, { text: 'x', createdAt: 0, updatedAt: 0 }]));
+        try {
+          const marks = readMarks(parts.hasFrontmatter && !parts.error ? parts.body : marked, ids);
+          if (marks.text === unitText(this.document)) {
+            for (const [id, range] of marks.ranges) spans.set(names[Number(id.slice(1))]!, { first: range.first, last: range.last, block: Boolean(range.block) });
+          } else {
+            console.error('push comments: the marked export does not match the live units; new threads kept orphaned');
+          }
+        } catch (error) {
+          console.error('push comments: the markers could not be read; new threads kept orphaned', error);
+        }
+      }
+    }
+    return comments.applyPlan(plan, spans, quotes, author);
+  }
+
+  /** The note in moss's own files, read now (comments.md §13); `base`, the clean export when it was just read. */
+  #mossFiles(base = this.#export()): MossFiles {
+    const spans = commentSpans(this.document);
+    const text = spans.length ? (this.#export(() => exportMarkedMarkdown(this.document, spans, this.name)) ?? base) : base;
+    const contentHash = hexOf(sha256(new TextEncoder().encode(base)));
+    // A pull's export is the next push's base, so it is kept as one (A§17).
+    this.#bases?.put(contentHash, base);
+    return { text, comments: sidecarOf(this.document), base, contentHash };
+  }
+
+  /** The note in moss's own files, for a sync's pull (comments.md §13): any reader, in a serialized turn. */
+  async mossFiles(input: { reviewer: Reviewer; actor?: CommentActor }): Promise<({ ok: true } & MossFiles) | ReviewRefusal> {
+    const result = await this.#review(input, 'viewer', () => this.#mossFiles());
+    return 'ok' in result ? result : { ok: true, ...result };
   }
 
   /**
@@ -2591,9 +2792,11 @@ export class DocDO extends YServer<SyncEnv> {
    * The export, read from the live doc in place. An update emitted on the doc meanwhile reached neither storage nor any
    * socket; the instance holding it is dropped, so the next one wakes from what was stored.
    */
-  #export(): string {
+  #export(): string;
+  #export<T>(read: () => T): T;
+  #export(read: () => unknown = () => exportDocMarkdown(this.document, this.name)): unknown {
     try {
-      return exportDocMarkdown(this.document, this.name);
+      return read();
     } catch (error) {
       if (error instanceof ExportWroteError) {
         console.error(`export of ${this.name} wrote to the doc it read; dropping the instance`);

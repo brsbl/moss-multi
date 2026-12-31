@@ -191,7 +191,7 @@ const NOTIFY = `WITH RECURSIVE chain(id, parent_id, deleted_at, depth) AS (
  * thread's author on a reply, one row per person. Only user accounts get rows (an agent has no bell), each gated on
  * live access in the insert itself, and never the actor. A failure here loses only the notices, never the comment.
  */
-async function notifyComment(env: DocsEnv, docId: string, actor: Actor, comment: { commentId: string; text: string; rootAuthor?: string }): Promise<void> {
+export async function notifyComment(env: DocsEnv, docId: string, actor: Actor, comment: { commentId: string; text: string; rootAuthor?: string }): Promise<void> {
   try {
     const wanted = new Map<string, 'mention' | 'comment-reply'>();
     for (const id of mentionedIds(comment.text).slice(0, MENTIONS_NOTIFIED)) wanted.set(id, 'mention');

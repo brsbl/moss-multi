@@ -4,6 +4,7 @@
 // can fill that bucket), the role floor, and the actor re-validated inside the serialized write.
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { PUSH_BODY_MAX_BYTES } from './push.ts';
 import { liveCredentials } from '../../../../packages/sync/src/access-epoch.ts';
 import { DocDO } from '../../../../packages/sync/src/doc-do.ts';
 import { PrincipalDO } from '../../../../packages/sync/src/principal-do.ts';
@@ -174,21 +175,24 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(merged).toContain('Echo five was pushed.');
   });
 
-  it('refuses a push deleting most of the doc unless forced, and lands CRLF as LF', async () => {
+  it('lands a push deleting most of a doc unchanged since its base, refuses an empty file unless forced, and lands CRLF as LF', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const docId = await seeded(ada, BODY);
     const base = await content(docId, cookieOf(ada));
-    const refused = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.', baseHash: sha(base), baseText: base });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect(refused.body.deletedRatio).toBeGreaterThan(0.6);
-    expect(await content(docId, cookieOf(ada))).toBe(base);
     const emptied = await push(docId, cookieOf(ada), { newText: '', baseHash: sha(base), baseText: base });
+    expect(emptied.status).toBe(409);
     expect(emptied.body).toMatchObject({ ok: false, reason: 'degenerate' });
+    expect(await content(docId, cookieOf(ada))).toBe(base);
+    const most = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.', baseHash: sha(base), baseText: base });
+    expect(most.status).toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe('Alpha one stays.');
 
-    const forced = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.\r\n\r\nNew tail.', baseHash: sha(base), baseText: base, force: true });
-    expect(forced.status).toBe(200);
+    const crlf = await push(docId, cookieOf(ada), { newText: 'Alpha one stays.\r\n\r\nNew tail.', baseHash: sha('Alpha one stays.'), baseText: 'Alpha one stays.' });
+    expect(crlf.status).toBe(200);
     expect(await content(docId, cookieOf(ada))).toBe('Alpha one stays.\n\nNew tail.');
+    const forced = await push(docId, cookieOf(ada), { newText: '', baseHash: sha('Alpha one stays.\n\nNew tail.'), baseText: 'Alpha one stays.\n\nNew tail.', force: true });
+    expect(forced.status, 'forced, an empty file lands').toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe('');
   });
 
   it('refuses a drifted push whose merge with a person\'s deletion deletes most of the doc, unless forced (B354)', async () => {
@@ -222,21 +226,20 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(await content(benign.docId, cookieOf(ada))).toBe(benign.kept.replace('the squash that follows', 'the pumpkins that follow'));
   });
 
-  it('lands an undrifted push of thousands of slightly changed paragraphs without --force; a deletion of most of them is refused (B338)', async () => {
+  it('lands an undrifted push of thousands of slightly changed paragraphs without --force, and one deleting most of them (B338)', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const paragraphs = Array.from({ length: 2_000 }, (_, i) => `Row ${String(i).padStart(4, '0')} carries a long and steady sentence about the garden beds.`);
     const docId = await seeded(ada, paragraphs.join('\n\n'));
     const base = await content(docId, cookieOf(ada));
     const most = base.split('\n\n').slice(0, 500).join('\n\n').split('steady').join('Steady');
-    const refused = await push(docId, cookieOf(ada), { newText: most, baseHash: sha(base) });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect(await content(docId, cookieOf(ada))).toBe(base);
     // One character of every paragraph: no line survives unchanged, which a line diff alone cannot tell from a rewrite.
     const next = base.split('steady').join('Steady');
     const landed = await push(docId, cookieOf(ada), { newText: next, baseHash: sha(base) });
     expect(landed.status, JSON.stringify(landed.body).slice(0, 300)).toBe(200);
     expect(await content(docId, cookieOf(ada))).toBe(next);
+    const cut = await push(docId, cookieOf(ada), { newText: most, baseHash: sha(next), baseText: next });
+    expect(cut.status, JSON.stringify(cut.body).slice(0, 300)).toBe(200);
+    expect(await content(docId, cookieOf(ada))).toBe(most);
   }, 60_000);
 
   it('refuses with 409 push-unverified, naming the block, a push that would change words it did not edit', async () => {
@@ -354,11 +357,47 @@ describe('POST /api/docs/:id/push @p:agt-1 @p:tech-5 @p:tech-7', () => {
     expect(await content(docId, cookieOf(ada))).toBe(newText);
   }, 300_000);
 
+  it('takes comments with a push and answers the note in moss files; only her own key keeps their source; replies ring once', async () => {
+    const ada = await signedUpUser(env, 'push-ada', 'Ada');
+    const eve = await signedUpUser(env, 'push-eve', 'Eve');
+    const docId = await seeded(ada, 'One paragraph of words.\n\nAnother paragraph.');
+    await insertGrant(d1.db, { docId }, eve, 'editor');
+    const hers = await insertAgent(d1.db, ada);
+    const theirs = await insertAgent(d1.db, eve);
+    const pulled = await call('GET', `/api/docs/${docId}/moss`, bearer(hers.key));
+    expect(pulled.status).toBe(200);
+    const files = (await pulled.json()) as { text: string; base: string; comments: Record<string, unknown>; contentHash: string };
+    expect(files).toMatchObject({ comments: {}, contentHash: sha(files.base) });
+    const note = (id: string) => ({ [id]: { text: `note ${id}`, createdAt: 1_700_000_000, updatedAt: 1_700_000_000, source: 'user' } });
+    const marked = files.text.replace('words', '%%m:a1:start%%words%%m:a1:end%%');
+    const first = await push(docId, bearer(hers.key), { newText: marked, baseHash: sha(files.base), comments: note('a1'), baseComments: {} });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ ok: true, moss: { text: marked, comments: { a1: { source: 'user' } } } });
+    const moss = first.body.moss as typeof files;
+    const again = moss.text.replace('Another', '%%m:b1:start%%Another%%m:b1:end%%');
+    const second = await push(docId, bearer(theirs.key), { newText: again, baseHash: sha(moss.base), comments: { ...moss.comments, ...note('b1') }, baseComments: moss.comments });
+    expect(second.body).toMatchObject({ ok: true, moss: { comments: { a1: { source: 'user' }, b1: { source: 'agent' } } } });
+    const suggest = await push(docId, bearer(theirs.key), { newText: again, baseHash: sha(moss.base), suggest: true, comments: {} });
+    expect(suggest.status).toBe(400);
+
+    // Ada's own thread, then a reply to it from Eve's agent: Ada's bell rings once, and not again when it is sent again.
+    const bells = async () => (await d1.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND type = 'comment-reply'").bind(ada.id).first<{ n: number }>())!.n;
+    const after = second.body.moss as typeof files;
+    const own = after.text.replace('One paragraph', '%%m:c9:start%%One paragraph%%m:c9:end%%');
+    const third = await push(docId, cookieOf(ada), { newText: own, baseHash: sha(after.base), comments: { ...after.comments, ...note('c9') }, baseComments: after.comments });
+    const mine = third.body.moss as typeof files;
+    const reply = { newText: mine.text, baseHash: sha(mine.base), comments: { ...mine.comments, r9: { ...note('r9').r9, parentId: 'c9' } }, baseComments: mine.comments, opId: 'op-bell-worker' };
+    expect((await push(docId, bearer(theirs.key), reply)).status).toBe(200);
+    expect(await bells()).toBe(1);
+    expect((await push(docId, bearer(theirs.key), reply)).status).toBe(200);
+    expect(await bells()).toBe(1);
+  });
+
   it('refuses a push body past its cap with 413 before buffering it: declared before the token, streamed after it', async () => {
     const ada = await signedUpUser(env, 'push-ada', 'Ada');
     const docId = await seeded(ada, BODY);
     const base = await content(docId, cookieOf(ada));
-    const cap = 12 * MARKDOWN_MAX_BYTES + 64 * 1024;
+    const cap = PUSH_BODY_MAX_BYTES;
     const unread = new ReadableStream<Uint8Array>({ pull() { throw new Error('the body was read'); } });
     const declared = await raw(docId, cookieOf(ada), unread, { 'content-length': String(cap + 1) });
     expect(declared.status).toBe(413);

@@ -8,7 +8,8 @@ import { idKey, maxCoverage, ordinalsOf, unitsAt, unitText } from '@moss-multi/c
 import { decodeRelPos, encodeRelPos, findQuote, positionAt, project, type TextQuote } from '@moss-multi/core/tree-anchor';
 import { CommentsWriter, ENGINE_SKIPPED_ORIGINS, newCommentsClient, type GuardRefusal } from './comments-guard.ts';
 import type { DocStore } from './persistence.ts';
-import type { ImportedMarks } from '../server-doc.ts';
+import type { ImportedMarks, MarkSpan } from '../server-doc.ts';
+import type { LiveComment, PlannedComment } from './comment-merge.ts';
 import type { RestoredSpans } from './version-content.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
 import type { DocLimit } from '@moss-multi/protocol/sync';
@@ -376,6 +377,130 @@ export class DocComments {
     for (const [id, anchor] of roots) this.#engine.set(id, anchor);
   }
 
+  /** The doc's comments as a push's merge reads them (comment-merge.ts). */
+  live(): Map<string, LiveComment> {
+    const out = new Map<string, LiveComment>();
+    for (const [key, value] of this.doc.getMap<unknown>('comments')) {
+      if (!key.startsWith('c:') || !value || typeof value !== 'object') continue;
+      const record = value as CommentRecord;
+      if (typeof record.text !== 'string') continue;
+      out.set(key.slice(2), {
+        text: record.text, author: record.author, resolved: typeof record.resolvedAt === 'number',
+        ...(typeof record.parentId === 'string' ? { parentId: record.parentId } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Whether a push's planned comments fit before anything of the push lands: the doc's comment count, and their bytes
+   * with the largest anchor each new thread can take, within `room`. A refusal, or null.
+   */
+  fits(plan: readonly PlannedComment[], maxRecords = COMMENTS_PER_DOC, room = Number.POSITIVE_INFINITY): CommentResult | null {
+    const added = plan.filter((item) => item.kind === 'root' || item.kind === 'reply').length;
+    if (added && this.#count() + added > maxRecords) return refuse(409, 'comment-cap');
+    let bytes = 0;
+    for (const item of plan) {
+      if (item.kind === 'edit') bytes += entryBytes(`c:${item.id}`, { text: item.text }) + ITEM_OVERHEAD * 4;
+      else if (item.kind === 'resolve' || item.kind === 'remove') bytes += ITEM_OVERHEAD * 4;
+      else bytes += entryBytes(`c:${item.id}`, toRecord(item.entry, 'x'.repeat(64), 0)) + (item.kind === 'root' ? 3 * MAX_QUOTE + 4 * ITEM_OVERHEAD : 0);
+    }
+    return bytes > room ? refuse(413, 'doc-cap') : null;
+  }
+
+  /**
+   * A push's planned comments, written in one comments write after its text landed (comment-merge.ts). A new thread is
+   * anchored on `spans`' units for its passage; one whose passage is not there is kept orphaned with the file's words for
+   * it (`quotes`), so no words are lost, in a note with no text too. Answers how many records it wrote, and each comment
+   * it made, with the author of the thread a reply joined, for the bell.
+   */
+  applyPlan(
+    plan: readonly PlannedComment[], spans: ReadonlyMap<string, { first: number; last: number; block: boolean }>, quotes: ReadonlyMap<string, string>, author: string,
+  ): { wrote: number; created: PlanCreated[] } {
+    const map = this.doc.getMap<unknown>('comments');
+    const now = nowSeconds();
+    const roots = plan.filter((item): item is Extract<PlannedComment, { kind: 'root' }> => item.kind === 'root');
+    const wanted = [...new Set(roots.map((item) => spans.get(item.passage)).filter((span) => span !== undefined).flatMap((span) => [span.first, span.last]))];
+    const units = unitsAt(this.doc, wanted);
+    // The threads already on the doc count towards each unit's overlap bound, as a create's do.
+    const intervals: [number, number][] = [];
+    if (wanted.length) {
+      const held: [Y.ID, Y.ID][] = [];
+      for (const [key, value] of map) {
+        if (!key.startsWith('a:') || (value as Anchor | undefined)?.status !== 'anchored') continue;
+        const s = safeItem((value as Anchor).start);
+        const e = safeItem((value as Anchor).end);
+        if (s && e) held.push([s, e]);
+      }
+      const ordinals = held.length ? ordinalsOf(this.doc, held.flat()) : new Map<string, number>();
+      for (const [s, e] of held) {
+        const from = ordinals.get(idKey(s));
+        const to = ordinals.get(idKey(e));
+        if (from !== undefined && to !== undefined && from <= to) intervals.push([from, to]);
+      }
+    }
+    // Keyed, so an edit and a resolve of one comment both land, each on the record the other wrote.
+    const writes = new Map<string, unknown>();
+    const current = (id: string) => (writes.has(`c:${id}`) ? (writes.get(`c:${id}`) as CommentRecord | undefined) : this.#record(id));
+    const anchors: [string, Anchor][] = [];
+    const created: PlanCreated[] = [];
+    let seq = this.#seq;
+    for (const item of plan) {
+      if (item.kind === 'root') {
+        if (map.has(`c:${item.id}`)) continue;
+        const span = spans.get(item.passage);
+        const first = span && units.get(span.first);
+        const last = span && units.get(span.last);
+        let anchor: Anchor | undefined;
+        if (span && first && last && span.last - span.first < MAX_QUOTE && maxCoverage(intervals, span.first, span.last) < OVERLAP_CAP) {
+          anchor = mintAnchor(first, last, span.block && span.first === span.last ? 'block' : 'text');
+          intervals.push([span.first, span.last]);
+        } else {
+          // Kept detached with the words it was on; an orphan's positions are never read, so it needs no unit.
+          const quote = (quotes.get(item.passage) ?? item.entry.quote ?? '').slice(0, MAX_QUOTE);
+          anchor = { kind: 'text', start: '', end: '', status: 'orphaned', quote };
+        }
+        seq += 1;
+        writes.set(`c:${item.id}`, toRecord(item.entry, author, seq));
+        anchors.push([item.id, anchor]);
+        created.push({ id: item.id, text: item.entry.text });
+      } else if (item.kind === 'reply') {
+        if (map.has(`c:${item.id}`)) continue;
+        seq += 1;
+        writes.set(`c:${item.id}`, { ...toRecord(item.entry, author, seq), parentId: item.parentId });
+        const rootAuthor = current(item.parentId)?.author;
+        created.push({ id: item.id, text: item.entry.text, ...(rootAuthor ? { rootAuthor } : {}) });
+      } else if (item.kind === 'remove') {
+        const record = current(item.id);
+        if (!record || record.parentId === undefined || record.author !== author) continue;
+        writes.set(`c:${item.id}`, undefined);
+      } else if (item.kind === 'edit') {
+        const record = current(item.id);
+        if (!record || record.author !== author || record.text === item.text) continue;
+        writes.set(`c:${item.id}`, { ...record, text: item.text, updatedAt: now });
+      } else {
+        const record = current(item.id);
+        if (!record || record.parentId !== undefined || (record.resolvedAt !== undefined) === item.resolved) continue;
+        const next: CommentRecord = { ...record };
+        delete next.resolvedAt;
+        delete next.resolvedBy;
+        if (item.resolved) Object.assign(next, { resolvedAt: now, resolvedBy: item.by });
+        writes.set(`c:${item.id}`, next);
+      }
+    }
+    if (!writes.size) return { wrote: 0, created };
+    this.#seq = seq;
+    this.#writer.write((target) => {
+      for (const [key, value] of writes) {
+        if (value === undefined) target.delete(key);
+        else target.set(key, value);
+      }
+      for (const [id, anchor] of anchors) target.set(`a:${id}`, anchor);
+    });
+    for (const [id, anchor] of anchors) this.#engine.set(id, anchor);
+    return { wrote: writes.size, created };
+  }
+
   /**
    * A duplicate's snapshot carries the source's records under the source's R. The copy adopts that R, so the copied
    * items stay R's (I1), then deletes every record: comments stay with the source, as moss's duplicate drops them.
@@ -564,7 +689,7 @@ function rootOf(struct: Y.Item): Y.AbstractType<unknown> | null {
   return type;
 }
 
-interface SidecarEntry {
+export interface SidecarEntry {
   text: string;
   createdAt: number;
   updatedAt: number;
@@ -599,6 +724,32 @@ export function coerceSidecar(value: unknown): [string, SidecarEntry][] {
   return out;
 }
 
+/** Why a push's comments.json entry is left as it is: not moss's shape, past the comment cap, or holding a picture. */
+export type HeldReason = 'invalid' | 'too-long' | 'picture';
+
+/**
+ * A push's comments.json read for its merge (comments.md §13): the entries the server takes, and each one it cannot,
+ * by why. A held entry is neither changed nor dropped on the server; the answer names it.
+ */
+export function readFileComments(value: unknown): { file: Map<string, SidecarEntry>; held: Map<string, HeldReason>; raw: Map<string, unknown> } {
+  const file = new Map(coerceSidecar(value));
+  const held = new Map<string, HeldReason>();
+  const raw = new Map<string, unknown>();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { file, held, raw };
+  for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
+    const fields = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : null;
+    const pictured = fields && (typeof fields.imageUrl === 'string' || (Array.isArray(fields.imageUrls) && fields.imageUrls.length > 0));
+    const reason: HeldReason | null = !file.has(id)
+      ? (typeof fields?.text === 'string' && fields.text.length > COMMENT_TEXT_MAX ? 'too-long' : 'invalid')
+      : pictured ? 'picture' : null;
+    if (!reason) continue;
+    file.delete(id);
+    held.set(id, reason);
+    raw.set(id, entry);
+  }
+  return { file, held, raw };
+}
+
 function toRecord(entry: SidecarEntry, author: string, seq: number): CommentRecord {
   return {
     author,
@@ -611,6 +762,78 @@ function toRecord(entry: SidecarEntry, author: string, seq: number): CommentReco
     reactions: {},
     seq,
   };
+}
+
+/** A comment a push made: what the bell needs of it. */
+export interface PlanCreated {
+  id: string;
+  text: string;
+  rootAuthor?: string;
+}
+
+/** Every anchored thread's span, for the moss export that puts its markers back (comments.md §13). */
+export function commentSpans(doc: Y.Doc): MarkSpan[] {
+  const map = doc.getMap<unknown>('comments');
+  const ends: [string, Y.ID, Y.ID, boolean][] = [];
+  for (const [key, value] of map) {
+    if (!key.startsWith('a:')) continue;
+    const id = key.slice(2);
+    const anchor = value as Partial<Anchor> | undefined;
+    const record = map.get(`c:${id}`) as CommentRecord | undefined;
+    if (anchor?.status !== 'anchored' || !record || typeof record !== 'object' || record.parentId !== undefined) continue;
+    const s = typeof anchor.start === 'string' ? safeItem(anchor.start) : null;
+    const e = typeof anchor.end === 'string' ? safeItem(anchor.end) : null;
+    if (s && e) ends.push([id, s, e, anchor.kind === 'block']);
+  }
+  if (!ends.length) return [];
+  const ordinals = ordinalsOf(doc, ends.flatMap(([, s, e]) => [s, e]));
+  return ends.flatMap(([id, s, e, block]) => {
+    const first = ordinals.get(idKey(s));
+    const last = ordinals.get(idKey(e));
+    return first !== undefined && last !== undefined && first <= last ? [{ id, first, last, block: block && first === last }] : [];
+  });
+}
+
+/**
+ * The doc's comments as moss's comments.json holds them (comments.md §13): text, times in seconds, who wrote it, the
+ * thread and its resolution, which moss also writes on each reply of a resolved thread. A thread whose words are gone
+ * is kept with `detached` and the words it was on, fields today's Moss ignores. Ids in order.
+ */
+export function sidecarOf(doc: Y.Doc): Record<string, Record<string, unknown>> {
+  const map = doc.getMap<unknown>('comments');
+  const records = new Map<string, CommentRecord>();
+  for (const [key, value] of map) {
+    if (!key.startsWith('c:') || !value || typeof value !== 'object') continue;
+    const record = value as CommentRecord;
+    if (typeof record.text === 'string') records.set(key.slice(2), record);
+  }
+  // No prototype: an id such as __proto__ is an ordinary key.
+  const out = Object.create(null) as Record<string, Record<string, unknown>>;
+  for (const id of [...records.keys()].sort()) {
+    const record = records.get(id)!;
+    const parent = record.parentId !== undefined ? records.get(record.parentId) : undefined;
+    const root = parent && parent.parentId === undefined ? parent : record.parentId === undefined ? record : undefined;
+    const entry: Record<string, unknown> = {
+      text: record.text,
+      createdAt: record.createdAt ?? 0,
+      updatedAt: record.updatedAt ?? record.createdAt ?? 0,
+      source: isSource(record.source) ? record.source : 'user',
+    };
+    if (parent && root === parent) entry.parentId = record.parentId;
+    if (root && typeof root.resolvedAt === 'number') {
+      entry.resolvedAt = root.resolvedAt;
+      entry.resolvedBy = isSource(root.resolvedBy) ? root.resolvedBy : 'user';
+    }
+    if (root === record) {
+      const anchor = map.get(`a:${id}`) as Partial<Anchor> | undefined;
+      if (anchor?.status !== 'anchored') {
+        entry.detached = true;
+        if (typeof anchor?.quote === 'string' && anchor.quote) entry.quote = anchor.quote;
+      }
+    }
+    out[id] = entry;
+  }
+  return out;
 }
 
 /** One comment as the CLI's `comments` lists it (A§17): a thread's root, then its replies. Times in ms. */

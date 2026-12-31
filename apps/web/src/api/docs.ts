@@ -10,6 +10,7 @@ import { liftTitleLine } from '@moss-multi/sync/title-line';
 import {
   COMMENTS_SIDECAR_MAX_BYTES, CREATE_BODY_MAX_BYTES, DOC_CREATE_RATE, MARKDOWN_MAX_BYTES, REST_WRITE_RATE, LIVE_NOTE_CAP,
 } from '@moss-multi/protocol/limits';
+import { OP_ID } from '@moss-multi/protocol/push';
 import { roleAtLeast } from '@moss-multi/protocol/roles';
 import { DOC_LIMIT_NOTICE, docLimitOf, renameRefusalOf, type DocLimit } from '@moss-multi/protocol/sync';
 import type { AuthEnv } from '../auth/auth.ts';
@@ -30,7 +31,7 @@ import { handleInviteLinks } from './invites.ts';
 import { handleLinks } from './links.ts';
 import { handleMembers, type MembersEnv } from './members.ts';
 import { restoreDoc, trashDoc } from './trash.ts';
-import { handlePush, PUSH_ROUTE } from './push.ts';
+import { handleMossFiles, handlePush, MOSS_ROUTE, PUSH_ROUTE } from './push.ts';
 import { handleVersions, VERSIONS_ROUTE } from './versions.ts';
 import { handleRemovals, REMOVALS_ROUTE } from './removals.ts';
 import { NO_STORE, notFound, parseJsonObject, readCapped, readJsonObject, refuse, unauthenticated } from './respond.ts';
@@ -39,6 +40,8 @@ import { ensureDefaultVault } from './vaults.ts';
 export type DocsEnv = AuthEnv & Pick<AppEnv, 'DocDO' | 'PrincipalDO'> & MembersEnv & Partial<Pick<AppEnv, 'ASSETS'>>;
 
 const DOC = /^\/api\/docs\/([^/]+)$/;
+/** How far behind now a doc listing's `next` runs (see listDocs). */
+export const CHANGED_SINCE_MARGIN_MS = 30_000;
 const MEMBERS = /^\/api\/docs\/([^/]+)\/members$/;
 const INVITES = /^\/api\/docs\/([^/]+)\/invites$/;
 const LINKS = /^\/api\/docs\/([^/]+)\/links(?:\/([^/]+))?$/;
@@ -65,8 +68,8 @@ export interface DocRecord {
  * an owner's vault shut. A duplicate also needs `actor` to still read its live `sourceDocId` in that statement.
  */
 async function insertDoc(env: DocsEnv, db: Db, actor: WriteActor,
-  row: { folderId: string; ownerUserId: string; createdBy: string; actingUserId: string; sourceDocId?: string }): Promise<DocRecord | 'full' | null> {
-  const id = crypto.randomUUID();
+  row: { folderId: string; ownerUserId: string; createdBy: string; actingUserId: string; sourceDocId?: string; id?: string }): Promise<DocRecord | 'full' | null> {
+  const id = row.id ?? crypto.randomUUID();
   const now = Date.now();
   const doc = { id, folderId: row.folderId, title: '', filename: `pending-${id}.md`, createdAt: now, updatedAt: now };
   const vault = await vaultOf(db, row.folderId);
@@ -91,6 +94,12 @@ async function refuseInsert(env: DocsEnv, db: Db, principal: Principal, actor: W
   return folderNotFound();
 }
 
+/** A note id a caller may choose (the id moss already gave the note, in its meta.json): a lowercase UUID. */
+const CHOSEN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The id is another note's, or a note this caller made under another op id: nothing was made. */
+const idTaken = () => refuse(409, 'id-taken', 'A note with that id already exists.');
+
 const noteCap = () => refuse(409, 'note-cap',
   `You have ${LIVE_NOTE_CAP.toLocaleString('en-US')} notes, the limit. Move some to Trash to make new ones.`);
 
@@ -98,23 +107,34 @@ const noteCap = () => refuse(409, 'note-cap',
 const docCap = (limit: DocLimit = 'state') =>
   json(limit === 'state' ? { error: 'doc-cap' } : { error: 'doc-cap', limit, message: DOC_LIMIT_NOTICE[limit] }, 413, NO_STORE);
 
+/** The created note's listing fields, as D1 holds them once its DocDO is seeded. */
+async function projectedDoc(db: Db, id: string) {
+  const [projected] = await db.select({ id: docs.id, folderId: docs.folderId, title: docs.title, filename: docs.filename, createdAt: docs.createdAt, updatedAt: docs.updatedAt }).from(docs).where(eq(docs.id, id));
+  return projected;
+}
+
 /**
- * Seeds the DocDO through `run`; a failed seed deletes the row (doc-cap is 413), a seeded doc is 201 {doc, role}, plus
- * `content` when `run` answers the created revision's export.
+ * Seeds the DocDO through `run`; a seeded doc is 201 {doc, role}, plus `content` when `run` answers the created
+ * revision's export. A failed seed deletes the row only when the DocDO holds nothing of it (doc-cap is 413); a note
+ * written but not finished keeps its row and is 503, and the same create sent again finishes it.
  */
-async function seeded(db: Db, doc: DocRecord, role: string, run: () => Promise<unknown>): Promise<Response> {
+async function seeded(env: DocsEnv, db: Db, doc: DocRecord, role: string, run: () => Promise<unknown>): Promise<Response> {
   let content: unknown;
   try {
     content = await run();
   } catch (error) {
-    await db.delete(docs).where(eq(docs.id, doc.id));
+    const state = await (await getServerByName(env.DocDO, doc.id)).createState().then((answer) => answer.state, () => null);
+    if (state === 'empty') await db.delete(docs).where(eq(docs.id, doc.id));
     const limit = docLimitOf(error);
-    if (limit) return docCap(limit);
-    if (error instanceof Error && error.message === 'media-refused') return notFound();
+    if (limit && state === 'empty') return docCap(limit);
+    if (error instanceof Error && error.message === 'media-refused' && state === 'empty') return notFound();
+    if (state !== 'empty') {
+      console.error(`note ${doc.id} was not finished; its row stays for the create sent again`, error);
+      return refuse(503, 'unavailable', 'The note was not finished. Send the same request again to finish it.');
+    }
     throw error;
   }
-  const [projected] = await db.select({ id: docs.id, folderId: docs.folderId, title: docs.title, filename: docs.filename, createdAt: docs.createdAt, updatedAt: docs.updatedAt }).from(docs).where(eq(docs.id, doc.id));
-  return json({ doc: projected, role, ...(typeof content === 'string' ? { content } : {}) }, 201, NO_STORE);
+  return json({ doc: await projectedDoc(db, doc.id), role, ...(typeof content === 'string' ? { content } : {}) }, 201, NO_STORE);
 }
 
 /**
@@ -145,6 +165,12 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   const body = text === null ? null : parseJsonObject(text);
   if (!body) return json({ error: 'bad-request' }, 400);
   if ('markdown' in body && typeof body.markdown !== 'string') return json({ error: 'bad-request' }, 400, NO_STORE);
+  // `id`: the note keeps the id it already has elsewhere (moss's meta.json), so a copy follows it by id.
+  if ('id' in body && (typeof body.id !== 'string' || !CHOSEN_ID.test(body.id))) return json({ error: 'bad-request' }, 400, NO_STORE);
+  // `opId`: the client's id for this create; sent again under it, the create answers with the note it made.
+  if ('opId' in body && (typeof body.opId !== 'string' || !OP_ID.test(body.opId))) return json({ error: 'bad-request' }, 400, NO_STORE);
+  const chosenId = typeof body.id === 'string' ? body.id : undefined;
+  const opId = typeof body.opId === 'string' ? body.opId : undefined;
   if (typeof body.markdown === 'string' && new TextEncoder().encode(body.markdown).byteLength > MARKDOWN_MAX_BYTES) return docCap();
   // Moss interchange: a comments.json sidecar for the markdown's `%%m:` markers (comments.md §13).
   const sidecar = body.comments;
@@ -160,6 +186,12 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   if (!roleAtLeast(folder.role, 'editor')) {
     return json({ error: 'forbidden', message: 'You can view this folder but not add notes to it.' }, 403, NO_STORE);
   }
+  // Only the owner of the vault the note lands in chooses its id.
+  if (chosenId !== undefined && folder.ownerUserId !== userId) {
+    return json({ error: 'forbidden', message: 'Only the owner can create a note under a chosen id.' }, 403, NO_STORE);
+  }
+  // A create sent under an op id makes the same note id every time it is sent.
+  const docId = chosenId ?? (opId !== undefined ? await (await getServerByName(env.PrincipalDO, userId)).createOpDoc(opId) : undefined);
   let title = typeof body.title === 'string' ? body.title.trim() : '';
   let markdown = typeof body.markdown === 'string' ? body.markdown : undefined;
   // `titleLine`: a leading `# Title` line is the note's name, not a body H1 (moss interchange, A§12).
@@ -168,15 +200,56 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
     markdown = lifted.markdown;
     title = lifted.title ?? '';
   }
+  const seed = (target: { id: string; folderId: string; ownerUserId: string }) => {
+    const stub = getServerByName(env.DocDO, target.id);
+    // `content`: the created revision's export, the base the CLI adopts a file against (A§17).
+    return async () => (await stub).create({ folderId: target.folderId, ownerId: target.ownerUserId, ...(title ? { title } : {}),
+      ...(markdown !== undefined ? { markdown } : {}), ...(opId !== undefined ? { opId } : {}),
+      ...(sidecar !== undefined ? { comments: sidecar as Record<string, unknown>, author: principal.id } : {}) });
+  };
+  if (docId !== undefined) {
+    const resumed = await resumeCreate(env, db, request, principal, docId, opId, seed);
+    if (resumed) return resumed;
+  }
   const actor = writeActor(principal, shareTokenOf(request))!;
-  const doc = await insertDoc(env, db, actor, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId });
+  let doc: Awaited<ReturnType<typeof insertDoc>>;
+  try {
+    doc = await insertDoc(env, db, actor, { folderId, ownerUserId: folder.ownerUserId, createdBy: principal.id, actingUserId: userId, ...(docId ? { id: docId } : {}) });
+  } catch (error) {
+    // Another create took the id between the look and the insert: that create's note, as a resend would find it.
+    if (docId !== undefined && /UNIQUE|PRIMARY KEY|constraint/i.test(String(error))) {
+      return (await resumeCreate(env, db, request, principal, docId, opId, seed)) ?? idTaken();
+    }
+    throw error;
+  }
   if (doc === 'full') return noteCap();
   if (!doc) return refuseInsert(env, db, principal, actor, folderId);
-  const stub = await getServerByName(env.DocDO, doc.id);
-  // `content`: the created revision's export, the base the CLI adopts a file against (A§17).
-  return seeded(db, doc, folder.role, () => stub.create({ folderId, ownerId: folder.ownerUserId, ...(title ? { title } : {}),
-    ...(markdown !== undefined ? { markdown } : {}),
-    ...(sidecar !== undefined ? { comments: sidecar as Record<string, unknown>, author: principal.id } : {}) }));
+  return seeded(env, db, doc, folder.role, seed({ id: doc.id, folderId, ownerUserId: folder.ownerUserId }));
+}
+
+/**
+ * A create whose note id already has a row: null when there is none. The caller's own note, made under this op id, is
+ * answered as it was first answered (`replayed`, with the created revision's export while the DocDO still holds it);
+ * the caller's own note left unfinished is finished; anything else is 409 id-taken, in Trash too, and changes nothing.
+ */
+async function resumeCreate(env: DocsEnv, db: Db, request: Request, principal: Exclude<Principal, { type: 'anonymous' }>, docId: string,
+  opId: string | undefined, seed: (target: { id: string; folderId: string; ownerUserId: string }) => () => Promise<unknown>): Promise<Response | null> {
+  const [row] = await db.select({ id: docs.id, folderId: docs.folderId, ownerUserId: docs.ownerUserId, createdBy: docs.createdBy, createdAt: docs.createdAt })
+    .from(docs).where(eq(docs.id, docId));
+  if (!row) return null;
+  if (row.createdBy !== principal.id) return idTaken();
+  const access = await resolveDocAccess(db, principal, docId, shareTokenOf(request));
+  if (!access || access.deleted || !roleAtLeast(access.role, 'editor')) return idTaken();
+  const stub = await getServerByName(env.DocDO, docId);
+  const { state, opId: madeUnder } = await stub.createState();
+  if (state === 'created') {
+    if (opId === undefined || madeUnder !== opId) return idTaken();
+    const made = await stub.createdUnder(opId);
+    if (!made) return idTaken();
+    return json({ doc: await projectedDoc(db, docId), role: access.role, replayed: true, ...(made.content !== null ? { content: made.content } : {}) }, 201, NO_STORE);
+  }
+  const doc = { id: docId, folderId: row.folderId, title: '', filename: '', createdAt: row.createdAt, updatedAt: row.createdAt };
+  return seeded(env, db, doc, access.role, seed({ id: docId, folderId: row.folderId, ownerUserId: row.ownerUserId }));
 }
 
 /**
@@ -189,11 +262,18 @@ async function listDocs(request: Request, env: DocsEnv): Promise<Response> {
   const db = createDb(env.DB);
   const folders = await accessibleFolders(db, principal);
   const vaultOfFolder = new Map(folders.map((folder) => [folder.id, folder.vaultId]));
-  const rows = (await accessibleDocs(db, principal, folders)).map((doc) => ({
+  // `changedSince`: only docs whose content changed at or after it (ms), for a client that keeps up; `next` is the
+  // value to send next time. It runs CHANGED_SINCE_MARGIN_MS behind now, since a doc's updated_at is written a little
+  // after the edit it stamps; a client sees a doc again rather than miss it. A doc moved, shared or put in Trash
+  // without an edit is not listed: a full listing finds those.
+  const since = new URL(request.url).searchParams.get('changedSince');
+  if (since !== null && !/^\d{1,15}$/.test(since)) return json({ error: 'bad-request', message: 'changedSince is a time in ms' }, 400, NO_STORE);
+  const next = Date.now() - CHANGED_SINCE_MARGIN_MS;
+  const rows = (await accessibleDocs(db, principal, folders, null, since === null ? null : Number(since))).map((doc) => ({
     id: doc.id, title: doc.title, filename: doc.filename, folderId: doc.folderId, vaultId: vaultOfFolder.get(doc.folderId) ?? null,
     role: doc.role, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
   })).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-  return json({ docs: rows }, 200, NO_STORE);
+  return json({ docs: rows, next }, 200, NO_STORE);
 }
 
 /** Duplicate content at one server snapshot; grants stay on the source and folder access is inherited. */
@@ -234,7 +314,7 @@ async function duplicateDoc(request: Request, env: DocsEnv, docId: string): Prom
       : refuse(404, 'not-found', 'That note is no longer available, or you don’t have access to it.');
   }
   const owner = folder.ownerUserId;
-  return seeded(db, doc, folder.role, async () => {
+  return seeded(env, db, doc, folder.role, async () => {
     // The copy's media are the source's own record, so it shows the same files wherever it lands (A§16), placed only
     // while the caller can still edit the copy.
     if (!(await copyMedia(env.DB, docId, doc.id, actor))) throw new Error('media-refused');
@@ -387,6 +467,8 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
   if (suggestion) return handleSuggestion(request, env, suggestion[1], suggestion[2], suggestion[3] as 'preview' | 'accept' | 'reject' | 'withdraw');
   const pushed = PUSH_ROUTE.exec(pathname);
   if (pushed) return handlePush(request, env, pushed[1]);
+  const moss = MOSS_ROUTE.exec(pathname);
+  if (moss) return handleMossFiles(request, env, moss[1]);
   const content = CONTENT.exec(pathname);
   if (content) return only('GET', request, () => readContent(request, env, content[1]));
   const instance = INSTANCE.exec(pathname);
