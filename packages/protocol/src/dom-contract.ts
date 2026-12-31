@@ -47,6 +47,10 @@ export const SHEET_HEADER_ROW_ATTR = 'data-sheet-header';
 export const SHEET_COLUMNS_ATTR = 'data-sheet-columns';
 export const SHEET_EMPTY_ATTR = 'data-sheet-empty';
 export const SHEET_GAP_ATTR = 'data-sheet-gap';
+/** On an open cell a photo on its way will take: its loading shape, on this screen only (sheet/fill.ts). */
+export const SHEET_COMING_ATTR = 'data-sheet-coming';
+/** The card offering the photos a page that went away left uploading, kept on the device (sheet/KeptPhotosCard.tsx). */
+export const KEPT_PHOTOS_ATTR = 'data-kept-photos';
 
 /** On the connection indicator, in the pane's top bar. */
 export const CONNECTION_ATTR = 'data-connection';

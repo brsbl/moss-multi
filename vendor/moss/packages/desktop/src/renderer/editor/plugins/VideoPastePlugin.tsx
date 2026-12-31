@@ -107,9 +107,12 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
             pastedFileInput(file, file.name || (isVideo ? 'video.mp4' : 'screenshot.png'), noteId, signal)
           );
           if (!result?.relativePath) return null;
-          return () => isVideo
-            ? $createVideoNode(result.relativePath, file.name)
-            : $createImageNode(result.relativePath, file.name || 'Screenshot');
+          return {
+            path: result.relativePath,
+            make: () => isVideo
+              ? $createVideoNode(result.relativePath, file.name)
+              : $createImageNode(result.relativePath, file.name || 'Screenshot'),
+          };
         })) {
           return true;
         }
