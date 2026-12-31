@@ -31,7 +31,7 @@ const OUTDATED_CLOSE = 4426;
  * A copy of the DocDO's TOUCH_INTERVAL_MS (`packages/sync/src/doc/projections.ts`, whose D1 types the e2e build does
  * not have): updated_at is stamped at most this often, so a note's last workspace push trails its last edit by up to it.
  */
-const TOUCH_INTERVAL_MS = 5_000;
+const TOUCH_INTERVAL_MS = 1_000;
 
 interface ConnEvent {
   kind: 'open' | 'close-call' | 'close' | 'connection' | 'banner' | 'cue' | 'unacked';

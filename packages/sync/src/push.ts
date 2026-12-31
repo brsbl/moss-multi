@@ -2,15 +2,16 @@
 // doc's own `.md` export (computeMergedTarget), a degenerate push is refused unless forced, and the merged file lands
 // in one serverWrite through the identity-preserving reconcile (T6.1): untouched blocks keep their Yjs items, so a
 // peer typing in them, and the comment anchors on them, survive. Verify or refuse: the result's export must equal the
-// merged target byte for byte (so every region the push did not edit equals the live export), or nothing lands and
-// ReconcileRefused (409) names the block. `admit` checks the simulated result against the state cap and throws to refuse.
-import type { SerializedEditorState } from 'lexical';
+// merged target byte for byte (so every region the push did not edit equals the live export), except that a block the
+// push wrote itself may be stored as moss writes it, every word kept; otherwise nothing lands and ReconcileRefused
+// (409) names the block. `admit` checks the simulated result against the state cap and throws to refuse.
+import type { LexicalEditor, SerializedEditorState } from 'lexical';
 import type * as Y from 'yjs';
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { importFrontmatter } from '@moss-multi/core/frontmatter';
 import { computeMergedTarget, editsOf, type MergeBudget, mergeBudget, MergeBudgetExceeded, normalizeEol, withoutFinalEol } from '@moss-multi/core/merge';
 import { align, fullOf, type SerializedNode } from '@moss-multi/core/reconcile';
-import { createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
+import { $importNoteBody, createConverterEditor, exportMarkdown, markdownToState, stateToMarkdown } from './converter/index.ts';
 import { bodyState, reconcileBody, ReconcileRefused, type ForkTarget } from './reconcile.ts';
 import { exportDocMarkdown, exportMirror, type Admit } from './server-doc.ts';
 
@@ -224,6 +225,55 @@ function mismatch(expected: string, actual: string, current: string): string {
   return `${name} would be stored differently${stored ? ` (as "${stored}")` : ''}, so nothing changed; write it the way moss writes Markdown (for example *emphasis*, **strong**, \`\`\`javascript) and push again`;
 }
 
+/** Blocks are split at blank lines; a run of them (a push's extra blank lines) holds no words and is one break. */
+function textBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let lines: string[] = [];
+  for (const line of [...text.split('\n'), '']) {
+    if (/[^ \t]/.test(line)) lines.push(line);
+    else if (lines.length) {
+      blocks.push(lines.join('\n'));
+      lines = [];
+    }
+  }
+  return blocks;
+}
+
+/**
+ * `text` without ASCII spaces and punctuation, where Markdown's own marks live: its words, and every other character
+ * (a no-break space, an emoji) kept in order.
+ */
+const wordsOf = (text: string): string => text.replace(/[\t\n\r !-/:-@[-`{-~]+/g, ' ').replace(/^ | $/g, '');
+
+/**
+ * Whether `actual` is `expected` with only blocks the push wrote itself stored as moss writes them (a table's cell
+ * padding, `*` bullets, extra blank lines): block for block, each that differs is one the live note did not hold,
+ * is moss's own export of that block's text, and keeps every character but ASCII spaces and punctuation. A block the
+ * pull wrote must still land exactly.
+ */
+function storedAsMossWrites(expected: string, actual: string, current: string): boolean {
+  const want = textBlocks(expected);
+  const got = textBlocks(actual);
+  if (want.length !== got.length) return false;
+  const held = new Set(textBlocks(current));
+  // One converter editor reads every block: an import replaces its root.
+  let editor: LexicalEditor | null = null;
+  const asMossWrites = (text: string): string => {
+    const reader = (editor ??= createConverterEditor());
+    reader.update(() => $importNoteBody(text), { discrete: true });
+    return withoutFinalEol(exportMarkdown(reader));
+  };
+  for (let i = 0; i < want.length; i++) {
+    const block = want[i]!;
+    const stored = got[i]!;
+    if (block === stored) continue;
+    if (held.has(block) || wordsOf(block) !== wordsOf(stored)) return false;
+    // And moss reads what it wrote back as the same block: a four-backtick fence written with three is not.
+    if (asMossWrites(block) !== stored || asMossWrites(stored) !== stored) return false;
+  }
+  return true;
+}
+
 const OVER_BUDGET = 'the push changes too many places in a note that changed since it was pulled to merge them safely, so nothing changed; pull and push again';
 
 /** A merge past its budget lands nothing: it is refused (409) before anything is written. */
@@ -275,7 +325,9 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
       },
       verify(mirror) {
         const body = withoutFinalEol(partsOf(exportMirror(mirror, noteId)).body);
-        if (body !== expected) throw new ReconcileRefused('unverified', mismatch(expected, body, currentParts.body));
+        if (body !== expected && !storedAsMossWrites(expected, body, currentParts.body)) {
+          throw new ReconcileRefused('unverified', mismatch(expected, body, currentParts.body));
+        }
       },
     }, undefined, input.fork);
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };

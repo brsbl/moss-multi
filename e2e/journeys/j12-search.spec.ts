@@ -182,7 +182,7 @@ test('j12-search: opening a note from the notes list reads its backlinks once an
   expect(sent, 'one backlinks read for the open').toHaveLength(1);
 });
 
-// Two notes written back to back: each one's trailing updated_at touch lands within 5 s of its first keystroke
+// Two notes written back to back: each one's trailing updated_at touch lands within 1 s of its first keystroke
 // (TOUCH_INTERVAL_MS) and stamps its last edit, so the newest-first list never puts the first note back on top.
 test('j12-search: the notes list keeps the note edited last first while both settle @p:note-7', async ({ actors }) => {
   actors.solo('one person writes two notes; the promise is the order of her own list');

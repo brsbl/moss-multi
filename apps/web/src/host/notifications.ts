@@ -151,7 +151,8 @@ export function createNotifications({ fetch: fetcher, signedIn }: NotificationsD
      * push may mean the reader lost a note (a move), and the server lists notices by current access. */
     receive(event: WorkspaceEvent): void {
       if (event.type === 'notifications' || event.type === 'vaults') void refresh();
-      else if (event.type === 'meta' && !coalesced && signedIn()) {
+      // A note's new updated time (a touch) changes no notice and no access.
+      else if (event.type === 'meta' && !event.touch && !coalesced && signedIn()) {
         coalesced = setTimeout(() => {
           coalesced = null;
           void refresh();

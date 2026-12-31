@@ -94,7 +94,7 @@ describe('forward', () => {
   it('forgets the session and every page key when the site signs out', async () => {
     const ended = vi.fn(async () => undefined);
     const session = new SessionStore(kv(), ended);
-    await session.absorb(SITE, ['better-auth.session_token=abc']);
+    await (await session.open(SITE)).absorb(['better-auth.session_token=abc']);
     const out = await forward(new Request('https://bb.example/x', { method: 'POST', body: '{}' }), '/api/auth/sign-out', {
       site: SITE, base: BASE, session, log: () => undefined, fetch: (async () => Response.json({ success: true })) as unknown as typeof fetch,
     });
@@ -134,7 +134,7 @@ describe('forward', () => {
 
   it('logs only the route when the site fails, never the query or the session', async () => {
     const session = new SessionStore(kv());
-    await session.absorb(SITE, ['better-auth.session_token=secret-session']);
+    await (await session.open(SITE)).absorb(['better-auth.session_token=secret-session']);
     const logs: string[] = [];
     const response = await forward(new Request('https://bb.example/x'), '/api/share/resolve?token=share-secret', {
       site: SITE, base: BASE, session, log: (line) => logs.push(line),
@@ -148,4 +148,36 @@ describe('forward', () => {
 
 it('withoutTokens removes every session token, however deep', () => {
   expect(withoutTokens({ session: { token: 't', id: 's' }, list: [{ token: 'x', ok: 1 }], refresh_token: 'r', name: 'n' })).toEqual({ session: { id: 's' }, list: [{ ok: 1 }], name: 'n' });
+});
+
+it('lets go of the site when the page gives up: before the answer, and part way through a download', async () => {
+  const session = new SessionStore(kv());
+  const signals: AbortSignal[] = [];
+  const waiting = (async (_url: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  }) as unknown as typeof fetch;
+  const before = new AbortController();
+  const asked = forward(new Request('https://bb.example/x', { signal: before.signal }), '/api/workspace', { site: SITE, base: BASE, session, log: () => undefined, fetch: waiting });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  before.abort();
+  expect((await asked).status).toBe(502);
+  expect(signals[0].aborted, 'the request to the site is aborted').toBe(true);
+
+  let upstreamCanceled = false;
+  const endless = (async (_url: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    return new Response(new ReadableStream<Uint8Array>({
+      pull: (controller) => new Promise((resolve) => setTimeout(() => { if (!upstreamCanceled) controller.enqueue(new Uint8Array([1])); resolve(); }, 5)),
+      cancel: () => { upstreamCanceled = true; },
+    }), { headers: { 'content-type': 'image/png' } });
+  }) as unknown as typeof fetch;
+  const download = await forward(new Request('https://bb.example/x'), '/api/docs/d/assets/a.png', { site: SITE, base: BASE, session, log: () => undefined, fetch: endless, idleMs: 30 });
+  const reader = download.body!.getReader();
+  await reader.read();
+  await reader.cancel();
+  expect(upstreamCanceled, 'the site\'s body is canceled').toBe(true);
+  expect(signals[1].aborted, 'and its request aborted').toBe(true);
+  // The idle limit was let go with it: nothing fires once the download is gone.
+  await new Promise((resolve) => setTimeout(resolve, 60));
 });

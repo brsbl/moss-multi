@@ -6,9 +6,9 @@ import * as encoding from 'lib0/encoding';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { STATE_CAP_BYTES, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
-import { deleteUpdate, recordDigest } from '@moss-multi/core/suggest/apply';
+import { deleteUpdate, recordDigest, type Spot } from '@moss-multi/core/suggest/apply';
 import { payloadDocsFor } from '../payload-docs.ts';
-import { closeRecord, newSuggestionsClient, readMeta, readRecord, SuggestionsWriter } from '../suggest/records.ts';
+import { closeRecord, newSuggestionsClient, patchMeta, readMeta, readRecord, SuggestionsWriter, writeSuggestions } from '../suggest/records.ts';
 import { acceptRecord, nodeRegistry, previewRecord, rejectRecord } from '../suggest/review.ts';
 import { ForkShim } from '../suggest/fork-shim.ts';
 import { decodeFrame, encodeFrame, int, MUTATIONS, rng, targetsOf } from '../suggest/fuzz-support.ts';
@@ -176,6 +176,30 @@ describe('T5.2 ingest: leases and suggest-ops @p:mean-2', () => {
       root.delete(root.length - 1, 1);
       expect(ingest.ops(sam(), record, update), name).toMatchObject({ ok: true });
     }
+  });
+
+  it("a merge keeps the moved record's guards (G5 d), and a closed record keeps none", () => {
+    const live = seededBody();
+    const ingest = ingestOn(live);
+    const a = leaseOne(ingest, sam());
+    const b = leaseOne(ingest, sam());
+    const fork = new Y.Doc();
+    Y.applyUpdate(fork, Y.encodeStateAsUpdate(live));
+    fork.clientID = b.client;
+    let sv = Y.encodeStateVector(fork);
+    append(fork, paragraph('from b'));
+    expect(ingest.ops(sam(), b.record, Y.encodeStateAsUpdate(fork, sv))).toMatchObject({ ok: true });
+    fork.clientID = a.client;
+    sv = Y.encodeStateVector(fork);
+    firstBlock(fork).insert(0, 'A ');
+    expect(ingest.ops(sam(), a.record, Y.encodeStateAsUpdate(fork, sv))).toMatchObject({ ok: true });
+    const guard: Spot = ['1:0', null, '0123456789abcdef'];
+    writeSuggestions(live, () => patchMeta(live, b.record, { spots: { body: [guard] } }));
+    expect(ingest.merge(sam(), a.record, b.record)).toMatchObject({ ok: true, record: a.record });
+    expect(readMeta(live, a.record)?.spots, 'the merged record is guarded where the moved one was').toEqual({ body: [guard] });
+    expect(readMeta(live, b.record)?.spots).toBeUndefined();
+    closeRecord(live, a.record, { status: 'withdrawn', resolvedBy: SUGGESTER.id, resolvedAt: 1 });
+    expect(readMeta(live, a.record)?.spots).toBeUndefined();
   });
 
   it("a merged record's structs still place later ops: an off-table struct under a paragraph the merged record created is refused", () => {

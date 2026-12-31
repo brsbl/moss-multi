@@ -6,7 +6,8 @@ import { DEVICE_KEY_PATH } from '@moss-multi/protocol/unsent';
 import { heldRead } from '../../leave.ts';
 import { base64ToBytes } from '@moss-multi/protocol/sync';
 import { useSyncExternalStore } from 'react';
-import { openEditStore, type EditStore, type Sealed } from './store.ts';
+import { forgetJournal, Journal, journalKey, type JournalStorage } from './journal.ts';
+import { openEditStore, type EditStore, type NewEdit, type Sealed } from './store.ts';
 
 export interface Locks {
   /** Holds `name› until the returned release is called, or the tab goes (the browser releases it then). */
@@ -28,6 +29,8 @@ export interface Device {
    * (webkit.org/blog/11338). Elsewhere a frame's storage is partitioned under the site framing Moss but lasts.
    */
   framed: boolean;
+  /** Each kept write's synchronous first copy, until its row is stored (journal.ts); none where there is no storage. */
+  journal?: Journal | null;
   seal(data: Uint8Array): Promise<Sealed>;
   open(sealed: Sealed): Promise<Uint8Array>;
 }
@@ -111,7 +114,16 @@ function webKit(): boolean {
   return /AppleWebKit/.test(agent) && !/Chrome\/|Chromium\//.test(agent);
 }
 
-async function deviceKey(): Promise<CryptoKey | null> {
+/** The origin's localStorage, where the browser gives it. */
+function localStore(): JournalStorage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+async function deviceKey(): Promise<{ key: CryptoKey; journal: CryptoKey | null } | null> {
   try {
     // Held while the page leaves, as the tab's other reads are (leave.ts), so a navigation never cuts it off mid-flight.
     const key = await heldRead((signal) => fetch(DEVICE_KEY_PATH, { credentials: 'same-origin', cache: 'no-store', signal }), async (response) => {
@@ -120,7 +132,11 @@ async function deviceKey(): Promise<CryptoKey | null> {
       return typeof body.key === 'string' ? body.key : null;
     });
     if (key === null) return null;
-    return await crypto.subtle.importKey('raw', new Uint8Array(base64ToBytes(key)), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const raw = new Uint8Array(base64ToBytes(key));
+    return {
+      key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']),
+      journal: await journalKey(raw).catch(() => null),
+    };
   } catch {
     return null;
   }
@@ -164,12 +180,14 @@ export function startDevice(signedIn: string | null): void {
   void (async () => {
     const locks = webLocks();
     const store = locks ? await openEditStore() : null;
-    const key = store ? await deviceKey() : null;
-    if (!locks || !store || !key) {
+    const keys = store ? await deviceKey() : null;
+    if (!locks || !store || !keys) {
       settle(null);
       return;
     }
-    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), ...sealerFor(key) });
+    const storage = localStore();
+    const journal = storage && keys.journal ? new Journal(storage, keys.journal) : null;
+    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), journal, ...sealerFor(keys.key) });
   })();
 }
 
@@ -212,6 +230,9 @@ export function onDiscard(listener: () => Promise<void> | void): () => void {
 async function discardHere(): Promise<void> {
   discarded = true;
   await Promise.all([...discardListeners].map(async (listener) => { await listener(); })).catch(() => undefined);
+  // The journal's copies go too, a gone page's included; they need no key to find.
+  const storage = current?.journal?.storage ?? localStore();
+  if (account && storage) forgetJournal(storage, account);
   // Not known yet: this tab has stored nothing, and the discard flag stops it storing anything later.
   const device = current;
   if (!device) return;
@@ -220,6 +241,31 @@ async function discardHere(): Promise<void> {
   } catch {
     // nothing could be kept to begin with
   }
+}
+
+const JOURNAL_LOCK = 'moss-multi:unsent:journal';
+
+/**
+ * What pages that went mid-store left in the journal (journal.ts), moved into the store as the pending rows of their
+ * owners, which are gone, so the next claim of each note takes them (keeper.ts). A copy whose owner lives is its own.
+ * A store that refuses leaves them in the journal for the next try.
+ */
+export async function adoptJournal(device: Device): Promise<void> {
+  const journal = device.journal;
+  if (!journal || discarded || journal.list(device.account).length === 0) return;
+  await device.locks.exclusive(JOURNAL_LOCK, async () => {
+    const held = await device.locks.held();
+    const edits: NewEdit[] = [];
+    const names: string[] = [];
+    for (const { name, copy } of journal.list(device.account)) {
+      if (held.has(ownerLock(copy.owner))) continue;
+      const { account, doc, owner, seq, at, protocol } = copy;
+      edits.push({ account, doc, owner, seq, at, protocol, state: 'pending', sealed: await device.seal(await journal.open(copy)) });
+      names.push(name);
+    }
+    if (edits.length) await device.store.add(edits);
+    for (const name of names) journal.remove(name);
+  });
 }
 
 /** Tests: a device of their own. */

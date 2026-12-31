@@ -89,7 +89,7 @@ export function relay(target: string, headers: Record<string, string>, log: (mes
       if (closed) return;
       if (upstream?.readyState === 1) {
         // The site isn't reading: the page retries rather than the server holding without end.
-        if (upstream.bufferedAmount > QUEUE_BYTES) return fail('backlog');
+        if (upstream.bufferedAmount + size(data) > QUEUE_BYTES) return fail('backlog');
         upstream.send(data);
       } else if (!pending.push(data)) fail('backlog');
     },
