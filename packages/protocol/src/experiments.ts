@@ -23,6 +23,13 @@ export interface Experiment {
 
 export const EXPERIMENTS: readonly Experiment[] = [
   {
+    id: 'sheet-page',
+    name: 'Sheet pages',
+    milestone: 1,
+    off: 'A Sheet opens as an ordinary note with a table, and several pictures dropped at once go into one cell.',
+    wayBack: 'packages/sync/src/sheet-way-back.test.ts',
+  },
+  {
     id: 'picture-areas',
     name: 'Comments on part of a picture',
     milestone: 1,

@@ -358,6 +358,58 @@ test('j07-frame: on a 390 px phone, inside a frame on a listed site, sign in, ty
   }
 });
 
+// A Sheet (docs/design/sheet-page.md) at a phone's width inside the frame: its rows stack, each cell under its column
+// title, and nothing pushes the frame sideways.
+// local-only: only a hooks stack lets the other site frame the app, and that site is served on loopback.
+test('j07-frame: on a 390 px phone inside a frame on a listed site, a Sheet stacks its rows under their column titles @local-only @p:tech-9 @evidence', async ({ actors, browser, browserName, stack }) => {
+  actors.solo('one person reads a Sheet on a phone, inside another site; nobody else is in the note');
+  test.skip(!KEEPS_FRAME_SESSION[browserName], 'this engine keeps no cookie in the frame (the first leg shows its tab)');
+  const person = await actors.principal('ada');
+  const markdown = ['---', 'page: sheet', '---', '| Picture | Type | Notes |', '| --- | --- | --- |', '|  | Serif | Like one huge serif line. |', '|  | Sans | Wide and quiet. |', ''].join('\n');
+  const { docId, cookie } = await noteWithCookie(stack.baseUrl, person, { title: 'Mood board', markdown });
+  const sheets = await fetch(`${stack.baseUrl}/api/experiments/sheet-page`, {
+    method: 'PUT', headers: { 'content-type': 'application/json', origin: stack.baseUrl, cookie }, body: JSON.stringify({ on: true }), signal: AbortSignal.timeout(15_000),
+  });
+  expect(sheets.status, 'declared setup: the Sheet experiment is on').toBe(200);
+  const server = await servePage(FRAMING_ORIGIN, 'phone');
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  try {
+    const page = await context.newPage();
+    await page.goto(embedderUrl(FRAMING_ORIGIN, `${stack.baseUrl}/d/${docId}`));
+    const frame = page.frameLocator('iframe[title="Moss"]');
+    const html = frame.locator('html');
+    expect(await html.evaluate(() => window.innerWidth), 'the frame is the phone screen wide').toBe(390);
+    const form = signInForm(frame);
+    await expect(form.getByLabel('Email', { exact: true }), 'the card opens in the frame').toBeEnabled({ timeout: BOOT_TIMEOUT });
+    await form.getByLabel('Email', { exact: true }).fill(person.email);
+    await form.getByLabel('Password', { exact: true }).fill(person.password);
+    await authHeadroom('sign-in');
+    await form.getByRole('button', { name: 'Sign in', exact: true }).tap();
+
+    const pane = frame.locator(paneSelector(docId));
+    const body = pane.locator(`[${BODY_BINDING_ATTR}]`);
+    await expect(pane, 'the note goes live').toHaveAttribute(DOC_STATE_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    await expect(body, 'its body binds').toHaveAttribute(BODY_BINDING_ATTR, 'live', { timeout: BOOT_TIMEOUT });
+    await expect(pane, 'the note is a Sheet').toHaveAttribute('data-page', 'sheet');
+    const table = body.locator('table[data-sheet-table]');
+    await expect(table, 'the Sheet has its table').toHaveCount(1);
+    const cells = await table.evaluate((element) => [...element.querySelectorAll('td')].map((cell) => ({
+      display: getComputedStyle(cell).display,
+      title: getComputedStyle(cell, '::before').content,
+    })));
+    expect(cells.map((cell) => cell.display), 'each cell is a row of its own').toEqual(cells.map(() => 'block'));
+    // The first row sits under the titles themselves (each its own editable cell); later cells show their column's,
+    // an empty one none.
+    expect(cells.map((cell) => cell.title), 'each cell is under its column title').toEqual(['none', 'none', 'none', 'none', '"Type"', '"Notes"']);
+    await expect(table.locator('th').first(), 'the titles stay on screen').toBeVisible();
+    expect(await html.evaluate((root) => root.scrollWidth - window.innerWidth), 'nothing pushes the frame sideways').toBeLessThanOrEqual(0);
+    await test.info().attach('sheet-frame-390.png', { body: await page.screenshot(), contentType: 'image/png' });
+  } finally {
+    await context.close();
+    await closeServer(server);
+  }
+});
+
 /** How many unsent edits the app's frame on `page› keeps in its (partitioned) IndexedDB. */
 async function framePending(page: Page, appOrigin: string): Promise<number> {
   const frame = page.frames().find((candidate) => candidate.url().startsWith(appOrigin));

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import * as Y from 'yjs';
 import { $importNoteBody, createConverterEditor } from '@moss-multi/sync/converter';
 import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
+import { readFrontmatter, updateFrontmatter, writeFrontmatterKey } from '@moss-multi/core/frontmatter';
 import { bindLocalLayout } from './layout-local.ts';
 
 const noop = () => {};
@@ -165,4 +166,28 @@ it('a column resize is one coalesced write and survives teardown and rebinding',
   await settle(); await settle();
   expect(reloaded.tables()[0].widths).toEqual([200, 130]);
   expect(reloaded.groups()[0].widths).toEqual([180, 200]);
+});
+
+it('a note that becomes a Sheet and back keeps this viewer\'s own table widths, through a reload', async () => {
+  const seeder = seeded(fixture);
+  const ada = peer('ada', seeder.doc);
+  await settle();
+  ada.edit($setWidths([210, 170], [180, 200]));
+  await quiet();
+  writeFrontmatterKey(ada.doc, 'page', 'sheet', null);
+  // A Sheet's table takes the note's shared widths (sheet/widths.ts), which are not hers to keep.
+  ada.edit(() => $layoutNodes().find($isTableNode)!.setColWidths([500, 100]));
+  await quiet();
+  ada.teardown();
+  const sheet = peer('ada', ada.doc);
+  await settle(); await settle();
+  expect(sheet.tables()[0].widths, 'a Sheet takes none of hers').toEqual([]);
+  expect(sheet.groups()[0].widths, 'a tab group keeps hers').toEqual([180, 200]);
+  updateFrontmatter(sheet.doc, readFrontmatter(sheet.doc), {}, null);
+  await settle(); await settle();
+  expect(sheet.tables()[0].widths, 'an ordinary note again: hers come back').toEqual([210, 170]);
+  sheet.teardown();
+  const reloaded = peer('ada', sheet.doc);
+  await settle(); await settle();
+  expect(reloaded.tables()[0].widths).toEqual([210, 170]);
 });

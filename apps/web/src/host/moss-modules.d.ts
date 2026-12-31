@@ -71,6 +71,13 @@ declare module '@moss-desktop/renderer/editor/AutoArrowPlugin' {
   export function registerAutoArrow(editor: LexicalEditor): () => void;
 }
 
+declare module '@moss-desktop/renderer/editor/plugins/TableColumnLayoutPlugin' {
+  /** Moss's narrowest table column. */
+  export const TABLE_MIN_COLUMN_WIDTH_PX: number;
+  /** Lays out the editor's tables; a test mounts it inside a composer. */
+  export function TableColumnLayoutPlugin(): null;
+}
+
 declare module '@moss-desktop/renderer/editor/plugins/SafePastePlugin' {
   import type { LexicalEditor } from 'lexical';
   export function registerSafePaste(editor: LexicalEditor): () => void;
@@ -117,7 +124,7 @@ declare module '@moss-desktop/renderer/editor/utils/editorUpdateTags' {
   export const DIRTY_TRACKER_DERIVED_TAGS: ReadonlySet<string>;
 }
 
-// Moss's note and split atoms, as the one-doc-per-tab unit test drives them (A§10.1).
+// Moss's note and split atoms, as the one-doc-per-tab and split-leave unit tests drive them (A§10.1).
 declare module '@moss/shared/state/atoms' {
   import type { WritableAtom } from 'jotai';
   export const syncNoteEntityAtom: WritableAtom<null, [{ noteId: string; updates: { title?: string; updatedAt?: number } }], void>;
@@ -135,6 +142,8 @@ declare module '@moss/shared/state/atoms' {
   export const splitNavigateToNoteAtom: WritableAtom<null, [string], void>;
   export const splitGoBackAtom: WritableAtom<null, [], void>;
   export const splitGoForwardAtom: WritableAtom<null, [], void>;
+  export const closeSplitPaneAtom: WritableAtom<null, ['left' | 'right'], void>;
+  export const openBrowserSplitAtom: WritableAtom<null, [{ url: string }], void>;
 }
 
 declare module '@moss/shared/state/note-atoms' {

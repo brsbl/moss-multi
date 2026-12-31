@@ -92,3 +92,28 @@ export function $withDocumentImport<T>(run: () => T): T {
 export function $selectEndOutsideDocumentImport(node: LexicalNode): void {
   if (!documentImport) node.selectEnd();
 }
+
+// A Sheet's column widths (docs/design/sheet-page.md). Elsewhere a table's widths are per viewer and never leave the
+// doc; on a Sheet they are the note's own, so the `moss-table-column-widths` comment moss reads into a table's widths is
+// written back from them and a file round-trips unchanged.
+let sheetBody = false;
+
+/** Runs a conversion of a Sheet's body (`sheet`), whose tables' widths go into its file. */
+export function withSheetWidths<T>(sheet: boolean, run: () => T): T {
+  const outer = sheetBody;
+  sheetBody = sheet;
+  try {
+    return run();
+  } finally {
+    sheetBody = outer;
+  }
+}
+
+/** On a Sheet, the width comment to write before a table with widths; otherwise none. */
+export function $sheetWidthsComment(
+  table: { getColWidths(): readonly number[] | undefined },
+  format: (widths: readonly number[]) => string | null,
+): string | null {
+  const widths = sheetBody ? table.getColWidths() : undefined;
+  return widths?.length ? format(widths) : null;
+}
