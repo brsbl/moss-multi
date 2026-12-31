@@ -11,7 +11,7 @@ import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/clien
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
-import { announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
+import { adoptJournal, announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
 import { offerBodies } from './handback.ts';
 import type { StoredEdit } from './store.ts';
 import { integrates, partsOf } from './words.ts';
@@ -50,6 +50,8 @@ interface Kept {
   /** An ack covered it (or it was handed back): it is not stored, or its row goes. */
   settled: boolean;
   handedBack: HandBackReason | null;
+  /** Its journal copy, until its row is stored or it settles (journal.ts). */
+  journal: string | null;
 }
 
 interface Claimed {
@@ -235,7 +237,12 @@ export class UnsentKeeper {
   }
 
   #keep(id: Uint8Array, body: EditBody): void {
-    const kept: Kept = { body, seq: this.#seq++, at: Date.now(), key: null, settled: false, handedBack: null };
+    const kept: Kept = { body, seq: this.#seq++, at: Date.now(), key: null, settled: false, handedBack: null, journal: null };
+    // A copy now, before anything asynchronous: the page may be gone before the store has the row.
+    const device = this.#device;
+    if (device?.journal && !isDiscarded() && !windowDiscarded) {
+      kept.journal = device.journal.write({ account: device.account, doc: this.docId, owner: this.owner, seq: kept.seq, at: kept.at, protocol: CLIENT_PROTOCOL }, encodeBody(body));
+    }
     this.#kept.set(id, kept);
     this.#queue.push(kept);
     this.#schedule();
@@ -251,6 +258,8 @@ export class UnsentKeeper {
     this.#scheduled = false;
     const batch = this.#queue.splice(0).filter((kept) => !kept.settled || kept.handedBack);
     const device = this.#device;
+    // Discarded: nothing of it is kept, the copies included. Broken: the copies stay for the next session.
+    if (device && (isDiscarded() || windowDiscarded)) this.#unjournal(batch);
     if (!device || this.#broken || isDiscarded() || windowDiscarded || batch.length === 0) return;
     const edits = await Promise.all(batch.map(async (kept) => ({
       account: device.account,
@@ -265,13 +274,23 @@ export class UnsentKeeper {
     })));
     const keys = await device.store.add(edits);
     batch.forEach((kept, index) => { kept.key = keys[index]; });
+    this.#unjournal(batch);
     // Acked while it was being stored.
     const late = keys.filter((_, index) => batch[index].settled && !batch[index].handedBack);
     if (late.length) await device.store.remove(late);
     announceRows(this.docId, this);
   }
 
+  #unjournal(list: Kept[]): void {
+    for (const kept of list) {
+      if (kept.journal === null) continue;
+      this.#device?.journal?.remove(kept.journal);
+      kept.journal = null;
+    }
+  }
+
   #settle(list: Kept[]): void {
+    this.#unjournal(list);
     const stored: number[] = [];
     for (const kept of list) {
       kept.settled = true;
@@ -300,6 +319,8 @@ export class UnsentKeeper {
 
   /** This note's pending edits no live session owns, now this session's, opened; those that cannot be opened stay. */
   async #claim(device: Device): Promise<Claimed[]> {
+    // What a page that went mid-store left in the journal is stored first, so it is claimed with the rest.
+    await adoptJournal(device).catch(() => undefined);
     const edits = await device.locks.exclusive(claimLock(device.account, this.docId), async () => {
       const held = await device.locks.held();
       return device.store.claim(device.account, this.docId, (owner) => owner === this.owner || held.has(ownerLock(owner)), this.owner);
@@ -437,7 +458,7 @@ export class UnsentKeeper {
         handBack('unresolved', item);
         return;
       }
-      const kept: Kept = { body: item.body, seq: this.#seq++, at: item.edit.at, key: item.edit.key, settled: false, handedBack: null };
+      const kept: Kept = { body: item.body, seq: this.#seq++, at: item.edit.at, key: item.edit.key, settled: false, handedBack: null, journal: null };
       this.#adopting = kept;
       try {
         Y.applyUpdate(doc, update, RESTORE_ORIGIN);

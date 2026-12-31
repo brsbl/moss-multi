@@ -1,14 +1,16 @@
 diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/src/common/markdown-layers.ts
 --- a/packages/desktop/src/common/markdown-layers.ts
 +++ b/packages/desktop/src/common/markdown-layers.ts
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,8 @@
  import jsYaml from 'js-yaml';
  import { extractLeadingH1 } from './markdown-utils';
 +import { commentMarkersOf, removeCommentMarkers } from './comment-markers';
++// moss-multi seam: colon-values (deviation 49): the server's repair rule for a colon value
++import { quoteColonValues } from '@moss-multi/host/colon-values';
  
  // ---------------------------------------------------------------------------
  // Frontmatter
-@@ -26,6 +27,91 @@ function normalizeFrontmatterDates(value: unknown): unknown {
+@@ -26,6 +29,64 @@ function normalizeFrontmatterDates(value: unknown): unknown {
    return normalized;
  }
  
@@ -59,34 +61,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
 +// moss-multi seam: colon-values (deviation 49): a `key: value` line whose plain value holds ": " is not valid YAML, though
 +// agents write it often ("description: How it's made: specs first"). A block that does not load is read again with
 +// each such line that does not load by itself as one quoted string, so its properties show and the others keep their
-+// YAML; packages/core/src/frontmatter.ts reads it the same way.
-+const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
-+const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
-+/** Whether one `key: value` line is YAML by itself. */
-+function loadsAlone(line: string): boolean {
-+  try {
-+    jsYaml.load(line);
-+    return true;
-+  } catch {
-+    return false;
-+  }
-+}
-+
-+function quoteColonValues(yaml: string): string | null {
-+  let changed = false;
-+  const lines = yaml.split('\n').map((line) => {
-+    const cr = line.endsWith('\r') ? '\r' : '';
-+    const body = cr ? line.slice(0, -1) : line;
-+    const colon = body.indexOf(': ');
-+    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
-+    const value = body.slice(colon + 2).trim();
-+    // Only a line that is broken on its own: "published: false # old: true" is YAML as it stands.
-+    if (!value.includes(': ') || !PLAIN_START.test(value) || loadsAlone(body)) return line;
-+    changed = true;
-+    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
-+  });
-+  return changed ? lines.join('\n') : null;
-+}
++// YAML; packages/core/src/colon-values.ts holds the rule, and the server's properties read a block with it too.
 +function loadLenient(yaml: string): unknown {
 +  try {
 +    return loadWithinBudget(yaml);
@@ -100,7 +75,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
  export interface FrontmatterSplitResult {
    data: Record<string, unknown> | null;
    body: string;
-@@ -44,7 +130,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
+@@ -44,7 +105,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplitResult {
    const body = raw.slice(match[0].length);
  
    try {
@@ -109,7 +84,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
        return {
          data: normalizeFrontmatterDates(parsed) as Record<string, unknown>,
-@@ -291,15 +377,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
+@@ -291,15 +352,19 @@ export function hasLegacyCommentFooter(markdown: string): boolean {
    return parseCommentFooter(markdown).strippedContent !== markdown;
  }
  
@@ -135,7 +110,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
        result.add(id);
      }
    }
-@@ -307,8 +397,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
+@@ -307,8 +372,8 @@ const collectMarkerIds = (value: string, pattern: RegExp, result: Set<string>):
  
  export function extractCommentAnchorIds(markdown: string): Set<string> {
    const result = new Set<string>();
@@ -146,7 +121,7 @@ diff --git a/packages/desktop/src/common/markdown-layers.ts b/packages/desktop/s
    return result;
  }
  
-@@ -379,11 +469,13 @@ export function collectReachableCommentThreadIds(
+@@ -379,11 +444,13 @@ export function collectReachableCommentThreadIds(
  }
  
  export function stripCommentAnchors(markdown: string): string {

@@ -7,7 +7,7 @@ import { CLIENT_BUILD_ATTR } from '@moss-multi/protocol/dom-contract';
 import { StartClient } from '@tanstack/react-start/client';
 import { StrictMode, startTransition } from 'react';
 import { hydrateRoot } from 'react-dom/client';
-import { logCaughtError } from './host/ChunkReloadBoundary.tsx';
+import { logCaughtError, quietLeftImport } from './host/ChunkReloadBoundary.tsx';
 import { installClientProtocol } from './host/client-protocol.ts';
 import { runNativeMenuCommand } from './host/media/image-menu.ts';
 import { installNotePopState } from './host/note-popstate.ts';
@@ -23,6 +23,8 @@ platform.install({
   mayLeave: () => import('./host/reload-guard.ts').then(({ mayLeave }) => mayLeave()),
 });
 installClientProtocol();
+// An import a reload cut off while the page still loaded its code is not an error (ChunkReloadBoundary.tsx).
+window.addEventListener('unhandledrejection', quietLeftImport);
 // Before the router: Back and Forward between notes never reach it (T9.19).
 installNotePopState();
 

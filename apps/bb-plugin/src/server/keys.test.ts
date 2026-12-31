@@ -23,6 +23,24 @@ describe('PageKeys', () => {
     expect(await restarted.valid('')).toBe(false);
     expect(await restarted.valid(null)).toBe(false);
   });
+  it('keeps both keys when two pages load at once for the first time', async () => {
+    const kv = memoryKv();
+    const keys = new PageKeys(kv);
+    const [a, b] = await Promise.all([keys.mint(), keys.mint()]);
+    const restarted = new PageKeys(kv);
+    expect(await restarted.valid(a)).toBe(true);
+    expect(await restarted.valid(b)).toBe(true);
+  });
+
+  it('keeps a key used every half hour past the idle limit, through a restart', async () => {
+    const kv = memoryKv();
+    let now = 0;
+    const keys = new PageKeys(kv, () => now);
+    const key = await keys.mint();
+    for (now = 30 * 60 * 1000; now < PAGE_KEY_IDLE_MS + 24 * 60 * 60 * 1000; now += 30 * 60 * 1000) expect(await keys.valid(key)).toBe(true);
+    expect(await new PageKeys(kv, () => now).valid(key)).toBe(true);
+  });
+
   it('ends a key left unused too long, and every key on clear', async () => {
     let now = 1_000;
     const keys = new PageKeys(memoryKv(), () => now);

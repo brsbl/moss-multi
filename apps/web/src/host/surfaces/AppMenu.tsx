@@ -18,6 +18,7 @@ import { useTerminal } from '../collab/terminal.ts';
 import { reloadUnlessUnacked } from '../reload-guard.ts';
 import { refuseInput } from '../refusal.ts';
 import { revealAccountSection } from './AccountSection.tsx';
+import { updateOffer } from './update-offer.ts';
 import { APP_MENU_ATTR } from './footer.ts';
 import { InboxMenu } from './NotificationsBell.tsx';
 import { registerSettingsOpener, requestNewVault, sharedRoleLabel, SWITCH_FAILED, switchToVault } from './VaultSwitcher.tsx';
@@ -126,6 +127,7 @@ export function AppMenu({ children, onOpenSettings }: { children: ReactElement; 
   const outdated = useSyncExternalStore(onOutdated, clientOutdated, () => false);
   const focusedTerminal = useTerminal(focused);
   const updateWaiting = outdated || focusedTerminal === 'outdated';
+  const update = updateOffer();
   useEffect(() => registerSettingsOpener(onOpenSettings), [onOpenSettings]);
   return (
     <>
@@ -150,12 +152,13 @@ export function AppMenu({ children, onOpenSettings }: { children: ReactElement; 
               Account
             </DropdownMenuItem>
           ) : null}
-          {updateWaiting ? (
+          {updateWaiting && update.reload ? (
             <DropdownMenuItem className={ROW} onSelect={reloadUnlessUnacked}>
               <RotateCw aria-hidden className={ICON} />
               Reload to update
             </DropdownMenuItem>
           ) : null}
+          {updateWaiting && !update.reload ? <DropdownMenuLabel className={`${HEADING} max-w-64`}>{update.copy}</DropdownMenuLabel> : null}
           <DropdownMenuItem className={ROW} onSelect={onOpenSettings}>
             <Settings aria-hidden className={ICON} />
             Settings

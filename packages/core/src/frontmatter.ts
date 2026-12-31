@@ -1,6 +1,9 @@
 // Properties are independent map entries; YAML exists only at the file boundary (A§10.4).
 import jsYaml from 'js-yaml';
 import * as Y from 'yjs';
+import { quoteColonValues } from './colon-values.ts';
+
+export { quoteColonValues };
 
 const DUMP = { lineWidth: -1, noRefs: true, sortKeys: false, quotingType: '"' } as const;
 export type Frontmatter = Record<string, unknown> | null;
@@ -64,42 +67,6 @@ function loadWithinBudget(yaml: string): unknown {
   return parsed;
 }
 
-/** A key YAML reads plainly, at the start of a line. */
-const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
-/** The first characters of a value that is plain text, not a quote, a collection, a block, an alias or a tag. */
-const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
-
-/** Whether one `key: value` line is YAML by itself. */
-function loadsAlone(line: string): boolean {
-  try {
-    jsYaml.load(line);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * `yaml` with each `key: value` line whose plain value holds ": " and that is not YAML by itself written as one quoted
- * string, or null when it has none; every other line keeps its YAML. Such a line is not valid YAML ("description: How it's made: specs first"), though agents write it often; read
- * this way, it is the text it says. Must match markdown-layers.ts's splitFrontmatter seam.
- */
-export function quoteColonValues(yaml: string): string | null {
-  let changed = false;
-  const lines = yaml.split('\n').map((line) => {
-    const cr = line.endsWith('\r') ? '\r' : '';
-    const body = cr ? line.slice(0, -1) : line;
-    const colon = body.indexOf(': ');
-    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
-    const value = body.slice(colon + 2).trim();
-    // Only a line that is broken on its own: "published: false # old: true" is YAML as it stands.
-    if (!value.includes(': ') || !PLAIN_START.test(value) || loadsAlone(body)) return line;
-    changed = true;
-    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
-  });
-  return changed ? lines.join('\n') : null;
-}
-
 /** The YAML inside a fenced block, or `yaml` itself. */
 function innerYaml(yaml: string): string {
   const fenced = /^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/.exec(yaml);
@@ -117,16 +84,17 @@ function loadLenient(yaml: string): { parsed: unknown; repaired: boolean } {
   }
 }
 
-/** Accept both the old fenced storage format and YAML from a file's frontmatter block. */
-function loadFrontmatter(yaml: string): Frontmatter {
-  const { parsed } = loadLenient(innerYaml(yaml));
-  if (parsed == null) return null;
+/** A block's YAML (inside its fence) read once: its properties, and whether only the colon-quoting read accepts it. */
+function loadInner(inner: string): { data: Frontmatter; repaired: boolean } {
+  const { parsed, repaired } = loadLenient(inner);
+  if (parsed == null) return { data: null, repaired };
   if (typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Frontmatter must be a YAML mapping');
-  return normalizeDates(parsed) as Frontmatter;
+  return { data: normalizeDates(parsed) as Frontmatter, repaired };
 }
 
+/** Accept both the old fenced storage format and YAML from a file's frontmatter block. */
 export function parseFrontmatter(yaml: string): Frontmatter {
-  try { return loadFrontmatter(yaml); } catch { return null; }
+  try { return loadInner(innerYaml(yaml)).data; } catch { return null; }
 }
 
 /** Order-insensitive equality for nested values; top-level order is tracked separately. */
@@ -160,18 +128,31 @@ export function readFrontmatter(doc: Y.Doc): Frontmatter {
  */
 const AS_WRITTEN = 'frontmatterAsWritten';
 
+/** The properties a doc's kept block reads as, read once per block: its keys in order and its values. */
+const keptReads = new WeakMap<Y.Doc, { written: string; keys: string | null; values: string | null }>();
+
+function keptRead(doc: Y.Doc, written: string): { keys: string | null; values: string | null } {
+  const cached = keptReads.get(doc);
+  if (cached?.written === written) return cached;
+  let read: { written: string; keys: string | null; values: string | null } = { written, keys: null, values: null };
+  try {
+    const kept = loadInner(innerYaml(written)).data;
+    if (kept) read = { written, keys: JSON.stringify(Object.keys(kept)), values: stable(kept) };
+  } catch {
+    // Not readable after all: the properties are written out.
+  }
+  keptReads.set(doc, read);
+  return read;
+}
+
 export function frontmatterYaml(doc: Y.Doc): string {
   const data = readFrontmatter(doc);
   if (!data) return '';
   const written = doc.getMap<string>(AS_WRITTEN).get('yaml');
   if (written !== undefined) {
-    try {
-      const kept = loadFrontmatter(written);
-      if (kept && JSON.stringify(Object.keys(kept)) === JSON.stringify(Object.keys(data)) && stable(kept) === stable(data)) {
-        return written.endsWith('\n') ? written : `${written}\n`;
-      }
-    } catch {
-      // Not readable after all: the properties are written out.
+    const kept = keptRead(doc, written);
+    if (kept.keys === JSON.stringify(Object.keys(data)) && kept.values === stable(data)) {
+      return written.endsWith('\n') ? written : `${written}\n`;
     }
   }
   return jsYaml.dump(data, DUMP);
@@ -222,11 +203,18 @@ export function writeFrontmatterKey(doc: Y.Doc, key: string, value: unknown, ori
 /** File import replaces the properties together; interactive edits use updateFrontmatter's baseline. */
 export function importFrontmatter(doc: Y.Doc, yaml: string, origin: unknown): boolean {
   const inner = innerYaml(yaml);
-  const { repaired } = loadLenient(inner);
-  const data = loadFrontmatter(yaml);
+  const { data, repaired } = loadInner(inner);
   let changed = false;
   doc.transact(() => {
     changed = updateFrontmatter(doc, readFrontmatter(doc), data, origin);
+    // The file's order exactly: a property added above the others stands there, as the file wrote it.
+    const fileOrder = Object.keys(data ?? {});
+    if (JSON.stringify(frontmatterKeys(doc)) !== JSON.stringify(fileOrder)) {
+      const order = doc.getArray<string>('frontmatterOrder');
+      order.delete(0, order.length);
+      order.push(fileOrder);
+      changed = true;
+    }
     const written = doc.getMap<string>(AS_WRITTEN);
     if (repaired && written.get('yaml') !== inner) {
       written.set('yaml', inner);
@@ -239,12 +227,14 @@ export function importFrontmatter(doc: Y.Doc, yaml: string, origin: unknown): bo
   return changed;
 }
 
+/** Calls `listener` after every change to the properties, their order, or the block kept as the file wrote it. */
 export function observeFrontmatter(doc: Y.Doc, listener: (data: Frontmatter, origin: unknown) => void): () => void {
   const map = doc.getMap('frontmatter');
   const order = doc.getArray<string>('frontmatterOrder');
+  const written = doc.getMap<string>(AS_WRITTEN);
   const changed = (transaction: Y.Transaction) => {
     const types: ReadonlyMap<unknown, unknown> = transaction.changed;
-    if (types.has(map) || types.has(order)) listener(readFrontmatter(doc), transaction.origin);
+    if (types.has(map) || types.has(order) || types.has(written)) listener(readFrontmatter(doc), transaction.origin);
   };
   doc.on('afterTransaction', changed);
   return () => doc.off('afterTransaction', changed);
@@ -261,7 +251,7 @@ export function migrateFrontmatter(doc: Y.Doc, origin: unknown): void {
     yaml = legacy.getText('frontmatter').toString();
   } finally { legacy.destroy(); }
   if (!yaml.trim()) return;
-  const data = loadFrontmatter(yaml) ?? {};
+  const data = loadInner(innerYaml(yaml)).data ?? {};
   doc.transact(() => {
     const map = doc.getMap('frontmatter');
     for (const [key, value] of Object.entries(data)) if (!map.has(key)) map.set(key, value);

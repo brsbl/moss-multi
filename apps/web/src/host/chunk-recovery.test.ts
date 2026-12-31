@@ -48,3 +48,17 @@ it('a chunk error while the page leaves is not logged; one while it stays is, as
   boundary.logCaughtError(new Error('render failed'));
   expect(log).toHaveBeenCalledTimes(1);
 });
+
+it('an import the page\'s leave cut off, left unhandled, is not reported; one while the page stays is, as is any other rejection', () => {
+  const event = (reason: unknown) => ({ reason, preventDefault: vi.fn() });
+  const staying = event(chunkError());
+  boundary.quietLeftImport(staying);
+  expect(staying.preventDefault).not.toHaveBeenCalled();
+  left();
+  const cut = event(chunkError());
+  boundary.quietLeftImport(cut);
+  expect(cut.preventDefault).toHaveBeenCalledOnce();
+  const other = event(new Error('a real failure'));
+  boundary.quietLeftImport(other);
+  expect(other.preventDefault).not.toHaveBeenCalled();
+});
