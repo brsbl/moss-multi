@@ -5,6 +5,7 @@
 // @p:mean-1 @p:agt-1
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
+import { pictureCopy } from '@moss-multi/core/picture-comment';
 import { toBase64 } from '@moss-multi/core/tree-anchor';
 import { pictureKey } from '@moss-multi/protocol/picture-area';
 import { COMMENTS_CLIENT_META, DocComments, listComments, type CommentRecord } from './doc/comments.ts';
@@ -56,6 +57,15 @@ describe('copies of one picture @p:mean-1 @p:agt-1', () => {
     expect(picture('second')).toEqual({ src: 'assets/tile.png', alt: 'A tile', copy: 2, copies: 3 });
     expect(picture('third')).toEqual({ src: 'assets/tile.png', alt: 'A tile', copy: 3, copies: 3 });
     expect(picture('other'), 'a picture with no copies').toEqual({ src: 'assets/other.png', alt: 'Other' });
+  });
+
+  it('one walk of the note serves a whole listing: the first copy asked for indexes every picture', () => {
+    const doc = new Y.Doc();
+    importBody(doc, 'A board.\n\n![A tile](assets/tile.png)\n\n![Other](assets/other.png)\n\n![A tile](assets/tile.png)');
+    const [first] = pictures(doc);
+    const seen = new Map<string, Y.Item[]>();
+    expect(pictureCopy(doc, on(first!), seen)).toEqual({ copy: 1, copies: 2 });
+    expect([...seen.keys()].sort()).toEqual(['assets/other.png', 'assets/tile.png']);
   });
 });
 

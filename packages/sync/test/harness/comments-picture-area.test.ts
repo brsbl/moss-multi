@@ -118,6 +118,26 @@ describe('T4.B3 comments on part of a picture @p:mean-1', () => {
     expect(row(opened, 'k2')).toMatchObject({ area: AREA, pictureChanged: true });
   });
 
+  it('a sidecar import keeps the picture name it was given; a renamed picture then removed is still named so', async () => {
+    const opened = await board('Words.\n\n%%m:k1:start%%\n![The tiles, renamed](assets/tiles.png)\n%%m:k1:end%%\n\nTail.', {
+      k1: { text: 'kept', createdAt: 1_700_000_000, updatedAt: 1_700_000_000, source: 'user', area: AREA, pictureLabel: 'The tiles' },
+    });
+    expect(record(opened, 'k1')?.pictureLabel).toBe('The tiles');
+    const pulled = await opened.dobj.exportMarkdown();
+    expect(await opened.dobj.push({ newText: 'Words.\n\nTail.', baseHash: await sha256Hex(pulled), baseText: pulled, force: true, reviewer: { id: 'ada', role: 'editor' } })).toMatchObject({ ok: true });
+    expect(row(opened, 'k1')).toMatchObject({ status: 'orphaned', pictureLabel: 'The tiles', area: AREA });
+  });
+
+  it('the listing names a long picture source by its first characters only', async () => {
+    const long = 'assets/' + 'x'.repeat(30_000) + '.png';
+    const opened = await board(`Words.\n\n![Long](${long})`);
+    for (let i = 0; i < 20; i += 1) expect(await opened.dobj.createComment({ author: 'ada', id: `c${i}`, text: 't', anchor: onPicture('') })).toMatchObject({ ok: true });
+    const rows = listComments(opened.dobj.document);
+    expect(rows).toHaveLength(20);
+    expect(Math.max(...rows.map((r) => r.picture!.src.length))).toBeLessThanOrEqual(10_000);
+    expect(JSON.stringify(rows).length, 'a bounded list').toBeLessThan(300_000);
+  });
+
   it('names the picture a comment is on, so a detached thread can say which; a promoted reply keeps the name', async () => {
     const opened = await board('Words.\n\n![The site](assets/site.png)\n\n![](assets/a%20tile.png?v=2)');
     expect(await opened.dobj.createComment({ author: 'ada', id: 'named', text: 't', anchor: onPicture('assets/site.png'), area: AREA })).toMatchObject({ ok: true });
