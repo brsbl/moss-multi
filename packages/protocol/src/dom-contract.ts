@@ -40,6 +40,13 @@ export const PAGE_ATTR = 'data-page';
 /** On a Sheet's table, and on each of its cells below the column titles, that column's title. */
 export const SHEET_TABLE_ATTR = 'data-sheet-table';
 export const SHEET_TITLE_ATTR = 'data-sheet-title';
+/** Paint on a Sheet's rows and cells for sheet.css, which has no `:has()`: WebKit re-checks such a rule on every insert
+ *  in any note, and a 10,000-line paste held the tab for seconds. A row with a column title; a row's cell count, up to 12;
+ *  a cell holding only its empty line; and a cell's empty line just above a picture. */
+export const SHEET_HEADER_ROW_ATTR = 'data-sheet-header';
+export const SHEET_COLUMNS_ATTR = 'data-sheet-columns';
+export const SHEET_EMPTY_ATTR = 'data-sheet-empty';
+export const SHEET_GAP_ATTR = 'data-sheet-gap';
 
 /** On the connection indicator, in the pane's top bar. */
 export const CONNECTION_ATTR = 'data-connection';
