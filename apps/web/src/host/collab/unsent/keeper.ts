@@ -9,6 +9,7 @@
 import * as Y from 'yjs';
 import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
+import { lostOnArrival } from '@moss-multi/sync/keep-rule';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
 import { adoptJournal, announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
@@ -454,7 +455,8 @@ export class UnsentKeeper {
     const gone: number[] = [];
     const apply = (doc: Y.Doc, item: Claimed) => {
       const update = item.body.update;
-      if (!update || !integrates(doc, update)) {
+      // Words for a block collected since (T9.57) would land where nothing shows them, and go out that way: offered back.
+      if (!update || !integrates(doc, update) || lostOnArrival(doc, Y.decodeUpdate(update).structs)) {
         handBack('unresolved', item);
         return;
       }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import { bytesToBase64, type ServerEvent } from '@moss-multi/protocol/sync';
+import { collectHomes, skeletonsOf } from '@moss-multi/sync/keep-rule';
 import { PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { AckLedger } from '../acks.ts';
 import { discardKept, memoryLocks, sealerFor, useDeviceForTests, type Device } from './device.ts';
@@ -327,6 +328,24 @@ describe('unsent edits kept on the device', () => {
     await after.keeper.restore(restoreAll);
     expect(after.text()).toBe('Line.');
     expect(handedBack('note-1').map((entry) => entry.reason)).toEqual(['unresolved']);
+  });
+
+  it('words for a block the server has since collected are handed back, never applied where nothing shows them', async () => {
+    const server = new Server('Kept line.', 'Gone line.');
+    const device = await profile();
+    const closed = new Tab(server, device);
+    closed.type(' offline words', 1);
+    await closed.keeper.flushed();
+    closed.keeper.dispose();
+    // Someone removes the line, and the server lets its insides go.
+    server.doc.get('root', Y.XmlText).delete(1, 1);
+    expect(collectHomes(server.doc, skeletonsOf(server.doc)), 'the block is collected').toBeGreaterThan(0);
+    const next = new Tab(server, await profile('ada', device));
+    await next.keeper.restore(restoreAll);
+    expect(next.sent, 'nothing is sent').toEqual([]);
+    expect(handedBack('note-1').map((entry) => entry.reason), 'offered back').toEqual(['unresolved']);
+    expect(handedBack('note-1')[0]!.blocks.join('\n'), 'with what was typed').toContain('offline words');
+    expect(server.text()).toBe('Kept line.');
   });
 
   it('a refusal hands back this session\'s unacked words, without what was deleted', async () => {
