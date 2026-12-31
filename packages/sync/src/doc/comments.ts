@@ -15,6 +15,7 @@ import type { RestoredSpans } from './version-content.ts';
 import { COMMENT_TEXT_MAX } from '@moss-multi/protocol/limits';
 import { coerceArea, coerceStoredArea, pictureKey, sameArea, type PictureArea, type StoredArea } from '@moss-multi/protocol/picture-area';
 import type { DocLimit } from '@moss-multi/protocol/sync';
+import { isRow } from './rows-in-use.ts';
 
 /** A comment's text, in characters (413 past it). */
 export { COMMENT_TEXT_MAX };
@@ -182,28 +183,33 @@ export class DocComments {
    * own, and carry a comment whose block moved unchanged.
    */
   blocksOfComments(): MovedBefore {
-    const places = new Map<string, Place>();
+    const places: MovedBefore['places'] = new Map();
     const anchored: [string, Anchor][] = [];
     for (const [key, value] of this.doc.getMap<Anchor>('comments')) if (key.startsWith('a:') && value?.status === 'anchored') anchored.push([key.slice(2), value]);
     if (!anchored.length) return { places, counts: new Map() };
     const blocks = this.#blocks();
     const ords = this.#ordinals(anchored.map(([, anchor]) => anchor));
     for (const [id, anchor] of anchored) {
-      const block = this.#blockText(anchor.start);
-      if (block === null) continue;
-      const range = blocks.ranges.get(this.#topOf(anchor.start)!);
+      const levels = this.#levelsOf(anchor.start);
+      if (!levels.length || levels[0]!.deleted) continue;
       const s = ords.get(unitKeyOf(anchor.start));
       const e = ords.get(unitKeyOf(anchor.end));
-      const same = range && s !== undefined && e !== undefined && range[0] <= s && s <= e && e < range[1];
-      places.set(id, { block, ...(same ? { from: s - range[0], to: e - range[0] } : {}) });
+      const at = levels.map((item) => {
+        const range = blocks.ranges.get(item);
+        const same = range && s !== undefined && e !== undefined && range[0] <= s && s <= e && e < range[1];
+        return { block: readOf(item), ...(same ? { from: s - range[0], to: e - range[0] } : {}) };
+      });
+      const picture = pictureOn(this.doc, anchor)?.src;
+      places.set(id, { at, ...(picture ? { picture } : {}) });
     }
     return { places, counts: blocks.counts };
   }
 
   /**
    * After a write that moved blocks, before flush. A comment whose block reads the same, found once in the note before
-   * and once after, stays on the same words of that block wherever it went. Any other comment the write re-placed
-   * into a block that does not read as its own detaches: two blocks that swap places look alike to the frame, which
+   * and once after, stays on the same words of that block wherever it went; in a table row that changed, so does one
+   * whose cell reads the same, and one on a photo the frame followed to the one picture with its file. Any other
+   * comment the write re-placed into a block that does not read as its own detaches: two blocks that swap places look alike to the frame, which
    * maps by the words a gap kept, so only a comment clearly on the same block stays.
    */
   followMoved(before: MovedBefore): void {
@@ -216,9 +222,14 @@ export class DocComments {
       const anchor = this.#pending.get(id) ?? anchors.get(`a:${id}`);
       if (!anchor) continue;
       now.set(id, anchor);
-      const block = place.from === undefined || before.counts.get(place.block) !== 1 || after.counts.get(place.block) !== 1 ? undefined : after.only.get(place.block);
-      const range = block && after.ranges.get(block);
-      if (range && range[0] + place.to! < range[1]) wanted.set(id, [range[0] + place.from!, range[0] + place.to!]);
+      for (const level of place.at) {
+        const block = level.from === undefined || before.counts.get(level.block) !== 1 || after.counts.get(level.block) !== 1 ? undefined : after.only.get(level.block);
+        const range = block && after.ranges.get(block);
+        if (range && range[0] + level.to! < range[1]) {
+          wanted.set(id, [range[0] + level.from!, range[0] + level.to!]);
+          break;
+        }
+      }
     }
     const ords = this.#ordinals([...wanted.keys()].map((id) => now.get(id)!));
     const units = unitsAt(this.doc, [...wanted.values()].flat());
@@ -231,13 +242,15 @@ export class DocComments {
         if (!there) this.#pending.set(id, mintAnchor(first, last, anchor.kind));
         continue;
       }
-      if (this.#pending.has(id) && anchor.status === 'anchored' && this.#blockText(anchor.start) !== before.places.get(id)!.block) this.#pending.set(id, { ...anchor, status: 'orphaned' });
+      const place = before.places.get(id)!;
+      if (place.picture && anchor.status === 'anchored' && pictureOn(this.doc, anchor)?.src === place.picture) continue;
+      if (this.#pending.has(id) && anchor.status === 'anchored' && this.#blockText(anchor.start) !== place.at[0]!.block) this.#pending.set(id, { ...anchor, status: 'orphaned' });
     }
   }
 
   /**
-   * The note's blocks, a table's rows each one too (a row moves as a block does): how many read each way, the one block
-   * that reads so, and each block's run of units.
+   * The note's blocks, a table's rows and their cells each one too (a row moves as a block does): how many read each
+   * way, the one block that reads so, and each block's run of units.
    */
   #blocks(): { counts: Map<string, number>; only: Map<string, Y.Item>; ranges: Map<Y.Item, [number, number]> } {
     const root = this.doc.get('root', Y.XmlText);
@@ -253,15 +266,19 @@ export class DocComments {
       count(item);
       const type = item.content.type;
       if (!(type instanceof Y.XmlText) || type.getAttribute('__type') !== 'table') continue;
-      for (let row = type._start; row; row = row.right) if (!row.deleted && isRow(row)) count(row);
+      for (let row = type._start; row; row = row.right) {
+        if (row.deleted || !isRow(row)) continue;
+        count(row);
+        for (let cell = (row.content as Y.ContentType).type._start; cell; cell = cell.right) if (!cell.deleted && cell.content instanceof Y.ContentType) count(cell);
+      }
     }
     const ranges = new Map<Y.Item, [number, number]>();
     walkUnits(this.doc, (item, count, ordinal) => {
-      const top = blockOf(root, item);
-      if (!top) return;
-      const range = ranges.get(top);
-      if (range) range[1] = ordinal + count;
-      else ranges.set(top, [ordinal, ordinal + count]);
+      for (const top of blocksOf(root, item)) {
+        const range = ranges.get(top);
+        if (range) range[1] = ordinal + count;
+        else ranges.set(top, [ordinal, ordinal + count]);
+      }
     });
     return { counts, only, ranges };
   }
@@ -276,17 +293,16 @@ export class DocComments {
     return ordinalsOf(this.doc, ids);
   }
 
-  /** The block holding the item a position names: its table row when it is in one, else its top-level block. */
-  #topOf(position: string): Y.Item | null {
+  /** The blocks holding the item a position names (blocksOf). */
+  #levelsOf(position: string): Y.Item[] {
     const id = safeItem(position);
-    if (!id) return null;
-    const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
-    return blockOf(this.doc.get('root', Y.XmlText), struct instanceof Y.Item ? struct : null);
+    const struct = id && (Y.getItem(this.doc.store, id) as Y.Item | undefined);
+    return blocksOf(this.doc.get('root', Y.XmlText), struct instanceof Y.Item ? struct : null);
   }
 
-  /** The block holding the item a position names (#topOf), as it reads; null when it does not resolve. */
+  /** The block holding the item a position names (its table row when it is in one), as it reads; null when it does not resolve. */
   #blockText(position: string): string | null {
-    const item = this.#topOf(position);
+    const item = this.#levelsOf(position)[0];
     if (!item || item.deleted || !(item.content instanceof Y.ContentType)) return null;
     return readOf(item);
   }
@@ -896,25 +912,26 @@ interface Place {
   to?: number;
 }
 
-const isRow = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText && item.content.type.getAttribute('__type') === 'tablerow';
+/** A block as it reads; a table row's or cell's apart from any top-level block's. */
+const readOf = (item: Y.Item): string => {
+  const kind = String((item.content as Y.ContentType).type instanceof Y.XmlText && ((item.content as Y.ContentType).type as Y.XmlText).getAttribute('__type'));
+  return (/^table(row|cell)$/.test(kind) ? `\u0000${kind}\u0000` : '') + (item.content as Y.ContentType).type.toString();
+};
 
-/** A block as it reads; a row's apart from any top-level block's. */
-const readOf = (item: Y.Item): string => (isRow(item) ? '\u0000row\u0000' : '') + (item.content as Y.ContentType).type.toString();
-
-/** The table row holding item, or else its top-level block. */
-function blockOf(root: Y.XmlText, start: Y.Item | null): Y.Item | null {
-  let row: Y.Item | null = null;
+/** The blocks holding item, widest first: its table row and that row's cell when it is in one, else its top-level block. */
+function blocksOf(root: Y.XmlText, start: Y.Item | null): Y.Item[] {
+  let levels: Y.Item[] = [];
   let item = start;
-  while (item && item.parent !== root) {
-    if (isRow(item)) row = item;
-    item = (item.parent as Y.AbstractType<unknown>)._item;
+  for (let below: Y.Item | null = null; item && item.parent !== root; below = item, item = (item.parent as Y.AbstractType<unknown>)._item) {
+    if (isRow(item)) levels = below ? [item, below] : [item];
   }
-  return item && row ? row : item;
+  return !item ? [] : levels.length ? levels : [item];
 }
 
 /** What `blocksOfComments` keeps for `followMoved`. */
 export interface MovedBefore {
-  places: Map<string, Place>;
+  /** Each comment's place in its blocks, widest first, and the photo it is on. */
+  places: Map<string, { at: Place[]; picture?: string }>;
   counts: Map<string, number>;
 }
 

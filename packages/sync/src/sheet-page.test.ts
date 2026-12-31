@@ -297,7 +297,8 @@ describe('an agent edits a table of dropped pictures while someone types beside 
     };
   };
   const CASES = 150;
-  // How many of the mixes lose offline typing to a moved row (rows-in-use.ts covers typing done online): more fails.
+  // How many mixes lose offline typing in her own row, made anew where it moved (rows-in-use.ts holds a push back from
+  // a row changed online): more fails.
   const LOST_TO_MOVE_ROWS = 1;
   const LOST_TO_MOVE_CELLS = 2;
   it(`${CASES} random mixes of an agent's row inserts, removals, moves, copies and captions with her offline typing: each caption lands with its own photo, or the push is refused and lands nothing`, () => {
@@ -316,8 +317,6 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       let body = lines.slice(first);
       const ops: string[] = [];
       let removedTyped = false;
-      // A row moved: made anew where it went, so typing from someone offline that reaches its old place is lost.
-      let moved = false;
       for (let n = 1 + below(4); n > 0; n--) {
         // A copied row is refused, as the file cannot say which copy is the old row: rarer, so most mixes still land.
         const kind = (['insert', 'insert', 'remove', 'remove', 'move', 'move', 'caption', 'caption', 'caption', 'caption', 'copy'] as const)[below(11)]!;
@@ -336,7 +335,6 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           const to = below(body.length + 1);
           body.splice(to, 0, line!);
           ops.push(`move${from}>${to}`);
-          moved ||= from !== to;
         } else if (kind === 'copy') {
           const from = below(body.length);
           const to = below(body.length + 1);
@@ -375,9 +373,15 @@ describe('an agent edits a table of dropped pictures while someone types beside 
           expect(merged.split(`Under ${id}`).length - 1, `${where}: caption ${id} as often as the push has it`).toBe(next.split(`Under ${id}`).length - 1);
         }
       }
+      // Her row crossed a row it kept: one of the two was made anew where it moved, and her offline words in it are lost.
+      const firstOf = (line: string) => /!\[p(\d+)\.png\]/.exec(line)?.[1];
+      const was = lines.slice(first).map(firstOf);
+      const order = body.map(firstOf);
+      const hers = String((row - 1) * 3 + 1).padStart(2, '0');
+      const crossed = order.some((id, k) => id && id !== hers && was.includes(id) && (k < order.indexOf(hers)) !== (was.indexOf(id) < was.indexOf(hers)));
       const kept = merged.includes(`Typed ${typedId}\\n\\n${PHOTO(typedId)}`) && merged.split(`Typed ${typedId}`).length === 2;
       if (kept) tally.typedKept++;
-      else if (landed && !removedTyped && moved && !merged.includes(`Typed ${typedId}`)) tally.typedLostToMove++;
+      else if (landed && !removedTyped && crossed && !merged.includes(`Typed ${typedId}`)) tally.typedLostToMove++;
       else {
         expect(landed && removedTyped, `${where}: her words leave her photo only with a row the agent removed, or are lost to a move`).toBe(true);
         // A row put where hers was takes her row's place, and so what she typed in it.
@@ -548,8 +552,6 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       let column = herColumn;
       let gone: string | null = null;
       let emptyRowRemoved = false;
-      // A row moved: made anew where it went, so typing from someone offline that reaches its old place is lost.
-      let moved = false;
       // Her row and the agent's copies of it: the file cannot say which is the old one.
       const herCopies = new Set<number>();
       // Where each column came from (-1: added), and whether an untitled empty column came or went beside her empty one.
@@ -605,7 +607,6 @@ describe('an agent edits a table of dropped pictures while someone types beside 
             const to = below(rows.length + 1);
             rows.splice(to, 0, row!);
             ops.push(`moveRow${from}>${to}`);
-            moved ||= from !== to;
             break;
           }
           case 'copyRow': {
@@ -695,8 +696,10 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       const found = body.flatMap((cells, r) => cells.flatMap((value, c) => (value.includes(MARK) ? [[r, c]] : [])));
       const herCell = !landed ? [herRow, herColumn] : hers && gone !== 'column' ? [rows.indexOf(hers), column] : null;
       const inACopy = landed && found.length === 1 && found[0]![1] === column && herCopies.has(rows[found[0]![0]]?.id ?? -1);
+      // Her row crossed a row it kept: one of the two was made anew where it moved, and her offline words in it are lost.
+      const crossed = !!hers && rows.some((other, k) => other.id < 100 && other.id !== herRow && (k < rows.indexOf(hers)) !== (other.id < herRow));
       if (inACopy) tally.inACopy++;
-      else if (landed && moved && !found.length) tally.lostToMove++;
+      else if (landed && crossed && !found.length) tally.lostToMove++;
       else if (!landed || !gone) {
         expect(found, `${where}: her words in her cell`).toEqual([herCell]);
         tally.kept++;

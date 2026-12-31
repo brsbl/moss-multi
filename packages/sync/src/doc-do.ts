@@ -591,7 +591,7 @@ export class DocDO extends YServer<SyncEnv> {
   #workingExports: number[] | null = null;
   /** The doc's own deletes, merged, for proving a sub-editor's frame inert; dropped by every transaction that deletes. */
   #deleted: DeleteSet | null = null;
-  /** When people last changed each table row, so a push does not take out a row someone is in (rows-in-use.ts). */
+  /** When people last changed each table row, so a push does not take out a row someone is changing (rows-in-use.ts). */
   readonly #rowEdits = new RowEdits();
   /** Sub-editor sockets that had their one proof (in memory: a wake allows each another). */
   readonly #proved = new WeakSet<Connection>();
@@ -2293,7 +2293,7 @@ export class DocDO extends YServer<SyncEnv> {
           };
           const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore }, CLI_PUSH, (diff, payloads) => {
             // Thrown before anything is kept or lands: typing on its way into a row this takes out would be lost.
-            if (this.#rowEdits.inUse(this.document, diff, this.#cursors())) throw new RowInUse();
+            if (this.#rowEdits.inUse(this.document, diff)) throw new RowInUse();
             this.#admitServerWrite(store, diff, payloads);
             if (!before || kept || !versions) return;
             // Thrown, the write is refused and the note stays as it was.
@@ -2477,16 +2477,6 @@ export class DocDO extends YServer<SyncEnv> {
       this.#heldNotices.delete(who.connection);
       ingest.expireConnection(who.connection);
     }
-  }
-
-  /** The cursors and selections of the people in the note: their presence's positions, the agents' face-pile entries aside. */
-  #cursors(): unknown[] {
-    const out: unknown[] = [];
-    for (const [client, state] of this.document.awareness.getStates()) {
-      if (this.#botClient(client) || !state || typeof state !== 'object') continue;
-      for (const position of [(state as { anchorPos?: unknown }).anchorPos, (state as { focusPos?: unknown }).focusPos]) if (position) out.push(position);
-    }
-    return out;
   }
 
   /** True for the awareness client of an agent shown after a push: no socket may claim it. */

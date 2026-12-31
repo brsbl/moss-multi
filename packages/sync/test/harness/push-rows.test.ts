@@ -1,17 +1,17 @@
 // A push that moves table rows (A§17): a board's row, with its photo, its typed cells and every comment in it, lands
 // where the file has it when nothing changed since the push's base, or what changed is elsewhere. The note as it was
 // is kept first. Its comments follow it as comments follow a moved block: the row reads the same, once before and
-// once after. A row she changed since the base is not moved: which row is meant, no merge can say.
+// once after, or its cell does, or its photo. A move lands whole or not at all: a row she changed or moved since the
+// base is not moved, as which row is meant no merge can say.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as Y from 'yjs';
-import * as encoding from 'lib0/encoding';
 import { $getRoot, type ElementNode, type LexicalNode } from 'lexical';
 import { $isTableCellNode, $isTableRowNode } from '@lexical/table';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { bodyState } from '../../src/reconcile.ts';
 import { serverWrite } from '../../src/server-doc.ts';
-import { connect, openDoc, start } from './do-harness.ts';
-import { LiveClient } from './live-client.ts';
+import { captureRestoreBase } from '../../src/restore-base.ts';
+import { openDoc, start } from './do-harness.ts';
+import { LiveClient, syncAll } from './live-client.ts';
 
 const OWNER = { reviewer: { id: 'ada', role: 'owner' as const } };
 const HALL = '| Hall | ![The tiles](assets/tiles.png) | warm grey |';
@@ -23,9 +23,9 @@ const board = (rows: string[], other = ['| Lamp | shop | soon |']) => `Plan.\n\n
 const AREA = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
 
 /** A board with comments made in the app: on words and on a photo in one row, on part of the other photo, on words in a third. */
-async function note(rows = [HALL, BATH, DEN, LOFT]) {
+async function note(rows = [HALL, BATH, DEN, LOFT], other?: string[]) {
   const opened = await start(openDoc());
-  const created = await opened.dobj.create({ folderId: 'f', ownerId: 'ada', author: 'ada', markdown: board(rows) });
+  const created = await opened.dobj.create({ folderId: 'f', ownerId: 'ada', author: 'ada', markdown: board(rows, other) });
   expect(await opened.dobj.createComment({ author: 'ada', id: 'w1', text: 'On words', anchor: { quote: 'warm grey' } })).toMatchObject({ ok: true });
   expect(await opened.dobj.createComment({ author: 'ada', id: 'p1', text: 'On the photo', anchor: { kind: 'block', picture: 'assets/tiles.png' } })).toMatchObject({ ok: true });
   expect(await opened.dobj.createComment({ author: 'ada', id: 'a1', text: 'On a part', anchor: { kind: 'block', picture: 'assets/site.png' }, area: AREA })).toMatchObject({ ok: true });
@@ -39,17 +39,21 @@ async function note(rows = [HALL, BATH, DEN, LOFT]) {
       status: c.status, quote: c.quote, picture: c.picture?.src ?? null, area: c.area ?? null,
     }]));
   };
-  const kept = async (markdown: string) => {
+  const versionOf = async (markdown: string) => {
     const listed = await opened.dobj.listVersions(OWNER);
     for (const version of 'versions' in listed ? listed.versions : []) {
       const one = await opened.dobj.getVersion({ id: version.id, ...OWNER });
-      if ('version' in one && one.version.markdown === markdown) return true;
+      if ('version' in one && one.version.markdown === markdown) return version.id;
     }
-    return false;
+    return '';
   };
-  return { opened, created, push, comments, kept, now: () => opened.dobj.exportMarkdown() };
+  const kept = async (markdown: string) => (await versionOf(markdown)) !== '';
+  const comment = async (id: string, quote: string) => expect(await opened.dobj.createComment({ author: 'ada', id, text: 'On it', anchor: { quote } })).toMatchObject({ ok: true });
+  return { opened, created, push, comments, kept, versionOf, comment, now: () => opened.dobj.exportMarkdown() };
 }
 
+const REFUSED = 'a table row this push moves was changed or moved since its base';
+const on = (quote: string) => ({ status: 'anchored', quote, picture: null, area: null });
 const ALL_ON = {
   w1: { status: 'anchored', quote: 'warm grey', picture: null, area: null },
   p1: { status: 'anchored', quote: '\ufffc', picture: 'assets/tiles.png', area: null },
@@ -90,7 +94,7 @@ describe('a push moves table rows @p:agt-1', () => {
     const typed = await note();
     const hers = board([HALL.replace('warm grey', 'warm grey, she said'), BATH, DEN, LOFT]);
     expect(await typed.push(hers, typed.created, 'ada')).toMatchObject({ ok: true });
-    expect(await typed.push(board([BATH, DEN, HALL, LOFT]))).toMatchObject({ ok: false, reason: 'push-unverified', message: 'a table row this push moves was changed since its base' });
+    expect(await typed.push(board([BATH, DEN, HALL, LOFT]))).toMatchObject({ ok: false, reason: 'push-unverified', message: REFUSED });
     expect(await typed.now()).toBe(hers);
 
     const elsewhere = await note();
@@ -127,47 +131,73 @@ describe('a push moves table rows @p:agt-1', () => {
   });
 });
 
-/** A presence frame, as a pane sends its cursor. */
-function presence(id: number, position: unknown, clock = 1) {
-  const value = { name: 'Ada', color: '#abcdef', user: { principalId: 'ada', name: 'Ada', isAgent: false, color: '#abcdef', colorSettled: true }, focusing: true, anchorPos: position, focusPos: position };
-  const body = encoding.createEncoder();
-  encoding.writeVarUint(body, 1); encoding.writeVarUint(body, id); encoding.writeVarUint(body, clock);
-  encoding.writeVarString(body, JSON.stringify(value));
-  const out = encoding.createEncoder(); encoding.writeVarUint(out, 1);
-  encoding.writeVarUint8Array(out, encoding.toUint8Array(body));
-  return encoding.toUint8Array(out);
-}
 
-/** A cursor at the start of the paragraph that holds words, as a relative position. */
-function cursorAt(doc: Y.Doc, words: string): unknown {
-  let found: Y.XmlText | null = null;
-  const visit = (type: Y.XmlText) => {
-    if (type.getAttribute('__type') === 'paragraph' && type.toString().includes(words)) found = type;
-    for (let item = type._start; item; item = item.right) if (!item.deleted && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText) visit(item.content.type);
-  };
-  visit(doc.get('root', Y.XmlText));
-  if (!found) throw new Error(`no paragraph holds ${words}`);
-  return Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(found, 0));
-}
+describe('a move lands whole, or not at all @p:agt-1', () => {
+  const PORCH = '| Porch | open | bright |';
+  const ATTIC = '| Attic | dusty | cold |';
 
-describe('a push waits for a row someone is in @p:agt-1 @p:col-1', () => {
-  afterEach(() => vi.useRealTimers());
-  const MOVED = board([BATH, DEN, HALL, LOFT]);
-
-  it('her cursor in the row it moves: try again soon, nothing lands; her cursor elsewhere on the board: it lands', async () => {
-    const doc = await note();
-    const ada = await connect(doc.opened, { id: 'ada', name: 'Ada' });
-    await ada.deliver(presence(42, cursorAt(doc.opened.dobj.document, 'warm grey')));
-    expect(await doc.push(MOVED)).toMatchObject({ ok: false, status: 429, reason: 'row-in-use', retryAfterSec: 10 });
-    expect(await doc.now()).toBe(doc.created);
-    expect(await doc.kept(doc.created), 'nothing kept for a push that waits').toBe(false);
-    await ada.deliver(presence(42, cursorAt(doc.opened.dobj.document, 'soon'), 2));
-    expect(await doc.push(MOVED)).toMatchObject({ ok: true, failedHunks: [] });
-    expect(await doc.now()).toBe(MOVED);
+  it('a move whose other half cannot land beside her new row is refused; the whole table stays as she left it', async () => {
+    const doc = await note([HALL, BATH, DEN, LOFT, PORCH]);
+    const hers = board([HALL, BATH, DEN, LOFT, ATTIC, PORCH]);
+    expect(await doc.push(hers, doc.created, 'ada')).toMatchObject({ ok: true });
+    expect(await doc.push(board([HALL, DEN, LOFT, BATH, PORCH]))).toMatchObject({ ok: false, reason: 'push-unverified', message: REFUSED });
+    expect(await doc.now()).toBe(hers);
     expect(await doc.comments()).toEqual(ALL_ON);
   });
 
-  it('her change in the row in the last ten seconds: try again soon; after that, it lands with her words', async () => {
+  it('two people move one row from the same base: the second is refused, and the row stays once, where the first put it', async () => {
+    const doc = await note();
+    const hers = board([HALL, DEN, BATH, LOFT]);
+    expect(await doc.push(hers, doc.created, 'ada')).toMatchObject({ ok: true });
+    expect(await doc.push(board([HALL, DEN, LOFT, BATH]))).toMatchObject({ ok: false, reason: 'push-unverified', message: REFUSED });
+    expect(await doc.now()).toBe(hers);
+    expect(await doc.comments()).toEqual(ALL_ON);
+  });
+
+  it('a row moved and edited in one push keeps the comments on its unchanged cells and on its photos, the marked part too', async () => {
+    const doc = await note();
+    await doc.comment('b1', 'Bath');
+    const hall = HALL.replace('![The tiles](assets/tiles.png)', '![The tiles](assets/tiles.png)\\n\\nNew tiles');
+    const next = board([DEN, hall, LOFT, BATH.replace('too dark', 'too dark still')]);
+    expect(await doc.push(next)).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await doc.now()).toBe(next);
+    expect(await doc.comments()).toEqual({ ...ALL_ON, b1: on('Bath') });
+  });
+
+  it('two rows swapped between tables, sharing a cell, each go with their own comments', async () => {
+    const den = '| Den | plain | cosy |';
+    const lamp = '| Lamp | plain | cosy |';
+    const doc = await note([HALL, BATH, den, LOFT], [lamp]);
+    await doc.comment('d1', 'Den');
+    await doc.comment('l1', 'Lamp');
+    const next = board([HALL, BATH, lamp, LOFT], [den]);
+    expect(await doc.push(next)).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await doc.now()).toBe(next);
+    expect(await doc.comments()).toEqual({ ...ALL_ON, d1: on('Den'), l1: on('Lamp') });
+  });
+
+  it('the version kept before a row move restores the rows where they were', async () => {
+    const doc = await note();
+    const ada = await LiveClient.open(doc.opened, { id: 'ada', role: 'editor' });
+    try {
+      expect(await doc.push(board([BATH, DEN, HALL, LOFT]))).toMatchObject({ ok: true, failedHunks: [] });
+      await syncAll(ada);
+      await syncAll(ada);
+      const id = await doc.versionOf(doc.created);
+      expect(id, 'the note before the move is a version').not.toBe('');
+      const restored = await doc.opened.dobj.restoreVersion({ id, reviewer: { id: 'ada', role: 'editor' }, base: { ...captureRestoreBase(ada.doc, ada.payloads), age: 0 } });
+      expect(restored).toMatchObject({ ok: true });
+      expect(await doc.now()).toBe(doc.created);
+    } finally {
+      ada.dispose();
+    }
+  });
+});
+
+describe('a push waits for a row someone is changing @p:agt-1 @p:col-1', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('her change in the row in the last thirty seconds: try again soon, nothing lands; after that, it lands with her words', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const doc = await note();
     const ada = await LiveClient.open(doc.opened, { id: 'ada', name: 'Ada' });
@@ -182,9 +212,14 @@ describe('a push waits for a row someone is in @p:agt-1 @p:col-1', () => {
     const now = await doc.now();
     expect(now).toBe(board([HALL.replace('warm grey', 'warm grey, she says'), BATH, DEN, LOFT]));
     const moved = board([BATH, DEN, HALL.replace('warm grey', 'warm grey, she says'), LOFT]);
+    expect(await doc.push(moved, now)).toMatchObject({ ok: false, status: 429, reason: 'row-in-use', retryAfterSec: 30 });
+    expect(await doc.now()).toBe(now);
+    expect(await doc.versionOf(now), 'nothing kept for a push that waits').toBe('');
+    vi.setSystemTime(Date.now() + 20_000);
     expect(await doc.push(moved, now)).toMatchObject({ ok: false, status: 429, reason: 'row-in-use' });
     vi.setSystemTime(Date.now() + 10_001);
     expect(await doc.push(moved, now)).toMatchObject({ ok: true, failedHunks: [] });
     expect(await doc.now()).toBe(moved);
   });
+
 });

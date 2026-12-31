@@ -64,8 +64,7 @@ export type PushResponse =
   | { ok: false; reason: 'suggest-refused'; message: string }
   /** The push would take the note past `limit` (A§5.1), or its body passes the transport bound (`markdown`): nothing landed. */
   | { ok: false; reason: 'too-large'; limit?: PushLimit; message?: string }
-  /** Over a rate, or (with `message`) a table row someone is in: nothing landed; send it again after `retryAfterSec`. */
-  | { ok: false; reason: 'forbidden' | 'rate-limited'; retryAfterSec?: number; message?: string };
+  | { ok: false; reason: 'forbidden' | 'rate-limited'; retryAfterSec?: number };
 
 /** Which limit a refused push or create met: one of the note's (A§5.1), or the markdown a request may carry. */
 export type PushLimit = DocLimit | 'markdown';
