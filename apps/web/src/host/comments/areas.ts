@@ -2,10 +2,10 @@
 // which picture is waiting for a drag after its bar's Add comment, the area being written about while the composer is
 // open, and an area its author is reshaping until the server's record has it. Nothing here reaches the doc: the area
 // is sent with the comment, and the DocDO writes it into the record.
-import { commentDraftAtom, type CommentDraft } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
+import { commentDraftAtom } from '@moss-desktop/renderer/editor/plugins/CommentPlugin';
 import type { getDefaultStore } from 'jotai';
 import { $getNodeByKey, type LexicalEditor } from 'lexical';
-import { pictureKey, sameArea, type PictureArea } from '@moss-multi/protocol/picture-area';
+import { coerceArea, pictureKey, type PictureArea } from '@moss-multi/protocol/picture-area';
 
 type Store = ReturnType<typeof getDefaultStore>;
 
@@ -22,7 +22,13 @@ export function subscribeAreas(listener: () => void): () => void {
   };
 }
 
+let version = 0;
+
+/** Counts area changes: a layer reads its picture again only when it moved. */
+export const areasVersion = (): number => version;
+
 export function notifyAreas(): void {
+  version += 1;
   for (const listener of [...listeners]) listener();
 }
 
@@ -49,7 +55,8 @@ interface Pick {
   picture?: string | null;
 }
 
-const picks = new Map<LexicalEditor, Pick>();
+/** Weak, so an editor that goes with a pick still waiting keeps nothing here. */
+const picks = new WeakMap<LexicalEditor, Pick>();
 
 export const pickingOn = (editor: LexicalEditor): string | null => picks.get(editor)?.nodeKey ?? null;
 
@@ -65,7 +72,9 @@ export function pickBegins(editor: LexicalEditor): void {
   if (pick && pick.picture === undefined) pick.picture = shownPicture(editor, pick.nodeKey);
 }
 
-export function cancelPick(editor: LexicalEditor): void {
+/** Stops the pick, or with nodeKey only a pick on that picture (its layer went). */
+export function cancelPick(editor: LexicalEditor, nodeKey?: string): void {
+  if (nodeKey !== undefined && picks.get(editor)?.nodeKey !== nodeKey) return;
   if (picks.delete(editor)) notifyAreas();
 }
 
@@ -77,9 +86,10 @@ export function finishPick(editor: LexicalEditor, area: PictureArea | null, word
   const pick = picks.get(editor);
   if (!pick) return;
   picks.delete(editor);
-  if (words) keepWordsWithTheirPart(words.store, words.noteId, pick.nodeKey, area);
-  if (area) holdDraft(editor, pick.nodeKey, area, pick.picture !== undefined ? pick.picture : shownPicture(editor, pick.nodeKey));
+  const picture = pick.picture !== undefined ? pick.picture : shownPicture(editor, pick.nodeKey);
+  if (area) holdDraft(editor, pick.nodeKey, area, picture, words?.noteId);
   else drafts.delete(editor);
+  if (words) wordsFromReplacedPicture(words.store, words.noteId, pick.nodeKey, area, picture);
   notifyAreas();
   pick.open();
 }
@@ -87,40 +97,60 @@ export function finishPick(editor: LexicalEditor, area: PictureArea | null, word
 // ---- Unsent words, each with its own part ----
 
 /**
- * moss keeps a closed box's unsent words per block (`<note>:node:<key>`, CommentPlugin's getDraftKey under the
- * note's id in CommentInputPopover), so on a picture they
- * would come back on whatever part is picked next. Each part keeps its own: before the box opens on `area`, the words
- * moss holds for another part are set aside with that part, and any set aside for this one come back.
+ * moss keeps a closed box's unsent words per block (CommentPlugin's getDraftKey, under the note's id in
+ * CommentInputPopover). On a picture the key also names the part the open box is on and the picture it was drawn on,
+ * so each part keeps its own words, a success on one part clears only its own, and a box opened on the whole picture
+ * (the switch off included) shows only the whole picture's.
  */
-const wordsPart = new Map<string, PictureArea | null>();
-const setAside = new Map<string, { area: PictureArea | null; draft: CommentDraft }[]>();
+const PART_MARK = ':area:';
+/** The part each open box is on, by its block's draft key (note:node:key): set as it opens, gone as it closes. */
+const boxParts = new Map<string, { area: PictureArea; picture: string | null }>();
 
-function keepWordsWithTheirPart(store: Store, noteId: string, nodeKey: string, area: PictureArea | null): void {
-  const key = `${noteId}:node:${nodeKey}`;
-  const held = store.get(commentDraftAtom);
-  const current = held.get(key);
-  const owner = wordsPart.get(nodeKey) ?? null;
-  const aside = setAside.get(nodeKey) ?? [];
-  const next = new Map(held);
-  if (current && !sameArea(owner, area)) {
-    aside.push({ area: owner, draft: current });
-    next.delete(key);
-  }
-  if (!next.has(key)) {
-    const at = aside.findIndex((entry) => sameArea(entry.area, area));
-    if (at >= 0) next.set(key, aside.splice(at, 1)[0]!.draft);
-  }
-  if (aside.length > 0) setAside.set(nodeKey, aside);
-  else setAside.delete(nodeKey);
-  wordsPart.set(nodeKey, area);
-  if (next.get(key) !== current || next.size !== held.size) store.set(commentDraftAtom, next);
+const partKey = (base: string, area: PictureArea, picture: string | null) =>
+  base + PART_MARK + [area.x, area.y, area.w, area.h].join(',') + ':' + (picture ?? '');
+
+/** The draft key of the box on moss's key in noteId: moss's, plus the part when the box is on one. */
+export function draftKeyOf(noteId: string, key: string): string {
+  const base = noteId + ':' + key;
+  const part = boxParts.get(base);
+  return part ? partKey(base, part.area, part.picture) : base;
 }
 
-/** The part whose unsent words were set aside last on `nodeKey`: the pick starts on it, so Enter brings them back. */
-export function setAsidePart(nodeKey: string): PictureArea | null {
-  const aside = setAside.get(nodeKey);
-  for (let i = (aside?.length ?? 0) - 1; i >= 0; i -= 1) if (aside![i]!.area) return aside![i]!.area;
-  return null;
+/** Each part of the picture nodeKey with unsent words, newest first. */
+function partsWithWords(store: Store, noteId: string, nodeKey: string): { key: string; area: PictureArea; picture: string | null }[] {
+  const prefix = noteId + ':node:' + nodeKey + PART_MARK;
+  const out: { key: string; area: PictureArea; picture: string | null; at: number }[] = [];
+  for (const [key, draft] of store.get(commentDraftAtom)) {
+    if (!key.startsWith(prefix) || !(draft.text.trim() || draft.imageUrls?.length)) continue;
+    const rest = key.slice(prefix.length);
+    const split = rest.indexOf(':');
+    const [x, y, w, h] = rest.slice(0, split).split(',').map(Number);
+    const area = coerceArea({ x, y, w, h });
+    if (area) out.push({ key, area, picture: rest.slice(split + 1) || null, at: draft.savedAt });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+/** The newest part of the picture shown now with unsent words: the keyboard pick starts on it, so Enter brings them back. */
+export function partWithWords(store: Store, noteId: string, nodeKey: string, picture: string | null): PictureArea | null {
+  return partsWithWords(store, noteId, nodeKey).find((part) => part.picture === picture)?.area ?? null;
+}
+
+/**
+ * Words written on a part of a picture replaced since were on a part she can no longer see: they come back on the part
+ * she marks now (or the whole picture) when it has none of its own, sent with the picture shown now.
+ */
+function wordsFromReplacedPicture(store: Store, noteId: string, nodeKey: string, area: PictureArea | null, picture: string | null): void {
+  const base = noteId + ':node:' + nodeKey;
+  const key = area ? partKey(base, area, picture) : base;
+  const held = store.get(commentDraftAtom);
+  if (held.has(key)) return;
+  const stale = partsWithWords(store, noteId, nodeKey).find((part) => part.picture !== picture);
+  if (!stale) return;
+  const next = new Map(held);
+  next.set(key, held.get(stale.key)!);
+  next.delete(stale.key);
+  store.set(commentDraftAtom, next);
 }
 
 /**
@@ -137,7 +167,7 @@ export function shownPicture(editor: LexicalEditor, nodeKey: string): string | n
 
 // ---- The area the open comment box is about ----
 
-const drafts = new Map<LexicalEditor, { nodeKey: string; area: PictureArea; picture: string | null }>();
+const drafts = new WeakMap<LexicalEditor, { nodeKey: string; area: PictureArea; picture: string | null }>();
 
 /** The picture the open box's part was drawn on (shownPicture when the pick ended), if the box has a part. */
 export function draftPicture(editor: LexicalEditor, nodeKey: string): string | undefined {
@@ -156,14 +186,18 @@ export const draftArea = (editor: LexicalEditor, nodeKey: string): PictureArea |
 const OPEN_ATTR = 'data-moss-comment-ui-open';
 
 /** Keeps the draft while moss's comment box is open; it goes when the box closes (sent or cancelled). */
-function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea, picture: string | null): void {
+function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea, picture: string | null, noteId?: string): void {
   drafts.set(editor, { nodeKey, area, picture });
+  const base = noteId === undefined ? null : noteId + ':node:' + nodeKey;
+  const part = { area, picture };
+  if (base) boxParts.set(base, part);
   if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
   const html = document.documentElement;
   let opened = html.hasAttribute(OPEN_ATTR);
   const stop = () => {
     observer.disconnect();
     clearTimeout(timer);
+    if (base && boxParts.get(base) === part) boxParts.delete(base);
     if (drafts.get(editor)?.area === area) {
       drafts.delete(editor);
       notifyAreas();
@@ -182,24 +216,43 @@ function holdDraft(editor: LexicalEditor, nodeKey: string, area: PictureArea, pi
 
 // ---- Reshaping: the author drags an edge; the dragged shape shows until the record has it ----
 
-const shapes = new Map<string, { area: PictureArea; until: number }>();
+/** Each comment's shape being saved, by note and comment: the newest save's, with its generation. */
+const shapes = new Map<string, { area: PictureArea; until: number; generation: number; timer: ReturnType<typeof setTimeout> }>();
 const SHAPE_HOLD_MS = 10_000;
+let generations = 0;
+let shapeGone: () => void = () => {};
 
-export function pendingShape(id: string): PictureArea | undefined {
-  const shape = shapes.get(id);
-  if (!shape) return undefined;
-  if (shape.until < Date.now()) {
-    shapes.delete(id);
-    return undefined;
-  }
-  return shape.area;
+/** Calls gone when a held shape expires unread, so the stored one paints again (the painter repaints). */
+export function onShapeGone(gone: () => void): void {
+  shapeGone = gone;
 }
 
-/** Shows `area` for comment `id` now, until `settle` (the record has it, or the save failed). */
-export function holdShape(id: string, area: PictureArea): void {
-  shapes.set(id, { area, until: Date.now() + SHAPE_HOLD_MS });
+const shapeKey = (docId: string, id: string) => docId + '\n' + id;
+
+export function pendingShape(docId: string, id: string): PictureArea | undefined {
+  const shape = shapes.get(shapeKey(docId, id));
+  return shape && shape.until >= Date.now() ? shape.area : undefined;
 }
 
-export function settleShape(id: string): void {
-  shapes.delete(id);
+/** Shows area for comment id of docId now, until settled; returns the generation a later settle names. */
+export function holdShape(docId: string, id: string, area: PictureArea): number {
+  const key = shapeKey(docId, id);
+  clearTimeout(shapes.get(key)?.timer);
+  const generation = ++generations;
+  const timer = setTimeout(() => {
+    if (shapes.get(key)?.generation !== generation) return;
+    shapes.delete(key);
+    shapeGone();
+  }, SHAPE_HOLD_MS);
+  shapes.set(key, { area, until: Date.now() + SHAPE_HOLD_MS, generation, timer });
+  return generation;
+}
+
+/** The record has the shape, or the save of generation failed: a later save's shape stays. */
+export function settleShape(docId: string, id: string, generation?: number): void {
+  const key = shapeKey(docId, id);
+  const shape = shapes.get(key);
+  if (!shape || (generation !== undefined && shape.generation !== generation)) return;
+  clearTimeout(shape.timer);
+  shapes.delete(key);
 }

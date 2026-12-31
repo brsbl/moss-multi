@@ -391,7 +391,7 @@
     {"path":"packages/shared/src/state/derived.ts","pin":"762abb777","upstreamSha256":"510fc972f0409928e8ad404ef8bfdc03453d76aaa5d582719b721dc78eedc387","mode":"verbatim"},
     {"path":"packages/shared/src/state/formula-registry-atoms.ts","pin":"762abb777","upstreamSha256":"93e8a632d70e41d24a5e1eb79ecedc31d0840be56fa1628bb45650bb71b9af44","mode":"verbatim"},
     {"path":"packages/shared/src/state/index.ts","pin":"762abb777","upstreamSha256":"5b96f3e5e9939833d822b2b95b1b19624697ebae46c5a2aa52b996220e5a9a25","mode":"verbatim"},
-    {"path":"packages/shared/src/state/note-atoms.ts","pin":"762abb777","upstreamSha256":"ec8ba2c174d0f6e0320b2e767b4a656c9cb0055e4a5dd562826e980262a817f5","mode":"verbatim"},
+    {"path":"packages/shared/src/state/note-atoms.ts","pin":"762abb777","upstreamSha256":"ec8ba2c174d0f6e0320b2e767b4a656c9cb0055e4a5dd562826e980262a817f5","mode":"patched","patch":"patches/moss/packages/shared/src/state/note-atoms.ts.patch"},
     {"path":"packages/shared/src/state/note-runtime-atoms.ts","pin":"762abb777","upstreamSha256":"6a273b0c128f17faeed3af9eabf992c3143112a23dfbe1482016d3b066c5f88c","mode":"verbatim"},
     {"path":"packages/shared/src/state/theme.ts","pin":"762abb777","upstreamSha256":"4aaabc8793f7fa29cda9c3a3ae193617d593815d025e1e3a6d59584fb36fa9e2","mode":"verbatim"},
     {"path":"packages/shared/src/tailwind.css","pin":"762abb777","upstreamSha256":"b095b5fd8af30ccf05e5eae102e8ef477b01c07c94bf6e8ff886328384f23e0f","mode":"verbatim"},

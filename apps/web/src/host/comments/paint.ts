@@ -14,7 +14,7 @@ import { getDefaultStore } from 'jotai';
 import { $getNodeByKey, $isDecoratorNode, $isElementNode, $isTextNode, type LexicalEditor } from 'lexical';
 import * as Y from 'yjs';
 import { scopeHighlights } from '../highlight-scope.ts';
-import { areaRect, notifyAreas, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
+import { areaRect, notifyAreas, onShapeGone, PENDING_PICTURE, pendingShape, settleShape } from './areas.ts';
 import { pictureAreasOn, subscribePictureAreas } from './areas-switch.ts';
 import { colorOf } from './atoms.ts';
 import { liveItem, modelFor, type CommentsModel } from './model.ts';
@@ -85,6 +85,18 @@ class Painter {
     this.#boxes = null;
   };
 
+  #measure: number | null = null;
+
+  /** A picture loaded or resized: its boxes are stale, and the gutter measures again in the next frame. */
+  resized(): void {
+    this.#boxes = null;
+    if (this.#measure !== null || typeof requestAnimationFrame === 'undefined') return;
+    this.#measure = requestAnimationFrame(() => {
+      this.#measure = null;
+      if (painters.get(this.editor) === this) notifyPaint(this.editor);
+    });
+  }
+
   /** Each painted root's boxes in viewport coordinates, measured once per paint, scroll or resize. */
   boxes(): [string, DOMRect[]][] {
     this.#boxes ??= [...this.#painted].map(([id, entry]) => [id, entry.block
@@ -104,6 +116,8 @@ class Painter {
   cancel(): void {
     if (this.#frame !== null) cancelAnimationFrame(this.#frame);
     this.#frame = null;
+    if (this.#measure !== null) cancelAnimationFrame(this.#measure);
+    this.#measure = null;
   }
 
   paint(): void {
@@ -128,9 +142,9 @@ class Painter {
           const stored = anchor.kind === 'block' && areas ? storedArea(record.area) : null;
           const picture = stored ? pictureOn(this.binding.doc, anchor) : null;
           if (stored && picture) {
-            const held = pendingShape(id);
-            if (held && held.x === stored.x && held.y === stored.y && held.w === stored.w && held.h === stored.h) settleShape(id);
-            entry.area = (held && pendingShape(id)) ?? { x: stored.x, y: stored.y, w: stored.w, h: stored.h };
+            const held = pendingShape(this.docId, id);
+            if (held && held.x === stored.x && held.y === stored.y && held.w === stored.w && held.h === stored.h) settleShape(this.docId, id);
+            entry.area = (held && pendingShape(this.docId, id)) ?? { x: stored.x, y: stored.y, w: stored.w, h: stored.h };
             entry.changed = stored.picture !== '' && pictureKey(picture.src) !== stored.picture;
           }
           next.set(id, entry);
@@ -237,7 +251,32 @@ function refreshBlocks(): void {
     element.classList.toggle(HOVER_BLOCK, state.hover);
   }
   decorated = new Set(blocks.keys());
-  notifyAreas();
+  // The pictures' layers hear only a change in what they show, never an edit that leaves every area as it was.
+  const seen = areasShown();
+  if (seen !== shownAreas) {
+    shownAreas = seen;
+    notifyAreas();
+  }
+}
+
+/** Each pane's painted areas as the pictures' layers and cards show them, compared from one refresh to the next. */
+let shownAreas = '';
+const serials = new WeakMap<Painter, number>();
+let serial = 0;
+
+function areasShown(): string {
+  const out: unknown[] = [];
+  for (const painter of painters.values()) {
+    let mark = serials.get(painter);
+    if (mark === undefined) serials.set(painter, (mark = ++serial));
+    out.push(mark);
+    for (const [id, entry] of painter.painted) {
+      if (!entry.area) continue;
+      const { x, y, w, h } = entry.area;
+      out.push([id, entry.key, x, y, w, h, entry.color, entry.author, entry.changed, painter.hover === id, painter.active === id]);
+    }
+  }
+  return JSON.stringify(out);
 }
 
 /** Rebuilds every named highlight from every pane's painted ranges, and the decorators' classes. */
@@ -400,7 +439,25 @@ const contains = (rect: DOMRect, x: number, y: number) => x >= rect.left && x <=
 export function commentsAtPoint(editor: LexicalEditor, x: number, y: number): string[] {
   const painter = painters.get(editor);
   if (!painter) return [];
-  return painter.boxes().filter(([, rects]) => rects.some((rect) => contains(rect, x, y))).map(([id]) => id);
+  const hits = painter.boxes().filter(([, rects]) => rects.some((rect) => contains(rect, x, y)));
+  // Over a picture, the smallest part under the pointer is the one comment there, as a click opens (comments.md §15).
+  const part = smallest(hits.filter(([id]) => painter.painted.get(id)?.area).map(([id, rects]) => ({ id, rect: rects[0]! })));
+  return part ? [part] : hits.map(([id]) => id);
+}
+
+/** The id of the smallest of these parts' boxes, or null when there are none. */
+export function smallest(parts: { id: string; rect: DOMRect }[]): string | null {
+  let best: { id: string; size: number } | null = null;
+  for (const { id, rect } of parts) {
+    const size = rect.width * rect.height;
+    if (!best || size < best.size) best = { id, size };
+  }
+  return best?.id ?? null;
+}
+
+/** A picture in editor loaded or resized (PictureAreas): its comments' hit boxes and gutter icons follow it. */
+export function pictureResized(editor: LexicalEditor): void {
+  painters.get(editor)?.resized();
 }
 
 /**
@@ -468,6 +525,8 @@ export function repaintAll(): void {
 
 // Turning the picture-areas switch on or off repaints every pane: its parts show, or their pictures' whole comments.
 subscribePictureAreas(repaintAll);
+// A reshape's held shape that expires unread paints the stored one again.
+onShapeGone(repaintAll);
 
 /** Whether root `id` of `docId`, as some pane paints it, covers part of a picture replaced since (comments.md §15). */
 export function pictureChangedFor(docId: string, id: string): boolean {
