@@ -26,6 +26,13 @@ export function fitSheetTable(editor: LexicalEditor, table: HTMLTableElement, wi
   });
 }
 
+/**
+ * A Sheet's table always fills the page, so its right edge has nothing to drag: moss's handle there would only widen
+ * the last column, which the fit then lays out at the page's width again. Its edges between columns stay.
+ */
+export const sheetResizeHandles = <Handle extends { edge: string }>(table: HTMLTableElement, handles: Handle[]): Handle[] =>
+  table.hasAttribute(SHEET_TABLE_ATTR) ? handles.filter((handle) => handle.edge !== 'end') : handles;
+
 /** A Sheet's table stacked in a narrow pane (sheet.css): one column, so it has no column edges to drag. */
 export const isStackedSheetTable = (table: HTMLTableElement): boolean =>
   table.hasAttribute(SHEET_TABLE_ATTR) && getComputedStyle(table).display !== 'table';

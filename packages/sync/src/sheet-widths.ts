@@ -87,8 +87,20 @@ export function writeWidths(
     held += stored ? stored[index]! : 0;
   });
   const scale = shown > 0 ? (stored ? held : FIRST_TOTAL) / shown : 1;
-  for (const index of changed) {
-    const width = Math.max(1, Math.round(after[index]! * scale));
+  const next = new Map<number, number>(changed.map((index) => [index, Math.max(1, Math.round(after[index]! * scale))]));
+  // A column the map holds nothing for shows the others' average. A write that moves that average (one that changes
+  // the columns' total, as the table's right edge does) leaves those columns at the widths they showed.
+  const inferred = ids.flatMap((id, index) => (id !== null && !next.has(index) && !isWidth(map.get(id)) && isWidth(before[index]) ? [index] : []));
+  if (inferred.length) {
+    const known = ids.flatMap((id, index) => {
+      const width = next.get(index) ?? (id === null ? undefined : map.get(id));
+      return isWidth(width) ? [width] : [];
+    });
+    const average = Math.round(known.reduce((sum, width) => sum + width, 0) / known.length);
+    const showed = (index: number) => Math.max(1, Math.round(before[index]! * scale));
+    if (inferred.some((index) => !near(showed(index), average, 1))) for (const index of inferred) next.set(index, showed(index));
+  }
+  for (const [index, width] of next) {
     const id = ids[index]!;
     if (map.get(id) !== width) map.set(id, width);
   }

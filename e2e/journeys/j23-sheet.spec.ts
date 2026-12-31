@@ -354,6 +354,7 @@ test('j23-sheet: "+ Note" makes a Sheet; several pictures go one per cell, a fai
   // Beside the table, its column edges can be dragged.
   await table(ada, docId).getByText('Serif', { exact: true }).click();
   await expect.poll(() => ada.page.locator('[data-moss-table-resize-visible-handle]').count(), { message: 'the columns have edges to drag', timeout: PEER_TIMEOUT }).toBeGreaterThan(0);
+  await expect(ada.page.getByRole('separator', { name: 'Resize table right edge', exact: true }), 'the table fills the page: its right edge has nothing to drag').toHaveCount(0);
 
   // Each picture landed as its own edit: undo takes them back, one each, and redo puts them back. The row the drop
   // added is not part of an undo, so it stays, empty: words anyone typed in it are never undone with the pictures.
