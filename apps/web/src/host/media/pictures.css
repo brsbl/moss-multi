@@ -48,3 +48,62 @@
     user-select: none;
   }
 }
+/* Under a finger the full view gives the picture the screen: the whole width, or the height for a tall one, between the
+   count and the close button above it and its actions row below, all over a backdrop of Moss's overlay dark enough that
+   the note behind does not compete. No arrows: a finger swipes. A mouse keeps Moss's own view. The picture's shape
+   (--picture-ratio, lightbox-gestures.ts) lets one smaller than the screen fill it too. */
+[data-picture-finger] [data-moss-media-lightbox] {
+  --lightbox-top: calc(env(safe-area-inset-top, 0px) + 3.5rem);
+  --lightbox-bottom: calc(env(safe-area-inset-bottom, 0px) + 3.75rem);
+  --lightbox-room: calc(100dvh - var(--lightbox-top) - var(--lightbox-bottom));
+  background: rgb(var(--surface-modal-overlay-rgb) / 0.96);
+}
+/* The whole screen, also for a board's full view, which Moss places over its pane. */
+[data-picture-finger] [data-lightbox-region] {
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: var(--lightbox-top) 0 env(safe-area-inset-bottom, 0px);
+}
+[data-picture-finger] [data-lightbox-content] {
+  max-width: none;
+  max-height: none;
+}
+[data-picture-finger] [data-moss-media-lightbox] img {
+  max-width: 100vw;
+  max-height: var(--lightbox-room);
+  height: auto;
+}
+[data-picture-finger] [data-moss-media-lightbox] img[style*='--picture-ratio'] {
+  width: min(100vw, calc(var(--lightbox-room) * var(--picture-ratio)));
+}
+[data-picture-finger] [data-lightbox-nav] {
+  display: none;
+}
+/* The count and the close button share one line near the top. */
+[data-picture-finger] [data-lightbox-count],
+[data-picture-finger] [data-lightbox-close] {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 1.75rem);
+  transform: translateY(-50%);
+  margin: 0;
+}
+[data-picture-finger] [data-lightbox-count] {
+  left: 1rem;
+}
+[data-picture-finger] [data-lightbox-close] {
+  right: 0.75rem;
+}
+/* Drawn at 32px, no louder than the count; the ring around it keeps a 44px touch area. */
+[data-picture-finger] [data-lightbox-close] button {
+  position: relative;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 9999px;
+}
+[data-picture-finger] [data-lightbox-close] button::after {
+  content: '';
+  position: absolute;
+  inset: -0.375rem;
+}

@@ -26,14 +26,23 @@ diff --git a/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx b
    if (!state) return null;
  
    if (!isActiveScope) {
-@@ -143,12 +154,14 @@ export function ImageLightbox({
+@@ -132,6 +143,7 @@ export function ImageLightbox({
+                 goTo(safeIndex - 1);
+               }}
+               className={NAV_BUTTON_CLASSNAME}
++              data-lightbox-nav="" /* moss-multi seam: picture-full-size: a finger swipes instead (pictures.css) */
+               aria-label="Previous image"
+             >
+               <ChevronLeft className="h-4 w-4" />
+@@ -143,12 +155,14 @@ export function ImageLightbox({
                alt=""
                className="block max-h-[90vh] w-auto max-w-full object-contain"
                draggable={false}
 +              {...gestures /* moss-multi seam: picture-touch */}
              />
              {hasMultiple && (
-               <span className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
+-              <span className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
++              <span data-lightbox-count="" /* moss-multi seam: picture-full-size */ className="mt-2 rounded-full bg-ink-default/60 px-2 py-0.5 text-xs text-ink-inverse">
                  {safeIndex + 1} / {count}
                </span>
              )}
@@ -41,7 +50,15 @@ diff --git a/packages/desktop/src/renderer/editor/components/ImageLightbox.tsx b
            </div>
            {hasMultiple && (
              <button
-@@ -175,6 +188,7 @@ export function ImageLightbox({
+@@ -158,6 +172,7 @@ export function ImageLightbox({
+                 goTo(safeIndex + 1);
+               }}
+               className={NAV_BUTTON_CLASSNAME}
++              data-lightbox-nav="" /* moss-multi seam: picture-full-size */
+               aria-label="Next image"
+             >
+               <ChevronRight className="h-4 w-4" />
+@@ -175,6 +190,7 @@ export function ImageLightbox({
          alt=""
          className="mx-auto block max-h-[90vh] w-auto max-w-full object-contain"
          draggable={false}

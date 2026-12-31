@@ -396,7 +396,8 @@ test("j15-picture-areas: on a phone the full view's Comment aims at the picture 
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await cdp.detach();
   } else {
-    await tap(ada, lightbox(ada).getByRole('button', { name: 'Next image' }));
+    // Under a finger the arrows are hidden and Playwright's WebKit sends no touch moves: go on with the arrow's own click.
+    await lightbox(ada).getByRole('button', { name: 'Next image', includeHidden: true }).evaluate((button) => (button as HTMLButtonElement).click());
   }
   await shows(ada, 'tiles.jpg');
   await whole(await commentOn(1), 'After a swipe.');
