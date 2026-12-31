@@ -277,6 +277,37 @@ describe('take-back under the structure limit', () => {
 });
 
 describe('at the note limits', () => {
+  it('counts a kept block inside another kept block once', async () => {
+    const opened = await note('- Top item\n  - Deep item\n\nAfter.\n');
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    // Ben's window could still type into the list, so it is kept.
+    await pane(opened, BEN, 'ben-window-01');
+    edit(ada.editor, () => $getRoot().getFirstChild()!.remove());
+    await ada.sync();
+    const homes = skeletonsOf(opened.dobj.document);
+    const ids = new Set(homes.map((home) => idOf(home.id)));
+    expect(homes.some((home) => {
+      for (let at = (home.parent as Y.AbstractType<unknown>)._item; at; at = (at.parent as Y.AbstractType<unknown>)._item) if (ids.has(idOf(at.id))) return true;
+      return false;
+    }), 'one kept block sits inside another').toBe(true);
+    // Every struct inside the kept blocks, each once.
+    const inside = new Set<string>();
+    const walk = (type: Y.AbstractType<unknown>) => {
+      for (let child = type._start; child; child = child.right) {
+        inside.add(idOf(child.id));
+        if (child.content instanceof Y.ContentType) walk(child.content.type as Y.AbstractType<unknown>);
+      }
+      for (const entry of type._map.values()) for (let at: Y.Item | null = entry; at; at = at.left) inside.add(idOf(at.id));
+    };
+    for (const home of homes) {
+      inside.add(idOf(home.id));
+      walk((home.content as Y.ContentType).type as Y.AbstractType<unknown>);
+    }
+    const room = new KeepRoom(opened.state.storage.sql as unknown as SqlStorage, opened.dobj.document);
+    expect(room.heldStructs()).toBeGreaterThan(0);
+    expect(room.heldStructs(), 'no more than the structs the kept blocks hold').toBeLessThanOrEqual(inside.size);
+  });
+
   it('measures the memory and storage of many dead lines kept for a dropped window under the 30-day cutoff', { timeout: 600_000 }, async () => {
     // Real clocks for the timings; only Date is faked, for the cutoff.
     vi.useRealTimers();

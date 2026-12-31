@@ -85,11 +85,17 @@ export class KeepRoom {
   heldStructs(): number {
     if (this.#held === null) {
       let held = 0;
+      const homes = new Set<Y.Item>();
       for (const row of this.#skeletons()) {
         const home = this.#home(row);
+        if (home) homes.add(home);
+      }
+      for (const home of homes) {
+        // A block inside another listed block is counted with it.
+        if (insideAny(home, homes)) continue;
         // Everything inside: m9 turns it into GC structs that merge with their neighbours, often into none of their own
         // (612 structs to 252 for 120 removed lines in the near-limit undo tests), so a kept block counts as nothing.
-        if (home) held += structsUnder(home) + 1;
+        held += structsUnder(home) + 1;
       }
       this.#held = held;
     }
@@ -242,6 +248,7 @@ export class KeepRoom {
   takeBack(now: number, want = Infinity): number {
     let freed = 0;
     const homes: Y.Item[] = [];
+    const counted = new Map<Y.Item, number>();
     const windows = this.#windows();
     const live = (w: WindowRow) => w.open || (w.dropped_at !== null && now - w.dropped_at < KEEP_CUTOFF_MS);
     // An open deleter's window may be putting the block back in place right now: it is asked to let it go (a release),
@@ -260,7 +267,17 @@ export class KeepRoom {
       this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
       if (!home) continue;
       homes.push(home);
-      freed += structsUnder(home);
+      // Counted once: with the block above it when that goes too.
+      if (insideAny(home, counted)) continue;
+      for (const [inner, structs] of counted) {
+        if (insideAny(inner, new Set([home]))) {
+          freed -= structs;
+          counted.delete(inner);
+        }
+      }
+      const structs = structsUnder(home);
+      counted.set(home, structs);
+      freed += structs;
     }
     collectHomes(this.doc, homes);
     return freed;
@@ -307,6 +324,14 @@ export class KeepRoom {
     }
     return out;
   }
+}
+
+/** Whether a block of `homes` stands above `home`. */
+function insideAny(home: Y.Item, homes: { has(item: Y.Item): boolean }): boolean {
+  for (let at = (home.parent as Y.AbstractType<unknown>)._item; at; at = (at.parent as Y.AbstractType<unknown>)._item) {
+    if (homes.has(at)) return true;
+  }
+  return false;
 }
 
 /** The structs a dead block's collection frees, about: the block's insides less the GC struct they merge into. */
