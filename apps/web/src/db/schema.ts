@@ -169,6 +169,9 @@ export const docs = sqliteTable(
     index('docs_folder_idx').on(t.folderId),
     // The creator's live-note cap (A§18).
     index('docs_created_by_idx').on(t.createdBy, t.deletedAt),
+    // The changed-since listing reads an owner's or a folder's live notes by time: a range, not a pass over every note.
+    index('docs_owner_live_updated_idx').on(t.ownerUserId, t.updatedAt).where(sql`deleted_at IS NULL`),
+    index('docs_folder_live_updated_idx').on(t.folderId, t.updatedAt).where(sql`deleted_at IS NULL`),
     uniqueIndex('docs_folder_filename_unique').on(t.folderId, t.filename).where(sql`deleted_at IS NULL`),
   ],
 );

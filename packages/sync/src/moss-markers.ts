@@ -5,6 +5,7 @@
 // text is the note's own text and stays.
 import { splitFrontmatter } from '@moss-desktop/common/markdown-layers';
 import { mapOutsideFencedCodeBlocksOnly } from '@moss-desktop/renderer/editor/markdown/normalize';
+import { MAX_QUOTE } from '@moss-multi/core/anchor-frame';
 import { diffText, SERVER_CELL_BUDGET } from '@moss-multi/core/text-diff';
 import { markerMatches } from '@moss-multi/protocol/title-line';
 
@@ -199,4 +200,29 @@ export function renderMarkers(clean: string, ranges: readonly MarkerRange[]): st
     last = run.to;
   }
   return out + clean.slice(last);
+}
+
+/**
+ * The note's marked text with the held comments' markers added: their ranges on the pushed clean text carried onto the
+ * note's export (as a push's new threads are), rendered together with the note's own. A held id the note also holds
+ * takes the file's markers, as it takes the file's entry. gone: the held ids whose words the note no longer has, with
+ * the words they had. Null when nothing is held on words, or the note's marked text does not read back to its export.
+ */
+export function heldMarkers(moss: { text: string; base: string; comments: Record<string, unknown> }, pushed: { clean: string; ranges: readonly MarkerRange[] },
+  held: ReadonlyMap<string, unknown>): { text: string; gone: string[]; quotes: Map<string, string> } | null {
+  const ranges = pushed.ranges.filter((range) => held.has(range.id));
+  if (!ranges.length) return null;
+  const own = splitMarkers(moss.text, (id) => Object.hasOwn(moss.comments, id));
+  if (own.clean !== moss.base) return null;
+  const moved = remapRanges(ranges, pushed.clean, moss.base);
+  const kept = new Set(moved.map((range) => range.id));
+  const quotes = new Map<string, string>();
+  for (const range of ranges) {
+    if (kept.has(range.id) || quotes.has(range.id)) continue;
+    const quote = pushed.clean.slice(range.from, range.to).replace(/\s+/g, ' ').trim().slice(0, MAX_QUOTE);
+    if (quote) quotes.set(range.id, quote);
+  }
+  const gone = [...new Set(ranges.map((range) => range.id))].filter((id) => !kept.has(id));
+  const all = [...own.ranges.filter((range) => !held.has(range.id)), ...moved].sort((a, b) => a.from - b.from || b.to - a.to);
+  return { text: renderMarkers(moss.base, all), gone, quotes };
 }

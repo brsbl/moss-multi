@@ -442,15 +442,8 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
         }
       },
     };
-    let changedNote: boolean;
-    try {
-      changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork);
-    } catch (error) {
-      // Blocks moved: they are written anew where they now are (anchors on them orphan), after the note is kept.
-      if (!(error instanceof ReconcileRefused && error.reason === 'moved') || input.fork) throw error;
-      input.keepBefore?.();
-      changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork, true);
-    }
+    // Blocks moved are written anew where they now are (anchors on them orphan), in one pass: the note is kept first.
+    const changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork, input.fork ? false : () => input.keepBefore?.());
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };
   } catch (error) {
     if (error instanceof ReconcileRefused && error.reason !== 'unverified' && error.reason !== 'moved') {
