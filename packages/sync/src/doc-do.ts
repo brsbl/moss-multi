@@ -29,7 +29,7 @@ import { applyAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awarene
 import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import {
   coerceSidecar, commentSpans, readFileComments, sidecarOf, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
-  type CommentSource, type HeldReason, type PlanCreated,
+  type CommentSource, type HeldReason, type MovedBefore, type PlanCreated,
 } from './doc/comments.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
 import { handleSuggest, SqlLeases, SuggestIngest, type NoteLimit, type RecordGrowth, type Suggester } from './doc/suggest.ts';
@@ -64,7 +64,7 @@ import { remapRanges, renderMarkers, splitMarkers, type MarkerRange } from './mo
 import { unitText } from '@moss-multi/core/comment-units';
 import { decodeRestoreBase, StaleBase, type DecodedBase } from './restore-base.ts';
 import {
-  ACTIVITY_MS, ACTIVITY_UPDATES, VERSION_BOUNDS, VERSION_NAME_MAX, VERSION_SPILL_BYTES, VersionStore, type VersionBlobs,
+  ACTIVITY_MS, ACTIVITY_UPDATES, type Prepared, VERSION_BOUNDS, VERSION_NAME_MAX, VERSION_SPILL_BYTES, VersionStore, type VersionBlobs,
   type VersionBounds, type VersionMeta,
 } from './doc/versions.ts';
 
@@ -181,7 +181,12 @@ export interface CreateDocInput {
   author?: string;
   /** The client's id for this create (A§17): a create sent again under it is answered with the note it made. */
   opId?: string;
+  /** The hash of the request the op id stands for: the same id with another request is not this create. */
+  opFingerprint?: string;
 }
+
+/** How many characters of a create's first answer one meta row holds. */
+const CREATE_ANSWER_PIECE = 256 * 1024;
 
 /** What a recheck revokes (A§5.1, A§8): principals and share tokens close 4403, sessions 4402. */
 export interface RecheckInput {
@@ -291,6 +296,9 @@ export interface NoteSize {
   chars: number;
   structs: number;
 }
+
+/** The version a push keeps of the note as it was could not be stored: the push is refused and lands nothing. */
+class VersionUnstored extends Error {}
 
 /** A REST rename the DocDO refused in its serialized turn, writing nothing (A§8). */
 export class RenameRefusedError extends Error {
@@ -1463,6 +1471,14 @@ export class DocDO extends YServer<SyncEnv> {
     const store = await this.#ready();
     this.#seed(store);
     if (store.meta('created') !== null) return this.pullMarkdown();
+    // Written already, by a create whose answer was lost: only what is left is done, and the content is never written
+    // again over what was typed since.
+    if (store.meta('create-written') !== null) return this.#finishCreate(store, input, this.#createAnswer(store) ?? exportDocMarkdown(this.document, this.name));
+    // The request is recorded before any content is written, so a create sent again knows the note is its own.
+    if (input.opId) {
+      store.setMeta('create-op', input.opId);
+      store.setMeta('create-fp', input.opFingerprint ?? '');
+    }
     const title = input.title?.trim();
     // The body is admitted with the title's bytes, so a body and title past the cap together write neither.
     const titleUpdate = title ? titleDiff(this.document, title) : null;
@@ -1482,6 +1498,11 @@ export class DocDO extends YServer<SyncEnv> {
         );
         if (input.intro) seedSheetIntro(this.document, (diff, payloads) => this.#admitServerWrite(store, diff, payloads, titleBytes));
       } catch (error) {
+        // Nothing was written: the note's storage is empty again.
+        if (input.opId) {
+          store.setMeta('create-op', '');
+          store.setMeta('create-fp', '');
+        }
         // Markdown of more lines or cells than the converter's work budget or the structure guard holds is refused whole
         // too, as structure; frontmatter past its expansion budget, as bytes.
         if (error instanceof Error && (error.message === IMPORT_BUDGET_SPENT || error.message === IMPORT_STRUCTS_PAST)) throw new DocCapError('structure');
@@ -1501,21 +1522,26 @@ export class DocDO extends YServer<SyncEnv> {
     }
     // POST /api/docs wrote a provisional row; the title and its filename arrive through the projection.
     if (title) this.#writeTitle(store, title);
-    // Written, not yet finished: a create sent again writes the same note over it and finishes it.
-    store.setMeta('create-written', '1');
-    // Taken before the first await, so no later write can reach it.
+    // Taken before the first await, so no later write can reach it; kept on its own, in pieces, as the create's answer.
     const markdown = exportDocMarkdown(this.document, this.name);
+    const pieces = Math.max(1, Math.ceil(markdown.length / CREATE_ANSWER_PIECE));
+    for (let i = 0; i < pieces; i++) store.setMeta(`create-answer:${i}`, markdown.slice(i * CREATE_ANSWER_PIECE, (i + 1) * CREATE_ANSWER_PIECE));
+    store.setMeta('create-answer', String(pieces));
+    // Written, not yet finished: a create sent again only finishes it.
+    store.setMeta('create-written', '1');
     this.#exported = markdown;
     this.#comments?.flush();
+    return this.#finishCreate(store, input, markdown);
+  }
+
+  /** The rest of a create once its content is written: its folder, owner and projection, then `created`. */
+  async #finishCreate(store: DocStore, input: CreateDocInput, markdown: string): Promise<string> {
+    const title = input.title?.trim();
     store.setMeta('folder', input.folderId);
     store.setMeta('owner', input.ownerId);
     if (!title) this.#projections?.initializeEmpty();
     await this.#projections?.flush();
     const hash = await sha256Hex(markdown);
-    if (input.opId) {
-      store.setMeta('create-op', input.opId);
-      store.setMeta('create-hash', hash);
-    }
     store.setMeta('created', '1');
     this.#bases?.put(hash, markdown);
     return markdown;
@@ -1525,21 +1551,33 @@ export class DocDO extends YServer<SyncEnv> {
    * How far a create got, for POST /api/docs: `empty` (nothing written, so its row may go), `partial` (written, not
    * finished: a create sent again finishes it) or `created`; with the op id the create was made under.
    */
-  async createState(): Promise<{ state: 'empty' | 'partial' | 'created'; opId: string | null }> {
+  async createState(): Promise<{ state: 'empty' | 'partial' | 'created'; opId: string | null; opFingerprint: string | null }> {
     const store = await this.#ready();
     const state = store.meta('created') !== null ? 'created' : store.meta('create-written') !== null ? 'partial' : 'empty';
-    return { state, opId: store.meta('create-op') };
+    return { state, opId: store.meta('create-op') || null, opFingerprint: store.meta('create-fp') };
+  }
+
+  /** A create's first answer, kept on its own; null for a note made before it was kept. */
+  #createAnswer(store: DocStore): string | null {
+    const pieces = Number(store.meta('create-answer') ?? 0);
+    if (!pieces) return null;
+    const parts: string[] = [];
+    for (let i = 0; i < pieces; i++) {
+      const part = store.meta(`create-answer:${i}`);
+      if (part === null) return null;
+      parts.push(part);
+    }
+    return parts.join('');
   }
 
   /**
    * The created revision's export for a create sent again under `opId`, the answer it was first given; null when the
    * note was made under another op id or none, or not yet; `content` null once that export has left the base cache.
    */
-  async createdUnder(opId: string): Promise<{ content: string | null } | null> {
+  async createdUnder(opId: string, opFingerprint: string): Promise<{ content: string | null } | null> {
     const store = await this.#ready();
-    if (store.meta('created') === null || store.meta('create-op') !== opId) return null;
-    const hash = store.meta('create-hash');
-    return { content: hash ? (this.#bases?.get(hash) ?? null) : null };
+    if (store.meta('created') === null || store.meta('create-op') !== opId || store.meta('create-fp') !== opFingerprint) return null;
+    return { content: this.#createAnswer(store) };
   }
 
   /**
@@ -2187,8 +2225,13 @@ export class DocDO extends YServer<SyncEnv> {
     // The clean export after this push's comments landed, read once; and the comments it made.
     let exported: string | undefined;
     let created: PlanCreated[] = [];
-    // The note as it was, kept as a version before a push that replaces most of it or moves its blocks.
-    let before: VersionContent | undefined;
+    // The note as it was, kept as a version before a push that replaces most of it or moves its blocks: prepared when
+    // the push says it is needed, and stored in the write's own admission, so it is stored before anything lands.
+    const versions = this.#versions;
+    let before: Prepared | undefined;
+    let kept = false;
+    // Each comment's block before a push that moves blocks, so one carried into another block detaches.
+    let blocks: MovedBefore | undefined;
     const verdict = await this.#review(input, input.suggest ? 'suggester' : 'editor', (reviewer): PushVerdict => {
       const ops = this.#ops;
       if (input.opId && ops) {
@@ -2200,6 +2243,7 @@ export class DocDO extends YServer<SyncEnv> {
           return moss.contentHash === seen.answer.contentHash ? { ...seen.answer, moss } : seen.answer;
         }
         if (seen.kind === 'reused') return { ok: false, status: 409, reason: 'op-reused' };
+        if (seen.kind === 'done') return { ok: false, status: 409, reason: 'op-done' };
       }
       const once = (): PushVerdict => {
         const base = supplied ?? bases.get(input.baseHash);
@@ -2224,8 +2268,24 @@ export class DocDO extends YServer<SyncEnv> {
             const refused = this.#comments.fits(plan, this.#limits.maxComments, this.#commentRoom(store.stateBytes));
             if (refused && !refused.ok) return refused.status === 413 ? { ok: false, status: 413, reason: 'too-large', limit: 'state' } : { ok: false, status: refused.status, reason: refused.error };
           }
-          const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore: () => { before ??= this.#capture(); } }, CLI_PUSH,
-            (diff, payloads) => this.#admitServerWrite(store, diff, payloads));
+          // Called before a write that moves blocks or replaces most of the note, while the note is as it was.
+          const keepBefore = () => {
+            if (versions) before ??= versions.stage(versions.prepare(this.#capture()));
+            blocks ??= this.#comments?.blocksOfComments();
+          };
+          const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore }, CLI_PUSH, (diff, payloads) => {
+            this.#admitServerWrite(store, diff, payloads);
+            if (!before || kept || !versions) return;
+            // Thrown, the write is refused and the note stays as it was.
+            try {
+              versions.insert('auto', before, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
+            } catch (error) {
+              console.error('DocDO could not keep the note as it was before a push; the push is refused', error);
+              throw new VersionUnstored();
+            }
+            kept = true;
+            if (before.staged) store.setMeta(VERSIONS_DIRTY, '1');
+          });
           // A push is one act: what it removes is one deletion event, named for the agent or person who pushed (A§14).
           const pusher: Remover = { id: reviewer.id, name: input.presence?.name ?? input.authorName ?? reviewer.id, kind: input.presence ? 'agent' : 'user' };
           const outcome = this.#removals ? this.#removals.serverWrite(pusher, this.document, CLI_PUSH, land) : land();
@@ -2233,7 +2293,11 @@ export class DocDO extends YServer<SyncEnv> {
             return outcome.reason === 'degenerate' ? { ok: false, status: 409, reason: 'degenerate', deletedRatio: outcome.deletedRatio } : { ok: false, status: 409, reason: outcome.reason };
           }
           if (supplied !== null) bases.put(input.baseHash, supplied);
-          if (outcome.changed) this.#comments?.flush();
+          if (outcome.changed) {
+            // Before the file's markers place comments, so a comment the file puts in a moved block stays where it says.
+            if (blocks) this.#comments?.followMoved(blocks);
+            this.#comments?.flush();
+          }
           // On the text just landed, in the same write: a marker cannot meet other words or another picture meanwhile.
           if (split) {
             exported = this.#export();
@@ -2255,6 +2319,7 @@ export class DocDO extends YServer<SyncEnv> {
           return { ok: true, applied: outcome.applied, failedHunks: outcome.failedHunks };
         } catch (error) {
           if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
+          if (error instanceof VersionUnstored) return { ok: false, status: 503, reason: 'unstored' };
           if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
           throw error;
         }
@@ -2265,24 +2330,17 @@ export class DocDO extends YServer<SyncEnv> {
         const moss = files(exported);
         verdict = { ...verdict, moss, contentHash: moss.contentHash, ...(held.length ? { held } : {}) };
       }
-      // Stored in the turn that landed the change, so an answer is never lost while its change stays; a push with
-      // comments is stored even when it changed nothing, so sent again later it does not merge against a newer note. The
-      // files are not stored, only the hash they had, nor what the bell needs.
-      if (input.opId && ops && verdict.ok && (landed.changed || withComments)) {
+      // Every success, in the turn that landed it, so an answer is never lost while its change stays; one that changed
+      // nothing too, so a retry never lands it after later edits. The files are not stored, only the hash they had, nor
+      // what the bell needs.
+      if (input.opId && ops && verdict.ok) {
         const { moss: _files, ...stored } = verdict;
         void _files;
         ops.put(input.opId, reviewer.id, fingerprint, stored);
       }
       return verdict.ok && created.length ? { ...verdict, created } : verdict;
     });
-    if (landed.changed && before && this.#versions) {
-      try {
-        await this.#versions.add('auto', before, { authorIds: [], at: Date.now(), createdBy: null, dedupe: true });
-        await this.#versionsChanged();
-      } catch (error) {
-        console.error('DocDO could not keep the note as it was before a push', error);
-      }
-    }
+    if (kept) await this.#versionsChanged();
     if (landed.changed && input.presence) this.#showAgent(input.presence);
     if (landed.changed && !input.suggest) await this.#autoVersion(store, input.reviewer.id);
     return verdict;

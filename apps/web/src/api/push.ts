@@ -137,6 +137,7 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
   switch (verdict.reason) {
     case 'base-missing': return answer({ ok: false, reason: 'base-missing' }, 409);
     case 'op-reused': return answer({ ok: false, reason: 'op-reused' }, 409);
+    case 'op-done': return answer({ ok: false, reason: 'op-done' }, 409);
     case 'degenerate': return answer({ ok: false, reason: 'degenerate', deletedRatio: verdict.deletedRatio ?? 1 }, 409);
     case 'too-large': return tooLarge(verdict.limit ?? 'state');
     case 'suggest-refused': return answer({ ok: false, reason: 'suggest-refused', message: verdict.message ?? 'the suggestion was refused' }, 409);

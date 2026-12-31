@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2c0a0bab-4894-4e21-a03c-ef30a5c0fe7d",
+  "id": "ff5cc4d3-2906-4a93-9ddc-7cc11a87d29d",
   "prevId": "b759bfc5-6b64-4b3c-a916-d9c55237ef25",
   "tables": {
     "access_epochs": {
@@ -833,13 +833,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "comments_at": {
-          "name": "comments_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "deleted_at": {
           "name": "deleted_at",
           "type": "integer",
@@ -878,6 +871,24 @@
             "deleted_at"
           ],
           "isUnique": false
+        },
+        "docs_owner_live_updated_idx": {
+          "name": "docs_owner_live_updated_idx",
+          "columns": [
+            "owner_user_id",
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "deleted_at IS NULL"
+        },
+        "docs_folder_live_updated_idx": {
+          "name": "docs_folder_live_updated_idx",
+          "columns": [
+            "folder_id",
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "deleted_at IS NULL"
         },
         "docs_folder_filename_unique": {
           "name": "docs_folder_filename_unique",
