@@ -27,6 +27,8 @@ import {
 } from './tableUiState';
 import { getTableUiOwnerId } from './tableUiOwner';
 import { TABLE_MIN_COLUMN_WIDTH_PX } from './TableColumnLayoutPlugin';
+// moss-multi seam: sheet-stack (docs/design/sheet-page.md)
+import { isStackedSheetTable, sheetResizeHandles } from '@moss-multi/host/sheet/fit';
 
 const HANDLE_HITBOX_WIDTH_PX = 24;
 const HANDLE_GRIP_HEIGHT_PX = 48;
@@ -263,12 +265,13 @@ const buildDragPreviewHandles = (dragState: DragState): ResizeHandle[] => {
     dragState.currentWidths
   );
   if (!viewportRect) {
-    return previewHandles;
+    return sheetResizeHandles(dragState.tableElement, previewHandles); // moss-multi seam: sheet-widths (docs/design/sheet-page.md)
   }
 
-  return previewHandles.filter(
+  // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table fills the page, so its right edge has nothing to drag
+  return sheetResizeHandles(dragState.tableElement, previewHandles.filter(
     (handle) => handle.left >= viewportRect.left && handle.left <= viewportRect.right
-  );
+  ));
 };
 
 export function TableColumnResizePlugin(): JSX.Element | null {
@@ -304,7 +307,8 @@ export function TableColumnResizePlugin(): JSX.Element | null {
       }
 
       const tableElement = resolveTableElement(editor.getElementByKey(tableKey));
-      if (!tableElement) {
+      // moss-multi seam: sheet-stack (docs/design/sheet-page.md): a stacked Sheet has one column and no edges to drag
+      if (!tableElement || isStackedSheetTable(tableElement)) {
         clearVisibleHandles();
         return;
       }
@@ -322,7 +326,8 @@ export function TableColumnResizePlugin(): JSX.Element | null {
       }
 
       activeTableKeyRef.current = tableKey;
-      setHandles(buildResizeHandles(tableRect, widths, getTableViewportRect(tableElement)));
+      // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table fills the page, so its right edge has nothing to drag
+      setHandles(sheetResizeHandles(tableElement, buildResizeHandles(tableRect, widths, getTableViewportRect(tableElement))));
     },
     [clearVisibleHandles, editor]
   );
@@ -399,11 +404,12 @@ export function TableColumnResizePlugin(): JSX.Element | null {
         return;
       }
 
-      const startHandles = buildResizeHandles(
+      // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table fills the page, so its right edge has nothing to drag
+      const startHandles = sheetResizeHandles(source.tableElement, buildResizeHandles(
         source.tableElement.getBoundingClientRect(),
         widths,
         getTableViewportRect(source.tableElement)
-      );
+      ));
       dragStateRef.current = {
         edge: source.edge,
         columnIndex: source.columnIndex,
@@ -470,13 +476,14 @@ export function TableColumnResizePlugin(): JSX.Element | null {
       const nextWidths = resizeColumns(widths, handle.edge, handle.columnIndex, deltaX);
       const handleLabel = event.currentTarget.getAttribute('aria-label');
       commitColumnWidths(tableElement, tableKey, nextWidths);
-      setHandles(
+      // moss-multi seam: sheet-widths (docs/design/sheet-page.md): a Sheet's table fills the page, so its right edge has nothing to drag
+      setHandles(sheetResizeHandles(tableElement,
         buildResizeHandles(
           tableElement.getBoundingClientRect(),
           nextWidths,
           getTableViewportRect(tableElement)
         )
-      );
+      ));
       requestAnimationFrame(() => {
         showHandlesForTable(tableKey);
         requestAnimationFrame(() => {

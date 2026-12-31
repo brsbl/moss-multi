@@ -58,7 +58,8 @@ export function project(docId: string, model: CommentsModel): Record<string, Pro
       author: record.author,
       authorLabel: authorLabel(docId, record.author),
       reactions: record.reactions ?? {},
-      ...(anchor ? { detached: anchor.status !== 'anchored', quote: anchor.quote } : {}),
+      // A comment on a picture is left on no words: it names the picture instead (comments.md §15).
+      ...(anchor ? { detached: anchor.status !== 'anchored', quote: record.pictureLabel || anchor.quote } : {}),
     };
   }
   return out;

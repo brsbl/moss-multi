@@ -15,14 +15,21 @@ import {
 import { handBack as hold, type HeldCause } from './held.ts';
 import { kept } from './kept.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
+import { areaRect, draftArea, draftKeyOf, draftPicture, pictureElement, startPick, subscribeAreas } from './areas.ts';
+import { pictureAreasOn } from './areas-switch.ts';
 import {
-  commentsAtPoint, isShared, noteBound, painterOf, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint, trackCommentHover,
+  commentsAtPoint, isShared, noteBound, painterOf, pictureChangedFor, setActive, setHover, sharedDocOf, smallest, subscribeAnyPaint,
+  subscribePaint, trackCommentHover,
 } from './paint.ts';
 import { myPrincipalId } from './people.ts';
 
 export { commentsAtPoint, isShared as bound, setActive, setHover, subscribePaint, trackCommentHover };
-export { carrying, editNeedsSave, onDraftFailed };
+export { carrying, draftKeyOf, editNeedsSave, onDraftFailed };
 export { followOpen, heldControl, lostUnder, stillConfirming } from './held.ts';
+
+/** An open area's edge (§15): pressing or focusing it reshapes the open thread's area, so it is not a click away. */
+export const areaControl = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest('[data-area-edge]') !== null;
 export type { Completion, DraftSlot };
 
 /** Whether an editor in this tab is bound to `noteId`, as React state (a binding's start and end both repaint). */
@@ -73,8 +80,30 @@ export function createFromCommand(editor: LexicalEditor, payload: { text: string
     ? $mintNode(painter.binding, nodeKey)
     : ((target && 'text' in target ? target.text : null) ?? mintCurrent(editor, painter.binding));
   if (!minted) return false;
-  createComment(painter.docId, painter.binding.doc, minted, payload.text);
+  createComment(painter.docId, painter.binding.doc, minted, payload.text, nodeKey ? draftArea(editor, nodeKey) : undefined, nodeKey ? draftPicture(editor, nodeKey) : undefined);
   if (!nodeKey && editor.isEditable()) editor.update($collapseToFocus);
+  return true;
+}
+
+/**
+ * Whether thread `id` of `noteId` covers part of a picture that was replaced after its area was drawn (comments.md
+ * §15): its card says so.
+ */
+export function usePictureChanged(noteId: string, id: string | undefined): boolean {
+  return useSyncExternalStore(subscribeAreas, () => (id ? pictureChangedFor(noteId, id) : false), () => false);
+}
+
+/**
+ * OPEN_BLOCK_COMMENT_COMMAND's seam (comments.md §15): Add comment on a picture's bar, in a bound note, first waits
+ * on the picture for a click (the whole picture, as today) or a drag (an area); `reopen` then opens moss's comment
+ * box. True when the command waits for that pick; false lets moss open the box now (any other block, an unbound
+ * editor, or the pick's own reopen).
+ */
+export function pickPictureArea(editor: LexicalEditor, payload: { nodeKey: string; picked?: boolean }, reopen: () => void): boolean {
+  if (payload.picked || !pictureAreasOn() || !isShared(editor) || !painterOf(editor)) return false;
+  const block = editor.getRootElement()?.querySelector<HTMLElement>(`[data-block-decorator-key="${CSS.escape(payload.nodeKey)}"]`);
+  if (!block || !block.querySelector('[data-picture-areas]') || !pictureElement(block)) return false;
+  startPick(editor, payload.nodeKey, reopen);
   return true;
 }
 
@@ -112,7 +141,10 @@ export function targets(editor: LexicalEditor): { commentId: string; top: number
   for (const [commentId, entry] of painter.painted) {
     const element = entry.block ?? (entry.ranges[0]?.startContainer.parentElement ?? null);
     if (element?.closest('.heading-collapsed-content')) continue;
-    const rect = entry.block ? entry.block.getBoundingClientRect() : entry.ranges[0]?.getClientRects()[0];
+    // A comment on part of a picture stands at its area's height (comments.md §15).
+    const rect = entry.block
+      ? ((entry.area && areaRect(entry.block, entry.area)) || entry.block.getBoundingClientRect())
+      : entry.ranges[0]?.getClientRects()[0];
     if (!rect || rect.height === 0) continue;
     out.push({ commentId, top: rect.top - origin });
   }
@@ -128,10 +160,37 @@ export function anchorTarget(editor: LexicalEditor, commentId: string): { elemen
 }
 
 /** Block comments on the decorator `nodeKey` (a click on a commented block opens its newest thread). */
-export function commentsOnDecorator(editor: LexicalEditor, nodeKey: string): string[] {
+export function commentsOnDecorator(editor: LexicalEditor, nodeKey: string, at?: { clientX: number; clientY: number }): string[] {
   const painter = painterOf(editor);
   if (!painter) return [];
-  return [...painter.painted].filter(([, entry]) => entry.block && entry.key === nodeKey).map(([id]) => id);
+  const on = [...painter.painted].filter(([, entry]) => entry.block && entry.key === nodeKey);
+  if (!at) return on.map(([id]) => id);
+  // A click on a picture opens the smallest area under it, or else the comments on the whole picture (§15).
+  const part = smallest(on.flatMap(([id, entry]) => {
+    const rect = entry.area && entry.block ? areaRect(entry.block, entry.area) : null;
+    return rect && at.clientX >= rect.left && at.clientX <= rect.right && at.clientY >= rect.top && at.clientY <= rect.bottom ? [{ id, rect }] : [];
+  }));
+  if (part) return [part];
+  return on.filter(([, entry]) => !entry.area).map(([id]) => id);
+}
+
+/** About how wide moss's thread card opens (CommentPopover), to tell whether it would cover a part of a picture. */
+const CARD_WIDTH = 360;
+/** The least room under a part for the card to open there rather than where moss puts it. */
+const CARD_ROOM = 220;
+
+/**
+ * Where a gutter icon's thread card opens (CommentUIWrapper): moss's place, under the icon, unless that covers the
+ * part of the picture the comment is on, as in a narrow panel or on a phone; then just below the part, when there is
+ * room for the card there (comments.md §15).
+ */
+export function clearOfArea(editor: LexicalEditor, id: string, icon: DOMRect): DOMRect {
+  const entry = painterOf(editor)?.painted.get(id);
+  const rect = entry?.area && entry.block ? areaRect(entry.block, entry.area) : null;
+  if (!rect || typeof window === 'undefined') return icon;
+  const covers = icon.right - CARD_WIDTH < rect.right && icon.bottom < rect.bottom;
+  const room = window.innerHeight - rect.bottom >= CARD_ROOM;
+  return covers && room ? new DOMRect(icon.x, rect.bottom + 4, icon.width, 0) : icon;
 }
 
 /** A detached thread has no place in the text; its popover opens at the top of the note's text column. */

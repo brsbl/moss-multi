@@ -94,6 +94,9 @@ declare module '@moss/shared/state/note-atoms' {
   export const noteIdsAtom: PrimitiveAtom<Set<string>>;
   export function noteCommentsMapAtom(noteId: string): PrimitiveAtom<Record<string, NoteComment>>;
   export function commentDirtySignalAtom(noteId: string): PrimitiveAtom<number>;
+  export function applyCommentDeletion(map: Record<string, NoteComment>, commentId: string, scope: 'comment' | 'thread'): {
+    map: Record<string, NoteComment>; changed: boolean; removedAnchorIds: string[];
+  };
 }
 
 declare module '@moss/shared/state/atoms' {

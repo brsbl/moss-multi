@@ -6,9 +6,11 @@
 // whose thread is gone, or whose parent id holds another record than the one it was sent under, is not kept for any
 // reply box: its text is offered back to the person (held.ts).
 import type { Anchor } from '@moss-multi/core/anchor-frame';
+import type { PictureArea } from '@moss-multi/protocol/picture-area';
 import type { Doc } from 'yjs';
 import { shareToken } from '../media/web-asset-url.ts';
 import { refuseInput } from '../refusal.ts';
+import { holdShape, PENDING_PICTURE, settleShape } from './areas.ts';
 import { handBack, sameRecord, type Stamped } from './held.ts';
 import { kept as onDevice } from './kept.ts';
 import type { Minted } from './mint.ts';
@@ -36,16 +38,21 @@ const REFUSED: Record<string, string> = {
   'rate-limited': "You're commenting faster than this note allows. Try again in a minute.",
   'not-author': 'Only its author can change this comment.',
   'too-many-reactions': 'This comment has as many reactions as it can hold.',
+  'not-a-picture': 'That picture is no longer there, so the comment was not changed.',
+  'bad-area': "That part of the picture couldn't be used. Try again.",
+  'picture-changed': 'The picture was replaced while you were marking it, so nothing was saved. Your words are kept: mark the part again.',
   unauthenticated: 'Sign in to comment.',
   forbidden: "You can't comment on this note.",
 };
 const FAILED = "Your comment couldn't be saved. Try again.";
 
-async function post(path: string, body: unknown, method = 'POST'): Promise<{ ok: boolean; error?: string }> {
+async function post(path: string, body: unknown, method = 'POST', keepalive = false): Promise<{ ok: boolean; error?: string }> {
   const share = shareToken();
   try {
     const response = await fetch(path, {
       method,
+      // A save made as the page goes (a reshape's last nudge on pagehide) outlives the page.
+      ...(keepalive ? { keepalive: true } : {}),
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json', accept: 'application/json', ...(share ? { 'x-moss-share': share } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -75,6 +82,8 @@ export type DraftSlot = 'root' | `reply:${string}` | `edit:${string}`;
  */
 export interface Draft {
   id: string; text: string; anchor?: Minted; parentId?: string; failed?: string; done: Promise<Completion>;
+  /** The part of the picture a root covers (comments.md §15), kept with the draft so a retry covers it too. */
+  area?: PictureArea;
   /** A reply's: the record under `parentId` when it was sent (comments.md §12), to tell it from another one later. */
   under?: { doc: Doc; record: Stamped | undefined };
 }
@@ -214,14 +223,19 @@ async function send(docId: string, doc: Doc, id: string, body: Record<string, un
 }
 
 const sameAnchor = (a: Minted, b: Minted) => a.kind === b.kind && a.start === b.start && a.end === b.end;
+const sameArea = (a: PictureArea | undefined, b: PictureArea | undefined) =>
+  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
+
+/** A part as sent: with the key of the picture it was drawn on, so a picture replaced meanwhile refuses it. */
+const drawn = (area: PictureArea, drawnOn: string | undefined) => (drawnOn ? { ...area, picture: drawnOn } : area);
 
 /**
  * Creates a root comment on `minted`; it paints at once. A resubmit of the same text on the same anchor is the same
  * comment: one still in flight is not sent again, and a failed one is retried under its proposed id, so a write whose
  * answer was lost lands once. Any other text is a new comment, and replaces the anchor's failed drafts.
  */
-export function createComment(docId: string, doc: Doc, minted: Minted, text: string): string {
-  const onAnchor = (draft: Draft) => draft.anchor !== undefined && sameAnchor(draft.anchor, minted);
+export function createComment(docId: string, doc: Doc, minted: Minted, text: string, area?: PictureArea, drawnOn?: string): string {
+  const onAnchor = (draft: Draft) => draft.anchor !== undefined && sameAnchor(draft.anchor, minted) && sameArea(draft.area, area);
   const same = held(docId, 'root').filter((draft) => onAnchor(draft) && draft.text === text);
   const inFlight = same.find((draft) => draft.failed === undefined);
   if (inFlight) {
@@ -230,11 +244,40 @@ export function createComment(docId: string, doc: Doc, minted: Minted, text: str
   }
   const id = same[0]?.id ?? crypto.randomUUID();
   const anchor: Anchor = { kind: minted.kind, start: minted.start, end: minted.end, status: 'anchored', quote: minted.quote };
-  modelFor(doc).addPending(id, pendingRecord(text), anchor);
-  submit(docId, 'root', { id, text, anchor: minted }, () =>
-    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote } }), onAnchor);
+  // A pending area has no picture key yet: it paints as drawn, never as "picture changed".
+  modelFor(doc).addPending(id, { ...pendingRecord(text), ...(area ? { area: { ...area, picture: PENDING_PICTURE } } : {}) }, anchor);
+  submit(docId, 'root', { id, text, anchor: minted, ...(area ? { area } : {}) }, () =>
+    send(docId, doc, id, { text, anchor: { kind: minted.kind, start: minted.start, end: minted.end, quote: minted.quote }, ...(area ? { area: drawn(area, drawnOn) } : {}) }), onAnchor);
   return id;
 }
+
+/**
+ * Changes the part of the picture the caller's own comment covers (comments.md §15). The new shape shows at once and
+ * stays until the record has it; a refused save puts the stored one back and says why.
+ */
+export function reshapeArea(docId: string, id: string, area: PictureArea, drawnOn?: string): Promise<Completion> {
+  const generation = holdShape(docId, id, area);
+  // Reshapes of one comment go out one at a time, in the order they were made, as its edits do: the server keeps the
+  // last to arrive, so an older shape never lands after a newer one.
+  const key = docId + '\n' + id;
+  const before = reshapeTail.get(key);
+  const done = (async (): Promise<Completion> => {
+    if (before) await before;
+    const result = await post(commentPath(docId, id), { area: drawn(area, drawnOn) }, 'PATCH', true);
+    if (result.ok) return { ok: true };
+    settleShape(docId, id, generation);
+    refuseInput(REFUSED[result.error ?? ''] ?? "That comment couldn't be changed. Try again.");
+    return { ok: false, error: result.error ?? 'failed' };
+  })();
+  reshapeTail.set(key, done);
+  void done.then(() => {
+    if (reshapeTail.get(key) === done) reshapeTail.delete(key);
+  });
+  return done;
+}
+
+/** Each comment's last reshape save, which the next one waits for. */
+const reshapeTail = new Map<string, Promise<Completion>>();
 
 /** The failed drafts a reply box holds (it was offered their text), per thread, while its submit runs: `carrying`. */
 const carried = new Map<string, ReadonlySet<string>>();

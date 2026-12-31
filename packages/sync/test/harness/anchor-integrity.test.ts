@@ -102,7 +102,8 @@ describe('T4.0 never-jump: a comment stays orphaned or on its own text @p:tech-3
     client.transact(() => {
       const swap = new Y.XmlElement(image.nodeName);
       for (const [key, value] of Object.entries(image.getAttributes())) swap.setAttribute(key, value as never);
-      swap.setAttribute('src' as never, 'two.png' as never);
+      // Another picture: another file (ImageNode's `__src`), so its comment is not the swapped one's to follow.
+      swap.setAttribute('__src' as never, 'two.png' as never);
       parent.delete(index, 1);
       parent.insertEmbed(index, swap);
     });
