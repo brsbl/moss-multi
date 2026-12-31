@@ -678,7 +678,17 @@ describe('an agent edits a table of dropped pictures while someone types beside 
       expect(exported(ben), `${where}: both see the same`).toBe(merged);
       const marks = merged.split(MARK).length - 1;
       expect(marks, `${where}: her words at most once`).toBeLessThanOrEqual(1);
-      expect(merged.replace(/(?<=[^\s|]) Typed offline/g, '').split(`${MARK}\\n\\n`).join('\\n').split(MARK).join(''), `${where}: the rest is the push's`).toBe(landed ? next : base);
+      // A cell the agent cleared while she typed in it keeps her words (the keep rule, T9.57), in a line of their own
+      // before the agent's empty one.
+      // A row or column the agent removed while she typed in one of its cells keeps that cell (the keep rule, T9.57): alone
+      // on a line of its own, or one past the row's width.
+      const width = cellsOfLine(merged.split('\n').find((line) => line.startsWith('| ---')) ?? '').length;
+      const rest = merged.split('\n').flatMap((line) => {
+        if (!line.includes(MARK) || !line.startsWith('|') || cellsOfLine(line).length === width) return [line];
+        const cells = cellsOfLine(line).filter((cell) => !cell.includes(MARK));
+        return cells.length ? [lineOf(cells)] : [];
+      }).join('\n');
+      expect(rest.replace(/(?<=[^\s|]) Typed offline/g, '').split(`${MARK}\\n\\n`).join('\\n').split(`${MARK}\\n`).join('').split(MARK).join(''), `${where}: the rest is the push's`).toBe(landed ? next : base);
       const mLines = merged.split('\n');
       const body = mLines.slice(mLines.findIndex((line) => line.startsWith('| ---')) + 1).map(cellsOfLine);
       const found = body.flatMap((cells, r) => cells.flatMap((value, c) => (value.includes(MARK) ? [[r, c]] : [])));
