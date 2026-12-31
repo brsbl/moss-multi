@@ -94,8 +94,9 @@ export function askArrival(url: string, near: () => boolean, timeoutMs: number, 
   schedulePump();
   return () => {
     if (!mine.waiters.delete(waiter) || mine.waiters.size > 0) return;
-    if (mine.controller) mine.controller.abort();
-    else if (checks.get(url) === mine) checks.delete(url);
+    // Out of the map at once: a picture asking for the same file next starts its own check, not this cancelled one.
+    if (checks.get(url) === mine) checks.delete(url);
+    mine.controller?.abort();
   };
 }
 

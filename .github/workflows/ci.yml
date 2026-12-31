@@ -180,6 +180,12 @@ jobs:
           GOLDEN_OUT: ${{ runner.temp }}/converter-goldens
           # The last closed milestone: bridge-inventory and hide-registry entries staged to it fail (A§9).
           TRACE_MILESTONE: ${{ needs.plan.outputs.trace_milestone }}
+      # A Sheet this build stores, with comments, edited and pushed to by the server the live site ran before Sheets:
+      # every word, picture and comment kept (scripts/ci/sheet-way-back.mjs).
+      - name: A Sheet going back
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node scripts/ci/sheet-way-back.mjs
+        timeout-minutes: 10
       # A board with a comment on part of a picture, edited with the switch off and by the build before the switch:
       # every word, picture, comment and part kept (scripts/ci/picture-areas-way-back.mjs).
       - name: Comments on part of a picture going back
@@ -383,6 +389,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # j07-frame-bb-plugin runs Moss Next, the client as a bb plugin; it is packaged while the checkout is still clean.
+      - name: Package Moss Next
+        if: ${{ matrix.group == 'frame' || matrix.group == 'all' }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pnpm build:bb-plugin --out "$RUNNER_TEMP/moss-next"
+          echo "MOSS_NEXT_PACKAGE=$RUNNER_TEMP/moss-next" >> "$GITHUB_ENV"
       # j18 runs the built moss-multi CLI against the stack.
       - name: Build the CLI
         run: pnpm --filter @moss-multi/cli build

@@ -7,6 +7,7 @@
     "./doc-fields": "./src/doc-fields.ts",
     "./filenames": "./src/filenames.ts",
     "./frontmatter": "./src/frontmatter.ts",
+    "./colon-values": "./src/colon-values.ts",
     "./text-diff": "./src/text-diff.ts",
     "./history-diff": "./src/history-diff.ts",
     "./merge": "./src/merge.ts",

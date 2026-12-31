@@ -13,12 +13,15 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
    COMMAND_PRIORITY_NORMAL,
    PASTE_COMMAND,
    type LexicalEditor
-@@ -24,40 +21,19 @@ import { $createVideoNode } from '../nodes/VideoNode';
+@@ -24,40 +21,22 @@ import { $createVideoNode } from '../nodes/VideoNode';
  import { isYouTubeUrl } from '../utils/video-url';
  import { useCurrentNoteId } from '../CurrentNoteIdContext';
  import { imagesApi } from '../../api/electron';
 +// moss-multi seam: held-insertion (A§16)
 +import { $holdMediaInsertion, type HeldInsertionPoint } from '@moss-multi/host/media/held-insertion';
++// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
++import { pasteIntoSheet } from '@moss-multi/host/sheet/fill';
++import { pastedFileInput } from '@moss-multi/host/media/uploads';
  
  const VIDEO_MIME_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
  
@@ -62,7 +65,27 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  }
  
  function collectClipboardFiles(clipboardData: DataTransfer): File[] {
-@@ -121,7 +97,27 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -117,11 +96,47 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+       // Check for video files in clipboard
+       const files = collectClipboardFiles(clipboardData);
+       if (files.length > 0 && noteId) {
++        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): several media pasted on a Sheet's table go one per
++        // cell, in order, from the cell held, each uploading as the picker's files do (the file itself) and landing as it
++        // finishes; leaving the note stops the rest
++        const media = files.filter((file) => VIDEO_MIME_TYPES.includes(file.type) || file.type.startsWith('image/'));
++        if (pasteIntoSheet(editor, event as ClipboardEvent, media, async (file, signal) => {
++          const isVideo = VIDEO_MIME_TYPES.includes(file.type);
++          const result = await imagesApi.save.invoke(
++            pastedFileInput(file, file.name || (isVideo ? 'video.mp4' : 'screenshot.png'), noteId, signal)
++          );
++          if (!result?.relativePath) return null;
++          return () => isVideo
++            ? $createVideoNode(result.relativePath, file.name)
++            : $createImageNode(result.relativePath, file.name || 'Screenshot');
++        })) {
++          return true;
++        }
+         const videoFile = Array.from(files).find(f => VIDEO_MIME_TYPES.includes(f.type));
          if (videoFile) {
            // Electron exposes .path on File objects
            const filePath = (videoFile as File & { path?: string }).path;
@@ -91,7 +114,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  
            event.preventDefault();
            (event as ClipboardEvent).stopPropagation();
-@@ -140,7 +136,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -140,7 +155,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
              });
            }).catch((err) => {
              console.warn('[VideoPastePlugin] Failed to copy video file:', err);
@@ -100,7 +123,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  
            return true;
          }
-@@ -148,16 +144,17 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -148,16 +163,17 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
          // Check for image files in clipboard (e.g., screenshot paste)
          const imageFile = Array.from(files).find(f => f.type.startsWith('image/'));
          if (imageFile) {
@@ -122,7 +145,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
                data: base64Data,
                filename: imageFile.name || 'screenshot.png',
                mimeType: imageFile.type || 'image/png',
-@@ -176,7 +173,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -176,7 +192,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
              });
            }).catch((err) => {
              console.warn('[VideoPastePlugin] Failed to read pasted image:', err);

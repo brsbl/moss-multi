@@ -14,24 +14,27 @@ diff --git a/packages/shared/src/components/layout/NotesListPanel.tsx b/packages
  
  export interface NotesListPanelProps {
    className?: string;
-@@ -11,6 +15,8 @@ export interface NotesListPanelProps {
+@@ -11,6 +15,10 @@ export interface NotesListPanelProps {
    titleAlign?: 'left' | 'center';
    headerContent?: React.ReactNode;
    onCreateNote?: () => void;
 +  /** moss-multi seam: vault-name (T9.31): the folder "+ Note" creates in */
 +  newNoteFolder?: string;
++  /** moss-multi seam: sheet-page (docs/design/sheet-page.md): a menu at the right of "+ Note" (Note, Sheet) */
++  newNoteMenu?: React.ReactNode;
    /** Called when the collapse button is clicked */
    onCollapse?: () => void;
    showSearch?: boolean;
-@@ -57,6 +63,7 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
+@@ -57,6 +65,8 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
        titleAlign = 'left',
        headerContent,
        onCreateNote,
 +      newNoteFolder, // moss-multi seam: vault-name (T9.31)
++      newNoteMenu, // moss-multi seam: sheet-page
        onCollapse,
        showSearch = true,
        alwaysExpandSearch = false,
-@@ -80,6 +87,7 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
+@@ -80,6 +90,7 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
      const searchInputRef = React.useRef<HTMLInputElement>(null);
      const pendingSearchFocusRef = React.useRef(false);
      const [isSearchExpanded, setIsSearchExpanded] = React.useState(false);
@@ -39,17 +42,19 @@ diff --git a/packages/shared/src/components/layout/NotesListPanel.tsx b/packages
  
      // Compute effective expanded state for rendering and callbacks
      const effectivelyExpanded = alwaysExpandSearch || isSearchExpanded;
-@@ -274,6 +282,9 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
+@@ -274,6 +285,11 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
                <div className="flex min-w-0 items-center gap-3">
                  {headerContent}
                  {onCreateNote ? (
-+                  /* moss-multi seam: vault-name (T9.31) */
++                  /* moss-multi seam: sheet-page (docs/design/sheet-page.md): the menu sits over the button's right end */
++                  <div className="relative flex min-w-0 flex-1">
++                  {/* moss-multi seam: vault-name (T9.31) */}
 +                  <Tooltip disabled={!newNoteHint}>
 +                  <TooltipTrigger asChild>
                    <button
                      type="button"
                      onClick={onCreateNote}
-@@ -284,10 +295,16 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
+@@ -284,10 +300,18 @@ export const NotesListPanel = React.forwardRef<NotesListPanelHandle, NotesListPa
                        <Plus className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                        Note
                      </span>
@@ -66,6 +71,8 @@ diff --git a/packages/shared/src/components/layout/NotesListPanel.tsx b/packages
 +                  </TooltipTrigger>
 +                  {newNoteHint ? <TooltipContent side="bottom">{newNoteHint}</TooltipContent> : null}
 +                  </Tooltip>
++                  {newNoteMenu}
++                  </div>
                  ) : null}
                  <div className="flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-surface-glass-border bg-surface-raised-control px-1 shadow-none">
                    {topContent}
