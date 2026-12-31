@@ -31,7 +31,7 @@ import { handleInviteLinks } from './invites.ts';
 import { handleLinks } from './links.ts';
 import { handleMembers, type MembersEnv } from './members.ts';
 import { restoreDoc, trashDoc } from './trash.ts';
-import { handlePush, PUSH_ROUTE } from './push.ts';
+import { handleMossFiles, handlePush, MOSS_ROUTE, PUSH_ROUTE } from './push.ts';
 import { handleVersions, VERSIONS_ROUTE } from './versions.ts';
 import { handleRemovals, REMOVALS_ROUTE } from './removals.ts';
 import { NO_STORE, notFound, parseJsonObject, readCapped, readJsonObject, refuse, unauthenticated } from './respond.ts';
@@ -284,16 +284,17 @@ async function listDocs(request: Request, env: DocsEnv): Promise<Response> {
   const db = createDb(env.DB);
   const folders = await accessibleFolders(db, principal);
   const vaultOfFolder = new Map(folders.map((folder) => [folder.id, folder.vaultId]));
-  // `changedSince`: only docs whose content changed at or after it (ms), for a client that keeps up; `next` is the
-  // value to send next time. It runs CHANGED_SINCE_MARGIN_MS behind now, since a doc's updated_at is written a little
-  // after the edit it stamps; a client sees a doc again rather than miss it. A doc moved, shared or put in Trash
+  // `changedSince`: only docs whose content or comments changed at or after it (ms), for a client that keeps up; `next`
+  // is the value to send next time. `commentsAt` is when a comment last changed, apart from updatedAt so a comment does
+  // not make a note look edited. It runs CHANGED_SINCE_MARGIN_MS behind now, since either time is written a little
+  // after the change it stamps; a client sees a doc again rather than miss it. A doc moved, shared or put in Trash
   // without an edit is not listed: a full listing finds those.
   const since = new URL(request.url).searchParams.get('changedSince');
   if (since !== null && !/^\d{1,15}$/.test(since)) return json({ error: 'bad-request', message: 'changedSince is a time in ms' }, 400, NO_STORE);
   const next = Date.now() - CHANGED_SINCE_MARGIN_MS;
   const rows = (await accessibleDocs(db, principal, folders, null, since === null ? null : Number(since))).map((doc) => ({
     id: doc.id, title: doc.title, filename: doc.filename, folderId: doc.folderId, vaultId: vaultOfFolder.get(doc.folderId) ?? null,
-    role: doc.role, createdAt: doc.createdAt, updatedAt: doc.updatedAt,
+    role: doc.role, createdAt: doc.createdAt, updatedAt: doc.updatedAt, ...(doc.commentsAt !== null ? { commentsAt: doc.commentsAt } : {}),
   })).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   return json({ docs: rows, next }, 200, NO_STORE);
 }
@@ -489,6 +490,8 @@ export async function handleDocs(request: Request, env: DocsEnv): Promise<Respon
   if (suggestion) return handleSuggestion(request, env, suggestion[1], suggestion[2], suggestion[3] as 'preview' | 'accept' | 'reject' | 'withdraw');
   const pushed = PUSH_ROUTE.exec(pathname);
   if (pushed) return handlePush(request, env, pushed[1]);
+  const moss = MOSS_ROUTE.exec(pathname);
+  if (moss) return handleMossFiles(request, env, moss[1]);
   const content = CONTENT.exec(pathname);
   if (content) return only('GET', request, () => readContent(request, env, content[1]));
   const instance = INSTANCE.exec(pathname);

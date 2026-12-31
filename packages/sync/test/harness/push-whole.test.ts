@@ -315,6 +315,7 @@ describe('a create that stopped part way', () => {
         if (failing) throw new Error('the projection write failed');
       },
       touch: async () => undefined,
+      commented: async () => undefined,
     });
   }
 

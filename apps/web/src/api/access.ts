@@ -451,7 +451,7 @@ export async function accessibleDocs(db: Db, principal: Principal, folders: Awai
   const folderIds = folders.map((folder) => folder.id);
   const ownerId = actingUserId(principal);
   const rows = await db.select().from(docs).where(and(isNull(docs.deletedAt), only ? inJson(docs.id, only) : undefined,
-    changedSince !== null ? gte(docs.updatedAt, changedSince) : undefined, or(
+    changedSince !== null ? or(gte(docs.updatedAt, changedSince), gte(docs.commentsAt, changedSince)) : undefined, or(
     ownerId ? eq(docs.ownerUserId, ownerId) : sql`0`,
     inJson(docs.id, grants.map((grant) => grant.docId)),
     inJson(docs.folderId, folderIds),
