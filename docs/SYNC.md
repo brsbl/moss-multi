@@ -189,24 +189,56 @@ refuse one it owns.
 - Before every write the file's earlier version is kept outside the folder, with the sync's state (in
   `~/Library/Application Support/moss-multi/notes/` on macOS). `moss-multi notes versions <folder> <note.md>` lists them
   and `moss-multi notes put-back <folder> <note.md>` puts one back.
+- Before the first copy, nothing is sent until you confirm what will be. `moss-multi notes dry-run <folder>` lists every
+  note and picture it would send, with sizes, and a code; `moss-multi notes confirm <folder> <code>` confirms that exact
+  list. Until the first copy is complete the sync sends nothing else: if a note or picture outside the list appears, it
+  stops and says so. Once it is complete, the log says `first copy complete` and `notes status` shows it.
+- Notes and pictures are read and written inside the folder only: a link in it is never followed.
 
-It runs as a launchd agent with the env file from step 2. With the CLI installed as in step 1, replace
-`/path/to/notes-folder` with the folder:
+It runs as a launchd agent, with its own key in its own env file. It needs no `moss-multi login`. With the CLI
+installed as in step 1, replace `/path/to/notes-folder` with the folder:
 
-- Install and start (it starts again at every login):
+1. Make an agent key for it in Moss Next (Settings, Agents), and put it in an env file only you can read:
 
-  ```sh
-  install -m 755 ~/moss-multi-cli/moss-multi-notes.sh ~/.local/lib/moss-multi/ && mkdir -p ~/Library/Logs/moss-multi ~/Library/LaunchAgents && sed -e "s#/Users/YOU#$HOME#g" -e "s#NOTES_FOLDER#/path/to/notes-folder#" ~/moss-multi-cli/app.moss-multi.notes.plist > ~/Library/LaunchAgents/app.moss-multi.notes.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.moss-multi.notes.plist
-  ```
+   ```sh
+   install -d -m 700 ~/.config/moss-multi
+   install -m 600 /dev/null ~/.config/moss-multi/notes.env
+   ${EDITOR:-nano} ~/.config/moss-multi/notes.env
+   ```
 
-- Stop it:
+   with these two lines, the key pasted over the placeholder:
 
-  ```sh
-  launchctl bootout gui/$(id -u)/app.moss-multi.notes
-  ```
+   ```
+   MOSS_MULTI_SERVER=https://notes.example.com
+   MOSS_MULTI_API_KEY=<the agent key>
+   ```
 
-- Undo: stop it and remove the service, leaving the notes and the sync's saved versions as they are:
+2. See what the first copy would send, and confirm it with the code printed at the end:
 
-  ```sh
-  launchctl bootout gui/$(id -u)/app.moss-multi.notes 2>/dev/null; rm -f ~/Library/LaunchAgents/app.moss-multi.notes.plist ~/.local/lib/moss-multi/moss-multi-notes.sh
-  ```
+   ```sh
+   moss-multi notes dry-run /path/to/notes-folder
+   moss-multi notes confirm /path/to/notes-folder <code>
+   ```
+
+3. Install and start (it starts again at every login):
+
+   ```sh
+   install -m 755 ~/moss-multi-cli/moss-multi-notes.sh ~/.local/lib/moss-multi/ && mkdir -p ~/Library/Logs/moss-multi ~/Library/LaunchAgents && sed -e "s#/Users/YOU#$HOME#g" -e "s#NOTES_FOLDER#/path/to/notes-folder#" ~/moss-multi-cli/app.moss-multi.notes.plist > ~/Library/LaunchAgents/app.moss-multi.notes.plist && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.moss-multi.notes.plist
+   ```
+
+To stop it:
+
+```sh
+launchctl bootout gui/$(id -u)/app.moss-multi.notes
+```
+
+To undo it: stop it, remove the service, its log and its key file, and the `meta.json` files and the mark the sync
+made in the folder. The notes stay as they are. The saved earlier versions are kept, and `forget` says where; it also
+says how to revoke the key (Settings, Agents, in Moss Next), which stops it working on the server:
+
+```sh
+launchctl bootout gui/$(id -u)/app.moss-multi.notes 2>/dev/null; rm -f ~/Library/LaunchAgents/app.moss-multi.notes.plist ~/.local/lib/moss-multi/moss-multi-notes.sh ~/Library/Logs/moss-multi/notes.log ~/.config/moss-multi/notes.env; moss-multi notes forget /path/to/notes-folder
+```
+
+Once you no longer need the saved versions, `moss-multi notes forget /path/to/notes-folder --remove-versions` removes
+them.

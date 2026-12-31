@@ -265,12 +265,17 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30): For
     if (c1 < Bl.length && bx.a2b[c1]! < 0) return null;
     return [c0 === 0 ? 0 : bx.a2b[c0 - 1]! + 1, c1 >= Bl.length ? Xl.length : bx.a2b[c1]!];
   };
+  // The file's lines that are new at their place: a passage moved, not removed, is found among them. A line the file
+  // still has at its own old place (the same words in another passage, say) is not a move.
+  const matched = new Uint8Array(Xl.length);
+  for (const j of bx.a2b) if (j >= 0) matched[j] = 1;
+  const inserted = (d0: number, d1: number) => new Set(Xl.filter((_, j) => !matched[j] && (j < d0 || j >= d1)));
   const elsewhere = (lines: string[], d0: number, d1: number) => {
-    const rest = new Set([...Xl.slice(0, d0), ...Xl.slice(d1)]);
+    const rest = inserted(d0, d1);
     const words = lines.filter((l) => l.trim() !== '');
     return words.length > 0 && words.every((l) => rest.has(l));
   };
-  const Xset = new Set(Xl);
+  const newInX = inserted(0, 0);
   const Bset = new Set(Bl);
   const from = Math.max(1, known.length - recent);
   for (let i = from; i < known.length; i++) {
@@ -293,8 +298,10 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30): For
       const Br = Bl.slice(e0, e1);
       const Fr = Xl.slice(d[0], d[1]);
       if (same(Fr, Br)) continue;
-      const added = Bl.slice(h.b0, h.b1).filter((l) => l.trim() !== '' && !P.slice(h.a0, h.a1).includes(l));
-      if (added.length && added.every((l) => !Xset.has(l))) {
+      const addedAt = [...Array(h.b1 - h.b0).keys()].map((k) => h.b0 + k).filter((i) => Bl[i]!.trim() !== '' && !P.slice(h.a0, h.a1).includes(Bl[i]!));
+      const added = addedAt.map((i) => Bl[i]!);
+      // Dropped: gone from its own place, and not moved to a new one.
+      if (added.length && addedAt.every((i) => bx.a2b[i]! < 0 && !newInX.has(Bl[i]!))) {
         const herWords = new Set(added.join(' ').match(WORD) ?? []);
         const rework = Fr.filter((l) => l.trim() !== '' && !Bset.has(l)).some((l) => {
           const w = l.match(WORD) ?? [];
@@ -306,7 +313,11 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30): For
           continue;
         }
       }
-      if (same(Fr, Pr)) {
+      // The passage as it was, perhaps with new lines of the saver's own beside it.
+      const known = new Set([...Pr, ...Br]);
+      const solid = (xs: string[]) => xs.filter((l) => l.trim() !== '');
+      const Fc = solid(Fr).filter((l) => known.has(l));
+      if (same(Fr, Pr) || (same(Fc, solid(Pr)) && !same(Fc, solid(Br)) && Fc.length > 0)) {
         if (!elsewhere(Br, d[0], d[1])) out.push({ a0: e0, a1: e1, kind: 'putback' });
         continue;
       }

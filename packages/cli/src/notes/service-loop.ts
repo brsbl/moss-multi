@@ -3,7 +3,7 @@
 // says she left it. A file save is read half a second after the last write to it. Every pass also finds new, moved
 // and deleted notes, reads her answers to what waits, and, for notes quiet for a while, compares file and server.
 import { existsSync, lstatSync, readFileSync, watch as watchFs, type FSWatcher, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ASSET_DIR } from '@moss-multi/protocol/media';
 import type { Api } from '../api.ts';
 import { noteMedia } from '../media.ts';
@@ -13,7 +13,7 @@ import { RateLimited } from '../sync.ts';
 import { noteComments } from './comments.ts';
 import { type MediaTally, patientMedia, tallyLine } from './media-wait.ts';
 import type { RemoteDoc } from './remote.ts';
-import type { NoteHook, NoteState, NotesSync } from './service.ts';
+import { type NoteHook, type NoteState, type NotesSync, Stop } from './service.ts';
 
 export interface ServiceOptions {
   sync: NotesSync;
@@ -49,12 +49,16 @@ export class NotesService {
   /** The pictures brought in since the start, for the log. */
   readonly media: MediaTally = { startedAt: Date.now(), uploaded: 0, lastAt: null, waits: 0, waitedMs: 0 };
   #logged = 0;
+  /** Set when a note's sync stopped the service (the folder changed past what was confirmed). */
+  stopped: Stop | null = null;
   readonly #client: Api | undefined;
+  /** The pictures whose requests failed for a passing reason in the media step running now. */
+  readonly #passing = new Set<string>();
 
   constructor(options: ServiceOptions) {
     this.sync = options.sync;
     this.options = options;
-    this.#client = options.client && patientMedia(options.client, this.media, { signal: options.signal, sleep: options.sleep });
+    this.#client = options.client && patientMedia(options.client, this.media, { signal: options.signal, sleep: options.sleep, onPassing: (name) => this.#passing.add(name) });
     const raw = options.client;
     if (raw) {
       this.sync.picturesFirst = async (st, added) => {
@@ -92,8 +96,31 @@ export class NotesService {
     const client = this.#client;
     if (client) {
       const served = this.served(st);
+      // Before the first copy is complete, a picture she did not confirm stops the sync before it is sent.
+      if (!this.sync.copied) {
+        for (const ref of mediaRefs(this.sync.read(st.rel))) {
+          const rel = join(dirname(st.rel), ASSET_DIR, ref.name);
+          if (!served.has(ref.name) && existsSync(join(this.sync.root, rel))) this.sync.checkConfirmed(rel);
+        }
+      }
+      this.#passing.clear();
       const step = await noteMedia({ root: this.sync.root, client, signal: this.options.signal, download: true, upload: true, sends: (name) => !served.has(name) }, st.docId, st.rel);
-      for (const r of step.results) if (r.action === 'failed') this.sync.notice(st, 'media', r.message ?? 'a media file did not sync');
+      // A transfer that failed for a passing reason is tried again every pass until it is in; one the server refused for
+      // good is listed.
+      const retry: string[] = [];
+      const refused: { name: string; why: string }[] = [];
+      for (const r of step.results) {
+        if (r.action !== 'failed') continue;
+        const name = basename(r.file);
+        if (this.#passing.has(name) || /tried again|next sync/.test(r.message ?? '')) retry.push(name);
+        else {
+          refused.push({ name, why: r.message ?? 'it did not sync' });
+          this.sync.notice(st, 'media', r.message ?? 'a media file did not sync');
+        }
+      }
+      st.mediaRetry = retry.length ? retry : undefined;
+      st.mediaRefused = refused.length ? refused : undefined;
+      this.sync.save(st);
       // The file now references the names the server gave, or lines waited for their pictures: they go up now.
       if (step.renames.size > 0 || st.heldPictures?.length) await this.sync.syncNote(st);
     }
@@ -104,23 +131,25 @@ export class NotesService {
   /** A full pass: new, moved and gone notes, and each note that changed (every note on the first pass). */
   async pass(quick = false): Promise<void> {
     const start = firstCopyStart(this.sync.stateDir, this.media.startedAt);
-    const failedBefore = this.sync.notices.filter((n) => n.kind === 'media').length;
     for (const st of await this.sync.round(quick)) await this.after(st);
     if (this.media.uploaded !== this.#logged) {
       this.#logged = this.media.uploaded;
       this.options.log?.(tallyLine(this.media));
     }
-    if (start !== null) this.firstCopy(start, this.sync.notices.filter((n) => n.kind === 'media').length - failedBefore);
+    if (start !== null) this.firstCopy(start);
   }
 
   /**
    * Once every note of the folder is on the server and every picture it uses is in (or listed, refused for another
    * reason): one line in the log, and the same in the state dir for notes status.
    */
-  firstCopy(startedAt: number, pictureFailures: number): FirstCopy | null {
+  firstCopy(startedAt: number): FirstCopy | null {
     const files = this.sync.scan();
-    const notes = [...files.keys()].map((id) => this.sync.notes.get(id));
-    if (notes.some((st) => !st || st.gone || st.heldPictures?.length)) return null;
+    // Complete once every note is on the server, or listed because it could not be; and no picture waits to be tried again.
+    const states = [...files].map(([id, rel]) => ({ st: this.sync.notes.get(id), rel }));
+    if (states.some(({ st, rel }) => (!st && !this.sync.unsynced.has(rel)) || st?.gone || st?.heldPictures?.length || st?.mediaRetry?.length)) return null;
+    const notes = states.filter((x) => x.st).map((x) => x.st);
+    const pictureFailures = notes.reduce((n, st) => n + (st!.mediaRefused?.length ?? 0), 0);
     const pictures = new Set<string>();
     for (const st of notes) {
       for (const ref of mediaRefs(this.sync.read(st!.rel))) {
@@ -133,7 +162,7 @@ export class NotesService {
       }
     }
     const at = Date.now();
-    const done: FirstCopy = { at, notes: notes.length, pictures: Math.max(0, pictures.size - pictureFailures), tookMs: at - startedAt, waiting: this.sync.waiting().length + pictureFailures };
+    const done: FirstCopy = { at, notes: notes.length, pictures: Math.max(0, pictures.size - pictureFailures), tookMs: at - startedAt, waiting: this.sync.waiting().length };
     writeFileSync(join(this.sync.stateDir, FIRST_COPY), JSON.stringify(done) + '\n');
     this.options.log?.(firstCopyLine(done));
     return done;
@@ -170,6 +199,10 @@ export class NotesService {
         try {
           await this.one(st);
         } catch (error) {
+          if (error instanceof Stop) {
+            this.stopped = error;
+            break;
+          }
           if (error instanceof RateLimited) {
             this.#queue.unshift(st.docId);
             await sleep(error.retryAfterSec * 1000, this.options.signal);
@@ -223,6 +256,7 @@ export class NotesService {
         await this.pass();
         break;
       } catch (error) {
+        if (error instanceof Stop) throw error;
         if (error instanceof RateLimited) await sleep(error.retryAfterSec * 1000, signal);
         else {
           this.options.log?.('notes sync: ' + (error instanceof Error ? error.message : String(error)));
@@ -244,6 +278,7 @@ export class NotesService {
     try {
       while (!signal?.aborted) {
         try {
+          if (this.stopped) throw this.stopped;
           await this.poll();
           if (Date.now() - lastScan >= (this.options.scanMs ?? 30_000)) {
             await this.idle();
@@ -256,6 +291,7 @@ export class NotesService {
             lastQuiet = Date.now();
           }
         } catch (error) {
+          if (error instanceof Stop) throw error;
           if (error instanceof RateLimited) await sleep(error.retryAfterSec * 1000, signal);
           else this.options.log?.('notes sync: ' + (error instanceof Error ? error.message : String(error)));
         }

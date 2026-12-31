@@ -180,8 +180,8 @@ describe('pictures and the upload limit', () => {
     const notices: { kind: string; message: string }[] = [];
     mkdirSync(join(dir, 'state'));
     const sync = {
-      root: dir, stateDir: join(dir, 'state'), notices, notes: new Map([['doc-1', st]]),
-      scan: () => new Map([['doc-1', st.rel]]), read: (rel: string) => readFileSync(join(dir, rel), 'utf8'), waiting: () => [],
+      root: dir, stateDir: join(dir, 'state'), notices, copied: true, checkConfirmed: () => {}, unsynced: new Map(), save: () => {}, notes: new Map([['doc-1', st]]),
+      scan: () => new Map([['doc-1', st.rel]]), read: (rel: string) => readFileSync(join(dir, rel), 'utf8'), waiting: () => st.mediaRefused ?? [],
       round: async () => [st], syncNote: async () => {}, notice: (_st: NoteState, kind: string, message: string) => notices.push({ kind, message }), writeNote: async () => false,
     } as unknown as NotesSync;
     const { held, seen, client } = server();

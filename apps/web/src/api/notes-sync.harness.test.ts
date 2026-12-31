@@ -18,7 +18,10 @@ import { checkFolder } from '../../../../packages/cli/src/notes/folder.ts';
 import { lineDiff } from '../../../../packages/cli/src/notes/lines.ts';
 import { applyOp, generate, pickOp, rng, type Op } from '../../../../packages/cli/src/notes/made-up.ts';
 import { restRemote } from '../../../../packages/cli/src/notes/remote.ts';
-import { type Fault, type NoteState, NotesSync } from '../../../../packages/cli/src/notes/service.ts';
+import { type Fault, fileIds, type NoteState, NotesSync } from '../../../../packages/cli/src/notes/service.ts';
+
+/** The notes a sync made, kept beside its state dir (as the CLI keeps them in its register), so lost state keeps them. */
+const idsFor = (stateDir: string) => fileIds(stateDir + '-ids.json');
 import { NotesService } from '../../../../packages/cli/src/notes/service-loop.ts';
 import { migratedD1, type TestD1 } from '../test/d1.ts';
 import { BASE, insertAgent, SECRET, signedUpUser, type TestUser } from '../test/principals.ts';
@@ -136,7 +139,7 @@ async function world(n: number, fault: Fault = '', listInApp = false): Promise<W
   const root = mkdtempSync(join(scratch, 'notes-'));
   const stateDir = mkdtempSync(join(scratch, 'state-'));
   generate(root, n, seed++);
-  const sync = new NotesSync({ root, stateDir, remote: restRemote(client), fault, listInApp });
+  const sync = new NotesSync({ root, stateDir, known: idsFor(stateDir), remote: restRemote(client), fault, listInApp });
   await sync.round();
   const rels = [...sync.notes.values()].map((st) => st.rel).sort();
   return {
@@ -158,7 +161,7 @@ async function handmade(notes: Record<string, string>, listInApp = false): Promi
     mkdirSync(join(root, title), { recursive: true });
     writeFileSync(join(root, title, title + '.md'), '# ' + title + '\n\n' + body);
   }
-  const sync = new NotesSync({ root, stateDir, remote: restRemote(client), listInApp });
+  const sync = new NotesSync({ root, stateDir, known: idsFor(stateDir), remote: restRemote(client), listInApp });
   await sync.round();
   return {
     root, stateDir, sync, rels: [...sync.notes.values()].map((st) => st.rel),
@@ -689,13 +692,13 @@ describe('the accepted gap, and the quiet-time check', () => {
     const stateDir = mkdtempSync(join(scratch, 'state-'));
     mkdirSync(join(root, 'Behind'));
     writeFileSync(join(root, 'Behind', 'Behind.md'), lines('# Behind', '', 'Alpha basil cedar delta.', '', 'Garnet harbor indigo.'));
-    const faulty = new NotesSync({ root, stateDir, remote: restRemote(client), fault: 'stale-file', listInApp: false });
+    const faulty = new NotesSync({ root, stateDir, known: idsFor(stateDir), remote: restRemote(client), fault: 'stale-file', listInApp: false });
     await faulty.round();
     const st = faulty.noteOf('Behind/Behind.md')!;
     await herReplace(st.docId, 'basil', 'hertok1');
     await faulty.syncNote(st);
     expect(readFileSync(join(root, 'Behind', 'Behind.md'), 'utf8'), 'the planted fault left the file behind').not.toContain('hertok1');
-    const sync = new NotesSync({ root, stateDir, remote: restRemote(client), listInApp: false });
+    const sync = new NotesSync({ root, stateDir, known: idsFor(stateDir), remote: restRemote(client), listInApp: false });
     const again = sync.noteOf('Behind/Behind.md')!;
     expect(await sync.quietCheck(again)).toBe('repaired');
     expect(readFileSync(join(root, 'Behind', 'Behind.md'), 'utf8')).toContain('hertok1');
@@ -777,7 +780,7 @@ describe('notes that move, go or come back', () => {
       expect(await serverText(st.docId), 'the copy in the app is kept').toBeTruthy();
       expect(existsSync(join(w.root, rel)), 'never brought back').toBe(false);
     }
-    // L: deleted in the app: told; the file is kept.
+    // L: deleted from the app: told; the file is kept.
     {
       const st = stOf(w, e!);
       const before = w.read(e!);
@@ -813,7 +816,7 @@ describe('notes that move, go or come back', () => {
     const changed = w.read(a!).replace(/\b(\w{5,})\./, '$1 agenttok1.');
     w.write(a!, changed);
     rmSync(w.stateDir, { recursive: true, force: true });
-    const sync = new NotesSync({ root: w.root, stateDir: w.stateDir, remote: restRemote(client), listInApp: false });
+    const sync = new NotesSync({ root: w.root, stateDir: w.stateDir, known: idsFor(w.stateDir), remote: restRemote(client), listInApp: false });
     await sync.round();
     expect((await client.listDocs()).length).toBe(n0);
     const stA = sync.noteOf(a!)!;
@@ -966,7 +969,7 @@ describe('pictures before the words that use them', () => {
     const st = stOf(w, rel);
     const r = recording();
     const waits: number[] = [];
-    const sync = new NotesSync({ root: w.root, stateDir: w.stateDir, remote: restRemote(r.api) });
+    const sync = new NotesSync({ root: w.root, stateDir: w.stateDir, known: idsFor(w.stateDir), remote: restRemote(r.api) });
     const service = new NotesService({ sync, client: r.api, hook: async () => {}, sleep: async (ms) => { waits.push(ms); } });
     mkdirSync(join(w.root, dirname(rel), 'assets'), { recursive: true });
     writeFileSync(join(w.root, dirname(rel), 'assets', 'fresh.png'), PNG);
@@ -1024,7 +1027,7 @@ describe('pictures before the words that use them', () => {
     const r = recording();
     r.limit.next = 1;
     const log: string[] = [];
-    const sync = new NotesSync({ root, stateDir, remote: restRemote(r.api) });
+    const sync = new NotesSync({ root, stateDir, known: idsFor(stateDir), remote: restRemote(r.api) });
     const service = new NotesService({ sync, client: r.api, hook: async () => {}, log: (l) => log.push(l), sleep: async () => {} });
     await service.pass();
     expect(sync.notices).toEqual([]);

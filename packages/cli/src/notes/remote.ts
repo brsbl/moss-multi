@@ -34,6 +34,8 @@ export interface NotesRemote {
   /** Ids of the note's open suggestions. */
   open(id: string): Promise<Set<string>>;
   withdraw(id: string, sid: string): Promise<void>;
+  /** Open suggestions made since at that were not open before: one a crash left without its answer. */
+  madeSince(id: string, before: Set<string>, at: number): Promise<string[]>;
   rename(id: string, title: string): Promise<void>;
   convert(file: string, moss: boolean): Promise<string>;
   comment(id: string, text: string, quote?: string): Promise<string | null>;
@@ -97,6 +99,10 @@ export function restRemote(client: Api, cacheSize = 2000): NotesRemote {
         if (gone(error)) return new Set();
         return rethrowLimit(error);
       }
+    },
+    async madeSince(id, before, at) {
+      const rows = await client.suggestions(id).catch((error) => (gone(error) ? [] : rethrowLimit(error)));
+      return rows.filter((s) => !before.has(s.id) && s.createdAt >= at - 60_000).map((s) => s.id);
     },
     async withdraw(id, sid) {
       await client.withdrawSuggestion(id, sid).catch((error) => (gone(error) || (error instanceof CliError && error.status === 409) ? undefined : rethrowLimit(error)));

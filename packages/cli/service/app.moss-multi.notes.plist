@@ -11,7 +11,7 @@
   <array>
     <string>/bin/sh</string>
     <string>/Users/YOU/.local/lib/moss-multi/moss-multi-notes.sh</string>
-    <string>/Users/YOU/.config/moss-multi/watch.env</string>
+    <string>/Users/YOU/.config/moss-multi/notes.env</string>
     <string>NOTES_FOLDER</string>
   </array>
   <key>EnvironmentVariables</key>

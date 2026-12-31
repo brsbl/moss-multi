@@ -142,6 +142,11 @@ const roots = new Map<string, { real: string; dev: number; ino: number }>();
 export const resetRootPins = (): void => roots.clear();
 
 /** The root's real path, refusing a root moved, replaced or swapped for a link since the command first checked it. */
+/** Throws when the folder at root is no longer the one first used (moved, or replaced by a copy). */
+export function checkRoot(root: string): void {
+  pinnedRoot(root);
+}
+
 function pinnedRoot(root: string): string {
   const real = realpathSync(root);
   const { dev, ino } = statSync(real);

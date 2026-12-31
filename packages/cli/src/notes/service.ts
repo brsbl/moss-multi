@@ -12,14 +12,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { basename, dirname, extname, join } from 'node:path';
 import type { PushResponse } from '@moss-multi/protocol/push';
 import { parseMoss } from '../moss-format.ts';
-import { mediaRefs } from '../workspace.ts';
+import { checkRoot, mediaRefs } from '../workspace.ts';
 import { type Forced, type Group, holdLines, type Hunk, type Known, lineDiff, locate, merge3, putBacks, type Region, replaceAt, toServer, viewOf, viewRanges } from './lines.ts';
-import { ensureId, hashOf, isMossRel, metaId, mtimeOf, readText, replaceFile, Versions, walkNotes } from './folder.ts';
+import { ensureId, hashOf, isMossRel, metaId, mtimeOf, readRaw, readText, swapFile, Versions, walkNotes, withEndings } from './folder.ts';
+import { RateLimited } from '../sync.ts';
 import type { NotesRemote, RemoteDoc } from './remote.ts';
 import { type Convert, writeBack, type WriteBackFault } from './write-back.ts';
 
 /** How many of the latest texts the put-back check looks back over. */
 export const RECENT = 30;
+const WORDS = /[\p{L}\p{N}]+/gu;
 
 export interface NoteState {
   /** The note's id: its meta.json id, and the doc's id on the server. */
@@ -46,7 +48,27 @@ export interface NoteState {
   checkedAt: number;
   /** New pictures of a file save still waiting for the upload limit: the lines that use them wait with them. */
   heldPictures?: string[];
+  /** Pictures whose transfer failed for a passing reason (the network, the server): tried again every pass. */
+  mediaRetry?: string[];
+  /** Pictures the server refused for good (too large, say), each with why: listed. */
+  mediaRefused?: { name: string; why: string }[];
+  /** A suggestion being made: kept before the request, so one a crash left without its answer is found, not doubled. */
+  intent?: { sig: string; before: string[]; at: number };
 }
+
+/** Stops the pass where it is (the folder changed past what was confirmed; a test's kill). Never caught per note. */
+export class Stop extends Error {}
+
+/** The notes a meta.json id may tie a file to: those this sync made or re-attached to. */
+export interface KnownIds {
+  has(id: string): boolean;
+  add(id: string): void;
+  /** A meta.json the sync wrote, for undo. */
+  created(metaRel: string): void;
+}
+
+/** Points inside a pass where a test may change either side, or stop the process. */
+export type HookPoint = 'file-read' | 'before-write';
 
 export interface Notice {
   docId: string;
@@ -59,7 +81,7 @@ export interface Notice {
 export interface Waiting {
   docId: string;
   rel: string;
-  what: 'passage' | 'put-back' | 'note';
+  what: 'passage' | 'put-back' | 'note' | 'picture';
   why: string;
   /** The suggestion that carries the file's version, when one can. */
   suggestion?: string | null;
@@ -89,6 +111,12 @@ export interface NotesSyncOptions {
   /** Writes the kept-both list's entries as comments in the app. */
   listInApp?: boolean;
   onWrite?: (rel: string) => void;
+  /** The notes this sync made or re-attached to; kept in the state dir when absent. */
+  known?: KnownIds;
+  /** Before the first copy is complete: the notes and pictures she confirmed may go up; anything else stops the sync. */
+  confirmed?: Set<string> | null;
+  /** Test only: called at each point inside a pass. */
+  hook?: (point: HookPoint, rel: string) => void;
 }
 
 const sig = (g: Group) => g.kind + ':' + g.m.join('\n') + '\u0000' + g.t.join('\n');
@@ -112,6 +140,11 @@ export class NotesSync {
   writes = 0;
   made = 0;
   onWrite?: (rel: string) => void;
+  readonly known: KnownIds;
+  readonly confirmed: Set<string> | null;
+  readonly hook?: (point: HookPoint, rel: string) => void;
+  /** New notes that could not be copied up, by path, with why: listed, and tried again each pass. */
+  unsynced = new Map<string, string>();
   /**
    * Before a file save of a note on the server goes up: uploads the pictures it newly references, and answers those
    * still waiting for the upload limit (the service sets it).
@@ -128,9 +161,17 @@ export class NotesSync {
     this.fault = options.fault ?? '';
     this.listInApp = options.listInApp ?? true;
     this.onWrite = options.onWrite;
+    this.confirmed = options.confirmed ?? null;
+    this.hook = options.hook;
+    this.known = options.known ?? fileIds(join(this.stateDir, 'ids.json'));
     this.convert = (file, moss) => this.remote.convert(file, moss);
     this.versions = new Versions(this.stateDir);
     mkdirSync(join(this.stateDir, 'notes'), { recursive: true });
+    try {
+      this.unsynced = new Map(JSON.parse(readFileSync(join(this.stateDir, 'unsynced.json'), 'utf8')) as [string, string][]);
+    } catch {
+      // None listed.
+    }
     for (const name of readdirSync(join(this.stateDir, 'notes'))) {
       if (!name.endsWith('.json')) continue;
       try {
@@ -159,7 +200,21 @@ export class NotesSync {
   }
 
   read(rel: string): string {
-    return readText(this.root, rel);
+    const text = readText(this.root, rel);
+    this.hook?.('file-read', rel);
+    return text;
+  }
+
+  /** Whether the first copy of the folder is complete. */
+  get copied(): boolean {
+    return existsSync(join(this.stateDir, 'first-copy.json'));
+  }
+
+  /** Before the first copy is complete, only what she confirmed goes up: anything else stops the sync. */
+  checkConfirmed(rel: string): void {
+    if (this.confirmed && !this.copied && !this.confirmed.has(rel)) {
+      throw new Stop(rel + ' is not in the list you confirmed, so the first copy stopped before sending it. Run moss-multi notes dry-run and confirm the new list to go on');
+    }
   }
 
   /** The live notes on the server, read once per pass. */
@@ -170,13 +225,31 @@ export class NotesSync {
 
   /** Every moss note in the folder by id; a note without meta.json gets one. Other .md files are left alone. */
   scan(): Map<string, string> {
+    this.sameRoot();
     const out = new Map<string, string>();
     for (const rel of walkNotes(this.root)) {
       if (!isMossRel(rel) || !this.include(rel)) continue;
-      const id = metaId(this.root, rel) ?? ensureId(this.root, rel);
+      let id: string | null;
+      try {
+        id = metaId(this.root, rel) ?? ensureId(this.root, rel, (metaRel) => this.known.created(metaRel));
+      } catch {
+        // A note under a link, or one moss's names do not allow: not synced.
+        continue;
+      }
       if (id && !out.has(id)) out.set(id, rel);
     }
+    // Checked again after: a folder replaced while it was read would make its notes look gone.
+    this.sameRoot();
     return out;
+  }
+
+  /** A folder moved or replaced by a copy (a restore, another sync tool) stops the sync; no note is taken as gone. */
+  sameRoot(): void {
+    try {
+      checkRoot(this.root);
+    } catch (error) {
+      throw new Stop((error instanceof Error ? error.message : String(error)) + '. The notes are not taken as deleted; start the sync again to go on with the folder now there');
+    }
   }
 
   fresh(docId: string, rel: string, F: string, S: string, doc: RemoteDoc | undefined): NoteState {
@@ -198,6 +271,7 @@ export class NotesSync {
     } catch {
       // A sidecar that does not parse brings no comments.
     }
+    this.known.add(docId);
     const S = await this.remote.create(docId, { markdown: F, ...(comments ? { comments } : {}) });
     const doc = (await this.docs(true)).get(docId);
     const st = this.fresh(docId, rel, F, S, doc);
@@ -221,7 +295,7 @@ export class NotesSync {
 
   /** Whether a note needs no look this pass: its file, its listing and what waits are all as last seen. */
   unchanged(st: NoteState, doc: RemoteDoc | undefined): boolean {
-    if (!doc || st.putbacks.length || st.regions.some((r) => r.id || r.comment)) return false;
+    if (!doc || st.putbacks.length || st.mediaRetry?.length || st.regions.some((r) => r.id || r.comment)) return false;
     if (doc.updatedAt !== st.seenUpdatedAt || doc.title !== st.seenTitle || (st.epoch && doc.createdAt !== st.epoch)) return false;
     try {
       return this.read(st.rel) === st.agreedFile;
@@ -252,14 +326,32 @@ export class NotesSync {
       const moved = rel !== st.rel;
       if (moved) st.rel = rel;
       if (quick && !moved && this.unchanged(st, docs.get(st.docId))) continue;
-      await this.syncNote(st, docs.get(st.docId) ?? null);
-      synced.push(st);
+      try {
+        await this.syncNote(st, docs.get(st.docId) ?? null);
+        synced.push(st);
+      } catch (error) {
+        if (error instanceof Stop || error instanceof RateLimited) throw error;
+        this.notice(st, 'both kept', 'this note did not sync this pass (' + (error instanceof Error ? error.message : String(error)) + '); it is tried again');
+      }
     }
+    this.unsynced.clear();
     for (const [docId, rel] of files) {
       if (this.notes.has(docId)) continue;
-      const S = docs.has(docId) ? await this.remote.export(docId) : null;
-      synced.push(S !== null ? await this.reattach(rel, docId, S) : await this.adopt(rel, docId));
+      // Each new note by itself: one that fails is listed, and the others go on.
+      try {
+        if (docs.has(docId) && !this.known.has(docId)) {
+          this.unsynced.set(rel, 'its meta.json names a note in the app this sync did not make, so it is not tied to it');
+          continue;
+        }
+        this.checkConfirmed(rel);
+        const S = docs.has(docId) ? await this.remote.export(docId) : null;
+        synced.push(S !== null ? await this.reattach(rel, docId, S) : await this.adopt(rel, docId));
+      } catch (error) {
+        if (error instanceof Stop || error instanceof RateLimited) throw error;
+        this.unsynced.set(rel, 'it could not be copied to the app (' + (error instanceof Error ? error.message : String(error)) + '); it is tried again each pass');
+      }
     }
+    writeFileSync(join(this.stateDir, 'unsynced.json'), JSON.stringify([...this.unsynced]));
     return synced;
   }
 
@@ -277,11 +369,24 @@ export class NotesSync {
 
   async syncNote(st: NoteState, doc?: RemoteDoc | null): Promise<void> {
     if (st.gone) return;
+    // The file at this path must still be this note: a note moved and another made at its old path is not this one.
+    if (!this.ownsPath(st)) {
+      const rel = this.scan().get(st.docId);
+      if (!rel) return;
+      st.rel = rel;
+    }
+    if (st.intent) {
+      // A suggestion was being made when the sync stopped: one that landed is withdrawn, and made again once below.
+      const made = await this.remote.madeSince(st.docId, new Set(st.intent.before), st.intent.at);
+      for (const sid of made) await this.remote.withdraw(st.docId, sid);
+      st.intent = undefined;
+      this.save(st);
+    }
     if (doc === undefined) doc = (await this.docs(true)).get(st.docId) ?? null;
     const S0 = doc ? await this.remote.export(st.docId) : null;
     if (!doc || S0 === null) {
-      st.gone = 'deleted in the app';
-      this.notice(st, 'deleted', 'deleted in the app, or no longer there; the file is kept and nothing syncs it any more');
+      st.gone = 'deleted from the app';
+      this.notice(st, 'deleted', 'deleted from the app, or no longer there; the file is kept and nothing syncs it any more');
       this.save(st);
       return;
     }
@@ -366,10 +471,10 @@ export class NotesSync {
 
   /** The server changed a passage the file keeps its own way: the passage is decided again, with one fresh suggestion. */
   async reKeep(st: NoteState, S: string, regions: Region[]): Promise<void> {
-    for (const r of regions) await this.closeEntry(st, r);
     const B = st.regBase;
     const F = this.read(st.rel);
     const X = await this.convert(F, true);
+    for (const r of regions) await this.closeOrKeep(st, r, X);
     const forced: Forced[] = regions.map((r) => ({ a0: r.at, a1: r.at + r.len, kind: 'clash' }));
     st.regions = [];
     st.regBase = S;
@@ -377,7 +482,19 @@ export class NotesSync {
       await this.keepBoth(st, 'both sides changed a passage that was waiting');
       return;
     }
-    await this.settle(st, F, B, S, X, forced, 'the app changed a passage that was waiting');
+    await this.settle(st, F, B, X, forced, 'the app changed a passage that was waiting');
+  }
+
+  /**
+   * A waiting passage decided again: its entry is closed, unless the file no longer holds every word of the version
+   * it carries (an old save over it). Then it stays open for her, so those words are never lost.
+   */
+  async closeOrKeep(st: NoteState, r: Region, X: string): Promise<void> {
+    const have = new Set(X.match(WORDS) ?? []);
+    const dropped = (r.file.join('\n').match(WORDS) ?? []).some((w) => !have.has(w));
+    if (dropped && r.id) st.putbacks.push({ id: r.id, sig: 'kept:' + r.id });
+    else if (dropped && r.comment) st.listed.push({ sig: 'kept:' + r.comment, comment: r.comment });
+    else await this.closeEntry(st, r);
   }
 
   async closeEntry(st: NoteState, r: Region): Promise<void> {
@@ -390,21 +507,27 @@ export class NotesSync {
     const S = (await this.remote.export(st.docId)) ?? st.regBase;
     const F = this.read(st.rel);
     const X = await this.convert(F, true);
-    for (const r of st.regions) await this.closeEntry(st, r);
+    for (const r of st.regions) await this.closeOrKeep(st, r, X);
     st.regions = [];
     st.regBase = S;
     const forced: Forced[] = lineDiff(S.split('\n'), X.split('\n')).hunks.map((h) => ({ a0: h.a0, a1: h.a1, kind: 'clash' }));
-    await this.settle(st, F, S, S, X, forced, why);
+    await this.settle(st, F, S, X, forced, why);
   }
 
   async fileToServer(st: NoteState, F: string, V: string): Promise<void> {
     const base = this.fault === 'first-version' ? st.known[0]! : st.known[st.known.length - 1]!;
     // The file's earlier version, as the sync last had it: an old save over her words leaves them here.
-    this.versions.save(st.docId, st.agreedFile);
+    this.versions.save(st.docId, withEndings(st.agreedFile, this.raw(st.rel)));
     const X = await this.convert(F, true);
     const mtime = mtimeOf(this.root, st.rel);
     const title = parseMoss(F).title;
-    if (st.title !== undefined && title && title !== st.title) {
+    const earlier = new Set(st.known.slice(0, -1).map((k) => parseMoss(k.file).title));
+    if (st.title !== undefined && title && title !== st.title && earlier.has(title) && !st.listed.some((p) => p.sig === 'title:' + title)) {
+      // An old save that puts back an earlier title: the recent title stays, and the file's is listed for her.
+      const msg = 'the file puts back an earlier title, "' + title + '"; the note keeps "' + st.title + '"';
+      this.notice(st, 'both kept', msg);
+      st.listed.push({ sig: 'title:' + title, comment: await this.listNote(st, msg + '. Rename the note here if you want the earlier title.') });
+    } else if (st.title !== undefined && title && title !== st.title && !earlier.has(title)) {
       const doc = (await this.docs()).get(st.docId);
       if (!doc || doc.title === st.title || doc.title === st.seenTitle) {
         await this.remote.rename(st.docId, title);
@@ -424,62 +547,97 @@ export class NotesSync {
     const fh = lineDiff(base.server.split('\n'), X.split('\n')).hunks;
     const vr = viewRanges(st.regions);
     if (vr.some((r) => fh.some((h) => (h.a0 < r.a1 && r.a0 < h.a1) || (r.a0 === r.a1 && h.a0 <= r.a1 && r.a0 <= h.a1)))) {
-      // The file changed a passage that waits: decided again from the server's side.
-      for (const r of st.regions) await this.closeEntry(st, r);
-      const S = st.regBase;
-      const forced: Forced[] = st.regions.map((r) => ({ a0: r.at, a1: r.at + r.len, kind: 'clash' }));
+      // The file changed a passage that waits: decided again against the last version both agreed on, with the app's
+      // own lines in the waiting passages. Her edits elsewhere since then go through; in each waiting passage the app
+      // keeps its own, and the file's version is suggested again.
+      const agreed = agreedServerSide(base.server, V, st.regBase, st.regions);
+      if (!agreed) {
+        await this.keepBoth(st, 'the file changed a passage that was waiting');
+        return;
+      }
+      // Elsewhere in the save, an old save's put-backs are found as in any save: the newer words stay.
+      const back = this.fault === 'no-put-back-guard' ? [] : putBacks(st.known, agreed.B, X, RECENT)
+        .filter((p) => !agreed.forced.some((f) => p.a0 < f.a1 && f.a0 < p.a1));
+      for (const r of st.regions) await this.closeOrKeep(st, r, X);
       st.regions = [];
-      await this.settle(st, F, S, S, X, forced, 'the file changed a passage that was waiting');
+      await this.settle(st, F, agreed.B, X, [...agreed.forced, ...back], 'the file changed a passage that was waiting');
       return;
     }
     let forced: Forced[];
     if (restored) forced = fh.map((h) => ({ a0: h.a0, a1: h.a1, kind: 'putback' }));
     else if (this.fault === 'no-put-back-guard') forced = [];
     else forced = putBacks(st.known, base.server, X, RECENT);
-    await this.settle(st, F, base.server, V, X, forced,
+    await this.settle(st, F, base.server, X, forced,
       restored ? 'the file is older than the last version both sides agreed on' : 'a change puts back what was there before a recent edit');
   }
 
   /**
-   * One decision for a file save. B: the last agreed text (view); V: the server's now (view); X: the file's now.
+   * One decision for a file save. B: the last agreed text (view); X: the file's now; the server's text is read here.
    * Ordinary edits go through both ways; each decided group keeps her version on the server and in the file
    * (put-back), or each side's own (clash), and becomes one suggestion of the file's version.
    */
-  async settle(st: NoteState, F: string, B: string, V: string, X: string, forced: Forced[], why: string): Promise<void> {
-    const { M, groups } = merge3(B, V, X, forced);
-    const S = (await this.remote.export(st.docId)) ?? st.regBase;
-    const regs = locate(st.regBase, st.regions, S) ?? [];
-    // The file's ordinary edits go up (V to M changes nothing in the waiting passages).
-    let Mx = M;
+  async settle(st: NoteState, F: string, B: string, X: string, forced: Forced[], why: string): Promise<void> {
+    // The server is never rolled back: when it changed while the save went up (her edit, or part of this one), the
+    // save is merged again from its fresh text; when it refuses the save as a whole, it goes change by change, and a
+    // change it refuses waits as a passage, each side keeping its own.
+    let S = (await this.remote.export(st.docId)) ?? st.regBase;
+    let base = st.regBase;
+    let regs = locate(base, st.regions, S);
+    base = S;
+    const again = 'the app changed while the sync wrote this save; it is merged again on the next pass';
+    let M: string;
+    let groups: Group[];
+    let Mx: string;
     const refused: Group[] = [];
-    if (M !== V) {
-      const v = await this.remote.push(st.docId, V, M);
-      if (!v.ok || (v.mode === 'edit' && v.failedHunks.length)) {
-        // The server would not take the whole save (a moved section, say): sent change by change, and the changes it
-        // refuses wait as passages, each side keeping its own.
-        const now = (await this.remote.export(st.docId)) ?? S;
-        if (now !== S) await this.remote.push(st.docId, now, S);
-        let have = V;
-        const Vl = V.split('\n');
-        const Ml = M.split('\n');
-        for (const h of lineDiff(Vl, Ml).hunks.reverse()) {
-          const next = replaceAt(have, h.a0, h.a1 - h.a0, Ml.slice(h.b0, h.b1));
-          const w = await this.remote.push(st.docId, have, next);
-          const got = (await this.remote.export(st.docId)) ?? have;
-          const lr = locate(st.regBase, regs, got);
-          if (w.ok && !(w.mode === 'edit' && w.failedHunks.length) && lr && viewOf(got, lr) === next) have = next;
-          else {
-            // Part of it landed: the server is put back as it was before this change.
-            if (lr && lr.length === 0 && got !== have) await this.remote.push(st.docId, got, have);
-            refused.push({ at: h.a0, len: h.a1 - h.a0, m: Vl.slice(h.a0, h.a1), t: Ml.slice(h.b0, h.b1), kind: 'clash' });
-            this.refusals.push(refusalOf(w));
-          }
-        }
-        Mx = have;
+    for (let attempt = 0; ; attempt++) {
+      if (!regs) {
+        this.notice(st, 'both kept', again);
+        return;
       }
+      const Vn = viewOf(S, regs);
+      ({ M, groups } = merge3(B, Vn, X, forced));
+
+      Mx = M;
+      if (M === Vn) break;
+      const v = await this.remote.push(st.docId, Vn, M);
+      if (v.ok && !(v.mode === 'edit' && v.failedHunks.length)) break;
+      const now = (await this.remote.export(st.docId)) ?? S;
+      if (now !== S) {
+        if (attempt >= 4) {
+          this.notice(st, 'both kept', again);
+          return;
+        }
+        regs = locate(base, regs, now);
+        base = now;
+        S = now;
+        continue;
+      }
+      let have = Vn;
+      const Vl = Vn.split('\n');
+      const Ml = M.split('\n');
+      for (const h of lineDiff(Vl, Ml).hunks.reverse()) {
+        const next = replaceAt(have, h.a0, h.a1 - h.a0, Ml.slice(h.b0, h.b1));
+        const w = await this.remote.push(st.docId, have, next);
+        const got = (await this.remote.export(st.docId)) ?? S;
+        const lr = locate(base, regs, got);
+        if (lr && viewOf(got, lr) === next && w.ok && !(w.mode === 'edit' && w.failedHunks.length)) {
+          have = next;
+          regs = lr;
+          base = got;
+          S = got;
+        } else if (lr && viewOf(got, lr) === have && got === S) {
+          refused.push({ at: h.a0, len: h.a1 - h.a0, m: Vl.slice(h.a0, h.a1), t: Ml.slice(h.b0, h.b1), kind: 'clash' });
+          this.refusals.push(refusalOf(w));
+        } else {
+          this.notice(st, 'both kept', again);
+          return;
+        }
+      }
+      Mx = have;
+      break;
     }
     const S2 = (await this.remote.export(st.docId)) ?? S;
-    const r2 = locate(st.regBase, regs, S2);
+    const r2 = locate(base, regs, S2);
     if (!r2 || viewOf(S2, r2) !== Mx) {
       this.notice(st, 'both kept', 'the save reached a passage that was waiting; it is tried again on the next pass');
       return;
@@ -502,7 +660,10 @@ export class NotesSync {
       const at = toServer(st.regions, g.at);
       const key = sig(g);
       if (g.kind === 'putback' && (st.putbacks.some((p) => p.sig === key) || st.listed.some((p) => p.sig === key))) continue;
+      st.intent = { sig: key, before: [...(await this.remote.open(st.docId))], at: Date.now() };
+      this.save(st);
       const s = await this.remote.suggest(st.docId, S2l, replaceAt(S2l, at, g.len, g.t));
+      st.intent = undefined;
       if (s.id) this.made++;
       const msg = (g.kind === 'putback' ? why + '. The recent words are kept' : 'both sides changed the same passage. Each side keeps its own')
         + (s.id ? '; the other version is a suggestion in the app' : '; a suggestion cannot hold this (' + s.why + '), so it is listed');
@@ -548,6 +709,7 @@ export class NotesSync {
 
   /** Writes the server's changes into the file, passage by passage; a passage that cannot be written waits on its own. */
   async serverToFile(st: NoteState, V: string): Promise<void> {
+
     const fault = this.fault === 'cut-neighbours' || this.fault === 'extra-line' ? this.fault : '';
     const wb = await writeBack(st.agreedFile, st.agreedServer, V, true, this.convert, fault);
     if (wb.ok) {
@@ -587,29 +749,51 @@ export class NotesSync {
 
   /** Writes a note's file when it still holds expected, keeping its earlier version outside the folder first. */
   writeFile(st: NoteState, expected: string, next: string): boolean {
-    if (this.read(st.rel) !== expected) return false;
-    this.versions.save(st.docId, expected);
-    replaceFile(join(this.root, st.rel), next);
+    if (!this.ownsPath(st)) return false;
+    const raw = this.raw(st.rel);
+    if (raw.replace(/\r\n?/g, '\n') !== expected) return false;
+    this.versions.save(st.docId, raw);
+    const done = swapFile(this.root, st.rel, withEndings(next, raw), expected, () => this.hook?.('before-write', st.rel));
+    // A save that came in between is kept: put back in place, or with the earlier versions, and read as a save.
+    if (done.displaced !== null) this.versions.save(st.docId, done.displaced);
+    if (!done.written) return false;
     st.agreedMtime = mtimeOf(this.root, st.rel);
     this.writes++;
     this.onWrite?.(st.rel);
     return true;
   }
 
+  /** The file's bytes as text, line endings as they are. */
+  raw(rel: string): string {
+    return readRaw(this.root, rel);
+  }
+
+  /** Whether the note's folder still holds this note: its meta.json names its id. */
+  ownsPath(st: NoteState): boolean {
+    try {
+      return metaId(this.root, st.rel) === st.docId;
+    } catch {
+      return false;
+    }
+  }
+
   /** The note hook's write: a marker-only change, recorded as synced with the server text unchanged. */
   writeNote(rel: string, bytes: Uint8Array, expectHash: string): boolean {
     const st = [...this.notes.values()].find((n) => n.rel === rel && !n.gone);
-    const path = join(this.root, rel);
     let current: Buffer;
     try {
-      current = readFileSync(path);
+      current = Buffer.from(this.raw(rel));
     } catch {
       return false;
     }
     if (hashOf(current) !== expectHash) return false;
+    if (st && !this.ownsPath(st)) return false;
     const key = st?.docId ?? rel;
-    this.versions.save(key, current.toString('utf8'));
-    replaceFile(path, bytes);
+    const before = current.toString('utf8');
+    this.versions.save(key, before);
+    const done = swapFile(this.root, rel, new TextDecoder().decode(bytes), before.replace(/\r\n?/g, '\n'), () => this.hook?.('before-write', rel));
+    if (done.displaced !== null) this.versions.save(key, done.displaced);
+    if (!done.written) return false;
     if (st) {
       const text = this.read(rel);
       st.known.push({ file: text, server: st.agreedServer, from: 'server' });
@@ -630,9 +814,12 @@ export class NotesSync {
     if (which === undefined) return null;
     const text = this.versions.read(docId, which);
     if (text === null) return null;
-    this.versions.save(docId, this.read(st.rel));
-    replaceFile(join(this.root, st.rel), text);
-    return which;
+    const now = this.raw(st.rel);
+    this.versions.save(docId, now);
+    // Read as a save of the file: merged by passage on the next pass.
+    const done = swapFile(this.root, st.rel, text, now.replace(/\r\n?/g, '\n'));
+    if (done.displaced !== null) this.versions.save(docId, done.displaced);
+    return done.written ? which : null;
   }
 
   /**
@@ -703,7 +890,9 @@ export class NotesSync {
       for (const r of st.regions) out.push({ docId: st.docId, rel: st.rel, what: 'passage', why: r.why, suggestion: r.id, comment: r.comment ?? null });
       for (const p of st.putbacks) out.push({ docId: st.docId, rel: st.rel, what: 'put-back', why: 'a put-back waits as a suggestion', suggestion: p.id });
       for (const p of st.listed) out.push({ docId: st.docId, rel: st.rel, what: p.sig.startsWith('quiet:') ? 'note' : 'put-back', why: 'listed: a suggestion cannot hold it', comment: p.comment });
+      for (const m of st.mediaRefused ?? []) out.push({ docId: st.docId, rel: st.rel, what: 'picture', why: m.name + ': ' + m.why });
     }
+    for (const [rel, why] of this.unsynced) out.push({ docId: '', rel, what: 'note', why });
     return out;
   }
 
@@ -727,3 +916,66 @@ function refusalOf(w: PushResponse): string {
 }
 
 export const noteTitleOf = (rel: string): string => basename(rel, extname(rel));
+
+/** The ids a sync knows, kept in a file. */
+export function fileIds(path: string): KnownIds {
+  let data: { ids: string[]; metas: string[] } = { ids: [], metas: [] };
+  try {
+    data = { ids: [], metas: [], ...(JSON.parse(readFileSync(path, 'utf8')) as object) };
+  } catch {
+    // None yet.
+  }
+  const write = () => writeFileSync(path, JSON.stringify(data));
+  return {
+    has: (id) => data.ids.includes(id),
+    add: (id) => {
+      if (data.ids.includes(id)) return;
+      data.ids.push(id);
+      write();
+    },
+    created: (rel) => {
+      if (data.metas.includes(rel)) return;
+      data.metas.push(rel);
+      write();
+    },
+  };
+}
+
+/**
+ * The last agreed text with the app's own lines in each waiting passage, and those passages as forced ranges in it;
+ * null when a passage cannot be placed on it. B: the agreed view; V: the view now; S: the server now, on which regions
+ * are placed.
+ */
+export function agreedServerSide(B: string, V: string, S: string, regions: Region[]): { B: string; forced: Forced[] } | null {
+  const Bl = B.split('\n');
+  const Sl = S.split('\n');
+  const vb = lineDiff(V.split('\n'), Bl).a2b;
+  const sorted = [...regions].sort((a, b) => a.at - b.at);
+  const ranges = viewRanges(sorted);
+  const placed: { a0: number; a1: number; lines: string[] }[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const r = ranges[i]!;
+    let a0: number;
+    let a1: number;
+    if (r.a1 > r.a0) {
+      a0 = vb[r.a0]!;
+      a1 = vb[r.a1 - 1]! + 1;
+      if (a0 < 0 || a1 - a0 !== r.a1 - r.a0) return null;
+      for (let k = r.a0; k < r.a1; k++) if (vb[k] !== a0 + (k - r.a0)) return null;
+    } else {
+      const prev = r.a0 === 0 ? -1 : vb[r.a0 - 1]!;
+      if (r.a0 > 0 && prev < 0) return null;
+      a0 = a1 = prev + 1;
+    }
+    placed.push({ a0, a1, lines: Sl.slice(sorted[i]!.at, sorted[i]!.at + sorted[i]!.len) });
+  }
+  const out = [...Bl];
+  const forced: Forced[] = [];
+  let shift = 0;
+  for (const q of placed) {
+    out.splice(q.a0 + shift, q.a1 - q.a0, ...q.lines);
+    forced.push({ a0: q.a0 + shift, a1: q.a0 + shift + q.lines.length, kind: 'clash' });
+    shift += q.lines.length - (q.a1 - q.a0);
+  }
+  return { B: out.join('\n'), forced };
+}

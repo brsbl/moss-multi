@@ -27,6 +27,8 @@ export interface PatientOptions {
   patient?: boolean;
   /** Each picture the server took, by the name it was sent under. */
   onUpload?: (name: string) => void;
+  /** Each picture whose request failed for a passing reason (no answer, or a server error): tried again later. */
+  onPassing?: (name: string) => void;
 }
 
 const limited = (error: unknown): error is CliError => error instanceof CliError && error.status === 429;
@@ -35,12 +37,13 @@ const limited = (error: unknown): error is CliError => error instanceof CliError
 export function patientMedia(client: Api, tally: MediaTally, options: PatientOptions = {}): Api {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? wait;
-  async function again<T>(request: () => Promise<T>): Promise<T> {
+  async function again<T>(name: string, request: () => Promise<T>): Promise<T> {
     for (;;) {
       if (options.signal?.aborted) throw new CliError(1, 'stopped');
       try {
         return await request();
       } catch (error) {
+        if (!(error instanceof CliError) || error.status === undefined || error.status >= 500) options.onPassing?.(name);
         if (!limited(error) || options.patient === false) throw error;
         const ms = Math.max(1, error.retryAfterSec ?? options.defaultWaitSec ?? 60) * 1000;
         tally.waits += 1;
@@ -51,10 +54,10 @@ export function patientMedia(client: Api, tally: MediaTally, options: PatientOpt
   }
   return {
     ...client,
-    assetHash: (id, name) => again(() => client.assetHash(id, name)),
-    asset: (id, name) => again(() => client.asset(id, name)),
+    assetHash: (id, name) => again(name, () => client.assetHash(id, name)),
+    asset: (id, name) => again(name, () => client.asset(id, name)),
     uploadAsset: async (id, name, bytes, contentType) => {
-      const stored = await again(() => client.uploadAsset(id, name, bytes, contentType));
+      const stored = await again(name, () => client.uploadAsset(id, name, bytes, contentType));
       tally.uploaded += 1;
       tally.lastAt = now();
       options.onUpload?.(name);

@@ -242,6 +242,7 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
   const workspaceAt = (dir?: string): string => {
     const start = resolve(cwd(), dir ?? '.');
     if (!existsSync(start)) throw new CliError(1, `no such directory: ${dir ?? start}`);
+    refuseNotesFolder(start);
     const root = findRoot(start);
     if (!root) throw new CliError(1, `${dir ?? start} is not in a moss-multi workspace; run \`moss-multi init\` in the folder to sync, or \`moss-multi pull <doc>\` there`);
     refuseNotesFolder(root);
