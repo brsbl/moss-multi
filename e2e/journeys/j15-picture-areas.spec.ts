@@ -598,6 +598,8 @@ test('j15-picture-areas: a hundred commented pictures cut and pasted back all ke
   const { id, ada } = await board(actors, stack.baseUrl, undefined, ['A large board.', '![Twin one](assets/pattern.png)', ...photos, '![Twin two](assets/pattern.png)', 'The last line.'].join('\n\n'));
   // Comments are made at most 60 a minute a person: Ben, a commenter, makes half of them.
   const ben = await peer(actors, ada, id, 'ben', 'commenter');
+  // Only the twins' file is uploaded: the photos stand for pictures, and their files are not there.
+  for (const actor of [ada, ben]) actor.expectHttp(404, /\/assets\/photo-\d+\.png$/);
   for (let i = 0; i < 98; i += 1) await commentOn(i < 48 ? ada : ben, id, stack.baseUrl, `assets/photo-${i}.png`, `On photo ${i}`);
   // The twins share a file: each gets its comment from its own bar.
   for (const twin of ['Twin one', 'Twin two']) {
