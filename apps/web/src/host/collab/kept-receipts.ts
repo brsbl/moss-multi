@@ -20,11 +20,13 @@ export function takeRetired(docId: string): string | null {
 }
 
 /**
- * A mark is answered once the server has acked everything this window typed before it heard the mark: then nothing
- * older can still arrive from it. `own` is the window's clock when the mark was heard.
+ * A mark is answered once this socket's first sync is in (so the window holds every removal before the mark) and the
+ * server has acked everything this window typed before it heard the mark: then nothing older can still arrive from
+ * it. `own` is the window's clock when the mark was heard.
  */
 export class Receipts {
   #due: { n: number; own: number; r: number | null } | null = null;
+  #synced = false;
 
   constructor(private readonly doc: Y.Doc, private readonly send: (text: string) => boolean) {}
 
@@ -44,12 +46,19 @@ export class Receipts {
   /** After each ack: answers the mark once `acked` (the server's clock for this window) covers it. */
   settle(acked: number): void {
     const due = this.#due;
-    if (!due || acked < due.own) return;
+    if (!due || !this.#synced || acked < due.own) return;
     if (this.send(JSON.stringify(due.r === null ? { t: 'seen', n: due.n } : { t: 'seen', n: due.n, r: due.r }))) this.#due = null;
+  }
+
+  /** The socket's first sync is in. */
+  synced(acked: number): void {
+    this.#synced = true;
+    this.settle(acked);
   }
 
   /** A new socket: the server marks again when this window is behind. */
   reset(): void {
     this.#due = null;
+    this.#synced = false;
   }
 }

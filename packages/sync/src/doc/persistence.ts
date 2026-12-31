@@ -10,6 +10,8 @@ export const PERSISTENCE = 'persistence';
 export const COMPACT_MAX_ROWS = 500;
 export const COMPACT_MAX_BYTES = 1024 * 1024;
 export const STATE_CHUNK_BYTES = 1.5 * 1024 * 1024;
+/** An update that changes nothing (no structs, no deletions). */
+const EMPTY_UPDATE = new Uint8Array([0, 0]);
 
 export type RevocationKind = 'token' | 'session' | 'principal';
 /** Each revoked id with when it was revoked (epoch ms). */
@@ -92,12 +94,13 @@ export class DocStore {
    * (comments.md §3, I2). An update too large for one row is left to `compactIfDue`, which the DocDO runs next.
    */
   record(update: Uint8Array): void {
-    if (update.byteLength > STATE_CHUNK_BYTES) {
-      this.#oversized = true;
-      return;
-    }
-    this.lastSeq = Number(this.sql.exec<{ seq: number }>('INSERT INTO yupdates (data) VALUES (?) RETURNING seq', blob(update)).one().seq);
+    const oversized = update.byteLength > STATE_CHUNK_BYTES;
+    if (oversized) this.#oversized = true;
+    // An update too large for a row still gets its own position (receipts, T9.57): an empty update's row holds it
+    // until the compaction that stores the update.
+    this.lastSeq = Number(this.sql.exec<{ seq: number }>('INSERT INTO yupdates (data) VALUES (?) RETURNING seq', blob(oversized ? EMPTY_UPDATE : update)).one().seq);
     this.rows += 1;
+    if (oversized) return;
     this.bytes += update.byteLength;
     this.stateBytes += update.byteLength;
   }

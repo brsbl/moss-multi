@@ -39,9 +39,10 @@ export interface AcceptInput {
 
 type CollabNode = Binding['collabNodeMap'] extends Map<string, infer V> ? V : never;
 
-const sharedOf = (node: CollabNode): Y.AbstractType<unknown> => {
-  const collab = node as unknown as { _xmlText?: Y.XmlText; _xmlElem?: Y.XmlElement; _map?: Y.Map<unknown> };
-  return (collab._xmlText ?? collab._xmlElem ?? collab._map) as Y.AbstractType<unknown>;
+/** The node's shared type; none for kept text standing with no text node's map of its own (T9.57, the patched binding). */
+const sharedOf = (node: CollabNode): Y.AbstractType<unknown> | null => {
+  const collab = node as unknown as { _xmlText?: Y.XmlText; _xmlElem?: Y.XmlElement; _map?: Y.Map<unknown> | null };
+  return (collab._xmlText ?? collab._xmlElem ?? collab._map ?? null) as Y.AbstractType<unknown> | null;
 };
 
 const inRange = (inserted: Inserted, id: Y.ID) => {
@@ -82,10 +83,14 @@ export function bindCheck(doc: Y.Doc, inserted: Inserted, deleted: readonly IdSp
     }
     const body = () => canonical(yValue(bound.doc.get('root', Y.XmlText)));
     const before = body();
+    let bareTouched = false;
     bound.editor.update(
       () => {
         for (const [key, collab] of bound.binding.collabNodeMap) {
-          const item = sharedOf(collab)._item;
+          const shared = sharedOf(collab);
+          // Kept text with no map of its own: it breaks the record only in a block the record touched.
+          if (shared === null) bareTouched ||= touched.blocks.has(topBlockKey(collab, root));
+          const item = shared?._item;
           if (!item || !inRange(inserted, item.id)) continue;
           const node = $getNodeByKey(key);
           node?.markDirty();
@@ -97,12 +102,19 @@ export function bindCheck(doc: Y.Doc, inserted: Inserted, deleted: readonly IdSp
     // Every block reads its payload, as an editor showing the note does; one no editor can decode throws here. Lexical
     // no longer walks the text on each commit without a text-content listener (patches/lexical@0.48.0.patch).
     bound.editor.getEditorState().read(() => $getRoot().getTextContent());
-    return body() === before;
+    return !bareTouched && body() === before;
   } catch {
     return false;
   } finally {
     mirror?.dispose();
   }
+}
+
+/** The key of the top-level block that holds a collab node. */
+function topBlockKey(collab: CollabNode, root: Y.XmlText): string {
+  let type = sharedOf((collab as unknown as { _parent: CollabNode })._parent) as Y.AbstractType<unknown>;
+  while (type._item && type._item.parent !== root) type = type._item.parent as Y.AbstractType<unknown>;
+  return type._item ? itemKey(type._item.id) : '';
 }
 
 /** `type` and every live type in its sequence name a registered node in `__type`. */

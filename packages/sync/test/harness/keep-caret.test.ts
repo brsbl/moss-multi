@@ -47,6 +47,34 @@ describe('the caret on a kept line', () => {
     stop();
   });
 
+  it('after the note was opened again, the line she empties still stays, and her next key lands in it', async () => {
+    const { opened, ada, ben } = await room('One.\n\nTwo is here.\n\nThree.\n');
+    typeAfter(ben.editor, 'Two is here.', ' BEN');
+    await ben.settle();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.up();
+    await ben.up();
+    await settle(ada, ben);
+    // The editor is mounted again over the note, after the line was kept.
+    const stop = keepLinesUnderCaret(ada.editor, ada.binding);
+    edit(ada.editor, () => {
+      const line = $getRoot().getChildAtIndex<ElementNode>(1)!;
+      line.select(0, line.getChildrenSize());
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.removeText();
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    edit(ada.editor, () => {
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.insertText('x');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await settle(ada, ben);
+    expect(lines(ada.editor), 'her key lands in a line in the same place').toEqual(['One.', 'x', 'Three.']);
+    expect(await opened.dobj.exportMarkdown(), 'on the server').toBe('One.\n\nx\n\nThree.');
+    stop();
+  });
+
   it('a line her own Cmd+Z takes away goes, on every copy', async () => {
     const { opened, ada, ben } = await room('One.\n\nThree.\n');
     const stop = keepLinesUnderCaret(ada.editor, ada.binding);

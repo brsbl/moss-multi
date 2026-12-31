@@ -38,10 +38,7 @@ export function structCount(doc: Y.Doc): number {
  * every struct.
  */
 export function structFloor(doc: Y.Doc): number {
-  const held = new Set<Y.Item>();
-  for (const structs of doc.store.clients.values()) {
-    for (const struct of structs) if (isDeadBlock(struct) && !held.has(struct)) holdInsides(struct, held);
-  }
+  const held = deadInsides(doc);
   let count = 0;
   for (const structs of doc.store.clients.values()) {
     count += structs.length;
@@ -51,6 +48,18 @@ export function structFloor(doc: Y.Doc): number {
     }
   }
   return count;
+}
+
+/**
+ * Every dead block of the note with what it still holds (the patched yjs keeps them, T9.57): the server leaves them
+ * out of its count or has collected them, so a window that holds them counts without them.
+ */
+export function deadInsides(doc: Y.Doc): Set<Y.Item> {
+  const held = new Set<Y.Item>();
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) if (isDeadBlock(struct) && !held.has(struct)) holdInsides(struct, held);
+  }
+  return held;
 }
 
 /** A block of the note that died with its insides still held (the patched yjs keeps them, T9.57). */

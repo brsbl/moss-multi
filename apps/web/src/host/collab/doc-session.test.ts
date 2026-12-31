@@ -350,11 +350,20 @@ it('tells the server it left the note on blur, on hiding, on pagehide and on rel
   expect(lefts(), 'shown again: no leave').toBe(2);
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
   expect(lefts(), 'pagehide').toBe(3);
+  expect(socket.closes, 'and with nothing unsent it says goodbye').toEqual([1000]);
+  // A new socket, open again, then the release.
+  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  socket.ended(1000);
+  await vi.advanceTimersByTimeAsync(0);
+  const again = latest();
+  expect(again, 'a new socket').not.toBe(socket);
+  again.open();
+  const leftsAgain = () => again.sent.filter((frame) => frame === `${CUSTOM_PREFIX}${LEFT_FRAME}`).length;
   session.release();
-  expect(lefts(), 'release').toBe(4);
+  expect(leftsAgain(), 'release').toBe(1);
   session.dispose();
   window.dispatchEvent(new Event('blur'));
-  expect(lefts(), 'disposed: its listeners are gone').toBe(4);
+  expect(leftsAgain(), 'disposed: its listeners are gone').toBe(1);
 });
 
 it('a persisted pageshow restores the presence and caret saved before pagehide', async () => {
@@ -367,9 +376,14 @@ it('a persisted pageshow restores the presence and caret saved before pagehide',
   await vi.advanceTimersByTimeAsync(100_000);
   expect(latest().sent).toHaveLength(sent);
   expect(sockets).toHaveLength(1);
+  latest().ended(1000);
   window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  await vi.advanceTimersByTimeAsync(0);
   expect(session.provider.awareness.getLocalState()).toEqual(state);
-  expect(latest().sent.length).toBeGreaterThan(sent);
+  // The page said goodbye as it went, so it comes back on a new socket, which sends the presence once open.
+  expect(sockets).toHaveLength(2);
+  latest().open();
+  expect(latest().sent.length).toBeGreaterThan(0);
 });
 
 it('an ended session sends nothing on its closing socket: no reply to a late server frame, no presence, no edit', async () => {

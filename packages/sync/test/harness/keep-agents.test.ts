@@ -3,6 +3,7 @@
 // that touches them is not placed, and the push says so in its failed hunks. Words still on their way when the push
 // lands are the keep rule's: they stay, in the line they were typed in, beside the push's change, and the line stays
 // when the push removed it. The same words stay when the agent's change goes as a suggestion that a person accepts.
+import { $getRoot, $getSelection, $isRangeSelection, type ElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../src/doc/bases.ts';
 import { exportDocMarkdown } from '../../src/server-doc.ts';
@@ -118,6 +119,29 @@ describe('with suggestions on: the agent\'s change goes as a suggestion that Ada
     await settle(ada, ben);
     await settle(ben, ada);
     const md = await same(opened, ada, ben);
+    expect(md).toContain('BEN');
+  });
+
+  it('a suggestion elsewhere in the note is accepted while a line holds only kept words with no text node of their own', async () => {
+    const { opened, ada, ben } = await room(NOTE);
+    // Ben types at the end of the first line's text; before it arrives, Ada removes that text (the line stays), so his
+    // words stand in the line with no text node's map before them.
+    typeAfter(ben.editor, 'gamma.', WORDS);
+    await ben.settle();
+    edit(ada.editor, () => {
+      const line = $getRoot().getFirstChildOrThrow<ElementNode>();
+      line.select(0, line.getChildrenSize());
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) selection.removeText();
+    });
+    await ada.up();
+    await ben.up();
+    await settle(ada, ben);
+    expect(await opened.dobj.exportMarkdown()).toBe(WORDS + '\n\nSecond line.');
+    await suggestAndAccept(opened, (pulled) => pulled.replace('Second line.', 'Second line, changed.'));
+    await settle(ada, ben);
+    const md = await same(opened, ada, ben);
+    expect(md).toContain('Second line, changed.');
     expect(md).toContain('BEN');
   });
 

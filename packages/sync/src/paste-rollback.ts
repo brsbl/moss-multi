@@ -241,7 +241,7 @@ export function rollbackPlan(
     // KEEP_AT_MERGE (T9.57): a delete set removes the ids it names and nothing under them, so the block goes with
     // every live item it holds named. An item another copy holds and this one does not is not named, and keeps the
     // block there.
-    batch.push(...under(ordered[i]));
+    for (const each of under(ordered[i])) batch.push(each);
     size += count;
     if (size >= maxStructs) {
       updates.push(deletesUpdate(mergeRanges(batch)));

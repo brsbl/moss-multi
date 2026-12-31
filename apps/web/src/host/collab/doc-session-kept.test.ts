@@ -125,6 +125,20 @@ describe('marks and receipts', () => {
     expect(seen(fresh)).toEqual([]);
     expect(param(fresh, 'window'), 'the same window').toBe(param(socket, 'window'));
   });
+
+  it('answers a mark heard on a new socket only once that socket has synced', async () => {
+    const socket = latest();
+    socket.ended(1006);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const fresh = latest();
+    fresh.open();
+    serverEvent(fresh, { t: 'mark', n: 9 });
+    await vi.advanceTimersByTimeAsync(1);
+    ack(fresh);
+    expect(seen(fresh), 'the removals before the mark may still be on their way').toEqual([]);
+    session.provider.synced = true;
+    expect(seen(fresh)).toEqual([9]);
+  });
 });
 
 describe('text refused', () => {
@@ -179,11 +193,16 @@ describe('Back/Forward with unsent edits', () => {
     expect(param(latest(), 'window'), 'the same window').toBe(param(socket, 'window'));
   });
 
-  it('leaves an acked page alone', () => {
+  it('says goodbye from a page with nothing unsent (a clean close), and reconnects when the page returns', async () => {
     const socket = latest();
     typeLine(0, 'acked');
     ack(socket);
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
-    expect(socket.closes).toEqual([]);
+    expect(socket.closes, 'the clean close that ends the window').toEqual([1000]);
+    const before = sockets.length;
+    socket.ended(1000);
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets.length, 'a new socket opens').toBeGreaterThan(before);
   });
 });

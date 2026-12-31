@@ -14,6 +14,7 @@ function windowOf() {
     sent.push(JSON.parse(text));
     return true;
   });
+  receipts.synced(0);
   const root = doc.get('root', Y.XmlText);
   const line = new Y.XmlText();
   root.insertEmbed(0, line);
@@ -31,6 +32,16 @@ describe('Receipts', () => {
     receipts.heard(4, 2);
     receipts.settle(clock());
     expect(sent).toEqual([{ t: 'seen', n: 4, r: 2 }]);
+  });
+
+  it('answers a mark heard on a new socket only once that socket\'s first sync is in', () => {
+    const { sent, receipts, clock } = windowOf();
+    receipts.reset();
+    receipts.heard(6);
+    receipts.settle(clock());
+    expect(sent, 'the removals before the mark may still be on their way').toEqual([]);
+    receipts.synced(clock());
+    expect(sent).toEqual([seen(6)]);
   });
 
   it('answers a mark once the server has acked the clock the window had when it heard it', () => {

@@ -10,7 +10,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { readSource } from '../../apps/web/vite-provenance.ts';
 import { HTML_FRAME_ISOLATED_DOCUMENT } from '../protocol/src/html-frame.ts';
 import { MOSS_EDITOR_API, MOSS_EDITOR_INFO } from './src/host/moss-editor-host.js';
-import { OUT as PUBLISHED_YJS, writePublished, writePublishedLexicalYjs } from '../../scripts/yjs-published.mjs';
+import { writeWithoutKeep } from '../../scripts/yjs-published.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -151,17 +151,15 @@ function manifest(): Plugin {
 }
 
 // The editor keeps one copy of a note and never merges another's updates, so the keep rule in the patched Yjs
-// and @lexical/yjs (patches/, docs/ARCHITECTURE.md §10.12) never acts in it: the bundle takes the published ones.
-writePublished();
-const PUBLISHED_LEXICAL_YJS = writePublishedLexicalYjs();
+// (patches/, docs/ARCHITECTURE.md §10.12) never acts in it: the bundle takes Yjs without the rule's hunks.
+const YJS_WITHOUT_KEEP = writeWithoutKeep();
 
 export default defineConfig({
   plugins: [substitutes(), viteReact(), extraFiles(), manifest()],
   base: './',
   resolve: {
     alias: [
-      { find: /^yjs$/, replacement: PUBLISHED_YJS },
-      { find: /^@lexical\/yjs$/, replacement: PUBLISHED_LEXICAL_YJS },
+      { find: /^yjs$/, replacement: YJS_WITHOUT_KEEP },
       { find: /^@moss\/shared$/, replacement: `${vendor}/shared/src/index.ts` },
       { find: /^@moss\/shared\/(.*)$/, replacement: `${vendor}/shared/src/$1` },
       { find: /^@\/(.*)$/, replacement: `${vendor}/shared/src/$1` },

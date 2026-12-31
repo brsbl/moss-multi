@@ -8,7 +8,7 @@
 import { createBinding, syncLexicalUpdateToYjs, type Provider } from '@lexical/yjs';
 import { CLIENT_FRAME_MAX_BYTES, STATE_CAP_BYTES, STRUCT_CAP, TEXT_CHAR_CAP } from '@moss-multi/protocol/limits';
 import { DOC_LIMIT_NOTICE, encodePayloadFrame, PAYLOAD_UPDATE, type DocLimit } from '@moss-multi/protocol/sync';
-import { countChars, payloadSize, structCount, type PayloadSize } from '@moss-multi/sync/note-size';
+import { countChars, deadInsides, payloadSize, structCount, type PayloadSize } from '@moss-multi/sync/note-size';
 import { excludedPropertiesFor } from '@moss-multi/sync/excluded-properties';
 import { isPayloadType, namedPayloadIds, payloadDocsFor, payloadMap, seedPayload, type SlicedRedo } from '@moss-multi/sync/payload-docs';
 import { seedOf } from '@moss-multi/sync/registers';
@@ -168,7 +168,8 @@ export const PASTE_STRUCT_SLACK = 256;
 
 /** The note's text and structs as the DocDO counts them (A§5.1): the note's doc and the payload docs its tree names. */
 export function heldSize(doc: Y.Doc): PayloadSize {
-  const held = { chars: countChars(doc), structs: structCount(doc) };
+  // Removed blocks this tab still holds count nothing, as the DocDO counts them (T9.57): an open tab decides as a fresh one.
+  const held = { chars: countChars(doc), structs: structCount(doc) - deadInsides(doc).size };
   // A payload doc this tab still holds for a deleted block counts nothing, as the DocDO stops counting it.
   const docs = payloadDocsFor(doc);
   for (const id of namedPayloadIds(doc)) {

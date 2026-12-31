@@ -1010,6 +1010,8 @@ export class DocSession {
 
   #synced(): void {
     this.#suggestWs = this.provider.ws;
+    // This socket's backlog is in: a mark heard before it may be answered now (T9.57).
+    this.#receipts.synced(this.#ackedSv.get(this.doc.clientID) ?? 0);
     this.#accessRetries = 0;
     this.#update({ type: 'synced' });
     if (this.#state.synced) {
@@ -1322,20 +1324,21 @@ export class DocSession {
     if (ws?.readyState === WebSocket.OPEN) this.#resync(ws);
   };
 
-  /** The page left with unacked edits and closed its socket 4000: it reconnects only if the page comes back. */
-  #leftUnsent = false;
+  /** The page left and closed its socket: it reconnects only if the page comes back. */
+  #leftPage = false;
 
   /** Heartbeats stop on pagehide so the DO can hibernate, and resume if the page comes back from the cache. */
   readonly #onPageHide = (event: PageTransitionEvent): void => {
     this.#left();
-    // Leaving with unacked edits: the device keeps them for the next session (or the page comes back), so this window
-    // is not over. The browser's own close as the page goes (1001) would tell the server it is, here and for a page
-    // kept for Back/Forward. It does not reconnect as the page goes: the browser would close that socket at once.
+    // The page goes: with nothing unsent it says goodbye (a clean close), so the server waits for nothing of this
+    // window's (T9.57). With unacked edits the device keeps them for the next session (or the page comes back), so
+    // this window is not over (4000). It does not reconnect as the page goes: the browser would close that socket at once.
     const ws = this.provider.ws;
-    if (this.#ledger.unacked && ws && ws.readyState === WebSocket.OPEN) {
-      this.#leftUnsent = true;
+    if (ws && ws.readyState === WebSocket.OPEN && !this.#ended) {
+      this.#leftPage = true;
       this.provider.shouldConnect = false;
-      ws.close(CLOSE.leftUnsent, 'left with unsent edits');
+      if (this.#ledger.unacked) ws.close(CLOSE.leftUnsent, 'left with unsent edits');
+      else ws.close(CLOSE.normal, 'left');
     }
     if (!this.#paused && event.persisted && !this.#ended && !this.#lingering) this.#pagePresence = this.provider.awareness.getLocalState();
     this.#paused = true;
@@ -1345,9 +1348,9 @@ export class DocSession {
   readonly #onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return;
     this.#paused = false;
-    // Back from the Back/Forward cache after leaving with unsent edits: reconnect; the open replays what it had not sent.
-    if (this.#leftUnsent) {
-      this.#leftUnsent = false;
+    // Back from the Back/Forward cache: reconnect; the open replays what it had not sent.
+    if (this.#leftPage) {
+      this.#leftPage = false;
       if (!this.#disposed && !this.#ended) void this.provider.connect();
     }
     if (this.#pagePresence && !this.#disposed && !this.#ended && !this.#lingering && this.provider.awareness.getLocalState() === null) {

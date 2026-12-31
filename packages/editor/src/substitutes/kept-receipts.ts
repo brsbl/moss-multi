@@ -11,5 +11,6 @@ export const releaseHomes = (): void => undefined;
 export class Receipts {
   heard(): void {}
   settle(): void {}
+  synced(): void {}
   reset(): void {}
 }

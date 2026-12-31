@@ -5,23 +5,26 @@
 // block of the same kind in the same place, with the caret where it was: an empty line, as an ordinary line would be.
 //
 // The type dies in the patch's follow-up transaction (marked _localDeaths), which is not local, so the binding takes
-// the block off screen in it. What to put back is read before the binding's observers run. Only a block that was kept
-// before the write qualifies: a line her own undo takes away dies the same way, and goes.
+// the block off screen in it. What to put back is read before the binding's observers run. Only such a block, which the
+// patch marks as died here, qualifies: a line her own undo or delete takes away dies in her own write, and goes.
 import type { Binding } from '@lexical/yjs';
 import {
   $getNodeByKey, $getSelection, $isElementNode, $isRangeSelection, $parseSerializedNode, type LexicalEditor, type SerializedLexicalNode,
 } from 'lexical';
 import { Item, type AbstractType, type Transaction } from 'yjs';
 
+/** The patched yjs's Item.info bit on a block this copy's own change ended (keep-rule.ts), read here directly. */
+const DIED_HERE_BIT = 32;
+
 interface CollabLike { getSharedType?(): AbstractType<unknown> | null }
 
-/** The keys of Lexical blocks on screen whose Yjs type died in the transaction. */
+/** The keys of Lexical blocks on screen whose Yjs type died in the transaction, emptied by this copy while kept. */
 export function strandedKeys(binding: Binding, transaction: Transaction): string[] {
   if (transaction.deleteSet.clients.size === 0) return [];
   const keys: string[] = [];
   for (const [key, collab] of binding.collabNodeMap) {
     const item = (collab as unknown as CollabLike).getSharedType?.()?._item;
-    if (!(item instanceof Item) || !item.deleted) continue;
+    if (!(item instanceof Item) || !item.deleted || (item.info & DIED_HERE_BIT) === 0) continue;
     const ranges = transaction.deleteSet.clients.get(item.id.client);
     if (ranges?.some(({ clock, len }) => item.id.clock >= clock && item.id.clock < clock + len)) keys.push(key);
   }
@@ -38,10 +41,8 @@ interface Stranded {
   here: boolean;
 }
 
-const ownWrite = (transaction: Transaction) =>
-  transaction.local || (transaction as unknown as { _localDeaths?: boolean })._localDeaths === true;
-/** The blocks a transaction kept for words their deleter never saw (the patch's _kept; keep-rule.ts keptIn). */
-const keptBy = (transaction: Transaction): Set<Item> | null => (transaction as unknown as { _kept?: Set<Item> | null })._kept ?? null;
+/** The patch's follow-up to this copy's own write, in which the kept blocks it emptied die. */
+const ownDeaths = (transaction: Transaction) => (transaction as unknown as { _localDeaths?: boolean })._localDeaths === true;
 
 function strandedOf(editor: LexicalEditor, keys: string[]): Stranded[] {
   return editor.getEditorState().read(() => {
@@ -70,20 +71,14 @@ function strandedOf(editor: LexicalEditor, keys: string[]): Stranded[] {
 export function keepLinesUnderCaret(editor: LexicalEditor, binding: Binding): () => void {
   const doc = binding.doc;
   const due = new WeakMap<Transaction, Stranded[]>();
-  // Every block some transaction kept: only these, emptied, are put back.
-  const kept = new WeakSet<Item>();
   const before = (transaction: Transaction) => {
-    if (!ownWrite(transaction)) return;
-    const keys = strandedKeys(binding, transaction).filter((key) => {
-      const item = (binding.collabNodeMap.get(key) as unknown as CollabLike | undefined)?.getSharedType?.()?._item;
-      return item instanceof Item && kept.has(item);
-    });
+    if (!ownDeaths(transaction)) return;
+    const keys = strandedKeys(binding, transaction);
     if (!keys.length) return;
     const stranded = strandedOf(editor, keys);
     if (stranded.length) due.set(transaction, stranded);
   };
   const after = (transaction: Transaction) => {
-    keptBy(transaction)?.forEach((item) => kept.add(item));
     const stranded = due.get(transaction);
     if (!stranded) return;
     // Queued after the binding's observers, so the binding's own update is committed first; this one is written to

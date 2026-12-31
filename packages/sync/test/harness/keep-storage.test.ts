@@ -3,7 +3,8 @@
 // and words kept in a removed block are in the rows, so they survive a compaction and a restart. An edit whose row
 // cannot be stored is never acknowledged: the instance goes, and the window sends it again.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { DocStore } from '../../src/doc/persistence.ts';
+import { DocStore, STATE_CHUNK_BYTES } from '../../src/doc/persistence.ts';
+import * as Y from 'yjs';
 import { exportDocMarkdown } from '../../src/server-doc.ts';
 import { type Backing, openDoc, start, wake, type Opened } from './do-harness.ts';
 import { LiveClient } from './live-client.ts';
@@ -98,6 +99,19 @@ describe('storage under the keep rule', () => {
       await settle(ada, ben);
     }
     expect(rows(opened.backing), 'nothing is written').toEqual(before);
+  });
+
+  it('an update too large for a row still moves the position on, and the note reopens as it was', async () => {
+    const opened = await note();
+    const md = await opened.dobj.exportMarkdown();
+    const store = new DocStore(storageOf(opened));
+    store.load(new Y.Doc());
+    const before = store.lastSeq;
+    store.record(new Uint8Array(STATE_CHUNK_BYTES + 1));
+    expect(store.lastSeq, 'a position of its own').toBe(before + 1);
+    opened.backing.commit();
+    const woken = await start(wake(opened));
+    expect(await woken.dobj.exportMarkdown()).toBe(md);
   });
 
   it('an edit whose row cannot be stored is never acknowledged: the note opens as stored, and the window sends it again', async () => {
