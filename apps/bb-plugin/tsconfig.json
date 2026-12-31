@@ -17,5 +17,5 @@
     "noUnusedParameters": true,
     "noEmit": true
   },
-  "include": ["src/server", "src/app/address.ts", "src/app/address.test.ts"]
+  "include": ["src/server", "src/build", "src/app/address.ts", "src/app/address.test.ts"]
 }
