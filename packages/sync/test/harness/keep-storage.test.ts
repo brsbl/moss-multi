@@ -80,6 +80,26 @@ describe('storage under the keep rule', () => {
     expect(await woken.dobj.exportMarkdown()).toContain(KEPT);
   });
 
+  it('a window that reconnects after words were kept writes no row', async () => {
+    const opened = await note();
+    const ada = await client(opened, ADA);
+    const ben = await client(opened, BEN);
+    typeAfter(ben.editor, 'Two is here.', WORDS);
+    await ben.settle();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.up();
+    await ben.up();
+    await settle(ada, ben);
+    expect(await opened.dobj.exportMarkdown()).toContain(KEPT);
+    const before = rows(opened.backing);
+    for (let i = 0; i < 3; i += 1) {
+      await ben.reconnect();
+      await ada.reconnect();
+      await settle(ada, ben);
+    }
+    expect(rows(opened.backing), 'nothing is written').toEqual(before);
+  });
+
   it('an edit whose row cannot be stored is never acknowledged: the note opens as stored, and the window sends it again', async () => {
     const opened = await note();
     const ben = await client(opened, BEN);

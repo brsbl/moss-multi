@@ -183,6 +183,23 @@ describe('the loss table: a block deleted while another copy types into it', () 
   });
 });
 
+describe('a spared block is named once', () => {
+  it.each(CASES)('a copy that syncs again changes nothing and writes nothing: $name', (c) => {
+    const { deleter, typist } = concurrently(Y, c);
+    const server = newDoc(Y, 5);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(deleter), REMOTE);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(typist), REMOTE);
+    const before = read(rootOf(Y, server));
+    const updates: Uint8Array[] = [];
+    server.on('update', (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < 3; i += 1) {
+      for (const peer of [deleter, typist]) Y.applyUpdate(server, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(server)), REMOTE);
+    }
+    expect(updates, 'no update for a block already named').toEqual([]);
+    expect(read(rootOf(Y, server))).toBe(before);
+  });
+});
+
 describe('the merge converges in any delivery order', () => {
   it.each(CASES)('$name: the base, the delete and two copies typing, in all 24 orders', (c) => {
     const a = newDoc(Y, 1);
