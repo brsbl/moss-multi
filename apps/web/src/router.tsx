@@ -7,7 +7,8 @@ import { SessionPending } from './host/surfaces/SessionFrame.tsx';
 /**
  * A build for another app serves one page shell made ahead of time (vite.config.ts MOSS_BASE_PATH), and the shell holds
  * the pending frame of the `/` route. The first render must be that frame on every route, so a route with none of its
- * own (/login) shows it too, or React finds the page does not match and draws it again.
+ * own (/login) shows it too, or React finds the page does not match and draws it again. Every route is rendered in the
+ * browser, as `/` is: a route left rendering as if from the server fails hydration when it redirects (/login signed in).
  */
 const SHELL_BUILT = typeof import.meta.env !== 'undefined' && import.meta.env.MOSS_HOST !== undefined && import.meta.env.MOSS_HOST !== 'web';
 
@@ -33,7 +34,7 @@ export function getRouter() {
     scrollRestoration: true,
     ...history,
     ...(nonce ? { ssr: { nonce } } : {}),
-    ...(SHELL_BUILT ? { defaultPendingComponent: SessionPending } : {}),
+    ...(SHELL_BUILT ? { defaultSsr: false, defaultPendingComponent: SessionPending, defaultPendingMinMs: 0 } : {}),
   });
 }
 
