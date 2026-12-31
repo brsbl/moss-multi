@@ -49,8 +49,7 @@ it('a sign-out or an in-app leave with offered-back text undismissed asks first 
   markKept('suggest-unsaved:doc-leave', true);
   try {
     const signOut = prepareSignOut();
-    await Promise.resolve();
-    expect(needsSignOutConfirmation(), 'sign-out asks before discarding the offered text').toBe(true);
+    await vi.waitFor(() => expect(needsSignOutConfirmation(), 'sign-out asks before discarding the offered text').toBe(true));
     answerSignOut(false);
     expect(await signOut).toBe(false);
     await departTo('/f/folder');

@@ -128,6 +128,36 @@
   overflow: hidden;
 }
 
+/* An open cell a photo on its way will take: the gray shape of a picture still loading (media/picture-arrival.tsx),
+   in place of its empty line. */
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell[data-sheet-coming] > p:only-child {
+  height: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+[data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell[data-sheet-coming]::after {
+  content: '';
+  display: block;
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  margin-bottom: var(--sheet-media-gap);
+  border-radius: 0.5rem;
+  background: var(--border-default);
+  animation: sheet-coming 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes sheet-coming {
+  50% { opacity: 0.5; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell[data-sheet-coming]::after {
+    animation: none;
+  }
+}
+
 /* Column titles, each over its own line the width of its column. */
 [data-editor-pane][data-page='sheet'] table[data-sheet-table] .moss-table-cell-header {
   padding-bottom: 0;

@@ -571,6 +571,7 @@ export function registerMediaDrop(
 
         // Process files async
         (async () => {
+          await sheet?.keep(mediaFiles); // moss-multi seam: sheet-fill: kept on the device until each lands
           for (const file of mediaFiles) {
             if (sheet?.signal.aborted) break; // moss-multi seam: sheet-fill: she left the note, so the rest aren't sent
             try {
@@ -610,7 +611,7 @@ export function registerMediaDrop(
                 if (!mountedRef.current) return;
 
                 if (sheet) { // moss-multi seam: sheet-fill
-                  sheet.place(() => $createVideoNode(result.relativePath, file.name));
+                  sheet.place(() => $createVideoNode(result.relativePath, file.name), result.relativePath);
                   continue;
                 }
                 editor.update(() => {
@@ -631,7 +632,7 @@ export function registerMediaDrop(
               if (!mountedRef.current) return;
 
               if (sheet) { // moss-multi seam: sheet-fill
-                sheet.place(() => $createImageNode(result.relativePath, file.name));
+                sheet.place(() => $createImageNode(result.relativePath, file.name), result.relativePath);
                 continue;
               }
               editor.update(() => {

@@ -10,6 +10,8 @@ import { getDefaultStore } from 'jotai';
 import { createEditor, type LexicalEditor } from 'lexical';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import { BODY_BINDING_ATTR } from '@moss-multi/protocol/dom-contract';
+import { kept } from './kept.ts';
 import { bindCommentPaint, commentsAtPoint, painterOf, setActive, setHover, trackCommentHover, type Painted } from './paint.ts';
 
 const ACTIVE = 'comment-highlight-active';
@@ -252,4 +254,22 @@ it('hover stays right after an edit, a scroll, a resize and a filter change, and
   flushFrames();
   expect(hits, 'after the painter is unbound nothing fires, not even a move already queued').toEqual([]);
   again();
+});
+
+it('offers kept words once each time a pane opens a note, not again when its binding is made again', () => {
+  const take = vi.spyOn(kept, 'take').mockResolvedValue([]);
+  const editor = createEditor();
+  const root = document.createElement('div');
+  root.setAttribute(BODY_BINDING_ATTR, 'live');
+  document.body.appendChild(root);
+  editor.setRootElement(root);
+  const bind = (id: string) => bindCommentPaint(editor, { doc: new Y.Doc(), id } as unknown as Binding)();
+  bind('kept-a');
+  expect(take, 'the note opens: its kept words are offered').toHaveBeenCalledTimes(1);
+  bind('kept-a');
+  expect(take, 'bound again, a reconnect or a role change: its boxes still stand, nothing more is offered').toHaveBeenCalledTimes(1);
+  bind('kept-b');
+  bind('kept-a');
+  expect(take.mock.calls.map(([doc]) => doc), 'another note, then this one opened again').toEqual(['kept-a', 'kept-b', 'kept-a']);
+  take.mockRestore();
 });

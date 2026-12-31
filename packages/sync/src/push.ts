@@ -404,6 +404,13 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
   const merge = computeMergedTarget(current, base, next, { refuseDegenerate: !input.force && !fastForward, budget });
   if (merge.degenerate) return { ok: false, reason: 'degenerate', deletedRatio: merge.deletedRatio };
   if (merge.target === current) return { ok: true, applied: 0, failedHunks: merge.failedHunks, changed: false };
+  // A table row the push carries unchanged is in the merge as often as in the note now: else half a move landed (a row
+  // lost, or doubled beside someone's change to it or their own move of it). Both halves land, or the push is refused.
+  if (!fastForward) {
+    const rows = (text: string) => text.split('\n').reduce((n, line) => (/^\s*\|/.test(line) && !/^[\s|:-]+$/.test(line) ? n.set(line, (n.get(line) ?? 0) + 1) : n), new Map<string, number>());
+    const [was, pushed, now, merged] = [base, next, current, merge.target].map(rows);
+    if ([...was!].some(([row, n]) => pushed!.get(row) === n && (merged!.get(row) ?? 0) !== (now!.get(row) ?? 0))) throw new ReconcileRefused('unverified', 'a table row this push moves was changed or moved since its base');
+  }
   const target = partsOf(merge.target);
   const expected = withoutFinalEol(target.body);
   const currentParts = partsOf(current);

@@ -1,12 +1,12 @@
 // j10-phone-pictures (deviation 48): a note's pictures on a touch phone, at 390x844. A tap on a picture opens Moss's
-// full view on the note's pictures at the one tapped, where the arrows and a sideways swipe go between them and a pinch
-// zooms; the picture's bar (Add comment, Fullscreen, Delete) stays away after the tap and shows on a long press, whole on
+// full view on the note's pictures at the one tapped, the picture the screen's whole width (or height, for a tall one)
+// with no arrows, where a sideways swipe goes between them and a pinch zooms; the picture's bar (Add comment, Fullscreen, Delete) stays away after the tap and shows on a long press, whole on
 // the screen and clear of the picture. A picture past a table's right edge loads without the table being scrolled
 // sideways. A picture whose file reaches the server after the note opens shows a loading shape, then itself, unreloaded
 // (deviation 51).
 //
 // Emulated, not a phone: the swipe, the pinch and the long press are CDP touches in Chromium only; WebKit covers the
-// tap, the arrows, the close and the table.
+// tap, the full view's layout, the arrow keys, the close and the table.
 // journey-legs: 2
 import { readFileSync } from 'node:fs';
 import type { CDPSession, Locator } from '@playwright/test';
@@ -16,6 +16,8 @@ import { expect, test, ui } from '../lib/test.ts';
 const PHONE = { width: 390, height: 844, mobile: true };
 const BIND_TIMEOUT = 15_000;
 const PICTURE = readFileSync(new URL('../fixtures/media/pattern.png', import.meta.url));
+/** 160x400: narrower than the phone's screen, so its full view is the screen's height. */
+const TALL = readFileSync(new URL('../fixtures/media/tall.png', import.meta.url));
 const NAMES = ['front.png', 'side.png', 'far-right.png', 'below.png'];
 const SOURCE = 'example.com/wiki/File:A_long_made_up_source_name_for_a_picture';
 const NOTES = 'Made-up notes, long enough to widen their column: the grille, the lamps and the line of the roof';
@@ -31,6 +33,35 @@ const MARKDOWN = [
 ].join('\n');
 
 const LIGHTBOX = '[data-moss-media-lightbox]';
+
+/** The full view's backdrop's opacity. */
+const backdropAlpha = (lightbox: Locator) =>
+  lightbox.evaluate((element) => {
+    const alpha = /rgba\(.*,\s*([\d.]+)\)/.exec(getComputedStyle(element).backgroundColor);
+    return alpha ? Number(alpha[1]) : 1;
+  });
+
+/** Each of the full view's controls a finger sees stands above or below the picture, never over it. */
+async function clearOfPicture(lightbox: Locator): Promise<void> {
+  const photo = (await lightbox.locator('img').boundingBox())!;
+  const controls = [lightbox.locator('[data-lightbox-count]'), lightbox.getByRole('button', { name: 'Close lightbox' }), lightbox.getByRole('button', { name: 'Comment' })];
+  for (const control of controls) {
+    if (!(await control.isVisible())) continue;
+    const box = (await control.boundingBox())!;
+    expect(box.y + box.height <= photo.y + 0.5 || box.y >= photo.y + photo.height - 0.5, `${await control.evaluate((e) => e.outerHTML.slice(0, 40))} stands clear of the picture`).toBe(true);
+  }
+}
+
+/** The close button is drawn no bigger than 32px, on the count's line, and a touch 5px past its edge still lands on it. */
+async function quietClose(lightbox: Locator): Promise<void> {
+  const close = lightbox.getByRole('button', { name: 'Close lightbox' });
+  const box = (await close.boundingBox())!;
+  const count = (await lightbox.locator('[data-lightbox-count]').boundingBox())!;
+  expect(Math.max(box.width, box.height), 'the close button is drawn small').toBeLessThanOrEqual(32.5);
+  expect(Math.abs(box.y + box.height / 2 - (count.y + count.height / 2)), 'the close button sits on the count\'s line').toBeLessThanOrEqual(1);
+  const reached = await close.evaluate((button, at) => button.contains(document.elementFromPoint(at.x, at.y)), { x: box.x - 5, y: box.y + box.height / 2 });
+  expect(reached, 'its touch area reaches past its drawn edge').toBe(true);
+}
 
 const center = async (target: Locator): Promise<{ x: number; y: number }> => {
   const box = (await target.boundingBox())!;
@@ -96,17 +127,27 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
   expect(await barHidden(block('front')), 'the tap leaves the bar away').toBe(true);
   await expect(page.locator(BAR)).toHaveCount(0);
 
-  // The arrows go between the pictures.
-  await lightbox.getByRole('button', { name: 'Next image' }).tap();
-  await expect(lightbox).toContainText('2 / 4');
-  await expect(lightbox.locator('img')).toHaveAttribute('src', /side\.png/);
+  // Under a finger the wide picture takes the screen's whole width, with no arrows: the count, the close button and
+  // Comment stand clear of it, over a backdrop dark enough that the note behind does not compete.
+  await expect.poll(async () => Math.round((await lightbox.locator('img').boundingBox())?.width ?? 0), { message: 'the picture takes the whole width' }).toBe(PHONE.width);
+  await expect(lightbox.getByRole('button', { name: 'Next image' })).toBeHidden();
+  await expect(lightbox.getByRole('button', { name: 'Previous image' })).toBeHidden();
+  await clearOfPicture(lightbox);
+  await quietClose(lightbox);
+  expect(await backdropAlpha(lightbox), 'the backdrop').toBeGreaterThanOrEqual(0.9);
 
   if (browserName === 'chromium') {
+    // With no arrows, a swipe to the left goes to the next picture (Playwright's WebKit has no touch moves to send).
     const cdp = await ada.context.newCDPSession(page);
-    const at = await center(lightbox.locator('img'));
-    // A swipe to the left: the next picture.
-    await touch(cdp, Array.from({ length: 6 }, (_, i) => [{ x: at.x + 60 - i * 30, y: at.y }]));
-    await expect(lightbox, 'a swipe goes to the next picture').toContainText('3 / 4');
+    const swipe = async () => {
+      const at = await center(lightbox.locator('img'));
+      await touch(cdp, Array.from({ length: 6 }, (_, i) => [{ x: at.x + 60 - i * 30, y: at.y }]));
+    };
+    await swipe();
+    await expect(lightbox, 'a swipe goes to the next picture').toContainText('2 / 4');
+    await expect(lightbox.locator('img')).toHaveAttribute('src', /side\.png/);
+    await swipe();
+    await expect(lightbox, 'and the one after').toContainText('3 / 4');
     // Two fingers apart: the picture zooms, and the view stays on it.
     const zoomAt = await center(lightbox.locator('img'));
     await touch(cdp, Array.from({ length: 6 }, (_, i) => [{ x: zoomAt.x - 10 - i * 12, y: zoomAt.y }, { x: zoomAt.x + 10 + i * 12, y: zoomAt.y }]));
@@ -140,6 +181,44 @@ test('j10-phone-pictures: a tap opens the full view on the note\'s pictures, a l
     await bar.getByRole('button', { name: 'Delete' }).tap();
     await expect(picture('front'), 'the bar\'s Delete removes the picture').toHaveCount(0);
   }
+});
+
+test('j10-phone-pictures: a tall picture\'s full view takes the screen\'s height, clear of the count and close button, and a mouse keeps Moss\'s view @p:tech-9', async ({ actors, stack }) => {
+  actors.solo('one person on a phone opens a tall picture');
+  const ada = await actors.session(await actors.principal('ada'), { viewport: PHONE });
+  const created = await ada.context.request.post('/api/docs', {
+    headers: { origin: stack.baseUrl }, data: { markdown: 'A tall made-up picture.\n\n![tall](assets/tall.png)' },
+  });
+  expect(created.status()).toBe(201);
+  const { doc: { id } } = await created.json() as { doc: { id: string } };
+  const uploaded = await ada.context.request.post(`/api/docs/${id}/assets?filename=tall.png`, {
+    headers: { origin: stack.baseUrl, 'content-type': 'image/png' }, data: TALL,
+  });
+  expect(uploaded.status()).toBe(201);
+  await ada.goto(`/d/${id}`);
+  await ui.waitLive(ada, id);
+  const page = ada.page;
+  const picture = ui.body(ada, id).locator('img[alt="tall"]');
+  await expect.poll(() => picture.evaluate((img) => (img as HTMLImageElement).naturalWidth), { timeout: BIND_TIMEOUT }).toBeGreaterThan(0);
+  await picture.scrollIntoViewIfNeeded();
+  await page.touchscreen.tap(...Object.values(await center(picture)) as [number, number]);
+  const lightbox = page.locator(LIGHTBOX);
+  await expect(lightbox).toBeVisible();
+
+  // The screen's height between the bar above and the row below: 3.5rem and 3.75rem.
+  const room = PHONE.height - 56 - 60;
+  await expect.poll(async () => Math.round((await lightbox.locator('img').boundingBox())?.height ?? 0), { message: 'the tall picture takes the height' }).toBe(room);
+  const photo = (await lightbox.locator('img').boundingBox())!;
+  expect(Math.round(photo.width), 'at its own shape').toBe(Math.round((room * 160) / 400));
+  await clearOfPicture(lightbox);
+  expect(await backdropAlpha(lightbox)).toBeGreaterThanOrEqual(0.9);
+
+  // A mouse: Moss's own view, its picture within 90% of the screen and the close button over its corner.
+  await page.mouse.move(10, 10);
+  await page.mouse.move(20, 20);
+  await expect.poll(async () => Math.round((await lightbox.locator('img').boundingBox())?.height ?? 0), { message: 'a mouse keeps Moss\'s view' }).toBeLessThan(room);
+  await page.keyboard.press('Escape');
+  await expect(lightbox).toHaveCount(0);
 });
 
 test('j10-phone-pictures: a picture uploaded after its note opens shows a loading shape, then itself @p:tech-9', async ({ actors, stack }) => {

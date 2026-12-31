@@ -28,7 +28,7 @@ import { imagesApi } from '../../api/electron';
 import { acquireCommentUiOpenFlag } from '../utils/comment-ui-open-flag';
 import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
-import { draftKeyOf, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
+import { draftKeyOf, keepBox, newOpening, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
 
 export interface CommentInputPopoverProps {
   /** Whether the popover is open */
@@ -71,6 +71,7 @@ export function CommentInputPopover({
   const openDraftKeyRef = useRef<string | null>(null);
   const textRef = useRef(text);
   textRef.current = text;
+  const opening = useMemo(() => newOpening(), [open]); // moss-multi seam: comments: each open keeps its own words
   // moss-multi seam: comments: drafts are kept per note, since a node key or a passage's first 50 characters repeats
   // across notes and a draft restored in another note would post there, and on a picture per part (comments.md §15)
   const currentDraftKey = useCallback(() => {
@@ -330,7 +331,10 @@ export function CommentInputPopover({
           <div>
             <CommentTextInput
               value={text}
-              onChange={setText}
+              onChange={(value: string) => { // moss-multi seam: comments (comments.md §16): kept as it is typed
+                setText(value);
+                if (shared) keepBox(noteId, `new:${currentDraftKey() ?? openDraftKeyRef.current ?? ''}`, opening, value);
+              }}
               onSubmit={handleSubmit}
               submitDisabled={!hasText && imageUrls.length === 0}
               autoFocus
