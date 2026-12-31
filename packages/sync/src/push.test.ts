@@ -173,19 +173,19 @@ describe('T7.2 structural push merge @p:agt-1 @p:tech-5', () => {
     expect(after[0]).toBe(before[0]);
   });
 
-  it('refuses a degenerate push unless forced, drifted or not, and an empty file is degenerate', () => {
+  it('lands a push that deletes most of a doc unchanged since its base, keeping the doc first; an empty file is degenerate unless forced', () => {
     const live = docOf(BODY);
     const base = exported(live);
     const kept = exported(live);
     const most = 'Alpha one stays.';
-    const refused = landPush(live, NOTE, { base, newText: most, force: false }, PUSH);
-    expect(refused).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect((refused as { deletedRatio: number }).deletedRatio).toBeGreaterThan(0.6);
-    expect(exported(live), 'nothing landed').toBe(kept);
     expect(landPush(live, NOTE, { base, newText: '', force: false }, PUSH)).toMatchObject({ ok: false, reason: 'degenerate' });
-    expect(exported(live)).toBe(kept);
-    expect(landPush(live, NOTE, { base, newText: most, force: true }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live), 'nothing landed').toBe(kept);
+    let keeps = 0;
+    expect(landPush(live, NOTE, { base, newText: most, force: false, keepBefore: () => { keeps += 1; } }, PUSH)).toMatchObject({ ok: true });
     expect(exported(live)).toBe(most);
+    expect(keeps, 'the doc as it was is kept first').toBe(1);
+    expect(landPush(live, NOTE, { base: most, newText: '', force: true }, PUSH)).toMatchObject({ ok: true });
+    expect(exported(live)).toBe('');
   });
 
   it('refuses a drifted push whose merge with the doc deletes most of it, though the push alone would pass (B354)', () => {

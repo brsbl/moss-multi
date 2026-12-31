@@ -195,6 +195,8 @@ export function restoreContent(live: Y.Doc, origin: unknown, target: VersionCont
       if (mirror.doc.getText('title').toString() !== target.title) throw new ReconcileRefused('mismatch', 'the restored title differs from the version');
       restored = restoredSpans(mirror.doc, parseSpans(target.anchors));
     },
-  }, from);
+    // A version from before a move puts the blocks back where they were: moved ones are written anew, and the insert
+    // check above still refuses a restore that would take away what was typed since its base.
+  }, from, undefined, true);
   return restored;
 }

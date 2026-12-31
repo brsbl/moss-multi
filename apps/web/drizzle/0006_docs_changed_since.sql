@@ -1,0 +1,2 @@
+CREATE INDEX `docs_owner_live_updated_idx` ON `docs` (`owner_user_id`,`updated_at`) WHERE deleted_at IS NULL;--> statement-breakpoint
+CREATE INDEX `docs_folder_live_updated_idx` ON `docs` (`folder_id`,`updated_at`) WHERE deleted_at IS NULL;

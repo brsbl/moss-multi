@@ -71,14 +71,16 @@ const outdatedRest = (request: Request): boolean => {
 const MEDIA_UPLOAD = /^\/api\/docs\/[^/]+\/assets$/;
 const VERSION_RESTORE = /^\/api\/docs\/[^/]+\/versions\/[^/]+\/restore$/;
 const DOC_BODY = /^\/api\/docs(?:\/[^/]+\/push)?$/;
+const CONVERT = '/api/convert';
 
 /**
  * The most an /api body may hold (A§18), or null for a route that caps its own after admission, so a refused caller's
  * body is never read: a media upload by its declared length (assets.ts), a note create and a push, which carry a whole
- * document (docs.ts, push.ts), and a restore, whose base can run to tens of MB (versions.ts).
+ * document (docs.ts, push.ts), a conversion, which carries one too (convert.ts), and a restore, whose base can run to
+ * tens of MB (versions.ts).
  */
 export function bodyCapFor(pathname: string): number | null {
-  if (MEDIA_UPLOAD.test(pathname) || VERSION_RESTORE.test(pathname) || DOC_BODY.test(pathname)) return null;
+  if (MEDIA_UPLOAD.test(pathname) || VERSION_RESTORE.test(pathname) || DOC_BODY.test(pathname) || pathname === CONVERT) return null;
   return JSON_BODY_CAP_BYTES;
 }
 
