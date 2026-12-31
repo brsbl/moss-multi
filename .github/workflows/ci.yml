@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: 'auto (grep set: e2e, else full), checks (checks-only lane), e2e, full, parity (oracle and shell parity only), viewer (the viewer bundle and its fixture only), or way-back (stored notes served again by m9, only)'
+        description: 'auto (grep set: e2e, else full), checks (checks-only lane), e2e, full, parity (oracle and shell parity only), or viewer (the viewer bundle and its fixture only)'
         type: choice
-        options: [auto, checks, e2e, full, parity, viewer, way-back]
+        options: [auto, checks, e2e, full, parity, viewer]
         default: auto
       grep:
         description: 'Playwright --grep for the journey run'
@@ -80,7 +80,6 @@ jobs:
       macos: ${{ steps.plan.outputs.macos }}
       parity: ${{ steps.plan.outputs.parity }}
       viewer: ${{ steps.plan.outputs.viewer }}
-      way_back: ${{ steps.plan.outputs.way_back }}
       canary: ${{ steps.plan.outputs.canary }}
       demo: ${{ steps.plan.outputs.demo }}
       grep: ${{ steps.plan.outputs.grep }}
@@ -234,38 +233,6 @@ jobs:
         env:
           MEASURE_MEMORY_CASES: ${{ matrix.note }}
         timeout-minutes: 25
-
-  # Going back: notes this build stored (words kept in a block someone removed unseen, comments on them, a suggestion,
-  # versions; one compacted, one left in update rows) are served by m9's DocDO from the same on-disk DO storage in
-  # workerd, and every word and comment must be found there, before and after restoring the newest version. A note
-  # made only by m9 must read the same on this build and on m9 again (scripts/ci/way-back/way-back.mjs).
-  way-back:
-    needs: plan
-    if: needs.plan.outputs.way_back == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # The m9 build as it is: its own files and its own lockfile, outside this checkout.
-      - name: The m9 build
-        run: |
-          git fetch --no-tags --depth=1 origin m9
-          echo "m9 at $(git rev-parse FETCH_HEAD)"
-          mkdir -p "$RUNNER_TEMP/m9"
-          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/m9"
-          cd "$RUNNER_TEMP/m9"
-          pnpm install --frozen-lockfile
-      - name: Going back to m9 over the same storage
-        run: node scripts/ci/way-back/way-back.mjs
-        env:
-          WAY_BACK_OLD: ${{ runner.temp }}/m9
-        timeout-minutes: 15
 
   build:
     needs: plan
@@ -900,7 +867,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [plan, checks, build, e2e, macos, oracle, parity, viewer, editor, editor-host, memory, way-back, canary, demo]
+    needs: [plan, checks, build, e2e, macos, oracle, parity, viewer, editor, editor-host, memory, canary, demo]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

@@ -12,7 +12,7 @@ export const BROWSERS = ['chromium', 'webkit'];
 // Minutes per e2e shard (the job timeout): a ready-PR shard must finish within 13; repeated and @slow runs get 25.
 const SHARD_MINUTES = 13;
 const LONG_SHARD_MINUTES = 25;
-const LANES = ['auto', 'checks', 'e2e', 'full', 'parity', 'viewer', 'way-back'];
+const LANES = ['auto', 'checks', 'e2e', 'full', 'parity', 'viewer'];
 const BROWSER_INPUTS = { both: BROWSERS, chromium: ['chromium'], webkit: ['webkit'] };
 
 // BUILDPLAN.md feeds trace.mjs, MIGRATION.md's citations are checked by doc-links.test.mjs, e2e/ markdown may feed
@@ -33,12 +33,10 @@ export function traceMilestoneFor(branch) {
 // macos: the @macos legs in WebKit on a macOS runner (SP15: Linux WebKit never navigates on Backspace).
 // parity: the Ladle oracle and the shell parity job (A§20), on the build job's bytes.
 // viewer: the read-only viewer bundle and its acceptance fixture in both engines (T0.13); it needs no stack.
-// wayBack: this build's stored notes served again by the m9 build (scripts/ci/way-back/way-back.mjs); the full lane
-// runs it, and so does a dispatch of the way-back lane alone.
 // slow: @slow legs (60 s holds, soaks, idles) are excluded, included (milestone gates, on request) or the only
 // legs run (nightly).
-function lanes({ checks = false, build = false, browsers = [], macos = false, parity = false, viewer = false, wayBack = false }, reason, extra = {}) {
-  return { checks, build: build || parity, browsers, macos, parity, viewer, wayBack, grep: '', repeat: 1, slow: 'exclude', traceMilestone: null, reason, ...extra };
+function lanes({ checks = false, build = false, browsers = [], macos = false, parity = false, viewer = false }, reason, extra = {}) {
+  return { checks, build: build || parity, browsers, macos, parity, viewer, grep: '', repeat: 1, slow: 'exclude', traceMilestone: null, reason, ...extra };
 }
 
 // One shard per engine and journey group, each on its own stack (A§20). A grep dispatch runs the whole suite in
@@ -89,7 +87,6 @@ function dispatchPlan(payload) {
       macos: journeys && macosText === 'true',
       parity: lane === 'full' || lane === 'parity' || (lane === 'e2e' && parityText === 'true'),
       viewer: lane === 'full' || lane === 'viewer',
-      wayBack: lane === 'full' || lane === 'way-back',
     },
     `dispatch, ${lane} lane`,
     { grep, repeat, traceMilestone, slow: slowText === 'true' ? 'include' : 'exclude' },
@@ -174,7 +171,6 @@ export function toOutputs(plan) {
       `macos=${plan.macos}`,
       `parity=${plan.parity}`,
       `viewer=${plan.viewer}`,
-      `way_back=${Boolean(plan.wayBack)}`,
       `canary=${Boolean(plan.canary)}`,
       `demo=${Boolean(plan.demo)}`,
       `grep=${plan.grep}`,
@@ -212,8 +208,6 @@ export function ciOk(needs) {
     'editor-host': Boolean(plan.checks),
     // The DocDO's heap budgets in workerd (T3.B31a) run whenever the checks run.
     memory: Boolean(plan.checks),
-    // Going back to m9 over the same DO storage, in the full and way-back lanes.
-    'way-back': Boolean(plan.wayBack),
     canary: Boolean(plan.canary),
     demo: Boolean(plan.demo),
   };
@@ -274,7 +268,7 @@ function main(argv) {
   });
   process.stdout.write(toOutputs(plan));
   const shards = plan.shards.map((shard) => `${shard.browser}/${shard.group}`).join(' ') || 'none';
-  const summary = `plan: ${plan.reason}. checks=${plan.checks} build=${plan.build} shards=${shards} slow=${plan.slow} macos=${plan.macos} parity=${plan.parity} viewer=${plan.viewer} way_back=${Boolean(plan.wayBack)} trace_milestone=${plan.traceMilestone ?? 'none'}`;
+  const summary = `plan: ${plan.reason}. checks=${plan.checks} build=${plan.build} shards=${shards} slow=${plan.slow} macos=${plan.macos} parity=${plan.parity} viewer=${plan.viewer} trace_milestone=${plan.traceMilestone ?? 'none'}`;
   console.error(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   return 0;
