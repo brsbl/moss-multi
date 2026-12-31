@@ -103,8 +103,10 @@ describe('words kept inside one pass', () => {
     const b = await box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
     const path = join(b.root, 'Diary', 'Diary.md');
     let once = true;
+    // A clock that moves on with each look, so the watch on the earlier file ends between passes.
+    let now = 0;
     // In place, as most editors and agents write: into the file the sync is about to replace.
-    b.sync = new NotesSync({ root: b.root, stateDir: b.stateDir, remote: b.server.remote(), hook: (point) => {
+    b.sync = new NotesSync({ root: b.root, stateDir: b.stateDir, remote: b.server.remote(), now: () => (now += 1_500), hook: (point) => {
       if (point === 'before-write' && once) {
         once = false;
         writeFileSync(path, readFileSync(path, 'utf8').replace('two.', 'two agentfinch.'));
@@ -129,12 +131,16 @@ describe('words kept inside one pass', () => {
     expect(b.file('Diary')).toContain('herwren');
     // A program still holding the old file writes to it.
     writeFileSync(st.watch!.aside, old.replace('two.', 'two agentlate.'));
+    // Taken once the watch is over, so a program still writing is taken whole.
     now += 500;
+    await b.sync.syncNote(st);
+    expect(b.server.docs.get(st.docId)!.text).not.toContain('agentlate');
+    now += 2_000;
     for (let i = 0; i < 3; i++) await b.sync.syncNote(st);
     expect(b.server.docs.get(st.docId)!.text).toContain('agentlate');
     expect(b.file('Diary')).toContain('agentlate');
     expect(b.file('Diary')).toContain('herwren');
-    now += 2_000;
+    now += 2_100;
     await b.sync.syncNote(st);
     expect(st.watch, 'the copy is watched only a little while').toBeUndefined();
   });

@@ -63,6 +63,8 @@ export interface MediaContext {
   record?: Record<string, MediaState>;
   /** Writes the note's text with its references moved, over expected; the workspace's own write when absent. */
   write?: (next: string, expected: string) => Promise<boolean>;
+  /** Whether the note still holds its folder: checked before each transfer, and nothing is sent or placed once not. */
+  owns?: () => boolean;
 }
 
 export interface MediaStep {
@@ -71,6 +73,8 @@ export interface MediaStep {
   renames: Map<string, string>;
   /** The media record after the step. */
   record: Record<string, MediaState>;
+  /** Names the note uses that are neither here nor on the server. */
+  missing: string[];
 }
 
 /** A media name or folder as the volume compares it: one Unicode form, and one case where the volume folds case. */
@@ -142,6 +146,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
   const { root, client } = ctx;
   const results: SyncResult[] = [];
   const renames = new Map<string, string>();
+  const missing: string[] = [];
   const original = readConfined(root, file);
   const text = original.toString('utf8');
   const tracked = !ctx.record && isWorkspace(root);
@@ -174,7 +179,9 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         continue;
       }
       if (!bytes && !ctx.download) continue;
+      if (ctx.owns && !ctx.owns()) break;
       const remote = await client.assetHash(docId, name);
+      if (ctx.owns && !ctx.owns()) break;
       if (bytes && hash) {
         if (remote === hash) {
           record[name] = state(hash);
@@ -184,6 +191,12 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           failed(`${rel} is another file than the doc's picture of that name, and neither is known to have changed, so neither was changed; give one of them another name`);
           continue;
         }
+        // A name the server gave, with a file here no record knows, is no change of hers: the server's bytes are waited
+        // for, and nothing goes up under any name.
+        if (ctx.record && remote === null && !known && ctx.fromServer?.(name)) {
+          failed(`${rel} is a name the app gave this note, and its picture is not on the server yet, so the file here was not sent; it is tried again on the next sync`);
+          continue;
+        }
         served ??= tracked ? taintCheck(root) : () => null;
         // A name the server holds keeps its file, and a name it gave is never sent: changed contents get a name of their own.
         let up = name;
@@ -191,7 +204,13 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           up = contentName(name, hash);
           const there = await client.assetHash(docId, up);
           if (there === hash) {
-            if (!localFile(root, join(dir, up))) writeConfined(root, join(dir, up), bytes, null);
+            // The file here under that name must be these bytes too, or the two sides would show two pictures.
+            const at = localFile(root, join(dir, up));
+            if (at && sha256Hex(readConfined(root, join(dir, up))) !== hash) {
+              failed(`${rel} changed, and ${join(dir, up)} here holds another file than its new contents on the server; it was left as it is`);
+              continue;
+            }
+            if (!at) writeConfined(root, join(dir, up), bytes, null);
             const copied = localFile(root, join(dir, up))!;
             record[up] = { hash, size: copied.size, mtimeMs: copied.mtimeMs };
             renames.set(name, up);
@@ -224,6 +243,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
           continue;
         }
         if (ctx.signal?.aborted) throw new CliError(1, 'stopped');
+        if (ctx.owns && !ctx.owns()) break;
         const stored = await client.uploadAsset(docId, up, bytes, type.contentType);
         // The server stores a name as its folded form (spaces as dashes) and finds it by any name that folds to it, so
         // the note keeps the name it was written with.
@@ -251,8 +271,10 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
         results.push({ docId, file: rel, action: 'uploaded', message: up === name ? `the server already holds another ${name} here, so it is ${stored} there and the note now references ${copy}` : `${rel} changed, so its new contents are ${stored} and the note now references ${copy}` });
         continue;
       }
+      if (remote === null) missing.push(name);
       if (remote === null || !ctx.download) continue;
       const downloaded = await client.asset(docId, name);
+      if (ctx.owns && !ctx.owns()) break;
       if (remote && sha256Hex(downloaded) !== remote) {
         failed(`the download of ${name} was incomplete; it is tried again on the next sync`);
         continue;
@@ -283,7 +305,7 @@ export async function noteMedia(ctx: MediaContext, docId: string, file: string):
       renames.clear();
     }
   }
-  return { results, renames, record };
+  return { results, renames, record, missing };
 }
 
 /** The size and mtime of a regular file at `rel`, or null when there is none; a link or a path outside is refused. */

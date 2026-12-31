@@ -105,7 +105,9 @@ describe('the swap', () => {
       dir = mkdtempSync(join(tmpdir(), 'mm-write-'));
       const b = box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
       let once = true;
-      const sync = b.make({ hook: (point) => {
+      // A clock that moves on with each look, so the watch on the earlier file ends between passes.
+      let now = 0;
+      const sync = b.make({ now: () => (now += 1_500), hook: (point) => {
         if (point !== at || !once) return;
         once = false;
         // A save by rename, as most editors make one; where the place is empty, a new file.
@@ -128,7 +130,8 @@ describe('the swap', () => {
   it('an in-place write into the old file after the swap is the next save', async () => {
     const b = box({ Diary: 'Alpha one two.\n\nBravo three four.\n' });
     let aside = '';
-    const sync = b.make({ hook: (point) => {
+    let now = 0;
+    const sync = b.make({ now: () => (now += 1_500), hook: (point) => {
       if (point === 'after-write' && !aside) {
         const st = [...sync.notes.values()][0]!;
         aside = st.watch!.aside;

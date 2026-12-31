@@ -50,7 +50,7 @@ export function walkNotes(root: string): { rels: string[]; complete: boolean; as
  * whose note file is missing (its folder moved in the moment the place was empty, or a stop then) goes back in its
  * place. Answers the notes put back.
  */
-export function settleAsides(root: string, asides: readonly string[]): string[] {
+export function settleAsides(root: string, asides: readonly string[], restore: (rel: string) => boolean, keep: (rel: string) => void): string[] {
   const back: string[] = [];
   for (const rel of asides) {
     const path = join(root, rel);
@@ -61,10 +61,19 @@ export function settleAsides(root: string, asides: readonly string[]): string[] 
     }
     const name = basename(rel).slice(1).replace(/\.[0-9a-f]{12}\.aside$/, '');
     const target = join(dirname(path), name);
-    if (lstatOf(target)) continue;
+    if (lstatOf(target) || !restore(rel)) {
+      // A write waits on it only while its place is empty; any other is kept with the versions.
+      if (!restore(rel)) keep(rel);
+      continue;
+    }
     try {
-      // A link, so a file that appeared meanwhile is never replaced.
-      linkSync(path, target);
+      // A link, so a file that appeared meanwhile is never replaced; an exclusive copy where links cannot be made.
+      try {
+        linkSync(path, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
+        copyFileSync(path, target, constants.COPYFILE_EXCL);
+      }
       rmSync(path, { force: true });
       back.push(relative(root, target));
     } catch {
@@ -200,7 +209,7 @@ export function writeNew(path: string, bytes: string | Uint8Array, durable = tru
  * or for a moment none, never half of one. journal is told the aside before the rename, so a stop in the gap is put
  * right at the next start. The aside stays for the caller: a program still writing to the old file writes into it.
  */
-export function swapFile(root: string, rel: string, next: string, expected: string, journal: (aside: string) => void, step?: (at: SwapStep) => void): Swapped {
+export function swapFile(root: string, rel: string, next: string, expected: string, journal: (aside: string) => void, step?: (at: SwapStep) => void, owns?: () => boolean): Swapped {
   const target = join(root, confined(root, rel));
   let raw: string;
   try {
@@ -217,6 +226,7 @@ export function swapFile(root: string, rel: string, next: string, expected: stri
     step?.('temp-written');
     journal(aside);
     confined(root, rel);
+    if (owns && !owns()) return { result: 'changed' };
     try {
       renameSync(target, aside);
     } catch (error) {
@@ -224,6 +234,16 @@ export function swapFile(root: string, rel: string, next: string, expected: stri
       throw error;
     }
     step?.('aside');
+    // The folder holds another note now (its file and meta.json replaced): its file goes back, and nothing is placed.
+    if (owns && !owns()) {
+      try {
+        linkSync(aside, target);
+        rmSync(aside, { force: true });
+      } catch {
+        // Taken meanwhile: the aside stays, kept by the next scan with the versions of the note the folder holds.
+      }
+      return { result: 'changed' };
+    }
     try {
       linkSync(temp, target);
     } catch (error) {

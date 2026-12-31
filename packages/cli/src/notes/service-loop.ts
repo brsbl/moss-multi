@@ -10,6 +10,9 @@
 import { existsSync, lstatSync, readFileSync, watch as watchFs, type FSWatcher, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { ASSET_DIR } from '@moss-multi/protocol/media';
+
+/** The pictures folder's own name, as a path segment. */
+const ASSET_FOLDER = ASSET_DIR.endsWith('/') ? ASSET_DIR.slice(0, -1) : ASSET_DIR;
 import type { Api } from '../api.ts';
 import { noteMedia } from '../media.ts';
 import { mediaRefs } from '../workspace.ts';
@@ -135,6 +138,8 @@ export class NotesService {
     if (st.gone || st.stopped) return;
     const client = this.#client;
     if (!client) return;
+    // Its folder holds another note now (moved, and another put in its place): the next scan finds where it went.
+    if (!this.sync.ownsPath(st)) return;
     const served = this.served(st);
     // Before the first copy is complete, a picture she did not confirm, or changed since, stops the sync before it is sent.
     if (!this.sync.copied) {
@@ -148,8 +153,13 @@ export class NotesService {
       }
     }
     this.#passing.clear();
-    const step = await noteMedia({ root: this.sync.root, client, signal: this.options.signal, download: true, upload: true, newNames: true, record: st.media ?? {}, fromServer: (name) => served.has(name), write: (next, expected) => this.sync.rewrite(st, expected, next) }, st.docId, st.rel);
+    const rel = st.rel;
+    const step = await noteMedia({ root: this.sync.root, client, signal: this.options.signal, download: true, upload: true, newNames: true, record: st.media ?? {}, fromServer: (name) => served.has(name), owns: () => this.sync.ownsPath(st) && st.rel === rel, write: (next, expected) => this.sync.rewrite(st, expected, next) }, st.docId, st.rel);
+    // The folder changed hands during the step: what it found is not this note's.
+    if (!this.sync.ownsPath(st) || st.rel !== rel) return;
     st.media = step.record;
+    const awaited = step.missing.filter((name) => !step.record[name]);
+    st.mediaAwaited = awaited.length ? awaited : undefined;
     // A transfer that failed for a passing reason is tried again every pass until it is in; one the server refused for
     // good is listed.
     const retry: string[] = [];
@@ -331,7 +341,7 @@ export class NotesService {
   #noteAt(name: string): NoteState | undefined {
     if (name.endsWith('.md')) return this.sync.noteOf(name);
     const parts = name.split(sep);
-    if (parts.length < 3 || parts[parts.length - 2] !== ASSET_DIR) return undefined;
+    if (parts.length < 3 || parts[parts.length - 2] !== ASSET_FOLDER) return undefined;
     const folder = parts.slice(0, -2).join(sep);
     for (const st of this.sync.notes.values()) if (!st.gone && dirname(st.rel) === folder) return st;
     return undefined;
@@ -345,7 +355,14 @@ export class NotesService {
     // the folder was synced before: only what changed since is read.
     while (!signal?.aborted) {
       try {
-        await this.pass(this.sync.notes.size > 0);
+        // Inside the one loop: timers that fire meanwhile only queue their notes.
+        this.#busy = true;
+        try {
+          await this.pass(this.sync.notes.size > 0);
+        } finally {
+          this.#busy = false;
+        }
+        void this.#drain();
         break;
       } catch (error) {
         if (error instanceof Stop) throw error;

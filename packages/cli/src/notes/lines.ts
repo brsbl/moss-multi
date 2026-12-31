@@ -285,7 +285,6 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30, budg
   const until = clock() + budgetMs;
   const Bl = B.split('\n');
   const Xl = X.split('\n');
-  const Xset = new Set(Xl);
   const bx = lineDiff(Bl, Xl);
   const out: Forced[] = [];
   const xOf = (c0: number, c1: number): [number, number] | null => {
@@ -313,10 +312,6 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30, budg
     // the edit, so neighbouring edits are judged together.
     const P = known[i - 1]!.server.split('\n');
     const Q = known[i]!.server.split('\n');
-    // An edit the file cannot put back: its new lines all still in the file, and none of the lines it replaced.
-    const Pset = new Set(P);
-    const Qset = new Set(Q);
-    if (Q.every((l) => Pset.has(l) || Xset.has(l)) && P.every((l) => Qset.has(l) || !Xset.has(l))) continue;
     const edit = lineDiff(P, Q).hunks;
     for (const h of lineDiff(P, Bl).hunks) {
       // A blank line either side: the diff may place an inserted block one blank line off.

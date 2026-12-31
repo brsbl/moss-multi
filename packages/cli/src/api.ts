@@ -212,6 +212,8 @@ export function createApi(options: ApiOptions) {
       if (typeof listed.next !== 'number') throw new CliError(1, 'the server does not list docs changed since a time; update it');
       return { docs: listed.docs, next: listed.next };
     },
+    /** One doc's row: its title and when its copy was made, read live. */
+    docRow: async (id: string) => (await json<{ doc: DocRow }>(doc(id))).doc,
     listVaults: async () => (await json<{ vaults: VaultRow[] }>('/api/vaults')).vaults,
     /** The doc's markdown file, byte for byte; `finish`: the read records a write already made, so it is never aborted. */
     content: async (id: string, finish = false): Promise<Uint8Array> => {

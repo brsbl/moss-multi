@@ -5,7 +5,7 @@
 // goes through `confined`.
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, constants, type Dirent, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
+  closeSync, constants, copyFileSync, type Dirent, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
   utimesSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { hostname } from 'node:os';
@@ -257,11 +257,44 @@ function writeInside(root: string, rel: string, bytes: Uint8Array, expectHash?: 
     realInside(root, rel);
     const placed = lstat(temp);
     if (!placed || placed.dev !== made.dev || placed.ino !== made.ino) throw new CliError(1, `${rel}: its folder changed while moss-multi was writing, so nothing was written`);
-    if (expectHash !== undefined) {
-      const current = lstat(target) ? sha256Hex(readFileSync(target)) : null;
-      if (current !== expectHash) throw new CliError(1, `${rel} changed while moss-multi was working, so it was not overwritten; run the command again`);
+    const changed = () => new CliError(1, `${rel} changed while moss-multi was working, so it was not overwritten; run the command again`);
+    if (expectHash === undefined) renameSync(temp, target);
+    else {
+      // Never over a file other than the one expected: the one there is moved aside first and checked, and the new one
+      // placed only where nothing is, so a save that lands at any moment is kept.
+      let aside: string | null = null;
+      if (expectHash !== null) {
+        aside = join(dirname(target), `.${basename(target)}.${randomBytes(6).toString('hex')}.old`);
+        try {
+          renameSync(target, aside);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw changed();
+          throw error;
+        }
+        if (sha256Hex(readFileSync(aside)) !== expectHash) {
+          try {
+            linkSync(aside, target);
+            rmSync(aside, { force: true });
+          } catch {
+            // Saved again meanwhile: that save is the file; the one moved aside stays beside it.
+          }
+          throw changed();
+        }
+      }
+      try {
+        try {
+          linkSync(temp, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw changed();
+          copyFileSync(temp, target, constants.COPYFILE_EXCL);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw changed();
+        throw error;
+      }
+      if (aside) rmSync(aside, { force: true });
+      rmSync(temp, { force: true });
     }
-    renameSync(temp, target);
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;

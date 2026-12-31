@@ -144,6 +144,7 @@ export class MemoryServer {
     const rows = (docs: Iterable<MemoryDoc>) => new Map([...docs].map((d): [string, RemoteDoc] => [d.id, { id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, ...(d.commentsAt ? { commentsAt: d.commentsAt } : {}) }]));
     return {
       docs: async () => rows(this.docs.values()),
+      doc: async (id) => (this.docs.has(id) ? rows([this.docs.get(id)!]).get(id)! : null),
       changed: async (since) => ({ docs: rows([...this.docs.values()].filter((d) => since === null || d.updatedAt >= since || (d.commentsAt ?? 0) >= since)), next: this.#clock }),
       export: async (id) => {
         const doc = live(id);

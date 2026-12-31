@@ -38,6 +38,8 @@ export interface NotesRemote {
   docs(): Promise<Map<string, RemoteDoc>>;
   /** The notes whose content changed since `since` (all of them when null), and the value to send next. */
   changed(since: number | null): Promise<{ docs: Map<string, RemoteDoc>; next: number }>;
+  /** One note's row, read live (its title and its copy's epoch); null when it is gone. */
+  doc(id: string): Promise<RemoteDoc | null>;
   /** The note's markdown; null when it is gone (deleted, or never there). */
   export(id: string): Promise<string | null>;
   /** Creates the note under id from a moss file; 'taken' when the id is another note's. */
@@ -102,6 +104,14 @@ export function restRemote(client: Api, cacheBytes = CONVERT_CACHE_BYTES): Notes
     async changed(since) {
       const listed = await client.listDocsSince(since).catch(rethrowLimit);
       return { docs: new Map(listed.docs.map((row) => [row.id, rowOf(row)])), next: listed.next };
+    },
+    async doc(id) {
+      try {
+        return rowOf(await client.docRow(id));
+      } catch (error) {
+        if (gone(error)) return null;
+        return rethrowLimit(error);
+      }
     },
     async export(id) {
       try {
