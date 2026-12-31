@@ -210,11 +210,18 @@ describe('T6.1 identity-preserving reconcile @p:mean-3 @p:tech-5', () => {
       }).filter((entry) => entry !== null);
 
       // An edited text block keeps the words between its two edits, when its kind pairs it unambiguously: the only
-      // live block of that kind, with no insert of that kind.
+      // live block of that kind, with no insert of that kind, and no block dropped on one side of it while one is added
+      // on the other. Across such a pair the reconcile keeps the dropped block's item for the added one, by place, and
+      // makes the edited block anew (T9.64 D8).
+      const placed = after.split('\n\n');
       s.base.forEach((b, i) => {
         if (s.fates[i] !== 'edit' || b.kind === 'code') return;
         if (s.base.filter((other) => other.kind === b.kind).length > 1) return;
         if (s.inserts.some(({ block: other }) => other.kind === b.kind)) return;
+        const at = placed.findIndex((text) => text.includes(`k${i}x`));
+        const added = (from: number, to: number) => placed.slice(from, to).some((text) => /\bn\d+x/.test(text));
+        const dropped = (from: number, to: number) => s.fates.slice(from, Math.min(to, s.base.length)).includes('drop');
+        if ((dropped(0, i) && added(at + 1, placed.length)) || (dropped(i + 1, s.base.length) && added(0, at))) return;
         const quote = b.words.join(' ');
         anchors.push({ quote, anchor: anchorAfter(live, `k${i}x`, quote) });
       });
@@ -723,6 +730,7 @@ describe('T9.64 a paired text is edited word by word @p:mean-3', () => {
     ['D1r: the reverse write of D1', ['## Launch plan for May', 'The budget is fine until the end of the year.', TAIL], ['The vendor missed the end of the quarter.', '## Launch plan', TAIL], [[0, 1]]],
     ['D6: heading "Goals" to "Goal", the paragraph under it dropped and an unrelated one added above', ['## Goals', 'We met the vendor on Monday.', TAIL], ['Kim joins the team in June.', '## Goal', TAIL], [[0, 1]]],
     ['D6t: heading "Teh" to "The" in the arrangement of D6', ['## Teh', 'We met the vendor on Monday.', TAIL], ['Kim joins the team in June.', '## The', TAIL], [[0, 1]]],
+    ['D8: paragraphs dropped above a heading edited at both ends, unrelated ones added below it', ['Old notes', 'More old notes', '## Plan for May', TAIL], ['## Draft plan for May 2027', 'Kim joins in June', 'Sam signs the lease', TAIL], [[0, 1], [1, 2], [2, -1]]],
     ['D7: heading "2025" to "2026", a list dropped below it and another added above', ['## 2025', '- Ship the importer\n- Hire a designer', TAIL], ['- Close the books\n- Renew the lease', '## 2026', TAIL], [[0, 1]]],
     ['J2: heading "Goals" to "Goal" crossed by a paragraph the write edits and keeps most of', ['## Goals', 'We met the vendor on Monday and agreed the date.', TAIL], ['We met the vendor on Tuesday and agreed the price.', '## Goal', TAIL], [[0, 1]]],
     ['C4: a heading above two reworded paragraphs, retitled below them', ['## Plan for May', 'Sam will draft the launch note and send it to the whole team before the review on Friday.', 'Kim owns the pricing page and needs the final numbers from finance.', TAIL], ['The launch note is drafted by Sam; the team gets it ahead of Friday.', 'Pricing page: Kim, once finance confirms the numbers.', '## Budget for May', TAIL], [[0, -1], [1, 0], [2, 1]]],
