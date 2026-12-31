@@ -9,7 +9,6 @@
 import * as Y from 'yjs';
 import { CLIENT_PROTOCOL, MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import type { HandBackReason } from '@moss-multi/protocol/unsent';
-import { lostOnArrival } from '@moss-multi/sync/keep-rule';
 import { namedPayloadIds, type PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { decodeBody, encodeBody, type EditBody, type EditKind } from './body.ts';
 import { adoptJournal, announceRows, claimLock, deviceReady, isDiscarded, onDiscard, onRows, ownerLock, publishKept, publishWaiting, type Device } from './device.ts';
@@ -453,6 +452,8 @@ export class UnsentKeeper {
     }
     const named = namedPayloadIds(this.doc);
     const gone: number[] = [];
+    // Loaded only when there is something to restore: it stays out of the editor's first load.
+    const { lostOnArrival } = writes.length ? await import('@moss-multi/sync/keep-rule') : { lostOnArrival: () => false };
     const apply = (doc: Y.Doc, item: Claimed) => {
       const update = item.body.update;
       // Words for a block collected since (T9.57) would land where nothing shows them, and go out that way: offered back.
