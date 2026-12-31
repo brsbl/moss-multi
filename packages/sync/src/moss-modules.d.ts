@@ -19,6 +19,11 @@ declare module '@moss-desktop/renderer/editor/markdown/transformers' {
   export const MARKDOWN_EDITOR_NODES: Klass<LexicalNode>[];
 }
 
+declare module '@moss-desktop/renderer/editor/markdown/fixes' {
+  /** Runs a conversion of a Sheet's body (docs/design/sheet-page.md): its tables' widths go into its file. */
+  export function withSheetWidths<T>(sheet: boolean, run: () => T): T;
+}
+
 declare module '@moss-desktop/common/markdown-layers' {
   export const FRONTMATTER_EXPANSION_ERROR: string;
   export function splitFrontmatter(raw: string): { body: string; hasFrontmatter: boolean; error?: string };

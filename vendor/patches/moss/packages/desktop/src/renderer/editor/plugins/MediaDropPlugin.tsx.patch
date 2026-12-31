@@ -1,22 +1,91 @@
 diff --git a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx b/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx
 --- a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx
 +++ b/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx
-@@ -21,6 +21,8 @@ import { $createImageNode } from '../nodes/ImageNode';
+@@ -21,6 +21,11 @@ import { $createImageNode } from '../nodes/ImageNode';
  import { $createVideoNode } from '../nodes/VideoNode';
  import { imagesApi } from '../../api/electron';
  import { EDITOR_CHROME_COLORS } from '../colors';
 +// moss-multi seam: web-assets (A§16)
 +import { AnnouncedRefusal } from '@moss-multi/host/refusal';
++// moss-multi seam: sheet-fill (docs/design/sheet-page.md)
++import { holdSheetFill } from '@moss-multi/host/sheet/fill';
++import { withSignal } from '@moss-multi/host/media/uploads';
  import {
    extractAltFromUrl,
    isHttpsImageUrl,
-@@ -617,7 +619,8 @@ export function registerMediaDrop(
+@@ -556,9 +561,17 @@ export function registerMediaDrop(
+           ? parseLocalMediaReference(dataTransfer.getData('text/plain'))
+           : null;
+ 
++        // moss-multi seam: sheet-fill (docs/design/sheet-page.md): files dropped on a Sheet's table go one per cell, in
++        // order, from the cell they were dropped on, each landing as its upload finishes; a failed one keeps its cell
++        const sheet = holdSheetFill(
++          editor,
++          dropTarget ? (dropTarget.kind === 'after-node' ? dropTarget.nodeKey : dropTarget.cellKey) : null
++        );
++
+         // Process files async
+         (async () => {
+           for (const file of mediaFiles) {
++            if (sheet?.signal.aborted) break; // moss-multi seam: sheet-fill: she left the note, so the rest aren't sent
+             try {
+               if (isVideoFile(file)) {
+                 let filePath = (file as File & { path?: string }).path ?? null;
+@@ -585,16 +598,20 @@ export function registerMediaDrop(
+                   // Fallback: read file as base64 when filesystem path unavailable
+                   const base64Data = await readFileAsBase64(file);
+                   const mimeType = file.type || VIDEO_EXT_TO_MIME[getExt(file.name)] || 'video/mp4';
+-                  result = await imagesApi.save.invoke({
++                  result = await imagesApi.save.invoke(withSignal({ // moss-multi seam: sheet-fill
+                     data: base64Data,
+                     filename: file.name,
+                     mimeType,
+                     noteId
+-                  });
++                  }, sheet?.signal));
+                 }
+ 
+                 if (!mountedRef.current) return;
+ 
++                if (sheet) { // moss-multi seam: sheet-fill
++                  sheet.place(() => $createVideoNode(result.relativePath, file.name));
++                  continue;
++                }
+                 editor.update(() => {
+                   const videoNode = $createVideoNode(result.relativePath, file.name);
+                   $insertMediaAtPosition(videoNode, dropTarget);
+@@ -603,23 +620,31 @@ export function registerMediaDrop(
+               }
+ 
+               const base64Data = await readFileAsBase64(file);
+-              const result = await imagesApi.save.invoke({
++              const result = await imagesApi.save.invoke(withSignal({ // moss-multi seam: sheet-fill
+                 data: base64Data,
+                 filename: file.name,
+                 mimeType: getImageMimeType(file),
+                 noteId
+-              });
++              }, sheet?.signal));
+ 
+               if (!mountedRef.current) return;
+ 
++              if (sheet) { // moss-multi seam: sheet-fill
++                sheet.place(() => $createImageNode(result.relativePath, file.name));
++                continue;
++              }
+               editor.update(() => {
+                 const imageNode = $createImageNode(result.relativePath, file.name);
                  $insertMediaAtPosition(imageNode, dropTarget);
                });
              } catch (error) {
 -              console.error('[MediaDropPlugin] Failed to process dropped media:', error);
++              // moss-multi seam: sheet-fill: a failed one keeps its cell; one that couldn't be read is named in the notice band
++              if (sheet) sheet.fail(file.name, error);
 +              // moss-multi seam: web-assets (A§16): a refused upload is already announced in the notice band
-+              if (!(error instanceof AnnouncedRefusal)) console.error('[MediaDropPlugin] Failed to process dropped media:', error);
++              else if (!(error instanceof AnnouncedRefusal)) console.error('[MediaDropPlugin] Failed to process dropped media:', error);
              }
            }
++          sheet?.release(); // moss-multi seam: sheet-fill
          })();
+ 
+         return true;

@@ -1,6 +1,8 @@
 // ported-from: packages/desktop/src/renderer/hooks/useNavigationHistory.ts @ 762abb777
 import { useCallback, useEffect, useRef } from 'react';
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+// moss-multi seam: sheet-page (docs/design/sheet-page.md)
+import { leaveSheetNotes } from '@moss-multi/host/sheet/landing';
 import {
   activeNoteIdAtom,
   navigationHistoryAtom,
@@ -88,6 +90,7 @@ export function useNavigationHistory(
     const newIndex = currentHistory.index - 1;
     const targetNoteId = currentHistory.stack[newIndex];
     if (!targetNoteId) return;
+    if (!leaveSheetNotes(store.get(activeNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
 
     setHistory({ ...currentHistory, index: newIndex });
     selectHistoryTarget(
@@ -104,6 +107,7 @@ export function useNavigationHistory(
     const newIndex = currentHistory.index + 1;
     const targetNoteId = currentHistory.stack[newIndex];
     if (!targetNoteId) return;
+    if (!leaveSheetNotes(store.get(activeNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
 
     setHistory({ ...currentHistory, index: newIndex });
     selectHistoryTarget(

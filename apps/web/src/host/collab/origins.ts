@@ -11,11 +11,21 @@ export const DERIVED_ORIGIN = Symbol('moss-multi:derived');
  */
 export const LIMIT_ORIGIN = Symbol('moss-multi:limit');
 
+/**
+ * A Lexical update this client makes that no undo takes back, synced under DERIVED_ORIGIN: the rows a Sheet adds for
+ * pictures dropped past its last row, so undoing the pictures leaves the rows and what anyone has written in them.
+ */
+export const UNTRACKED_TAG = 'moss-multi:untracked';
+
 /** Origins the Yjs-to-Lexical path skips: this binding's own writes, plain or derived. */
 export const isOwnOrigin = (origin: unknown, binding: Binding): boolean => origin === binding || origin === DERIVED_ORIGIN;
 
 /** Runs the binding's Lexical-to-Yjs sync, inside a DERIVED_ORIGIN transaction when the update is derived. */
 export function syncUnderOrigin(binding: Binding, tags: Set<string>, sync: () => void): void {
+  if (tags.has(UNTRACKED_TAG)) {
+    binding.doc.transact(sync, DERIVED_ORIGIN);
+    return;
+  }
   for (const tag of DIRTY_TRACKER_DERIVED_TAGS) {
     if (tags.has(tag)) {
       binding.doc.transact(sync, DERIVED_ORIGIN);

@@ -18,7 +18,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  import { hydrateComments } from './editor/utils/comment-import';
  import { noteIntelligenceEnabledAtom, pendingAgentCommentContextAtom, promptDraftAtom } from '@moss/shared/state/atoms';
  import { connectedFolderEntriesAtom, contextPillsAtom, setMentionPillsAtom } from './state/granted-dirs-atoms';
-@@ -167,6 +169,21 @@ import {
+@@ -167,6 +169,24 @@ import {
    isRendererDevelopment,
    isRendererProduction
  } from './utils/renderer-env';
@@ -28,6 +28,9 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
 +import { armOpeningGuard } from '@moss-multi/host/opening-guard';
 +// moss-multi seam: capabilities (T3.B17): "+ Note" and Cmd/Ctrl+N create only where the caller may add notes
 +import { canCreateNote, noteTargetFolder } from '@moss-multi/host/folders';
++// moss-multi seam: sheet-page (docs/design/sheet-page.md)
++import { createSheetRecord, type NoteKind } from '@moss-multi/host/sheet/create';
++import { leaveSheetNotes } from '@moss-multi/host/sheet/landing';
 +// moss-multi seam: notice-stack (T3.B17): a failure notice never covers the open note's Trash notice
 +import { standAboveTrashNotice } from '@moss-multi/host/notice-stack';
 +// moss-multi seam: phone-shell (T2.7, deviation 11): below 640 px the notes panel overlays the canvas
@@ -40,7 +43,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
  const nowInSeconds = (): number => Math.floor(Date.now() / 1000);
  const NOTE_LIST_SYNC_DEBOUNCE_MS = 150;
-@@ -312,27 +329,28 @@ const mapRecordToMockNote = (record: NoteMetadataRecord): MockNote => {
+@@ -312,27 +332,28 @@ const mapRecordToMockNote = (record: NoteMetadataRecord): MockNote => {
    };
  };
  
@@ -74,7 +77,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const module = await import('./panels/TrashedNotesPanelContent');
    return { default: module.TrashedNotesPanelContent };
  }) as typeof import('./panels/TrashedNotesPanelContent').TrashedNotesPanelContent;
-@@ -973,13 +991,17 @@ export function App() {
+@@ -973,13 +994,17 @@ export function App() {
      void notesApi.setOpenFileWatchTargets.invoke(noteIds).catch(() => undefined);
    }, [activeNoteId, hasElectronBridge, ipcReady, splitTabNoteId]);
  
@@ -94,7 +97,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
    // =========================================================================
    // Quit-flush: main process requests the window to flush before quitting.
-@@ -1138,10 +1160,11 @@ export function App() {
+@@ -1138,10 +1163,11 @@ export function App() {
    const didInitializeStartupSelectionRef = useRef(false);
    const commandPaletteRef = useRef<CommandPaletteOverlayHandle>(null);
  
@@ -108,7 +111,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    }, []);
    const handleBodyFocusComplete = useCallback(() => {
      setShouldFocusBody(false);
-@@ -1155,6 +1178,12 @@ export function App() {
+@@ -1155,6 +1181,12 @@ export function App() {
    const toggleZenMode = useSetAtom(toggleZenModeAtom);
    const notesPanelWrapperRef = useRef<HTMLDivElement | null>(null);
    const [showZenNotesPanel, setShowZenNotesPanel] = useState(false);
@@ -121,7 +124,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const [showZenTopBar, setShowZenTopBar] = useState(false);
    const [updateInfo, setUpdateInfo] = useState<UpdateReadyInfo | null>(null);
    const [selectedContext, setSelectedContext] = useState<string | null>(null);
-@@ -1727,12 +1756,14 @@ export function App() {
+@@ -1727,12 +1759,14 @@ export function App() {
        navigateToNote(noteId);
        viewSelectionRef.current.notes = noteId;
        didInitializeStartupSelectionRef.current = true;
@@ -136,7 +139,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          return;
        }
  
-@@ -1750,6 +1781,7 @@ export function App() {
+@@ -1750,6 +1784,7 @@ export function App() {
              }
              if (store.get(activeNoteIdAtom)) {
                didInitializeStartupSelectionRef.current = true;
@@ -144,7 +147,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
                return;
              }
              if (record && record.trashedAt == null) {
-@@ -1771,6 +1803,7 @@ export function App() {
+@@ -1771,6 +1806,7 @@ export function App() {
        availableNotes = store.get(activeNotesAtom);
        if (availableNotes.length === 0) {
          didInitializeStartupSelectionRef.current = true;
@@ -152,7 +155,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          return;
        }
  
-@@ -1798,6 +1831,14 @@ export function App() {
+@@ -1798,12 +1834,22 @@ export function App() {
      windowContextReady
    ]);
  
@@ -167,7 +170,32 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const runSerializedNoteSwitch = useCallback((task: () => Promise<void>) => {
      noteSwitchQueueRef.current = noteSwitchQueueRef.current.then(task, task);
      return noteSwitchQueueRef.current;
-@@ -1907,6 +1948,7 @@ export function App() {
+   }, []);
+ 
+   const flushBeforeNoteSwitch = useCallback(async (): Promise<boolean> => {
++    // moss-multi seam: sheet-page (docs/design/sheet-page.md): pictures still uploading to the note leaving ask first
++    if (!leaveSheetNotes(store.get(activeNoteIdAtom))) return false;
+     try {
+       await canvasRef.current?.flushAndWait();
+       return true;
+@@ -1814,7 +1860,7 @@ export function App() {
+       showOperationFailure(message);
+       return false;
+     }
+-  }, [showOperationFailure]);
++  }, [showOperationFailure, store]);
+ 
+   const handlePanelViewChange = useCallback(
+     (nextView: AppMode) => {
+@@ -1893,6 +1939,7 @@ export function App() {
+         if (isSplit && focused === 'right') {
+           const splitNoteId = store.get(splitTabNoteIdAtom);
+           if (splitNoteId === noteId && !heading) return; // already showing this note location
++          if (!leaveSheetNotes(splitNoteId)) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
+ 
+           // If clicking the same note as the left pane, close the split instead
+           if (currentNoteId === noteId) {
+@@ -1907,12 +1954,14 @@ export function App() {
  
          // Left-pane path (default): existing behavior
          if (currentNoteId === noteId && targetView === currentView && !heading) {
@@ -175,7 +203,14 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
            return;
          }
  
-@@ -1941,6 +1983,9 @@ export function App() {
+         // Auto-close split if navigating to the same note shown in the split pane
+         const splitNoteId = store.get(splitTabNoteIdAtom);
+         if (splitNoteId === noteId) {
++          if (!leaveSheetNotes(splitNoteId)) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
+           store.set(closeSplitTabAtom);
+         }
+ 
+@@ -1941,6 +1990,9 @@ export function App() {
              return;
            }
          }
@@ -185,7 +220,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
          setAppMode(targetView);
          viewSelectionRef.current[targetView] = noteId;
-@@ -1948,7 +1993,7 @@ export function App() {
+@@ -1948,7 +2000,7 @@ export function App() {
          // No swap needed - activeActionTabsAtom auto-derives from activeNoteId
        });
      },
@@ -194,7 +229,32 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    );
  
    const handleCloseSplitPane = useCallback(
-@@ -2588,7 +2633,10 @@ export function App() {
+@@ -1975,6 +2027,7 @@ export function App() {
+         return;
+       }
+       if (paneId === 'right') {
++        if (!leaveSheetNotes(store.get(splitTabNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
+         store.set(closeSplitPaneAtom, 'right');
+         return;
+       }
+@@ -1984,6 +2037,8 @@ export function App() {
+         if (!splitNoteId) {
+           return;
+         }
++        // moss-multi seam: sheet-page (docs/design/sheet-page.md): the split's note moves to the left pane's editor
++        if (!leaveSheetNotes(splitNoteId)) return;
+ 
+         const canSwitch = await flushBeforeNoteSwitch();
+         if (!canSwitch) {
+@@ -2150,6 +2205,7 @@ export function App() {
+                 }
+ 
+                 if (store.get(isSplitOpenAtom)) {
++                  if (!leaveSheetNotes(store.get(splitTabNoteIdAtom))) return; // moss-multi seam: sheet-page (docs/design/sheet-page.md)
+                   await splitRightPaneRef.current?.flushAndWait();
+                   store.set(splitNavigateToNoteAtom, target.id);
+                 } else {
+@@ -2588,7 +2644,10 @@ export function App() {
      const subscribe = window.electronAPI.notes.onInternalFileOpen;
      if (typeof subscribe !== 'function') return;
      const cleanup = subscribe((noteId) => {
@@ -206,7 +266,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          try {
            const record = await window.electronAPI.notes.getById(noteId);
            if (record) {
-@@ -2608,10 +2656,11 @@ export function App() {
+@@ -2608,10 +2667,11 @@ export function App() {
              if (!canSwitch) return;
            }
            navigateToNote(noteId);
@@ -219,7 +279,16 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      });
      return cleanup;
    }, [applyNoteRecordToStore, flushBeforeNoteSwitch, hasElectronBridge, navigateToNote, runSerializedNoteSwitch, store]);
-@@ -2846,11 +2895,11 @@ export function App() {
+@@ -2839,18 +2899,19 @@ export function App() {
+     [persistActionTabs, setActionTabsForNote]
+   );
+ 
+-  const createAndActivateNote = useCallback(async ({ focusTarget }: { focusTarget: 'title' | 'body' }): Promise<MockNote | null> => {
++  // moss-multi seam: sheet-page (docs/design/sheet-page.md): "+ Note" also makes a Sheet
++  const createAndActivateNote = useCallback(async ({ focusTarget, kind = 'note' }: { focusTarget: 'title' | 'body'; kind?: NoteKind }): Promise<MockNote | null> => {
+     if (appModeRef.current !== 'notes') {
+       return null;
+     }
  
      // Always create regular notes in a non-system folder.
      // If the active folder is a system folder, fall back to root.
@@ -236,7 +305,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
      const finishCreation = (note: MockNote, preloadedRecord?: NoteWithContent): MockNote => {
        insertNote(note);
-@@ -2859,7 +2908,7 @@ export function App() {
+@@ -2859,7 +2920,7 @@ export function App() {
        }
        navigateToNote(note.id);
        if (focusTarget === 'title') {
@@ -245,10 +314,23 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        } else {
          setShouldFocusBody(true);
        }
-@@ -2917,12 +2966,19 @@ export function App() {
+@@ -2883,7 +2944,9 @@ export function App() {
+     try {
+       notesApi.create.reset?.();
+       // Pass the active folder path to create the note in the correct location
+-      const record = await notesApi.create.invoke('Untitled', targetFolderPath);
++      const record = kind === 'sheet' /* moss-multi seam: sheet-page */
++        ? await createSheetRecord(targetFolderPath)
++        : await notesApi.create.invoke('Untitled', targetFolderPath);
+       if (record) {
+         const note = finishCreation(mapRecordToMockNote(record), record);
+         applyNoteRecordToStore(record);
+@@ -2916,13 +2979,22 @@ export function App() {
+     store
    ]);
  
-   const handleCreateNote = useCallback(async () => {
+-  const handleCreateNote = useCallback(async () => {
++  const handleCreateNote = useCallback(async (kind?: unknown /* moss-multi seam: sheet-page */) => {
 +    // moss-multi seam: capabilities (T3.B17): Cmd/Ctrl+N where "+ Note" is not offered does nothing, focus included.
 +    if (!canCreateNote(noteTargetFolder(activeFolderPath, store.get(backendFoldersAtom)))) return;
 +    // moss-multi seam: new-note (A§9, R2): the trigger lets go of focus, and keys typed before the note binds are
@@ -261,13 +343,15 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      }
 -    await createAndActivateNote({ focusTarget: 'body' });
 -  }, [createAndActivateNote, flushBeforeNoteSwitch]);
-+    if (await createAndActivateNote({ focusTarget: 'title' })) opening.created();
++    if (await createAndActivateNote({ focusTarget: 'title', kind: kind === 'sheet' ? 'sheet' : 'note' })) opening.created();
 +    else opening.disarm();
 +  }, [activeFolderPath, createAndActivateNote, flushBeforeNoteSwitch, store]);
++  // moss-multi seam: sheet-page (docs/design/sheet-page.md)
++  const handleCreateSheet = useCallback(() => handleCreateNote('sheet'), [handleCreateNote]);
  
    const handleDuplicateNote = useCallback(async (noteId: string) => {
      const canSwitch = await flushBeforeNoteSwitch();
-@@ -2932,35 +2988,7 @@ export function App() {
+@@ -2932,35 +3004,7 @@ export function App() {
      if (!entity) return;
  
      try {
@@ -304,7 +388,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        const note = mapRecordToMockNote(persistedRecord);
        insertNote(note);
        applyNoteRecordToStore(persistedRecord);
-@@ -3127,14 +3155,8 @@ export function App() {
+@@ -3127,14 +3171,8 @@ export function App() {
    const handleRenameNote = useCallback(
      (noteId: string) => {
        handleSelectNote(noteId);
@@ -321,7 +405,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      },
      [handleSelectNote]
    );
-@@ -3159,7 +3181,8 @@ export function App() {
+@@ -3159,7 +3197,8 @@ export function App() {
              noteId,
              error
            });
@@ -331,7 +415,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
            await reconcileNotesFromDisk('restore-error', noteId);
            return;
          }
-@@ -3788,7 +3811,8 @@ export function App() {
+@@ -3788,7 +3827,8 @@ export function App() {
  
        const key = e.key.toLowerCase();
  
@@ -341,7 +425,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
          e.preventDefault();
          if (showCommandPalette) {
            // Already open - just focus the input
-@@ -3914,8 +3938,43 @@ export function App() {
+@@ -3914,8 +3954,43 @@ export function App() {
    }, [store, activeNoteId]);
  
    const handleCollapseNotesPanel = useCallback(() => {
@@ -386,7 +470,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
  
    const handleOpenActionImages = useCallback((sources: string[], startIndex: number) => {
      if (!sources.length) return;
-@@ -3941,13 +4000,14 @@ export function App() {
+@@ -3941,13 +4016,14 @@ export function App() {
      onDeleteNote: handleNoteDeleted,
      onRestoreNote: handleNoteRestored,
      onNavigateToNote: handleSelectNote,
@@ -406,7 +490,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    };
  
    const actionsPanelContent = (
-@@ -3955,9 +4015,9 @@ export function App() {
+@@ -3955,9 +4031,9 @@ export function App() {
        // In browser-split the panel renders inside <main> next to the note pane,
        // so it needs its own divider. In the normal placement the canvas area's
        // border-r already draws the seam — no border here to avoid doubling.
@@ -419,7 +503,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        width="var(--actions-panel-width, 280px)"
        scrollContainerRef={actionsPanelScrollRef}
        isAgentStreaming={actionTabs.some(tab => tab.isStreaming)}
-@@ -4047,7 +4107,7 @@ export function App() {
+@@ -4047,7 +4123,7 @@ export function App() {
        searchBarAutoFocus={searchBarAutoFocus}
        onCloseSearch={handleCloseSearch}
        onOpenSearch={() => { setSearchQuery(''); setSearchBarAutoFocus(true); }}
@@ -428,7 +512,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        onLeftTitleFocusComplete={handleTitleFocusComplete}
        leftAutoFocusBody={shouldFocusBody}
        onLeftBodyFocusComplete={handleBodyFocusComplete}
-@@ -4063,6 +4123,7 @@ export function App() {
+@@ -4063,6 +4139,7 @@ export function App() {
        feedbackTooltipOpen={feedbackTooltipFixtureOpen}
        mode={appMode}
        onModeChange={handlePanelViewChange}
@@ -436,7 +520,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
        onOpenFeedback={() => setFeedbackDialogOpen(true)}
        onOpenSettings={async () => {
          handleCloseSearch();
-@@ -4072,8 +4133,8 @@ export function App() {
+@@ -4072,8 +4149,8 @@ export function App() {
      />
    );
  
@@ -447,16 +531,18 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
    const notesPanelWidthPx = notesListWidth + NOTES_PANEL_RESIZER_WIDTH_PX;
  
    const notePanelContent =
-@@ -4090,7 +4151,7 @@ export function App() {
+@@ -4090,8 +4167,9 @@ export function App() {
      ) : (
        <NotesListPanelContent
          ref={notesListRef}
 -        onSelectNote={handleSelectNote}
 +        onSelectNote={narrow ? handleSelectNoteNarrow : handleSelectNote} // moss-multi seam: phone-shell (T2.7)
          onCreateNote={handleCreateNote}
++        onCreateSheet={handleCreateSheet /* moss-multi seam: sheet-page */}
          onDeleteNote={handleNoteDeleted}
          onDuplicateNote={handleDuplicateNote}
-@@ -4108,11 +4169,13 @@ export function App() {
+         onRenameNote={handleRenameNote}
+@@ -4108,11 +4186,13 @@ export function App() {
          notesPanelOverlay ? 'absolute inset-y-0 left-0 z-40 border-r border-border-subtle/50 shadow-[0_8px_24px_var(--ink-shadow-soft)]' : '',
          notesPanelOverlay && notesPanelVisible ? 'translate-x-0 opacity-100' : '',
          notesPanelOverlay && !notesPanelVisible ? '-translate-x-full opacity-0 pointer-events-none' : '',
@@ -470,7 +556,7 @@ diff --git a/packages/desktop/src/renderer/App.tsx b/packages/desktop/src/render
      >
        <div
          className="flex h-full min-w-0 shrink-0 overflow-hidden"
-@@ -4199,6 +4262,8 @@ export function App() {
+@@ -4199,6 +4279,8 @@ export function App() {
        <SnapshotUiFixtureLayer fixture={automationUiFixture} />
        {operationFailure ? (
          <div

@@ -6,6 +6,7 @@ import { $exportNoteBody, $importNoteBody, type NoteBodyImportOptions } from '@m
 import { MARKDOWN_EDITOR_NODES, MARKDOWN_EDITOR_TRANSFORMERS } from '@moss-desktop/renderer/editor/markdown/transformers';
 
 export { $exportNoteBody, $importNoteBody, MARKDOWN_EDITOR_NODES, MARKDOWN_EDITOR_TRANSFORMERS };
+export { withSheetWidths } from '@moss-desktop/renderer/editor/markdown/fixes';
 export type { NoteBodyImportOptions };
 
 export function createConverterEditor(): LexicalEditor {

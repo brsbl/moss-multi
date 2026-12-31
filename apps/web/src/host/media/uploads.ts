@@ -4,6 +4,7 @@
 import { MEDIA_TYPES, mediaTypeOf } from '@moss-multi/protocol/media';
 import { AnnouncedRefusal, announceRefusal } from '../refusal.ts';
 import { pastedShareOf } from './pasted-shares.ts';
+import { takePicked } from './pick-slots.ts';
 import { shareToken, webAssetUrl } from './web-asset-url.ts';
 
 /** moss's ImageSaveResult. */
@@ -19,7 +20,45 @@ export interface UploadDeps {
   chooseFiles: (accept: string) => Promise<File[]>;
   /** The page's share link, which a link editor's uploads carry as the doc socket does. */
   share?: () => string | null;
+  /** Waits before an upload the server's rate refused is sent again; rejects once `signal` aborts. */
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
+
+/** moss's ImageSaveInput, and what the web adds to it: the pasted file itself, sent as it is (moss's `data` is then
+ * unread), and a signal that stops the upload, also while it waits to be sent again. */
+export interface SaveInput {
+  data: string;
+  filename: string;
+  mimeType: string;
+  noteId?: string;
+  file?: Blob;
+  signal?: AbortSignal;
+}
+
+/** A pasted file to save as the picker's files are, its own bytes with no base64 round trip. */
+export const pastedFileInput = (file: File, filename: string, noteId: string, signal?: AbortSignal): SaveInput =>
+  withSignal({ data: '', file, filename, mimeType: file.type, noteId }, signal);
+
+/** `input`, stopped once `signal` aborts. */
+export const withSignal = <T extends object>(input: T, signal?: AbortSignal): T => (signal ? { ...input, signal } : input);
+
+/** Uploads past the per-minute rate wait for the server's Retry-After and go again, so a large drop lands whole. */
+export const RATE_RETRIES = 3;
+export const retryAfterMs = (response: Response): number => {
+  const seconds = Number(response.headers.get('retry-after'));
+  return Math.min(60, Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60)) * 1000;
+};
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((done, fail) => {
+  const stop = () => {
+    clearTimeout(timer);
+    fail(signal!.reason);
+  };
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', stop);
+    done();
+  }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
 
 export const MEDIA_ACCEPT = Object.keys(MEDIA_TYPES).map((extension) => `.${extension}`).join(',');
 
@@ -56,7 +95,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function createImagesApi({ request, chooseFiles, share = shareToken }: UploadDeps) {
+export function createImagesApi({ request, chooseFiles, share = shareToken, wait = pause }: UploadDeps) {
   const assetPath = (noteId: string) => `/api/docs/${encodeURIComponent(noteId)}/assets`;
   const withShare = (query: URLSearchParams) => {
     const token = share();
@@ -66,36 +105,59 @@ export function createImagesApi({ request, chooseFiles, share = shareToken }: Up
   };
   const saved = async (noteId: string, response: Response): Promise<SavedMedia> => {
     if (!response.ok) throw announceRefusal(await sentenceOf(response));
-    const { relativePath, filename } = (await response.json()) as { relativePath: string; filename: string };
+    let body: { relativePath: string; filename: string };
+    try {
+      body = (await response.json()) as typeof body;
+    } catch {
+      // An answer cut off while it is read is a failed upload of this file alone.
+      throw announceRefusal(UPLOAD_FAILED);
+    }
+    const { relativePath, filename } = body;
     return { relativePath, absolutePath: webAssetUrl(noteId, filename), filename };
   };
   const send = async (path: string, init: RequestInit): Promise<Response> => {
     try {
       return await request(path, init);
-    } catch {
+    } catch (error) {
+      // Stopped on purpose (she left the note): nothing to announce.
+      if (init.signal?.aborted) throw init.signal.reason ?? error;
       throw announceRefusal(UPLOAD_FAILED);
     }
   };
 
-  const upload = async (noteId: string | undefined, filename: string, mimeType: string, body: BodyInit): Promise<SavedMedia> => {
+  const upload = async (noteId: string | undefined, filename: string, mimeType: string, body: BodyInit, signal?: AbortSignal): Promise<SavedMedia> => {
     if (!noteId) throw announceRefusal(NO_NOTE);
     const name = uploadName(filename, mimeType);
     const contentType = mediaTypeOf(name)?.contentType ?? mimeType;
     const query = withShare(new URLSearchParams({ filename: name }));
-    return saved(noteId, await send(`${assetPath(noteId)}${query}`, { method: 'POST', headers: { 'content-type': contentType }, body }));
+    for (let attempt = 0; ; attempt += 1) {
+      signal?.throwIfAborted();
+      const response = await send(`${assetPath(noteId)}${query}`, withSignal({ method: 'POST', headers: { 'content-type': contentType }, body }, signal));
+      if (response.status !== 429 || attempt >= RATE_RETRIES) return saved(noteId, response);
+      await wait(retryAfterMs(response), signal);
+    }
   };
 
   return {
-    save: (input: { data: string; filename: string; mimeType: string; noteId?: string }) =>
-      upload(input.noteId, input.filename, input.mimeType, decodeBase64(input.data)),
+    save: (input: SaveInput) =>
+      upload(input.noteId, input.filename, input.mimeType, input.file ?? decodeBase64(input.data), input.signal),
     /** Each chosen file uploads in turn; one refused file is announced and the rest still land. */
     pick: async (input: { noteId?: string } = {}): Promise<SavedMedia[]> => {
+      // Taken now, before the picker opens: a pick made while this one uploads has its own.
+      const picked = takePicked();
+      const signal = picked?.signal;
       const results: SavedMedia[] = [];
       for (const file of await chooseFiles(MEDIA_ACCEPT)) {
+        // She left the note: the rest are not sent.
+        if (signal?.aborted) break;
         try {
-          results.push(await upload(input.noteId, file.name, file.type, file));
+          const saved = await upload(input.noteId, file.name, file.type, file, signal);
+          results.push(saved);
+          picked?.(saved);
         } catch (error) {
+          if (signal?.aborted) break;
           if (!(error instanceof AnnouncedRefusal)) throw error;
+          picked?.(null);
         }
       }
       return results;
