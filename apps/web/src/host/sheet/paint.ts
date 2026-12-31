@@ -3,7 +3,7 @@
 // layout of a narrow pane shows above the cell.
 import type { LexicalEditor } from 'lexical';
 import { SHEET_TABLE_ATTR, SHEET_TITLE_ATTR } from '@moss-multi/protocol/dom-contract';
-import { $sheetTables, readIn } from './table.ts';
+import { $sheetTables, readIn, touchedSheetTables } from './table.ts';
 
 const isHeaderCell = (cell: HTMLTableCellElement): boolean => cell.tagName === 'TH' || cell.classList.contains('moss-table-cell-header');
 
@@ -34,7 +34,7 @@ function paintTable(table: HTMLTableElement, painted: Painted): void {
   }
 }
 
-/** Paints after every update; `paint` repaints at once, as after the note becomes a Sheet. */
+/** Paints the tables each update changed; `paint` repaints every one at once, as after the note becomes a Sheet. */
 export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean): { paint: () => void; stop: () => void } {
   /** Each painted table and its rows. */
   let painted = new Map<HTMLTableElement, Painted>();
@@ -52,7 +52,23 @@ export function registerSheetPaint(editor: LexicalEditor, isSheet: () => boolean
     painted = next;
     for (const [table, rows] of painted) paintTable(table, rows);
   };
-  const stopListening = editor.registerUpdateListener(paint);
+  // An update repaints only the tables it changed: typing in one section does nothing in the others.
+  const stopListening = editor.registerUpdateListener(({ prevEditorState, editorState, dirtyElements }) => {
+    if (!isSheet()) {
+      if (painted.size) paint();
+      return;
+    }
+    const touched = touchedSheetTables(editor, prevEditorState, editorState, dirtyElements);
+    if (!touched) return paint();
+    for (const key of touched) {
+      const element = editor.getElementByKey(key);
+      const table = element instanceof HTMLTableElement ? element : element?.querySelector('table') ?? null;
+      if (!table) continue;
+      let rows = painted.get(table);
+      if (!rows) painted.set(table, (rows = new WeakMap()));
+      paintTable(table, rows);
+    }
+  });
   paint();
   // On stop the editor is going away: its tables leave with it. Touching one now would wake Lexical's table observer,
   // which looks the table up in an editor that no longer renders it.

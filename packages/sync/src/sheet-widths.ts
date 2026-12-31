@@ -6,6 +6,7 @@
 // never part of a block a push or a restore compares, so a server that does not know it leaves the table alone.
 import type { Binding } from '@lexical/yjs';
 import { $getRoot, $isElementNode, type ElementNode, type LexicalEditor, type LexicalNode } from 'lexical';
+import { getState } from 'yjs';
 import type * as Y from 'yjs';
 import { isSheetPage, readFrontmatter } from '@moss-multi/core/frontmatter';
 
@@ -25,7 +26,11 @@ const isTable = (node: LexicalNode | null | undefined): node is TableLike => !!n
 /** A Sheet's tables: every table at the top level of the note, in order. */
 export const $sheetTables = (): TableLike[] => $getRoot().getChildren().filter(isTable);
 
+/** The widest a column is kept: a larger number writes back to the file as an exponent (1e+21) no reader takes. */
+export const MAX_SHEET_WIDTH = 10_000;
+
 const isWidth = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+const capped = (width: number): number => Math.min(MAX_SHEET_WIDTH, width);
 
 /** Each column's identity: its cell in the table's first row, as Yjs knows it; null for a cell not yet synced. */
 export function $columnIds(binding: Binding, table: ElementNode): (string | null)[] {
@@ -40,10 +45,10 @@ export function $columnIds(binding: Binding, table: ElementNode): (string | null
 /** The widths shared for `ids`, a missing one as the others' average; null when none is shared. */
 export function sharedWidths(map: Y.Map<unknown>, ids: readonly (string | null)[]): number[] | null {
   const values = ids.map((id) => (id === null ? undefined : map.get(id)));
-  const known = values.filter(isWidth);
+  const known = values.filter(isWidth).map(capped);
   if (!ids.length || !known.length) return null;
   const average = Math.round(known.reduce((sum, width) => sum + width, 0) / known.length);
-  return values.map((value) => (isWidth(value) ? value : average));
+  return values.map((value) => (isWidth(value) ? capped(value) : average));
 }
 
 /** The widths shared for a table. */
@@ -87,11 +92,40 @@ export function writeWidths(
     held += stored ? stored[index]! : 0;
   });
   const scale = shown > 0 ? (stored ? held : FIRST_TOTAL) / shown : 1;
-  for (const index of changed) {
-    const width = Math.max(1, Math.round(after[index]! * scale));
+  const next = new Map<number, number>(changed.map((index) => [index, capped(Math.max(1, Math.round(after[index]! * scale)))]));
+  // A column the map holds nothing for shows the others' average. A write that moves that average (one that changes
+  // the columns' total, as the table's right edge does) leaves those columns at the widths they showed.
+  const inferred = ids.flatMap((id, index) => (id !== null && !next.has(index) && !isWidth(map.get(id)) && isWidth(before[index]) ? [index] : []));
+  if (inferred.length) {
+    const known = ids.flatMap((id, index) => {
+      const width = next.get(index) ?? (id === null ? undefined : map.get(id));
+      return isWidth(width) ? [capped(width)] : [];
+    });
+    const average = Math.round(known.reduce((sum, width) => sum + width, 0) / known.length);
+    const showed = (index: number) => capped(Math.max(1, Math.round(before[index]! * scale)));
+    if (inferred.some((index) => !near(showed(index), average, 1))) for (const index of inferred) next.set(index, showed(index));
+  }
+  for (const [index, width] of next) {
     const id = ids[index]!;
     if (map.get(id) !== width) map.set(id, width);
   }
+}
+
+/**
+ * Clears the widths of columns no table has any more: an entry whose title cell the doc already holds (Yjs never
+ * revives an item) but that is no column of a table now. One the doc has not received yet, a peer's new column, stays.
+ * Written under `origin`, so it is undone with the edit that removed the column.
+ */
+export function $pruneSheetWidths(binding: Binding, origin: unknown): void {
+  const map = sheetWidthsMap(binding.doc);
+  if (!map.size) return;
+  const live = new Set($sheetTables().flatMap((table) => $columnIds(binding, table)));
+  const gone = [...map.keys()].filter((id) => {
+    if (live.has(id)) return false;
+    const [client, clock] = id.split(':').map(Number);
+    return Number.isInteger(client) && Number.isInteger(clock) && clock! < getState(binding.doc.store, client!);
+  });
+  if (gone.length) binding.doc.transact(() => { for (const id of gone) map.delete(id); }, origin);
 }
 
 /** The shared widths a server editor took when it read the doc, by column of any table; null when it took none. */
@@ -121,8 +155,9 @@ export function landSheetWidths(editor: LexicalEditor, binding: Binding): void {
   if (!isSheetPage(readFrontmatter(binding.doc))) return;
   const plans = editor.getEditorState().read(() =>
     $sheetTables().map((table) => ({ ids: $columnIds(binding, table), after: table.getColWidths() ?? null })));
-  if (!plans.length) return;
   const before = taken.get(editor) ?? null;
+  // A write that removed every table still takes their widths with them.
+  if (!plans.length && !before?.size) return;
   const map = sheetWidthsMap(binding.doc);
   binding.doc.transact(() => {
     for (const plan of plans) {
