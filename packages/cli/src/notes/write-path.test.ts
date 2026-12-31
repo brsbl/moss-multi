@@ -6,7 +6,7 @@ import { chmodSync, closeSync, cpSync, existsSync, ftruncateSync, linkSync, lsta
 import { getEventListeners } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api.ts';
 import { contentName } from '../media.ts';
 import { writeConfined } from '../workspace.ts';
@@ -822,6 +822,68 @@ describe('the second review', () => {
     expect(sync.unchanged(st, (await sync.remote.docs()).get(st.docId))).toBe(false);
   });
 
+  it('a picture the file named first stays the file\'s after a pull, and goes up when it arrives', async () => {
+    const b = box({});
+    mkdirSync(join(b.root, 'Album'), { recursive: true });
+    writeFileSync(b.path('Album'), '# Album\n\nText.\n\n![](assets/late.png)\n');
+    const sync = b.make();
+    const { held, client } = assets();
+    const service = new NotesService({ sync, client });
+    await service.pass();
+    const st = sync.noteOf(join('Album', 'Album.md'))!;
+    expect(st.mediaAwaited).toEqual(['late.png']);
+    b.server.her(st.docId, (t) => t.replace('Text.', 'Text, hers.'));
+    await service.pass();
+    expect(b.file('Album')).toBe('# Album\n\nText, hers.\n\n![](assets/late.png)\n');
+    mkdirSync(join(b.root, 'Album', 'assets'));
+    writeFileSync(join(b.root, 'Album', 'assets', 'late.png'), PNG);
+    await service.pass(true);
+    expect(held.get(st.docId + '/late.png')).toEqual(PNG);
+    expect(b.server.docs.get(st.docId)!.text).toBe('Text, hers.\n\n![](assets/late.png)\n');
+    expect(st.mediaRefused).toBeUndefined();
+  });
+
+  it('a picture the app names before the server has it is fetched once it is there, with no other edit; after a day it is listed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-03-01T10:00:00Z'));
+      const b = box({});
+      mkdirSync(join(b.root, 'Album'), { recursive: true });
+      writeFileSync(b.path('Album'), '# Album\n\nText.\n');
+      const sync = b.make({ now: () => Date.now() });
+      const { held, client } = assets();
+      const service = new NotesService({ sync, client });
+      await service.pass();
+      const st = sync.noteOf(join('Album', 'Album.md'))!;
+      b.server.her(st.docId, (t) => t + '\n![](assets/p.png)\n');
+      await service.pass();
+      expect(b.file('Album')).toBe('# Album\n\nText.\n\n![](assets/p.png)\n');
+      expect(st.mediaAwaited).toEqual(['p.png']);
+      // The watch on the earlier file ends, and quick passes find nothing changed.
+      vi.setSystemTime(new Date('2026-03-01T10:00:10Z'));
+      await service.pass();
+      await service.pass(true);
+      expect(st.watch).toBeUndefined();
+      // It reaches the server with no edit to the text.
+      held.set(st.docId + '/p.png', PNG);
+      vi.setSystemTime(new Date('2026-03-01T10:01:30Z'));
+      await service.pass(true);
+      expect(readFileSync(join(b.root, 'Album', 'assets', 'p.png'))).toEqual(PNG);
+      expect(st.mediaAwaited).toBeUndefined();
+      // Another that never arrives is listed after a day.
+      b.server.her(st.docId, (t) => t + '\n![](assets/q.png)\n');
+      await service.pass();
+      expect(st.mediaAwaited).toEqual(['q.png']);
+      vi.setSystemTime(new Date('2026-03-02T11:00:00Z'));
+      await service.pass(true);
+      expect(st.mediaAwaited).toBeUndefined();
+      expect(st.mediaRefused?.map((r) => r.name)).toEqual(['q.png']);
+      expect(b.file('Album')).toBe('# Album\n\nText.\n\n![](assets/p.png)\n\n![](assets/q.png)\n');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a picture the note uses that arrives after it is sent on a quick pass', async () => {
     const b = box({});
     mkdirSync(join(b.root, 'Album'), { recursive: true });
@@ -947,8 +1009,8 @@ describe('the first review', () => {
     expect(b.file('List')).toContain('three\n\none');
     writeFileSync(b.path('List'), old);
     await sync.syncNote(st);
-    const server = b.server.docs.get(st.docId)!.text;
-    expect(server.indexOf('three')).toBeLessThan(server.indexOf('one'));
+    // Her order stays whole on the server: the paragraph is neither lost nor doubled.
+    expect(b.server.docs.get(st.docId)!.text).toBe('three\n\none\n\ntwo\n');
   });
 
   it('a note renamed while its earlier file is watched gets no stale copy back under its old name', async () => {

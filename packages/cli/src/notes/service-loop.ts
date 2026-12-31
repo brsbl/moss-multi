@@ -21,7 +21,8 @@ import { RateLimited } from '../sync.ts';
 import type { FolderLock } from './folder.ts';
 import { type MediaTally, patientMedia, tallyLine } from './media-wait.ts';
 import type { RemoteDoc } from './remote.ts';
-import { type NoteState, type NotesSync, Stop } from './service.ts';
+import type { Known } from './lines.ts';
+import { AWAIT_FOR_MS, type NoteState, type NotesSync, Stop } from './service.ts';
 
 /** How often the server is asked for the notes changed since its last answer, while anything changed lately. */
 export const POLL_MS = 2_000;
@@ -112,9 +113,11 @@ export class NotesService {
 
   /** Media names only text from the server ever used: downloaded, never sent from here. */
   served(st: NoteState): Set<string> {
-    const served = new Set<string>();
-    for (const k of st.known) if (k.from === 'server') for (const ref of mediaRefs(k.file)) served.add(ref.name);
-    return served;
+    // A name is the server's when a text from the server brought it first; one the file named first stays the file's,
+    // even after a pull whose text holds it too.
+    const first = new Map<string, Known['from']>();
+    for (const k of st.known) for (const ref of mediaRefs(k.file)) if (!first.has(ref.name)) first.set(ref.name, k.from);
+    return new Set([...first].filter(([, from]) => from === 'server').map(([name]) => name));
   }
 
   /** One note: body, then media, then the comments step; nothing when its files and listing are as agreed. */
@@ -158,8 +161,13 @@ export class NotesService {
     // The folder changed hands during the step: what it found is not this note's.
     if (!this.sync.ownsPath(st) || st.rel !== rel) return;
     st.media = step.record;
+    // Pictures neither here nor on the server are asked for again once a minute; after a day they are listed instead.
     const awaited = step.missing.filter((name) => !step.record[name]);
-    st.mediaAwaited = awaited.length ? awaited : undefined;
+    const now = Date.now();
+    st.mediaAwaitedSince = awaited.length ? (st.mediaAwaitedSince ?? now) : undefined;
+    st.mediaAwaitedAt = awaited.length ? now : undefined;
+    const late = awaited.length > 0 && now - st.mediaAwaitedSince! >= AWAIT_FOR_MS;
+    st.mediaAwaited = awaited.length && !late ? awaited : undefined;
     // A transfer that failed for a passing reason is tried again every pass until it is in; one the server refused for
     // good is listed.
     const retry: string[] = [];
@@ -172,6 +180,10 @@ export class NotesService {
         refused.push({ name, why: r.message ?? 'it did not sync' });
         this.sync.notice(st, 'media', r.message ?? 'a media file did not sync');
       }
+    }
+    if (late) {
+      for (const name of awaited) refused.push({ name, why: 'the note uses it, and it was neither in the folder nor on the server for a day; it is not looked for any more' });
+      this.sync.notice(st, 'media', 'a picture the note uses never arrived, here or on the server, and is no longer looked for');
     }
     st.mediaRetry = retry.length ? retry : undefined;
     st.mediaRefused = refused.length ? refused.slice(0, 100) : undefined;

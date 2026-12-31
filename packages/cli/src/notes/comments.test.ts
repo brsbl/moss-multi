@@ -1,7 +1,7 @@
 // The note's comments.json and markers through the notes sync: each case of the rule, on the in-memory server. A push
 // carries the file's comments.json, the agreed one and the marked text; the answer is agreed and written back over what
 // was read; what the server cannot take stays in the file; a missing or unreadable file drops nothing.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -49,6 +49,51 @@ async function box(body: string, comments?: Record<string, unknown>) {
 }
 
 describe('comments ride the push', () => {
+  it('a comment saved with a late save into the earlier file goes up with its markers, on its words', async () => {
+    const root = join(dir, 'notes');
+    mkdirSync(join(root, 'Plot'), { recursive: true });
+    const path = join(root, 'Plot', 'Plot.md');
+    writeFileSync(path, '# Plot\n\nBeans in April.\n\nPeas in May.\n');
+    const server = new MemoryServer();
+    let now = 1_000;
+    const sync = new NotesSync({ root, stateDir: join(dir, 'state'), remote: server.remote(), now: () => now });
+    await sync.round();
+    const st = sync.noteOf(join('Plot', 'Plot.md'))!;
+    server.her(st.docId, (t) => t.replace('Peas in May', 'Peas in late May'));
+    await sync.syncNote(st);
+    expect(st.watch).toBeDefined();
+    // A program still holding the earlier file saves a comment into it, and comments.json beside it.
+    writeFileSync(st.watch!.aside, '# Plot\n\nBeans in %%m:c1:start%%April%%m:c1:end%%.\n\nPeas in May.\n');
+    writeFileSync(join(root, 'Plot', 'comments.json'), JSON.stringify({ c1: entry('Too early?') }, null, 2));
+    now += 500;
+    await sync.syncNote(st);
+    now += 2_500;
+    for (let i = 0; i < 3; i++) await sync.syncNote(st);
+    const doc = server.docs.get(st.docId)!;
+    expect(doc.text).toBe('Beans in April.\n\nPeas in late May.\n');
+    expect(doc.comments).toEqual({ c1: entry('Too early?') });
+    expect(doc.markers?.map((m) => doc.text.slice(0, m.at) + '|' + m.token)).toEqual(['Beans in |%%m:c1:start%%', 'Beans in April|%%m:c1:end%%']);
+    expect(readFileSync(path, 'utf8')).toBe('# Plot\n\nBeans in %%m:c1:start%%April%%m:c1:end%%.\n\nPeas in late May.\n');
+    expect(st.stopped).toBeUndefined();
+  });
+
+  it('her comment that could not be written into comments.json is fetched again on the next pass', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n');
+    await b.sync.round(true);
+    b.server.herComment(b.st.docId, 'h1', 'Plant more', 'Peas');
+    // The folder takes no writes for a moment.
+    chmodSync(join(b.side, '..'), 0o555);
+    try {
+      await b.sync.round(true);
+    } finally {
+      chmodSync(join(b.side, '..'), 0o755);
+    }
+    expect(existsSync(b.side)).toBe(false);
+    await b.sync.round(true);
+    expect(b.sidecar()).toEqual({ h1: { text: 'Plant more', createdAt: 1, updatedAt: 1, source: 'user' } });
+    expect(b.file()).toBe('# Plot\n\nBeans in April.\n\n%%m:h1:start%%Peas%%m:h1:end%% in May.\n');
+  });
+
   it('a comment added in the file lands on its words, and the server\'s copy is agreed', async () => {
     const b = await box('Beans in April.\n\nPeas in May.\n');
     b.save('# Plot\n\nBeans in %%m:c1:start%%April%%m:c1:end%%.\n\nPeas in May.\n', { c1: entry('Too early?') });

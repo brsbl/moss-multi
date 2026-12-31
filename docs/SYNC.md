@@ -205,6 +205,23 @@ retrying; launchd retries every 10 seconds until you fix it.
 - Notes and pictures are read and written inside the folder only: a link in it is never followed, and a note file
   larger than a note can be is never read.
 
+Known limits, each a rare race the saved earlier versions cover:
+
+- A new comment on a picture, saved with a save that becomes a suggestion, can be lost if the sync stops before the
+  suggestion's answer is written and starts again.
+- A program that keeps the note open and writes again after the sync replaced the file a second time, within a few
+  seconds, puts those words only into the saved versions.
+- An editor writing into `comments.json` through a handle it opened before the sync replaced that file loses its write;
+  the earlier `comments.json` is not kept.
+- A stop in the moment `comments.json` is being replaced can leave the earlier one aside; the next start reads the note
+  as having no local comments and takes the server's.
+- A note deleted while the sync was down, during the few seconds it watches a replaced file, can come back; a stop
+  between the two steps of putting back a replaced file can leave the note under two names, which stops it.
+- A replaced file set aside in a folder renamed before the sync starts again is left beside the note, not moved into
+  the saved versions.
+- A picture whose note gives its folder to another note while the picture is being sent or looked up can be written
+  into the other note's folder.
+
 It runs as a launchd agent, with its own key in its own env file. It needs no `moss-multi login`. With the CLI
 installed as in step 1, replace `/path/to/notes-folder` with the folder:
 

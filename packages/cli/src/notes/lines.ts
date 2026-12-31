@@ -304,6 +304,8 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30, budg
   };
   const newInX = inserted(0, 0);
   const Bset = new Set(Bl);
+  // Passages the file has elsewhere: a move, judged with the other half of it below.
+  const moves: { a0: number; a1: number; lines: string[] }[] = [];
   const from = Math.max(1, known.length - recent);
   for (let i = from; i < known.length; i++) {
     if (known[i]!.from === 'adopt' || known[i - 1]!.server === known[i]!.server) continue;
@@ -352,6 +354,7 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30, budg
       const back = was.length > 0 && now.length > 0 && was.every((l) => Fr.includes(l)) && now.every((l) => !Fr.includes(l) && !Xl.includes(l));
       if (same(Fr, Pr) || (same(Fc, solid(Pr)) && !same(Fc, solid(Br)) && Fc.length > 0) || back) {
         if (!elsewhere(Br, d[0], d[1])) out.push({ a0: e0, a1: e1, kind: 'putback' });
+        else moves.push({ a0: e0, a1: e1, lines: Br.filter((l) => l.trim() !== '') });
         continue;
       }
       // Word level: one of the changed words, and only it, put back as it was.
@@ -373,6 +376,17 @@ export function putBacks(known: Known[], B: string, X: string, recent = 30, budg
         }
       }
     }
+  }
+  // A move's removal and its insertion are one change: when the insertion is held back as a put-back, so is the
+  // removal, or the passage would be gone from both places.
+  for (const m of moves) {
+    const held = out.some((f) => {
+      const d = xOf(f.a0, f.a1);
+      if (!d) return false;
+      const there = new Set(Xl.slice(d[0], d[1]));
+      return m.lines.every((l) => there.has(l));
+    });
+    if (held && !out.some((f) => f.a0 === m.a0 && f.a1 === m.a1)) out.push({ a0: m.a0, a1: m.a1, kind: 'putback' });
   }
   return out;
 }

@@ -14,7 +14,7 @@
 // both are in the note's journal before the step, so a step cut short is sent again as the same request, or its
 // file put right, before anything else at the next start. A step's journal entry goes once its answer is applied and
 // the note's state saved. The agreed texts move on only once what was written reads back as written.
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, lstatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
 import { parseFrontmatter } from '@moss-multi/core/frontmatter';
@@ -32,6 +32,10 @@ import { carryMarkers, type Convert, meaningful, sameMeaning, writeBack, type Wr
 export const RECENT = 30;
 /** How long the file's earlier copy is watched for a late save into it, after the sync replaced the file. */
 export const LATE_SAVE_MS = 2_000;
+
+/** A picture a note uses that is neither here nor on the server is looked for once a minute, for a day. */
+export const AWAIT_RETRY_MS = 60_000;
+export const AWAIT_FOR_MS = 24 * 60 * 60_000;
 /** The most refusals kept for the log. */
 const REFUSALS = 200;
 
@@ -123,6 +127,9 @@ export interface NoteState {
   mediaRefused?: { name: string; why: string }[];
   /** Pictures the note uses that were neither here nor synced: a quick pass looks for them to arrive. */
   mediaAwaited?: string[];
+  /** When the first of those was found missing, and when the server was last asked for them (wall clock). */
+  mediaAwaitedSince?: number;
+  mediaAwaitedAt?: number;
   /** Each picture the note uses as last synced: its hash, size and time, so an unchanged one costs no read or request. */
   media?: Record<string, MediaState>;
   /** comments.json as both sides last agreed on it (key-sorted JSON); absent before the first, which drops nothing. */
@@ -493,7 +500,13 @@ export class NotesSync {
         // Stopped in the moment the place was empty: the file that stood there goes back, by a link, so a file that
         // appeared meanwhile is never replaced.
         try {
-          linkSync(w.aside, target);
+          try {
+            linkSync(w.aside, target);
+          } catch (error) {
+            // A volume without hard links: an exclusive copy, which never replaces a file either.
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error;
+            copyFileSync(w.aside, target, constants.COPYFILE_EXCL);
+          }
           rmSync(w.aside, { force: true });
         } catch {
           // Something took the place: the aside stays, and is read below as a save.
@@ -513,7 +526,8 @@ export class NotesSync {
         this.notice(st, 'late save', 'a save into the earlier file was found at the start; it is the next save');
       }
       // Read again on the first pass: the file may hold a save the agreement does not.
-      Object.assign(st, { agreedMtime: 0, agreedSize: -1, agreedIno: -1 });
+      // Its time stays, so a backup put back while the sync was down still reads as older.
+      Object.assign(st, { agreedSize: -1, agreedIno: -1 });
       // Recorded before the aside goes: a stop between the two finds the save in the journal.
       this.save(st);
       // Once placed, the saved versions hold the aside already, by a link.
@@ -721,6 +735,9 @@ export class NotesSync {
       return;
     }
     if (st.watch && !(await this.lateSave(st))) return;
+    // A save into the earlier file is still settling: the note waits for it, comments.json with it, so a comment saved
+    // with that save goes up with its markers.
+    if (st.watch?.placed && asideText(st.watch.aside) !== null && hashOf(asideText(st.watch.aside)!) !== st.watch.hash) return;
     // A request goes only to the copy it was made for, as the app has it now, not as a listing had it.
     if (st.pending && !live) return this.#syncNote(st, await this.remote.doc(st.docId), true);
     if (st.pending) {
@@ -796,7 +813,7 @@ export class NotesSync {
       if (!now || now.createdAt !== doc.createdAt || now.title !== doc.title) return this.#syncNote(st, now, true);
     }
     // Before the first copy is complete, only what she confirmed goes up, as she confirmed it.
-    if (pushes && early === undefined) this.checkConfirmed(st.rel, read.raw);
+    if (pushes) this.checkConfirmed(st.rel, early ?? read.raw);
     if (pushes) {
       if (fileRenamed && fileTitle) {
         await this.remote.rename(st.docId, fileTitle);
@@ -815,7 +832,8 @@ export class NotesSync {
       this.save(st);
       return;
     }
-    if (!pushes && (served || commented) && !st.stopped) await this.takeComments(st, side);
+    // The app's comments are seen only once they are in comments.json.
+    if (!pushes && (served || commented) && !st.stopped && !(await this.takeComments(st, side))) seen.seenCommentsAt = st.seenCommentsAt;
     const sig = commentsSig(this.root, st.rel);
     if (!st.stopped && !st.pending && !this.#commentsChanged(st, readComments(this.root, st.rel))) st.commentsSig = sig;
     if (!st.stopped && titleBack && st.title !== undefined) {
@@ -973,9 +991,9 @@ export class NotesSync {
    * comments.json holds them. answer: the push's; without its files (a pull, or a push sent again after the note moved
    * on) they are read from the server.
    */
-  async takeComments(st: NoteState, read: Sidecar, answer?: { moss?: MossFiles; held?: { id: string }[] }): Promise<void> {
+  async takeComments(st: NoteState, read: Sidecar, answer?: { moss?: MossFiles; held?: { id: string }[] }): Promise<boolean> {
     const moss = answer?.moss ?? (await this.remote.moss(st.docId));
-    if (!moss) return;
+    if (!moss) return false;
     if (answer) st.heldComments = answer.held?.length ? answer.held.map((h) => h.id) : undefined;
     const now = readComments(this.root, st.rel);
     // A pushed answer already keeps the held entries as the file has them; a read copy does not hold them.
@@ -987,7 +1005,7 @@ export class NotesSync {
       // comments.json changed meanwhile, or the folder holds another note now: what both sides agreed on stays, and
       // the file's comments go up with the next save.
       this.save(st);
-      return;
+      return false;
     }
     st.agreedComments = next;
     if (moss.base === st.agreedServer) {
@@ -1002,6 +1020,7 @@ export class NotesSync {
       if (F !== null && G !== null && G !== F && withTail(await this.convert(G, true), '') === withTail(await this.convert(F, true), '')) await this.#write(st, F, G, st.agreedServer);
     }
     this.save(st);
+    return true;
   }
 
   /** The agreed comments; {} before the first, null when the record of them is damaged. */
@@ -1058,6 +1077,8 @@ export class NotesSync {
     }
     // A picture the note uses that was missing: its arrival is looked at.
     for (const name of st.mediaAwaited ?? []) if (lstatOf(join(dir, name))) return false;
+    // And the server is asked again for them once a minute, for a day.
+    if (st.mediaAwaited?.length && Date.now() - (st.mediaAwaitedAt ?? 0) >= AWAIT_RETRY_MS) return false;
     return true;
   }
 
@@ -1251,13 +1272,15 @@ export class NotesSync {
         } else this.#takeEarlier(st, now, after);
       }
       st.watch = undefined;
+      if (file !== w.wrote) {
+        // The stop is recorded before the aside goes, so a second stop between the two still lists it.
+        await this.stop(st, 'a program wrote into the earlier file after the sync replaced it, and the file changed since; the earlier one is kept in the saved versions');
+        rmSync(w.aside, { force: true });
+        return false;
+      }
       // Recorded before the aside goes: a stop between the two finds the save in the journal.
       this.save(st);
       rmSync(w.aside, { force: true });
-      if (file !== w.wrote) {
-        await this.stop(st, 'a program wrote into the earlier file after the sync replaced it, and the file changed since; the earlier one is kept in the saved versions');
-        return false;
-      }
     } else {
       // The saved versions hold it already, by a link.
       st.watch = undefined;
