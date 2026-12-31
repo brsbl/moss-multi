@@ -94,32 +94,35 @@ export function markedText(file: string, comments: Comments): string {
 
 /**
  * The file with the server's markers in place of its own, carried from the server's text onto the file's by a character
- * diff, so the file keeps its own bytes everywhere else. A marker of a comment the server's comments.json does not name
- * stays where it is. The file itself when they are already the same; null when the server's marked text is not its clean
- * text with markers.
+ * diff, so the file keeps its own bytes everywhere else. A marker of a comment the server's comments.json does not name,
+ * or of one in keep (held: the server never took it), stays where it is. The file itself when they are already the
+ * same, or when one of the file's markers covers both such a comment and one the server places (two overlapping), as
+ * moving one would split the other; null when the server's marked text is not its clean text with markers.
  */
-export function withServerMarkers(file: string, moss: MossFiles): string | null {
+export function withServerMarkers(file: string, moss: MossFiles, keep: ReadonlySet<string> = new Set()): string | null {
   const markers: Marker[] = [];
   let clean = '';
   let last = 0;
+  const placed = (id: string) => Object.hasOwn(moss.comments, id) && !keep.has(id);
   for (const match of markerMatches(moss.text)) {
     clean += moss.text.slice(last, match.index);
-    markers.push({ at: clean.length, token: match.token });
+    if (idsOf(match.token).every(placed)) markers.push({ at: clean.length, token: match.token });
     last = match.index + match.token.length;
   }
   clean += moss.text.slice(last);
   if (clean !== moss.base) return null;
   const note = parseMoss(file);
-  const kept = note.markers.filter((marker) => !idsOf(marker.token).some((id) => Object.hasOwn(moss.comments, id)));
+  const kept = note.markers.filter((marker) => !idsOf(marker.token).some(placed));
+  if (note.markers.some((marker) => idsOf(marker.token).some(placed) && !idsOf(marker.token).every(placed))) return file;
   const moved = [...remapMarkers(markers, clean, note.clean), ...kept];
   const key = (list: Marker[]) => stable([...list].sort((a, b) => a.at - b.at || (a.token < b.token ? -1 : 1)).map((m) => [m.at, m.token]));
   if (key(moved) === key(note.markers)) return file;
   return renderMoss(note.clean, note.title ?? '', moved);
 }
 
-/** On a pull, the server's comments with the file's held entries kept: the server never took them. */
+/** On a pull, the server's comments with the file's held entries kept as the file has them: the server never took them. */
 export function withHeld(server: Comments, file: Comments, held: readonly string[] | undefined): Comments {
   const out: Comments = { ...server };
-  for (const id of held ?? []) if (Object.hasOwn(file, id) && !Object.hasOwn(out, id)) out[id] = file[id];
+  for (const id of held ?? []) if (Object.hasOwn(file, id)) out[id] = file[id];
   return out;
 }

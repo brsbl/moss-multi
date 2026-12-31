@@ -225,7 +225,11 @@ export class MemoryServer {
         doc.comments = comments;
         doc.markers = markers;
         doc.updatedAt = this.#clock++;
-        const files = filesOf(doc);
+        // The answer places each held comment where the push had it, and any comment its markers cover with it.
+        const heldIds = new Set(held.map((h) => h.id));
+        const withHeldIds = new Set(pushed.markers.flatMap((m) => (ids(m.token).some((cid) => heldIds.has(cid)) ? ids(m.token) : [])));
+        const covers = (m: Marker) => ids(m.token).some((cid) => withHeldIds.has(cid));
+        const files = filesOf({ ...doc, markers: [...markers.filter((m) => !covers(m)), ...remapMarkers(pushed.markers.filter(covers), pushed.clean, doc.text)] });
         for (const h of held) files.comments[h.id] = input.comments[h.id] as Record<string, unknown>;
         const v: PushResponse = { ok: true, mode: 'edit', applied: 1, failedHunks: failed, moss: files, ...(held.length ? { held } : {}) };
         this.ops.set(input.op, { kind: 'push', v: { ...v, moss: { ...files, text: '', comments: {}, base: '' } } });

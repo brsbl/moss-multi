@@ -116,6 +116,37 @@ describe('comments ride the push', () => {
     expect(b.file()).toContain('Peas in May.');
   });
 
+  it('held comments on words, on a photo and over another comment keep their places through a push and a pull that change nothing', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n\n![shot](assets/a.png)\n');
+    const pic = (text: string) => entry(text, { imageUrl: 'assets/b.png' });
+    const comments = { c1: entry('Too early?'), w1: pic('See this'), ph: pic('Better light'), ov: pic('Both of these') };
+    const text = '# Plot\n\nBeans %%m:ov:start%%in %%m:ov:end%%%%m:ov,c1:start%%April%%m:ov,c1:end%%.\n\n'
+      + '%%m:w1:start%%Peas%%m:w1:end%% in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n';
+    b.save(text, comments);
+    const side = readFileSync(b.side);
+    await b.pass(b.st);
+    expect(b.doc().comments).toEqual({ c1: entry('Too early?') });
+    expect([...(b.st.heldComments ?? [])].sort()).toEqual(['ov', 'ph', 'w1']);
+    expect(b.file(), 'the push wrote the file back as it was').toBe(text);
+    expect(readFileSync(b.side)).toEqual(side);
+    // A pull that changes nothing: the server's comments time moves, its files do not.
+    b.doc().commentsAt = (b.doc().commentsAt ?? 0) + 100;
+    await b.pass(b.st);
+    expect(b.file(), 'the pull wrote the file back as it was').toBe(text);
+    expect(b.sidecar()).toEqual(comments);
+  });
+
+  it('while a comment is held, her comment from the app still reaches the file, and the held one stays', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n\n![shot](assets/a.png)\n');
+    const pic = (text: string) => entry(text, { imageUrl: 'assets/b.png' });
+    b.save('# Plot\n\nBeans in %%m:w1:start%%April%%m:w1:end%%.\n\nPeas in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n', { w1: pic('See this'), ph: pic('Better light') });
+    await b.pass(b.st);
+    b.server.herComment(b.st.docId, 'h1', 'Plant more', 'Peas');
+    await b.pass(b.st);
+    expect(Object.keys(b.sidecar()).sort()).toEqual(['h1', 'ph', 'w1']);
+    expect(b.file()).toBe('# Plot\n\nBeans in %%m:w1:start%%April%%m:w1:end%%.\n\n%%m:h1:start%%Peas%%m:h1:end%% in May.\n\n%%m:ph:start%%\n![shot](assets/a.png)\n%%m:ph:end%%\n');
+  });
+
   it('a quick pass sees a change to comments.json alone, and an unchanged pass sends nothing', async () => {
     const b = await box('Beans in %%m:c1:start%%April%%m:c1:end%%.\n', { c1: entry('Too early?') });
     await b.sync.round(true);
