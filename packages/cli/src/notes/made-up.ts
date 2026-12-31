@@ -8,6 +8,47 @@ export const pickWith = (r: () => number) => <T,>(xs: T[]): T => xs[Math.floor(r
 const F3 = '\x60\x60\x60';
 const WORDS = ['amber', 'basil', 'cedar', 'delta', 'ember', 'fable', 'garnet', 'harbor', 'indigo', 'juniper', 'kestrel', 'lumen', 'meadow', 'nectar', 'orchid', 'pebble', 'quartz', 'raven', 'saffron', 'thistle', 'umber', 'velvet', 'willow', 'yarrow', 'zephyr', 'marble', 'lantern', 'copper', 'silver', 'meridian', 'harvest', 'canyon', 'glacier', 'summit', 'prairie', 'orchard', 'beacon', 'compass', 'ridge', 'falcon', 'tundra', 'mosaic', 'ribbon', 'cobalt', 'linen', 'sorrel', 'tamarind', 'walnut'];
 
+/** text without the newlines it ends with. */
+const noEnd = (text: string): string => {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '\n') end--;
+  return text.slice(0, end);
+};
+
+/** The body and the properties block of a server text, apart. */
+function splitProps(text: string): [string, string] {
+  if (!text.startsWith('---\n')) return ['', text];
+  const end = text.indexOf('\n---', 4);
+  if (end < 0) return ['', text];
+  const close = text.indexOf('\n', end + 1);
+  return close < 0 ? [text, ''] : [text.slice(0, close + 1), text.slice(close + 1)];
+}
+
+/**
+ * Markdown as a server's converter writes it, for tests: an underscore inside a word escaped, a blank line before and
+ * after a table, - for every bullet and no nesting, one blank line between blocks, a fence's language spelled out,
+ * a flow list of tags as a block list, and no newline at the end. Writing it twice changes nothing.
+ */
+export function serverSpelling(text: string): string {
+  const [props, body] = splitProps(text);
+  const p = props.replace(/^(\w+): \[([^\]\n]*)\]$/gm, (_, key: string, list: string) => key + ':' + list.split(',').map((x) => '\n  - ' + x.trim()).join(''));
+  let b = body
+    .replace(/([A-Za-z0-9])(?<!\\)_(?=[A-Za-z0-9])/g, '$1\\_')
+    .replace(/^([^|\n].*)\n(\| )/gm, '$1\n\n$2')
+    .replace(/^(\|.*\|)\n([^|\n])/gm, '$1\n\n$2')
+    .replace(/^[ \t]*[-*+] (?!\[)/gm, '- ')
+    .replace(/^\x60\x60\x60\n(?=[^\n\x60])/gm, '\x60\x60\x60plaintext\n')
+    .replace(/\n{3,}/g, '\n\n');
+  b = noEnd(b);
+  return p + b;
+}
+
+/** The same Markdown as an app's editor exports it: no escape inside a word, no blank line before a table. */
+export function editorSpelling(text: string): string {
+  const [props, body] = splitProps(text);
+  return props + noEnd(body.replace(/\\_/g, '_').replace(/^([^|\n].*)\n\n(\| )/gm, '$1\n$2'));
+}
+
 function hex(r: () => number, n: number) { let s = ''; for (let i = 0; i < n; i++) s += Math.floor(r() * 16).toString(16); return s; }
 const uuid = (r: () => number) => [hex(r, 8), hex(r, 4), '4' + hex(r, 3), '8' + hex(r, 3), hex(r, 12)].join('-');
 
@@ -25,10 +66,14 @@ export function generate(root: string, n: number, seed = 5) {
     const comments: Record<string, unknown> = {};
     const lines: string[] = [];
     if (r() < 0.7) {
-      lines.push('---', 'status: draft', "created_date: '2026-0" + (1 + Math.floor(r() * 9)) + "-1" + Math.floor(r() * 9) + "'");
+      // Properties in the order a person left them: tags first, or after the description, as a flow or block list.
+      const tags = r() < 0.5 ? ['tags: [' + pick(WORDS) + ', ' + pick(WORDS) + ']'] : ['tags:', '  - ' + pick(WORDS)];
+      const tagsFirst = r() < 0.3;
+      lines.push('---', ...(tagsFirst ? tags : []), 'status: draft');
+      lines.push("created_date: '2026-0" + (1 + Math.floor(r() * 9)) + "-1" + Math.floor(r() * 9) + "'");
       lines.push(r() < 0.5 ? "description: '" + sentence(6) + "'" : 'description: ' + sentence(6));
       if (r() < 0.12) lines.push('summary: ' + words(3).join(' ') + ' #' + pick(WORDS) + ' ' + words(3).join(' '));
-      lines.push('tags:', '  - ' + pick(WORDS), '---');
+      lines.push(...(tagsFirst ? [] : tags), '---');
     }
     lines.push('# ' + title, '');
     const blocks = 8 + Math.floor(r() * 16);
@@ -45,16 +90,26 @@ export function generate(root: string, n: number, seed = 5) {
         if (v < 0.08) s = s.replace(/\.$/, ' with a snake_case_name.');
         else if (v < 0.14) s = s.replace(/\.$/, ' about ~' + Math.floor(r() * 90) + ' items.');
         else if (v < 0.2) s = '**' + pick(WORDS) + '** **' + pick(WORDS) + '** ' + s;
-        lines.push(s, '');
+        else if (v < 0.28) s = s.replace(/\.$/, ' named ' + pick(WORDS) + '\\_' + pick(WORDS) + '.');
+        // Extra blank lines after it, as a person leaves them.
+        lines.push(s, '', ...(r() < 0.15 ? ['', ''] : []));
       } else if (k < 0.38) lines.push('## ' + sentence(3).replace('.', ''), '');
-      else if (k < 0.48) { const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('- ' + sentence(4 + Math.floor(r() * 5))); lines.push(''); }
+      else if (k < 0.48) {
+        // Bullets as people write them: - or *, some nested under the one before.
+        const m = 2 + Math.floor(r() * 4); const mark = r() < 0.4 ? '* ' : '- ';
+        for (let j = 0; j < m; j++) lines.push((j > 0 && r() < 0.3 ? '  ' : '') + mark + sentence(4 + Math.floor(r() * 5)));
+        lines.push('');
+      }
       else if (k < 0.53) { const m = 2 + Math.floor(r() * 3); for (let j = 0; j < m; j++) lines.push((j + 1) + '. ' + sentence(5)); lines.push(''); }
       else if (k < 0.6) { const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('- [' + (r() < 0.4 ? 'x' : ' ') + '] ' + sentence(4)); lines.push(''); }
-      else if (k < 0.68) { lines.push('| ' + words(3).join(' | ') + ' |', '| --- | --- | --- |'); const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('| ' + [sentence(2), sentence(3), pick(WORDS)].join(' | ') + ' |'); lines.push(''); }
+      else if (k < 0.68) {
+        // A table right under the line before it, or after a blank line.
+        if (r() < 0.5 && lines[lines.length - 1] === '' && lines.length > 1 && !/^(```|#|||---)/.test(lines[lines.length - 2]!)) lines.pop();
+        lines.push('| ' + words(3).join(' | ') + ' |', '| --- | --- | --- |'); const m = 2 + Math.floor(r() * 4); for (let j = 0; j < m; j++) lines.push('| ' + [sentence(2), sentence(3), pick(WORDS)].join(' | ') + ' |'); lines.push(''); }
       else if (k < 0.73) lines.push('> ' + sentence(9), '');
       else if (k < 0.78) lines.push(F3 + 'moss-callout', 'info', sentence(10), F3, '');
       else if (k < 0.86) lines.push(F3 + 'moss-html', '<div class="note-card"><p>' + sentence(7) + '</p></div>', F3, '');
-      else if (k < 0.88) lines.push(F3 + 'text', words(6).join(' '), F3, '');
+      else if (k < 0.88) lines.push(F3 + (r() < 0.5 ? 'text' : ''), words(6).join(' '), F3, '');
       else if (k < 0.9) lines.push('   +-------+', '   | ' + pick(WORDS) + ' |', '   +-------+', '');
       else if (withComments && k < 0.97) {
         const cid = uuid(r);
@@ -66,7 +121,8 @@ export function generate(root: string, n: number, seed = 5) {
         lines.push('{%c:' + cid + '%}' + words(3).join(' ') + '{%/c%} ' + sentence(6).toLowerCase(), '');
       } else lines.push(sentence(10), '');
     }
-    writeFileSync(join(dir, title + '.md'), lines.join('\n'));
+    // Some notes end with no newline.
+    writeFileSync(join(dir, title + '.md'), r() < 0.3 ? noEnd(lines.join('\n')) : lines.join('\n'));
     writeFileSync(join(dir, 'meta.json'), JSON.stringify({ id, title, createdAt: 1767225600, updatedAt: 1767225600, folderPath: relative(root, dirname(dir)) }, null, 2));
     if (Object.keys(comments).length) writeFileSync(join(dir, 'comments.json'), JSON.stringify(comments, null, 2));
   }

@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { writeFaults } from './folder.ts';
 import { afterAll, describe, expect, it } from 'vitest';
-import { generate, rng } from './made-up.ts';
+import { editorSpelling, generate, rng, serverSpelling } from './made-up.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, Stop } from './service.ts';
 
@@ -32,6 +32,9 @@ const scratch = mkdtempSync(join(tmpdir(), 'mm-interleave-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 class Killed extends Stop {}
+
+/** The stops a real conflict makes; any other stop is a failure. */
+const CONFLICT = /two files in the folder hold this note's id|was changed on both sides|renamed on both sides|replaced by another note/;
 
 type Action = 'her' | 'agent' | 'old-save' | 'kill' | 'disk-full' | 'offline' | 'clock-back' | 'move' | 'copy' | 'replace';
 const ACTIONS: Action[] = ['her', 'agent', 'old-save', 'kill', 'disk-full', 'offline', 'clock-back', 'move', 'copy', 'replace'];
@@ -97,7 +100,10 @@ async function scenario(seed: number, t: Tally): Promise<void> {
     const at = join(dirent.parentPath, dirent.name);
     writeFileSync(at, readFileSync(at, 'utf8').trimEnd() + '\n\n![A view](assets/view-' + seed + '.png)\n');
   }
+  // The server writes Markdown its own way, and its export of a note she edited another way again.
   const server = new MemoryServer();
+  server.spell = serverSpelling;
+  server.exportForm = editorSpelling;
   let n = 0;
   const token = (who: 'her' | 'agt') => who + 'w' + letters(seed * 4099 + n++);
   let sync = new NotesSync({ root, stateDir, remote: server.remote(), listInApp: true });
@@ -135,7 +141,9 @@ async function scenario(seed: number, t: Tally): Promise<void> {
   const her = (list: Typed[], docId: string) => {
     const w = token('her');
     list.push({ word: w, docId, agent: false, read: true });
-    server.her(docId, (text) => insert(text, w, r, 0));
+    // Her edit comes back in the editor's spelling of the whole note half the time.
+    const respell = r() < 0.5;
+    server.her(docId, (text) => (respell ? editorSpelling(insert(text, w, r, 0)) : insert(text, w, r, 0)));
   };
   const agent = (list: Typed[], docId: string, old: boolean) => {
     const w = token('agt');
@@ -274,6 +282,10 @@ async function scenario(seed: number, t: Tally): Promise<void> {
     // Paths and names out, so one reason counts once.
     const why = (text: string) => text.replace(/"[^"]*"/g, '"…"').split(' (').map((part, i) => (i > 0 && part.includes('.md') ? '…' + part.slice(part.indexOf(')')) : part)).join(' (');
     for (const st of sync.notes.values()) if (st.stopped) t.stops[why(st.stopped.why)] = (t.stops[why(st.stopped.why)] ?? 0) + 1;
+    // A note stops only for a real conflict: one file twice, or the same title or property changed both ways.
+    for (const st of sync.notes.values()) {
+      if (st.stopped && !CONFLICT.test(st.stopped.why)) fail('a stop with no conflict (' + why(st.stopped.why) + ') of ' + st.rel);
+    }
     for (const x of typed) {
       if (x.agent && !x.read) {
         t.unread++;

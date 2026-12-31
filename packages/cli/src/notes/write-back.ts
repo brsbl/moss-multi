@@ -19,16 +19,6 @@ const LEGACY = /\{%c:[^%\n}]*%\}|\{%\/c%\}/g;
 export const stripMarkers = (s: string): string => s.replace(MODERN, '').replace(LEGACY, '');
 const hasLegacy = (s: string) => s.includes(LEGACY_OPEN) || s.includes(LEGACY_CLOSE);
 
-/** A frontmatter line whose plain value holds " #", which the server cannot write back exactly. */
-function hashInFrontmatter(lines: string[]): boolean {
-  return lines.some((line) => {
-    const m = /^[\w-]+:[ \t]+(\S.*)$/.exec(line);
-    if (!m) return false;
-    const value = m[1]!;
-    return !"'\"|>".includes(value[0]!) && /\s#/.test(value);
-  });
-}
-
 const leading = (L: string[]) => {
   let k = 0;
   while (k < L.length && L[k] === '') k++;
@@ -199,7 +189,6 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     if (fault !== '' || (await meaning(one, convert)) !== base) real.push(r);
   }
   regions.splice(0, regions.length, ...real);
-  const fmEnd = Fl[0] === '---' ? Fl.indexOf('---', 1) : -1;
   const out = [...Fl];
   const touched: [number, number][] = [];
   const moved: [number, number, number][] = [];
@@ -225,7 +214,6 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
     const Or = oldS.join('\n');
     const Nr = newS.join('\n');
     if (hasLegacy(Fr)) return { ok: false, reason: 'old-style comment markers in the passage' };
-    if (fmEnd > 0 && f0 <= fmEnd && hashInFrontmatter(Fl.slice(1, fmEnd))) return { ok: false, reason: 'a property holds " #", which cannot be written back exactly' };
     const markers: { at: number; token: string }[] = [];
     let clean = '';
     let last = 0;

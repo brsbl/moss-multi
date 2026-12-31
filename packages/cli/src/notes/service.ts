@@ -746,6 +746,8 @@ export class NotesSync {
       read = this.#readOwn(st);
     } catch (error) {
       if (error instanceof Stop) throw error;
+      // Gone for a moment (moved, or set aside by a write cut short): the next pass finds it.
+      if (!lstatOf(join(this.root, st.rel))) return;
       await this.stop(st, 'the file could not be read');
       return;
     }

@@ -71,6 +71,13 @@ export class MemoryServer {
   /** For tests: op ids whose answers are no longer kept; sent again, a push under one is answered op-done. */
   spent = new Set<string>();
   hook?: (point: ServerPoint, docId: string) => void;
+  /**
+   * For tests: the Markdown form the server's converter writes, and the form its export of an edited note takes. A
+   * push whose text is in neither (a file's own spelling) is refused, as the real server refuses one it would store
+   * differently.
+   */
+  spell?: (text: string) => string;
+  exportForm?: (text: string) => string;
   /** For tests: each suggestion keeps only part of what was sent. */
   partialSuggestions = false;
   #n = 0;
@@ -138,7 +145,13 @@ export class MemoryServer {
   remote(): NotesRemote {
     const conv = (file: string) => {
       const note = parseMoss(file.replace(/\r\n?/g, '\n'));
-      return serverForm(note.clean, note.markers).clean;
+      const clean = serverForm(note.clean, note.markers).clean;
+      return this.spell ? this.spell(clean) : clean;
+    };
+    const unverified = (clean: string): PushResponse | null => {
+      if (!this.spell) return null;
+      const form = this.exportForm ?? ((t: string) => t);
+      return form(this.spell(clean)) === form(clean) ? null : { ok: false, reason: 'push-unverified', message: 'a block would be stored differently' } as PushResponse;
     };
     const live = (id: string) => this.docs.get(id) ?? null;
     const rows = (docs: Iterable<MemoryDoc>) => new Map([...docs].map((d): [string, RemoteDoc] => [d.id, { id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, ...(d.commentsAt ? { commentsAt: d.commentsAt } : {}) }]));
@@ -173,6 +186,8 @@ export class MemoryServer {
         if (again) return again;
         const doc = live(id);
         if (!doc) return { ok: false, reason: 'forbidden' };
+        const refused = unverified(next);
+        if (refused) return refused;
         let failed: string[] = [];
         const before = doc.text;
         if (doc.text === base) doc.text = next;
@@ -198,6 +213,8 @@ export class MemoryServer {
         const doc = live(id);
         if (!doc) return { ok: false, reason: 'forbidden' };
         const pushed = split(input.next);
+        const refused = unverified(pushed.clean);
+        if (refused) return refused;
         let failed: string[] = [];
         const before = doc.text;
         if (doc.text === input.base) doc.text = pushed.clean;

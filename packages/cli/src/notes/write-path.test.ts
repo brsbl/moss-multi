@@ -973,9 +973,9 @@ describe('the first review', () => {
 describe('layout', () => {
   // A converter that writes Markdown its own way, as the server's does: an escaped underscore, a blank line before a
   // table, - for bullets, one blank line between blocks, no newline at the end.
-  const canon = (t: string) => t.replace(/(?<!\\)_/g, '\\_').replace(/^([^|\n].*)\n(\| )/m, '$1\n\n$2').replace(/^\* /gm, '- ').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
+  const canon = (t: string) => t.replace(/(?<!\\)_/g, '\\_').replace(/^([^|\n].*)\n(\| )/m, '$1\n\n$2').replace(/^\* /gm, '- ').replace(/\n{3,}/g, '\n\n').trimEnd();
   // The app's editor exports the same note another way: no escape, no blank line before a table, no final newline.
-  const respell = (t: string) => t.replace(/\\_/g, '_').replace(/\n\n\| a/, '\n| a').replace(/\n+$/, '');
+  const respell = (t: string) => t.replace(/\\_/g, '_').replace(/\n\n\| a/, '\n| a').trimEnd();
   const NOTE = '# Field\n\nThe snake\\_case name.\nA table:\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\n* first\n* second\n\nLast line';
   const layoutBox = () => {
     const b = box({});
