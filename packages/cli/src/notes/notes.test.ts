@@ -148,6 +148,15 @@ describe('the passage write-back', () => {
     expect(wb).toEqual({ ok: true, file: '# Note\n\nAlpha %%m:c1:start%%one two%%m:c1:end%% four.\n\nBravo   spaced   line.\n' });
   });
 
+  it('writes an edit to a line right above a table, when the server has a blank line there and her export does not', async () => {
+    const F = '# Note\n\nIntro %%m:c1:start%%line%%m:c1:end%% here.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nLast line.\n';
+    const S0 = 'Intro line here.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nLast line.\n';
+    const S1 = 'Intro line here, hers.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nLast line.\n';
+    // The server's converter puts the blank line back before a table.
+    const spelled = async (file: string) => (await convert(file)).replace(/^([^|\n].*)\n(\| )/m, '$1\n\n$2');
+    expect(await writeBack(F, S0, S1, true, spelled)).toEqual({ ok: true, file: '# Note\n\nIntro %%m:c1:start%%line%%m:c1:end%% here, hers.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nLast line.\n' });
+  });
+
   it('writes into a passage with old-style comment markers, and they stay on their words', async () => {
     const F = '# Note\n\nBeans {%c:c1%}in April{%/c%} and peas.\n\nLast line.\n';
     const S0 = await convert(F);

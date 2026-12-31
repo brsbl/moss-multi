@@ -257,9 +257,11 @@ async function attempt(Fwhole: string, S0: string, S1: string, moss: boolean, co
       replaced = t;
     }
     const rep = replaced === '' ? (newS.length === 0 ? [] : ['']) : replaced.split('\n');
-    // The file's passage must change by as many lines as the server's did.
+    // The file's passage must change by as many lines as the server's did, blank lines aside: a blank line the export
+    // drops or adds (before a table, say) is layout.
     // Written as the server has it (plain), the passage may differ in layout too: the read-back below decides.
-    if (checked && !(plain && replaced === Nr) && size(lineDiff(oldF.map(stripMarkers), rep.map(stripMarkers)).hunks) !== size(lineDiff(oldS, newS).hunks)) {
+    const solid = (L: string[]) => L.filter((l) => l.trim() !== '');
+    if (checked && !(plain && replaced === Nr) && size(lineDiff(solid(oldF.map(stripMarkers)), solid(rep.map(stripMarkers))).hunks) !== size(lineDiff(solid(oldS), solid(newS)).hunks)) {
       return { ok: false, reason: 'the passage is laid out differently in the file', retry: laidOut };
     }
     out.splice(f0, f1 - f0, ...rep);
