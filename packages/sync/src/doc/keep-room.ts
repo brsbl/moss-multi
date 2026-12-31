@@ -153,7 +153,8 @@ export class KeepRoom {
   opened(window: string, principal: string, position: number, retires: string | null): void {
     if (retires && retires !== window) this.#change('DELETE FROM keep_windows WHERE id = ? AND principal = ?', retires, principal);
     this.#change(
-      'INSERT INTO keep_windows (id, principal, seen, open, dropped_at) VALUES (?, ?, ?, 1, NULL) ON CONFLICT(id) DO UPDATE SET open = 1, dropped_at = NULL',
+      // Window ids are the client's: one another principal holds stays theirs.
+      'INSERT INTO keep_windows (id, principal, seen, open, dropped_at) VALUES (?, ?, ?, 1, NULL) ON CONFLICT(id) DO UPDATE SET open = 1, dropped_at = NULL WHERE keep_windows.principal = excluded.principal',
       window,
       principal,
       position,
@@ -165,9 +166,9 @@ export class KeepRoom {
    * has acked everything it holds (A§10.1). Any other close may come back with words, the browser's own as the page
    * goes (1001) too: a page closed with no lifecycle event, or before it could send, leaves its edits on the device.
    */
-  closed(window: string, code: number, now: number): void {
-    if (code === 1000) this.#change('DELETE FROM keep_windows WHERE id = ?', window);
-    else this.#change('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
+  closed(window: string, principal: string, code: number, now: number): void {
+    if (code === 1000) this.#change('DELETE FROM keep_windows WHERE id = ? AND principal = ?', window, principal);
+    else this.#change('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ? AND principal = ?', now, window, principal);
     this.#capDropped();
   }
 
@@ -181,12 +182,15 @@ export class KeepRoom {
 
   /**
    * The window's answer to a mark: it has applied everything before `n` and sent everything it typed before that. `r`,
-   * when given, is the release it answers too: a mark's answer never stands for a release's.
+   * when given, is the release it answers too: a mark's answer never stands for a release's. Only the window's own
+   * principal answers for it; true only when the answer says something new.
    */
-  seen(window: string, n: number, newest: number, r: number | null = null): boolean {
+  seen(window: string, principal: string, n: number, newest: number, r: number | null = null): boolean {
     if (!Number.isSafeInteger(n) || n < 0 || n > newest) return false;
     if (r !== null && (!Number.isSafeInteger(r) || r < 0 || r > this.#lastRelease())) return false;
-    this.#change('UPDATE keep_windows SET seen = max(seen, ?), rseen = max(rseen, ?) WHERE id = ?', n, r ?? 0, window);
+    const row = this.#sql.exec<{ seen: number; rseen: number }>('SELECT seen, rseen FROM keep_windows WHERE id = ? AND principal = ?', window, principal).toArray()[0];
+    if (!row || (n <= Number(row.seen) && (r ?? 0) <= Number(row.rseen))) return false;
+    this.#change('UPDATE keep_windows SET seen = max(seen, ?), rseen = max(rseen, ?) WHERE id = ? AND principal = ?', n, r ?? 0, window, principal);
     return true;
   }
 

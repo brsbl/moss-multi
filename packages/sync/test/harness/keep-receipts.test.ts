@@ -105,6 +105,34 @@ describe('receipts', () => {
     expect(skeletonRows(opened.backing), 'and goes once she gives it').toEqual([]);
   });
 
+  it('only a window\'s own principal answers for it or ends it', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    vi.advanceTimersByTime(1_000);
+    await ben.down();
+    const n = ben.marks().at(-1)!;
+    const before = windowRows(opened.backing).find((w) => w.id === 'ben-window-01')!.seen;
+    expect(before).toBeLessThan(n);
+    // Cy opens with Ben's window id and answers for it, then leaves.
+    const cy = await pane(opened, CY, 'ben-window-01');
+    await cy.seen(n);
+    expect(windowRows(opened.backing).find((w) => w.id === 'ben-window-01'), 'still Ben\'s, unanswered').toMatchObject({ principal: BEN.id, seen: before });
+    await cy.socket.drop(1000);
+    expect(windowRows(opened.backing).map((w) => w.id), 'and still there').toContain('ben-window-01');
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'the line waits for Ben').toHaveLength(1);
+    await ben.seen(n);
+    vi.advanceTimersByTime(1_000);
+    await ada.down();
+    await ada.release();
+    expect(skeletonRows(opened.backing), 'and goes once he answers').toEqual([]);
+  });
+
   it('windows and dead blocks survive a restart, and the words a window typed before it still find their block', async () => {
     const opened = await note();
     const ada = await pane(opened, ADA, 'ada-window-01');

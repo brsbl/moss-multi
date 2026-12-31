@@ -1306,10 +1306,12 @@ export class DocDO extends YServer<SyncEnv> {
   override async onClose(connection: Connection, code?: number): Promise<void> {
     const nonce = attachmentOf(connection)?.nonce;
     // The window's last socket: a clean close ends it, any other may come back with words (T9.57).
-    const window = attachmentOf(connection)?.window;
-    if (window && ![...this.#all()].some((other) => other !== connection && isOpen(other) && attachmentOf(other)?.window === window)) {
+    const closing = attachmentOf(connection);
+    const window = closing?.window;
+    const same = (other: Connection) => attachmentOf(other)?.window === window && attachmentOf(other)?.principalId === closing?.principalId;
+    if (closing && window && ![...this.#all()].some((other) => other !== connection && isOpen(other) && same(other))) {
       // A window per socket cannot come back: its close ends it whatever the code.
-      this.#keep?.closed(window, window.startsWith('s-') ? 1000 : (code ?? 1006), Date.now());
+      this.#keep?.closed(window, closing.principalId, window.startsWith('s-') ? 1000 : (code ?? 1006), Date.now());
       this.#keep?.collectStable(Date.now());
       this.#markSoon();
     }
@@ -3024,9 +3026,10 @@ export class DocDO extends YServer<SyncEnv> {
   #seen(connection: Connection, n: unknown, r?: unknown): void {
     const keep = this.#keep;
     const store = this.#store;
-    const window = attachmentOf(connection)?.window;
-    if (!keep || !store || !window || typeof n !== 'number') return;
-    if (keep.seen(window, n, store.lastSeq, typeof r === 'number' ? r : null)) {
+    const attachment = attachmentOf(connection);
+    const window = attachment?.window;
+    if (!keep || !store || !attachment || !window || typeof n !== 'number') return;
+    if (keep.seen(window, attachment.principalId, n, store.lastSeq, typeof r === 'number' ? r : null)) {
       keep.collectStable(Date.now());
       // Another window's answer may leave blocks only their deleter's window holds: it is told.
       this.#markSoon();
