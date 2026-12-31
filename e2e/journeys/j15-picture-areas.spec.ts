@@ -509,8 +509,17 @@ async function clip(actor: Actor, id: string, kind: 'cut' | 'copy'): Promise<Rec
 
 /** Pastes `clipboard` on a new line after the line `after` in `actor`'s body, as a paste does. */
 async function pasteAfter(actor: Actor, id: string, after: string, clipboard: Record<string, string>): Promise<void> {
-  await ui.body(actor, id).getByText(after, { exact: true }).click();
-  await actor.page.keyboard.press('End');
+  // The caret is put at the line's end in the editor itself: a click and End may not have reached it when Enter does.
+  await ui.body(actor, id).evaluate((element, after) => {
+    type Node = { getType(): string; getTextContent(): string; selectEnd(): void };
+    const editor = (element as HTMLElement & { __lexicalEditor: { update(fn: () => void, options: object): void; getEditorState(): { _nodeMap: Map<string, Node> } } }).__lexicalEditor;
+    (element as HTMLElement).focus();
+    editor.update(() => {
+      const line = [...editor.getEditorState()._nodeMap.values()].find((node) => node.getType() === 'paragraph' && node.getTextContent() === after);
+      if (!line) throw new Error('no line ' + after);
+      line.selectEnd();
+    }, { discrete: true });
+  }, after);
   await actor.page.keyboard.press('Enter');
   await ui.body(actor, id).evaluate((element, entries) => {
     const data = new DataTransfer();
