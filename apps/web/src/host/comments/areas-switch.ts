@@ -4,7 +4,7 @@
 // The app's boot names where the switch is read (host/experiments.ts); this module imports nothing, so the comment
 // code that reads it carries no sign-in code with it, and a bundle that names no source (the editor, the viewer)
 // keeps the switch off.
-export const PICTURE_AREAS = 'picture-areas';
+const PICTURE_AREAS = 'picture-areas';
 
 interface Source {
   on(id: string): boolean;

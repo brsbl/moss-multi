@@ -4,10 +4,11 @@ import { MIN_CLIENT_PROTOCOL } from '@moss-multi/protocol/client-protocol';
 import { bytesToBase64, type ServerEvent } from '@moss-multi/protocol/sync';
 import { PayloadDocs } from '@moss-multi/sync/payload-docs';
 import { AckLedger } from '../acks.ts';
-import { memoryLocks, sealerFor, type Device } from './device.ts';
+import { discardKept, memoryLocks, sealerFor, useDeviceForTests, type Device } from './device.ts';
+import { Journal, type JournalStorage } from './journal.ts';
 import { clearHandBacks, handedBack } from './handback.ts';
 import { RESTORE_ORIGIN, UnsentKeeper } from './keeper.ts';
-import { MemoryEditStore } from './store.ts';
+import { MemoryEditStore, type EditStore } from './store.ts';
 
 const REMOTE = Symbol('remote');
 type Ack = Extract<ServerEvent, { t: 'ack' }>;
@@ -16,7 +17,22 @@ type Ack = Extract<ServerEvent, { t: 'ack' }>;
 async function profile(account = 'ada', shared?: Omit<Device, 'account'>): Promise<Device> {
   if (shared) return { ...shared, account };
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  return { account, store: new MemoryEditStore(), locks: memoryLocks(), framed: false, ...sealerFor(key) };
+  const journal = new Journal(memoryStorage(), await crypto.subtle.generateKey({ name: 'AES-CTR', length: 256 }, false, ['encrypt']));
+  await journal.ready();
+  return { account, store: new MemoryEditStore(), locks: memoryLocks(), framed: false, journal, ...sealerFor(key) };
+}
+
+/** The origin's localStorage, as one browser profile's tabs share it. */
+function memoryStorage(): JournalStorage & { values: () => string[] } {
+  const items = new Map<string, string>();
+  return {
+    get length() { return items.size; },
+    key: (index) => [...items.keys()][index] ?? null,
+    getItem: (name) => items.get(name) ?? null,
+    setItem: (name, value) => { items.set(name, value); },
+    removeItem: (name) => { items.delete(name); },
+    values: () => [...items.values()],
+  };
 }
 
 /** The DocDO's copy of the note. */
@@ -346,5 +362,83 @@ describe('unsent edits kept on the device', () => {
     await tab.keeper.restore(restoreAll);
     tab.deliver();
     expect(tab.server.text()).toBe('Line. typed');
+  });
+});
+
+/**
+ * A page bb tears down at once (Moss Next's frame when she opens a thread), or a tab killed: none of its asynchronous
+ * steps run again, and the browser releases its locks. `slow` is its store: one that never finishes a write, or one
+ * that refuses it.
+ */
+function goneMidStore(device: Device, slow: 'never' | 'refused') {
+  const releases: (() => void)[] = [];
+  const add = slow === 'never' ? () => new Promise<number[]>(() => {}) : () => Promise.reject(new DOMException('full', 'QuotaExceededError'));
+  const store = new Proxy(device.store, {
+    get: (target, name) => (name === 'add' ? add : (Reflect.get(target, name) as unknown as { bind?: (to: unknown) => unknown }).bind?.(target) ?? Reflect.get(target, name)),
+  }) as EditStore;
+  const locks: Device['locks'] = { ...device.locks, hold: async (name) => { const release = await device.locks.hold(name); releases.push(release); return release; } };
+  return { device: { ...device, store, locks }, die: () => { for (const release of releases.splice(0)) release(); } };
+}
+
+describe('words typed just before the page goes', () => {
+  for (const slow of ['never', 'refused'] as const) {
+    it(`are sent by the next session when storing them ${slow === 'never' ? 'never finishes' : 'is refused'}`, async () => {
+      const device = await profile();
+      const server = new Server('Line one.');
+      const page = goneMidStore(device, slow);
+      const tab = new Tab(server, page.device);
+      await tab.keeper.flushed().catch(() => undefined);
+      tab.type(' typed offline');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      page.die();
+      tab.keeper.dispose();
+      const next = new Tab(server, device);
+      await next.keeper.restore(restoreAll);
+      next.deliver();
+      expect(server.text()).toBe('Line one. typed offline');
+    });
+  }
+});
+
+describe('the journal: each write\'s first copy', () => {
+  it('is made as the write is, sealed, and goes once the row is stored or an ack covers the write', async () => {
+    const device = await profile();
+    const storage = device.journal!.storage as ReturnType<typeof memoryStorage>;
+    const tab = new Tab(new Server('Line one.'), device);
+    await tab.keeper.flushed();
+    tab.type(' typed');
+    expect(storage.values(), 'a copy at once').toHaveLength(1);
+    expect(storage.values()[0], 'sealed, not readable as kept').not.toContain('typed');
+    expect(storage.values()[0]).not.toContain(btoa(' typed'));
+    await tab.keeper.flushed();
+    expect(storage.values(), 'the row is stored').toHaveLength(0);
+    const slow = goneMidStore(device, 'never');
+    const held = new Tab(new Server('Line one.'), slow.device);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    held.type(' acked');
+    expect(storage.values()).toHaveLength(1);
+    held.deliver();
+    expect(storage.values(), 'acked before it was stored').toHaveLength(0);
+    slow.die();
+    held.keeper.dispose();
+  });
+
+  it('goes at sign-out, a gone page\'s copies included', async () => {
+    const device = await profile();
+    const storage = device.journal!.storage as ReturnType<typeof memoryStorage>;
+    const page = goneMidStore(device, 'never');
+    const tab = new Tab(new Server('Line one.'), page.device);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    tab.type(' typed');
+    page.die();
+    tab.keeper.dispose();
+    expect(storage.values()).toHaveLength(1);
+    useDeviceForTests(device);
+    try {
+      await discardKept();
+      expect(storage.values()).toHaveLength(0);
+    } finally {
+      useDeviceForTests(null);
+    }
   });
 });

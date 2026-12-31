@@ -5,6 +5,7 @@ import * as encoding from 'lib0/encoding';
 import { digest } from 'lib0/hash/sha256';
 import { encodeUtf8 } from 'lib0/string';
 import * as Y from 'yjs';
+import { spotHolds, type Spot } from './spots.ts';
 
 export interface IdSpan {
   client: number;
@@ -21,6 +22,8 @@ export interface DeletePart {
 }
 
 export type RecordStatus = 'open' | 'accepted' | 'rejected' | 'withdrawn';
+
+export { charAt, hashBetween, hashDoc, hashWithin, type CharRef, type Spot } from './spots.ts';
 
 export type GateReason =
   | 'not-open'
@@ -53,6 +56,11 @@ export interface RecordMeta {
   mergedInto?: string;
   outdated?: GateReason[];
   broken?: GateReason;
+  /**
+   * A push's spots, by doc (spots.ts): G5 (d) holds that each place it changes is as it was when the record was made,
+   * so text typed into its words since makes it outdated rather than landing mixed with them. Cleared on close.
+   */
+  spots?: Record<string, Spot[]>;
   /**
    * Set at accept when it kept a block or payload the record changed only in item identity (`landing`): the author's
    * fork, which holds the record's copies there, no longer reads as the body and rebuilds.
@@ -491,7 +499,8 @@ export function applyRecord(mirror: Y.Doc, record: SuggestionRecord, options: Ap
   }
 
   // G5 (a) and (b) read each doc as it was before the record, so they run first and report after G1–G4.
-  const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state));
+  const outdated = [...targets.values()].some((t) => !removesLiveRuns(t.doc.store, t.groups, t.state))
+    || (record.meta.spots !== undefined && !spotsHold(targets, record.meta.spots, options.payloads));
 
   // Applied as a remote update, as accept lands it on the live doc, so Yjs's follow-on transactions (a Y.Text's
   // formatting cleanup) run here too; every transaction's deletes are collected, the follow-ons' included.
@@ -823,6 +832,18 @@ function removesLiveRuns(store: Y.Doc['store'], groups: readonly { spans: IdSpan
       }
     }
     for (const extent of extents.values()) if (extent.liveHi - extent.liveLo !== extent.count) return false;
+  }
+  return true;
+}
+
+/** G5 (d): every place a push names still hashes as it did when the record was made (spots.ts). */
+function spotsHold(targets: ReadonlyMap<string, Target>, spots: Record<string, Spot[]>, payloads?: PayloadMirrors): boolean {
+  if (!spots || typeof spots !== 'object') return false;
+  for (const [doc, list] of Object.entries(spots)) {
+    if (!Array.isArray(list)) return false;
+    // A payload the record does not write is one it drops with its block: read as it is, or as empty when gone.
+    const target = targets.get(doc)?.doc ?? (PAYLOAD_ID.test(doc) && payloads ? (payloads.known(doc) ? payloads.doc(doc) : null) : undefined);
+    if (target === undefined || !list.every((spot) => spotHolds(target, spot))) return false;
   }
   return true;
 }

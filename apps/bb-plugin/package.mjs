@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util';
 import { CLIENT_PROTOCOL } from '../../packages/protocol/src/client-protocol.ts';
 import { HTML_FRAME_DOCUMENT, HTML_FRAME_POLICY } from '../../packages/protocol/src/html-frame.ts';
 import { PLUGIN_ROUTES } from '../../packages/protocol/src/bb-plugin.ts';
+import { asideWhile, changedDuring } from './src/build/checks.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../..');
@@ -28,8 +29,9 @@ const git = (...args) => {
   if (run.status !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr}`);
   return run.stdout.trim();
 };
-const commit = git('rev-parse', 'HEAD');
-const dirty = git('status', '--porcelain') !== '';
+const checkout = () => ({ commit: git('rev-parse', 'HEAD'), dirty: git('status', '--porcelain') !== '' });
+const start = checkout();
+const { commit, dirty } = start;
 if (dirty && !values['allow-dirty']) throw new Error('the working tree has changes: commit them, so the plugin is one commit');
 // A dirty build is marked so, and the plugin refuses to serve it (src/server/pin.ts): it is for looking, not using.
 if (dirty) console.warn('building from a working tree with changes: the plugin will refuse to serve this build');
@@ -40,28 +42,29 @@ const ownVars = !existsSync(devVars);
 if (ownVars) writeFileSync(devVars, `BETTER_AUTH_SECRET=${randomBytes(32).toString('hex')}\nBETTER_AUTH_URL=http://127.0.0.1:1\n`);
 const dist = join(web, 'dist');
 try {
-  rmSync(dist, { recursive: true, force: true });
-  const build = spawnSync(process.execPath, [join(web, 'node_modules/vite/bin/vite.js'), 'build'], {
-    cwd: web,
-    stdio: 'inherit',
-    env: { ...process.env, MOSS_HOST: 'bb-plugin', MOSS_BASE_PATH: `${PLUGIN_ROUTES.static}/`, NO_COLOR: '1' },
+  // The web app's own build in dist is set aside while this one uses it, and put back after.
+  asideWhile(dist, () => {
+    const build = spawnSync(process.execPath, [join(web, 'node_modules/vite/bin/vite.js'), 'build'], {
+      cwd: web,
+      stdio: 'inherit',
+      env: { ...process.env, MOSS_HOST: 'bb-plugin', MOSS_BASE_PATH: `${PLUGIN_ROUTES.static}/`, NO_COLOR: '1' },
+    });
+    if (build.status !== 0) throw new Error('the client build failed');
+    const client = join(out, 'client');
+    mkdirSync(out, { recursive: true });
+    cpSync(join(dist, 'client'), client, { recursive: true });
+    const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
+    const files = {};
+    for (const file of walk(client).sort()) {
+      const name = relative(client, file).split(sep).join('/');
+      if (name.startsWith('.') || name.includes('/.')) { rmSync(file); continue; }
+      files[name] = createHash('sha256').update(readFileSync(file)).digest('base64url');
+    }
+    if (!files['_shell.html']) throw new Error('the build made no page shell');
+    writeFileSync(join(out, 'client.json'), JSON.stringify({ commit, dirty, protocol: CLIENT_PROTOCOL, files, frame: { document: HTML_FRAME_DOCUMENT, policy: HTML_FRAME_POLICY } }, null, 2) + '\n');
   });
-  if (build.status !== 0) throw new Error('the client build failed');
-  const client = join(out, 'client');
-  mkdirSync(out, { recursive: true });
-  cpSync(join(dist, 'client'), client, { recursive: true });
-  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
-  const files = {};
-  for (const file of walk(client).sort()) {
-    const name = relative(client, file).split(sep).join('/');
-    if (name.startsWith('.') || name.includes('/.')) { rmSync(file); continue; }
-    files[name] = createHash('sha256').update(readFileSync(file)).digest('base64url');
-  }
-  if (!files['_shell.html']) throw new Error('the build made no page shell');
-  writeFileSync(join(out, 'client.json'), JSON.stringify({ commit, dirty, protocol: CLIENT_PROTOCOL, files, frame: { document: HTML_FRAME_DOCUMENT, policy: HTML_FRAME_POLICY } }, null, 2) + '\n');
 } finally {
   if (ownVars) rmSync(devVars, { force: true });
-  rmSync(dist, { recursive: true, force: true });
 }
 
 // The plugin itself: its server and its page in bb, without tests.
@@ -70,4 +73,10 @@ for (const part of ['server', 'app']) {
 }
 const manifest = JSON.parse(readFileSync(join(here, 'manifest.json'), 'utf8'));
 writeFileSync(join(out, 'package.json'), JSON.stringify({ ...manifest, mossNext: { commit } }, null, 2) + '\n');
+// Still the commit it started from: a package built while the checkout changed is no one commit's.
+const changed = changedDuring(start, checkout());
+if (changed) {
+  rmSync(out, { recursive: true, force: true });
+  throw new Error(`${changed}: package again from one commit`);
+}
 console.log(`Moss Next ${commit.slice(0, 12)}: ${out}`);

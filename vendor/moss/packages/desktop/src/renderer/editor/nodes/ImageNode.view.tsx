@@ -23,6 +23,8 @@ import { useBlockCanEdit } from '@moss-multi/host/capabilities';
 import { PictureAreas } from '@moss-multi/host/comments/PictureAreas';
 // moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
 import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
+// moss-multi seam: picture-arrival (deviation 51): a picture whose file is not on the server yet waits for it
+import { PictureLoading, usePictureArrival } from '@moss-multi/host/media/picture-arrival';
 export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
 export type { SerializedImageNode } from './ImageNode';
 
@@ -66,6 +68,11 @@ function ImageComponent({
     imageVersion > 0
       ? `${displaySrc}${displaySrc.includes('?') ? '&' : '?'}v=${imageVersion}`
       : displaySrc;
+  const arrival = usePictureArrival( // moss-multi seam: picture-arrival
+    displaySrc,
+    () => setImageVersion((current) => current + 1),
+    () => setHasError(true),
+  );
 
   // Reset error state when src changes (e.g., after remote image gets localized)
   useEffect(() => {
@@ -172,6 +179,10 @@ function ImageComponent({
   // moss-multi seam: web-assets (A§16): uploaded media loads from its asset route; a file only moss desktop has (an
   // absolute or nested local path) is never requested through Electron's protocol, and says why it is missing.
   const desktopAsset = displaySrc.startsWith('moss-asset:');
+  // moss-multi seam: picture-arrival
+  if (arrival.waiting && !hasError && !desktopAsset) {
+    return <PictureLoading arrival={arrival} src={versionedDisplaySrc} nodeKey={nodeKey} selected={isSelected} onClick={handleContainerClick} onGapClick={handleGapClick} />;
+  }
   if (hasError || desktopAsset) {
     const missingLabel = (obsidianRef || src).trim();
     return (
@@ -219,7 +230,6 @@ function ImageComponent({
       onClick={handleContainerClick}
       // moss-multi seam: picture-touch
       {...pictureTouch.handlers}
-      data-picture-touch={pictureTouch.touch ? '' : undefined}
     >
       <div className="mx-auto w-full max-w-canvas-prose">
         <BlockNodeShell
@@ -239,9 +249,10 @@ function ImageComponent({
 
             <img
               ref={imageRef}
+              data-note-picture="" // moss-multi seam: picture-touch
               src={versionedDisplaySrc}
               alt={altText}
-              onError={() => setHasError(true)}
+              onError={arrival.failed /* moss-multi seam: picture-arrival */}
               onClick={(e) => {
                 e.stopPropagation();
                 if (isAltTextEditing) {

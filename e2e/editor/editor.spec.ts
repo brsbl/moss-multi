@@ -1096,6 +1096,37 @@ test.describe('embeddable editor', () => {
 });
 
 // T3.13: a decorator's open draft survives unmount, and typing after a slash-menu chart lands after it.
+test.describe('a picture under a finger', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("a long press shows the picture's bar in the editor, and its Delete removes the picture", async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'a long press is a CDP touch, which only Chromium takes');
+    const seen = await open(page);
+    const png = readFileSync(join(MEDIA, 'pattern.png')).toString('base64');
+    const result = await page.evaluate(({ id, plan, png }) => {
+      window.editorFixture.reset();
+      const dir = window.editorFixture.seed(['Notes', 'Plan'], { markdown: '# Plan\n\n![pattern](assets/pattern.png)\n\nAfter the picture.\n', meta: plan });
+      window.editorFixture.seedAsset(dir, 'pattern.png', png);
+      return window.editorFixture.mount(id);
+    }, { id: ID, plan: meta('Plan'), png });
+    expect(result).toEqual({ ok: true, status: 'clean' });
+    const picture = body(page).locator('img[data-note-picture]');
+    await expect(picture).toBeVisible({ timeout: 10_000 });
+    const box = (await picture.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await page.waitForTimeout(800);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const remove = page.locator('[data-picture-bar-layer] [data-media-node-header]').getByRole('button', { name: 'Delete' });
+    await expect(remove, "the bar shows beside the picture, and can be pressed").toBeVisible();
+    await remove.tap();
+    await expect(picture, 'Delete removes the picture').toHaveCount(0);
+    await expect(body(page)).toContainText('After the picture.');
+    expect(seen.errors).toEqual([]);
+  });
+});
+
 test.describe('editor fixes before 0.3.0', () => {
   const CHART = '```moss-chart\n{"type":"bar","title":"Draft","data":[{"label":"A","value":3},{"label":"B","value":5}]}\n```';
   const HTML = '```moss-html\n<p>Saved HTML.</p>\n```';

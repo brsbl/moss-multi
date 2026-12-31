@@ -688,6 +688,17 @@ test('j11-media: SP9 near-cap probe: a 95 MiB video stores whole, its hash and a
 const MISSING_MEDIA = 'Before the images.\n\n![gone](assets/gone-image.png)\n\n![desk](/Users/someone/Pictures/desk.png)\n\nAfter the images.';
 const GONE_ASSET = /\/assets\/gone-image\.png/;
 
+/**
+ * A missing upload is waited for two minutes before its fallback shows (deviation 51): the page's clock runs past them
+ * in steps shorter than the note socket's 12 s silence limit, each answered by its heartbeat before the next.
+ */
+async function waitOutArrival(actor: Actor): Promise<void> {
+  for (let step = 0; step < 15; step += 1) {
+    await actor.page.clock.fastForward(9_000);
+    await actor.page.waitForTimeout(250);
+  }
+}
+
 test('j11-media: a missing image and a desktop-only one offer a reader no Remove or Retry; an editor removes them @p:note-8', async ({ actors }) => {
   const ada = await openShell(actors, 'ada');
   const origin = new URL(ada.page.url()).origin;
@@ -697,15 +708,18 @@ test('j11-media: a missing image and a desktop-only one offer a reader no Remove
   const missing = (actor: Actor) => ui.body(actor, docId).locator('[data-block-decorator-key]').filter({ hasText: 'could not be found' });
   const desktop = (actor: Actor) => ui.body(actor, docId).locator('[data-block-decorator-key]').filter({ hasText: 'available on the web' });
   ada.expectHttp(404, GONE_ASSET);
+  await ada.page.clock.install();
   await ada.goto(`/d/${docId}`);
   await ui.waitLive(ada, docId);
 
   const ben = await actors.session(await actors.principal('ben'));
   await grantDoc(ada, docId, ben.principal!, 'viewer');
   ben.expectHttp(404, GONE_ASSET);
+  await ben.page.clock.install();
   await ben.goto(`/d/${docId}`);
   await ui.waitOpen(ben, docId, 'readonly');
   await actors.requireDistinct(2);
+  await Promise.all([waitOutArrival(ada), waitOutArrival(ben)]);
   for (const fallback of [missing(ben), desktop(ben)]) {
     await expect(fallback, 'ben: the fallback says why the image is missing').toBeVisible({ timeout: BIND_TIMEOUT });
     await expect(fallback.getByRole('button'), 'ben: a reader is offered no Remove or Retry').toHaveCount(0);

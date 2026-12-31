@@ -3,6 +3,7 @@
 // Payload decorators keep their node and payload id; a changed payload is a minimal diff to its own payload doc.
 import { $parseSerializedNode, type LexicalNode, type SerializedEditorState } from 'lexical';
 import * as Y from 'yjs';
+import type { Spot } from '@moss-multi/core/suggest/apply';
 import { $reconcileRoot, CrossingMove, type PayloadReconciler, type SerializedNode } from '@moss-multi/core/reconcile';
 import { exportMarkdown, stateToMarkdown } from './converter/index.ts';
 import { fieldsOf, MAP_REGISTERS } from './map-codecs.ts';
@@ -96,7 +97,7 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
     beside?.verify(mirror);
   };
   if (fork) {
-    const ops = forkWrite(live, fork.client, mutate, verify);
+    const ops = forkWrite(live, fork.client, mutate, verify, fork.spots);
     fork.ops.push(...ops);
     return ops.length > 0;
   }
@@ -107,4 +108,6 @@ export function reconcileBody(live: Y.Doc, target: SerializedEditorState, origin
 export interface ForkTarget {
   client: number;
   ops: { doc: string; update: Uint8Array }[];
+  /** Where the fork changes each doc (fork-ops.ts), when the caller records them. */
+  spots?: Map<string, Spot[]>;
 }

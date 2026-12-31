@@ -382,7 +382,7 @@ test('j00-persist: split navigation never shows one note in both panes, and the 
   await ui.waitAcked(ada, b);
   const c = await ui.newNote(ada, { onlyPane: true });
   await ui.waitBodyLive(ada, c);
-  // B's trailing updated_at touch, up to 5 s after its typing (TOUCH_INTERVAL_MS), stamps B's last edit, which came
+  // B's trailing updated_at touch, up to 1 s after its typing (TOUCH_INTERVAL_MS), stamps B's last edit, which came
   // before C was created, so the list does not move after B's typing: C, B, A newest first. The rows are clicked in
   // that order.
   const order = () => ada.page.locator(`[${SIDEBAR_ROW_ATTR}]`).evaluateAll((rows, attr) => rows.map((r) => r.getAttribute(attr)), DOC_ID_ATTR);
