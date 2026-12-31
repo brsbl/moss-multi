@@ -1,0 +1,102 @@
+// Fingers on moss's full view (ImageLightbox): a sideways swipe goes to the next or previous picture, two fingers pinch
+// to zoom (up to 5 times), and one finger moves a zoomed picture. A mouse or a pen keeps moss's own buttons and keys.
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+
+const SWIPE = 50;
+const MAX_SCALE = 5;
+
+interface View { scale: number; x: number; y: number }
+const AT_REST: View = { scale: 1, x: 0, y: 0 };
+
+const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+
+export interface LightboxGestures {
+  style: CSSProperties;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
+}
+
+/** `step(-1)` and `step(1)` go to the previous and next picture; omitted, a swipe does nothing. `key` names the picture shown. */
+export function useLightboxGestures(key: string, step?: (by: -1 | 1) => void): LightboxGestures {
+  const [view, setView] = useState<View>(AT_REST);
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const start = useRef<{ view: View; distance: number; x: number; y: number; pinched: boolean } | null>(null);
+  const latest = useRef(view);
+  latest.current = view;
+
+  // Another picture starts whole.
+  useEffect(() => {
+    setView(AT_REST);
+    fingers.current.clear();
+    start.current = null;
+  }, [key]);
+
+  const begin = () => {
+    const points = [...fingers.current.values()];
+    const [a, b] = points;
+    start.current = {
+      view: latest.current,
+      distance: a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0,
+      x: a?.x ?? 0,
+      y: a?.y ?? 0,
+      pinched: (start.current?.pinched ?? false) || points.length > 1,
+    };
+  };
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerType !== 'touch') return;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // A pointer the browser no longer holds: its moves still reach the picture under it.
+    }
+    if (fingers.current.size === 0) start.current = null;
+    fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    begin();
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!fingers.current.has(event.pointerId) || !start.current) return;
+    fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const points = [...fingers.current.values()];
+    const from = start.current;
+    if (points.length >= 2 && from.distance > 0) {
+      const [a, b] = points as [{ x: number; y: number }, { x: number; y: number }];
+      setView({ ...from.view, scale: clamp(from.view.scale * (Math.hypot(a.x - b.x, a.y - b.y) / from.distance), 1, MAX_SCALE) });
+    } else if (points.length === 1 && from.view.scale > 1) {
+      const [a] = points as [{ x: number; y: number }];
+      setView({ ...from.view, x: from.view.x + a.x - from.x, y: from.view.y + a.y - from.y });
+    }
+  };
+
+  const end = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
+    const last = fingers.current.get(event.pointerId);
+    if (!last) return;
+    fingers.current.delete(event.pointerId);
+    const from = start.current;
+    if (fingers.current.size > 0) {
+      begin();
+      return;
+    }
+    start.current = null;
+    if (latest.current.scale <= 1.05) setView(AT_REST);
+    // A one-finger sideways swipe on a whole picture.
+    if (cancelled || !from || from.pinched || from.view.scale > 1 || !step) return;
+    const dx = last.x - from.x;
+    const dy = last.y - from.y;
+    if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  };
+
+  return {
+    style: {
+      touchAction: 'none',
+      transform: view === AT_REST ? undefined : `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+    },
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (event) => end(event, false),
+    onPointerCancel: (event) => end(event, true),
+  };
+}

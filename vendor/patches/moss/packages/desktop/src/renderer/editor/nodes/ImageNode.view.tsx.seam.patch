@@ -1,16 +1,18 @@
 diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx
 --- a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx
 +++ b/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx
-@@ -16,6 +16,8 @@ import { toDisplaySrc } from '../utils/asset-url';
+@@ -16,6 +16,10 @@ import { toDisplaySrc } from '../utils/asset-url';
  // moss-multi seam: converter-split (A§12; S-conv §2.3)
  import { $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
  import { registerNodeView } from './node-views';
 +// moss-multi seam: capabilities (T3.B17): the missing-image fallback's buttons follow the block's edit capability.
 +import { useBlockCanEdit } from '@moss-multi/host/capabilities';
++// moss-multi seam: picture-touch (deviation 48): a finger's tap opens the full view, a long press the bar; table rows load
++import { usePictureLoading, usePictureTouch } from '@moss-multi/host/media/picture-touch';
  export { $createImageNode, $isImageNode, ImageNode, OPEN_IMAGE_ALT_TEXT_EDITOR_COMMAND } from './ImageNode';
  export type { SerializedImageNode } from './ImageNode';
  
-@@ -40,6 +42,7 @@ function ImageComponent({
+@@ -40,6 +44,7 @@ function ImageComponent({
    const noteId = useCurrentNoteId();
    const [isSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
    const { handleDelete, handleGapClick } = useMediaNodeActions(nodeKey);
@@ -18,7 +20,17 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
    const { isFullscreen, enterFullscreen, exitFullscreen } = useMediaFullscreen();
    const [hasError, setHasError] = useState(false);
    const [imageVersion, setImageVersion] = useState(0);
-@@ -158,7 +161,10 @@ function ImageComponent({
+@@ -48,6 +53,9 @@ function ImageComponent({
+   const imageRef = useRef<HTMLImageElement>(null);
+   const altTextInputRef = useRef<HTMLInputElement>(null);
+   const altTextEditorContainerRef = useRef<HTMLDivElement>(null);
++  const blockRef = useRef<HTMLDivElement>(null); // moss-multi seam: picture-touch
++  const pictureTouch = usePictureTouch(imageRef, blockRef); // moss-multi seam: picture-touch
++  const loading = usePictureLoading(imageRef); // moss-multi seam: picture-touch
+ 
+   // Convert src to displayable URL
+   const displaySrc = toDisplaySrc(src, noteId);
+@@ -158,7 +166,10 @@ function ImageComponent({
  
    // Render error state — still selectable and removable: a missing asset must
    // not leave an undeletable block in the note.
@@ -30,7 +42,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
      const missingLabel = (obsidianRef || src).trim();
      return (
        <div
-@@ -166,9 +172,10 @@ function ImageComponent({
+@@ -166,9 +177,10 @@ function ImageComponent({
          data-block-decorator-key={nodeKey}
          onClick={handleContainerClick}
        >
@@ -43,7 +55,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -178,8 +185,8 @@ function ImageComponent({
+@@ -178,8 +190,8 @@ function ImageComponent({
              }}
            >
              Retry
@@ -54,7 +66,7 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
              type="button"
              className="text-xs text-ink-faint underline-offset-2 hover:text-ink-muted hover:underline focus-visible:outline-none"
              onClick={(e) => {
-@@ -188,7 +195,7 @@ function ImageComponent({
+@@ -188,7 +200,7 @@ function ImageComponent({
              }}
            >
              Remove
@@ -63,3 +75,46 @@ diff --git a/packages/desktop/src/renderer/editor/nodes/ImageNode.view.tsx b/pac
          </span>
        </div>
      );
+@@ -198,9 +210,13 @@ function ImageComponent({
+ 
+   return (
+     <div
++      ref={blockRef}
+       className="group/decorator relative my-6"
+       data-block-decorator-key={nodeKey}
+       onClick={handleContainerClick}
++      // moss-multi seam: picture-touch
++      {...pictureTouch.handlers}
++      data-picture-touch={pictureTouch.touch ? '' : undefined}
+     >
+       <div className="mx-auto w-full max-w-canvas-prose">
+         <BlockNodeShell
+@@ -211,11 +227,12 @@ function ImageComponent({
+           className={`ml-0 mr-auto ${isAltTextEditing ? 'min-w-72' : ''} w-fit max-w-full`}
+         >
+           <div className="relative overflow-hidden rounded-lg border border-border-subtle bg-surface-raised-card">
++            {pictureTouch.barHost(/* moss-multi seam: picture-touch */
+             <MediaNodeHeader
+               nodeKey={nodeKey}
+               onDelete={handleDelete}
+               onFullscreen={enterFullscreen}
+-            />
++            />)}
+ 
+             <img
+               ref={imageRef}
+@@ -228,12 +245,13 @@ function ImageComponent({
+                   cancelAltTextEditing();
+                   return;
+                 }
++                if (pictureTouch.tapped(e)) return; // moss-multi seam: picture-touch
+                 clearSelection();
+                 setSelected(true);
+                 enterFullscreen();
+               }}
+               draggable={false}
+-              loading="lazy"
++              loading={loading /* moss-multi seam: picture-touch */}
+               decoding="async"
+               title={imageAltTooltip}
+               className="block h-auto max-h-canvas-image max-w-full cursor-pointer object-contain"

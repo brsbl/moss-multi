@@ -178,3 +178,30 @@ it('says when a socket is opening, until it opened and asked its reconcile or fa
     expect(said.slice(3), 'a failed opening ends too').toEqual(['connecting true', 'connecting false']);
   } finally { off(); }
 });
+
+it('waits for a socket a host answers asynchronously, and closes one that arrives after the channel stopped', async () => {
+  vi.useFakeTimers();
+  const auth = createAuthStore({ lookup: async () => ({ kind: 'signed-in', user: { id: 'ada', name: 'Ada', email: 'ada@example.invalid' } }),
+    fetch: vi.fn(), leave: vi.fn(), setAppState: vi.fn() });
+  await auth.resolve();
+  const answers: ((socket: Socket) => void)[] = [];
+  const connecting = vi.fn();
+  const receive = vi.fn();
+  const off = subscribeWorkspace({ auth, socket: () => new Promise<WebSocket>((resolve) => { answers.push((s) => resolve(s as unknown as WebSocket)); }),
+    visible: () => true, onVisible: () => () => undefined, onConnecting: connecting }, receive);
+  expect(connecting).toHaveBeenLastCalledWith(true);
+  const first = new Socket();
+  answers[0](first);
+  await vi.advanceTimersByTimeAsync(0);
+  first.onopen?.();
+  expect(receive).toHaveBeenCalledWith({ type: 'vaults' });
+  first.onclose?.({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(answers).toHaveLength(2);
+  off();
+  const late = new Socket();
+  answers[1](late);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(late.close).toHaveBeenCalledOnce();
+  expect(late.onopen).toBeNull();
+});

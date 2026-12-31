@@ -5,6 +5,7 @@ import type { SuggestionsSource } from './collab/suggest/SuggestionsPanel.tsx';
 import { AccountSection } from './surfaces/AccountSection.tsx';
 import { AgentsSection } from './surfaces/AgentsSection.tsx';
 import { AppMenu } from './surfaces/AppMenu.tsx';
+import { ExperimentsSection } from './surfaces/ExperimentsSection.tsx';
 import { NoteMenuItems as NoteMenuEntries } from './surfaces/NoteMenuItems.tsx';
 import { FolderShareItem } from './surfaces/ShareEntryPoints.tsx';
 import { TopBarCues } from './surfaces/TopBarCues.tsx';
@@ -18,9 +19,10 @@ export const surfacedFolder = (path: string): boolean => getBridge()?.[WORKSPACE
 /** Items added to a folder's context menu: "Share…" for its owner (T2.4). */
 export const FolderMenuItems: (props: { folderPath: string }) => ReactNode = ({ folderPath }) => <FolderShareItem folderPath={folderPath} />;
 
-/** Sections added to moss's Settings dialog: Vaults (T9.31), Account with Sign out (T0.10), then Agents (T3.6).
+/** Sections added to moss's Settings dialog: Vaults (T9.31), Account with Sign out (T0.10), Agents (T3.6), then
+ * Experiments.
  * `onClose` closes Settings, as Share vault… does before its own dialog opens. */
-export const SettingsSections: (props: { onClose: () => void }) => ReactNode = ({ onClose }) => <><VaultsSection onClose={onClose} /><AccountSection /><AgentsSection /></>;
+export const SettingsSections: (props: { onClose: () => void }) => ReactNode = ({ onClose }) => <><VaultsSection onClose={onClose} /><AccountSection /><AgentsSection /><ExperimentsSection /></>;
 
 /** Web cues at the start of an open note's top-bar right group, each only while it has something to say: People
  * here, the unread bell and the open-suggestions count (T9.30). */

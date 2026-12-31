@@ -40,6 +40,13 @@ export default createServerEntry({
     // Fail closed (A§7): a weak secret or hooks off loopback serve nothing at all.
     const refusal = refusalFor(appEnv);
     if (refusal) return refusal;
+    // A build for another app (vite.config.ts MOSS_BASE_PATH) renders only its static page shell, at build time.
+    // Builds without Vite (the workerd memory harness) have no import.meta.env.
+    const base = typeof import.meta.env === 'undefined' ? '' : import.meta.env.BASE_URL.split('/').filter(Boolean).map((part) => `/${part}`).join('');
+    if (base && new URL(request.url).pathname.startsWith(`${base}/`)) {
+      const nonce = mintNonce();
+      return withCsp(await startFetch(request, { context: { nonce } }), nonce, request.url, frameAncestors(appEnv));
+    }
     try {
       const response = await routeRequest(request, {
         handleWorkspaceSocket: (req) => workspaceSocket(req, appEnv, refuseSocket),

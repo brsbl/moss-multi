@@ -1,5 +1,6 @@
 // Which doc sessions in this tab hold edits the DocDO has not acked (A§10.6). Dependency-free, so the entry chunk's
 // stale-chunk reload can wait on it without loading the collab code.
+import { platform } from '../platform/index.ts';
 
 const holding = new Set<object>();
 /** Text this window alone holds that no session owes any more (a closed suggestion's, offered back until dismissed). */
@@ -10,6 +11,8 @@ let leaving = false;
 /** A reload or tab close would discard edits only this window holds, so the browser asks first. */
 function guardUnload(event: BeforeUnloadEvent): void {
   if (leaving || (holding.size === 0 && keeping.size === 0)) return;
+  // An app whose host guards its quit has already asked HostApp.mayLeave (platform/types.ts).
+  if (platform.leave === 'host') return;
   event.preventDefault();
   event.returnValue = '';
 }

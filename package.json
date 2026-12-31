@@ -11,6 +11,7 @@
     "test": "vitest run",
     "typecheck": "pnpm -r --if-present typecheck",
     "build": "pnpm -r --if-present build",
+    "build:bb-plugin": "node apps/bb-plugin/package.mjs",
     "ci:single-version": "node scripts/ci/single-version.mjs pnpm-lock.yaml",
     "ci:trace": "node scripts/ci/trace.mjs",
     "ci:minutes": "node scripts/ci/minutes.mjs"

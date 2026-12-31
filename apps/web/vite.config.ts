@@ -35,8 +35,16 @@ function substitutes(): Plugin {
   };
 }
 
+// Which app the client is built for (src/host/platform): the web site by default. The bb plugin's build is served by
+// the plugin from the exact routes under MOSS_BASE_PATH, as a static page shell (apps/bb-plugin/package.mjs).
+const HOST = process.env.MOSS_HOST ?? 'web';
+const BASE_PATH = HOST === 'web' ? undefined : process.env.MOSS_BASE_PATH;
+if (HOST !== 'web' && !BASE_PATH) throw new Error(`MOSS_HOST=${HOST} needs MOSS_BASE_PATH`);
+
 export default defineConfig({
-  plugins: [substitutes(), cloudflare({ viteEnvironment: { name: 'ssr' } }), tanstackStart(), viteReact(), provenance(repoRoot), recoverableImports()],
+  ...(BASE_PATH ? { base: BASE_PATH } : {}),
+  define: { 'import.meta.env.MOSS_HOST': JSON.stringify(HOST) },
+  plugins: [substitutes(), cloudflare({ viteEnvironment: { name: 'ssr' } }), tanstackStart(BASE_PATH ? { spa: { enabled: true } } : {}), viteReact(), provenance(repoRoot), recoverableImports()],
   resolve: {
     // moss's aliases in moss's order (A§2), for vendored code and for host code that imports it.
     alias: [
