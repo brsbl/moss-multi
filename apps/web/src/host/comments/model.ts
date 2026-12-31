@@ -222,7 +222,9 @@ export class CommentsModel {
       const placed = picturesIn(this.doc, txn, true);
       if (placed.length !== pasted.pictures!.length || placed.some(({ src }, i) => src !== pasted.pictures![i]!.src)) return;
       placed.forEach(({ item }, i) => { for (const id of pasted.pictures![i]!.ids) this.follows.set(id, itemPosition(item.id)); });
-      followSenders.get(this.doc)?.();
+      // Once the paste's own write is on its way: the session asks only after the DocDO acknowledges it, so the
+      // pictures it names are there.
+      queueMicrotask(() => followSenders.get(this.doc)?.());
       return;
     }
     const cut = this.#cut!;
