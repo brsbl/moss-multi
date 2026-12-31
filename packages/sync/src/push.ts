@@ -404,6 +404,14 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
   const merge = computeMergedTarget(current, base, next, { refuseDegenerate: !input.force && !fastForward, budget });
   if (merge.degenerate) return { ok: false, reason: 'degenerate', deletedRatio: merge.deletedRatio };
   if (merge.target === current) return { ok: true, applied: 0, failedHunks: merge.failedHunks, changed: false };
+  // A table row the push carries unchanged that was changed or removed since its base, yet is in the merge: the push
+  // moved it, and moving it now would leave her row and its old copy both. Which is meant no merge can say.
+  if (merge.failedHunks.length && !fastForward) {
+    const rows = (text: string) => new Set(text.split('\n').filter((line) => /^\s*\|/.test(line) && !/^[\s|:-]+$/.test(line)));
+    const now = rows(current);
+    const merged = rows(merge.target);
+    if ([...rows(base)].some((row) => !now.has(row) && merged.has(row))) throw new ReconcileRefused('unverified', 'a table row this push moves was changed since its base');
+  }
   const target = partsOf(merge.target);
   const expected = withoutFinalEol(target.body);
   const currentParts = partsOf(current);
@@ -443,7 +451,8 @@ function landMerged(live: Y.Doc, noteId: string, input: PushInput, origin: unkno
       },
     };
     // Blocks moved are written anew where they now are (anchors on them orphan), in one pass: the note is kept first.
-    const changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork, input.fork ? false : () => input.keepBefore?.());
+    // A table row moves too when the merge is clean: what the file holds of it is all of it.
+    const changedNote = reconcileBody(live, { ...state, root }, origin, admitting, beside, undefined, input.fork, input.fork ? false : () => input.keepBefore?.(), merge.failedHunks.length === 0);
     return { ok: true, applied: merge.applied, failedHunks: merge.failedHunks, changed: changedNote || wrotePayloads };
   } catch (error) {
     if (error instanceof ReconcileRefused && error.reason !== 'unverified' && error.reason !== 'moved') {

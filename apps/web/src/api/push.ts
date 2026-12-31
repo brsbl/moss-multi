@@ -46,6 +46,7 @@ interface Verdict {
   failedHunks?: string[];
   deletedRatio?: number;
   message?: string;
+  retryAfterSec?: number;
   suggestionId?: string;
   limit?: PushLimit;
   moss?: MossFiles;
@@ -141,6 +142,8 @@ export async function handlePush(request: Request, env: DocsEnv, docId: string):
     case 'degenerate': return answer({ ok: false, reason: 'degenerate', deletedRatio: verdict.deletedRatio ?? 1 }, 409);
     case 'too-large': return tooLarge(verdict.limit ?? 'state');
     case 'suggest-refused': return answer({ ok: false, reason: 'suggest-refused', message: verdict.message ?? 'the suggestion was refused' }, 409);
+    // Someone is in a row this push takes out: the sync waits and sends it again, as for a rate limit.
+    case 'row-in-use': return answer({ ok: false, reason: 'rate-limited', retryAfterSec: verdict.retryAfterSec ?? 10, message: 'someone is in a table row this push moves; try again in a few seconds' }, 429, { 'retry-after': String(verdict.retryAfterSec ?? 10) });
     case 'push-unverified': return answer({ ok: false, reason: 'push-unverified', message: verdict.message ?? 'the push would not land exactly as pushed' }, 409);
     case 'role': return answer({ ok: false, reason: 'forbidden' }, 403);
     case 'comment-cap': return json({ error: 'comment-cap', message: 'this note holds too many comments' }, 409, NO_STORE);

@@ -235,21 +235,29 @@ export class DocComments {
     }
   }
 
-  /** The note's top-level blocks: how many read each way, the one block that reads so, and each block's run of units. */
+  /**
+   * The note's blocks, a table's rows each one too (a row moves as a block does): how many read each way, the one block
+   * that reads so, and each block's run of units.
+   */
   #blocks(): { counts: Map<string, number>; only: Map<string, Y.Item>; ranges: Map<Y.Item, [number, number]> } {
     const root = this.doc.get('root', Y.XmlText);
     const counts = new Map<string, number>();
     const only = new Map<string, Y.Item>();
-    for (let item = root._start; item; item = item.right) {
-      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-      const text = item.content.type.toString();
+    const count = (item: Y.Item) => {
+      const text = readOf(item);
       counts.set(text, (counts.get(text) ?? 0) + 1);
       only.set(text, item);
+    };
+    for (let item = root._start; item; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
+      count(item);
+      const type = item.content.type;
+      if (!(type instanceof Y.XmlText) || type.getAttribute('__type') !== 'table') continue;
+      for (let row = type._start; row; row = row.right) if (!row.deleted && isRow(row)) count(row);
     }
     const ranges = new Map<Y.Item, [number, number]>();
     walkUnits(this.doc, (item, count, ordinal) => {
-      let top: Y.Item | null = item;
-      while (top && top.parent !== root) top = (top.parent as Y.AbstractType<unknown>)._item;
+      const top = blockOf(root, item);
       if (!top) return;
       const range = ranges.get(top);
       if (range) range[1] = ordinal + count;
@@ -268,27 +276,19 @@ export class DocComments {
     return ordinalsOf(this.doc, ids);
   }
 
-  /** The top-level block holding the item a position names. */
+  /** The block holding the item a position names: its table row when it is in one, else its top-level block. */
   #topOf(position: string): Y.Item | null {
     const id = safeItem(position);
     if (!id) return null;
     const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
-    const root = this.doc.get('root', Y.XmlText);
-    let item: Y.Item | null = struct instanceof Y.Item ? struct : null;
-    while (item && item.parent !== root) item = (item.parent as Y.AbstractType<unknown>)._item;
-    return item;
+    return blockOf(this.doc.get('root', Y.XmlText), struct instanceof Y.Item ? struct : null);
   }
 
-  /** The top-level block holding the item a position names, as it reads; null when it does not resolve. */
+  /** The block holding the item a position names (#topOf), as it reads; null when it does not resolve. */
   #blockText(position: string): string | null {
-    const id = safeItem(position);
-    if (!id) return null;
-    const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
-    const root = this.doc.get('root', Y.XmlText);
-    let item: Y.Item | null = struct instanceof Y.Item ? struct : null;
-    while (item && item.parent !== root) item = (item.parent as Y.AbstractType<unknown>)._item;
+    const item = this.#topOf(position);
     if (!item || item.deleted || !(item.content instanceof Y.ContentType)) return null;
-    return item.content.type.toString();
+    return readOf(item);
   }
 
   /** Gate 2b (comments.md §3): null admits the frame. */
@@ -894,6 +894,22 @@ interface Place {
   block: string;
   from?: number;
   to?: number;
+}
+
+const isRow = (item: Y.Item) => item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText && item.content.type.getAttribute('__type') === 'tablerow';
+
+/** A block as it reads; a row's apart from any top-level block's. */
+const readOf = (item: Y.Item): string => (isRow(item) ? '\u0000row\u0000' : '') + (item.content as Y.ContentType).type.toString();
+
+/** The table row holding item, or else its top-level block. */
+function blockOf(root: Y.XmlText, start: Y.Item | null): Y.Item | null {
+  let row: Y.Item | null = null;
+  let item = start;
+  while (item && item.parent !== root) {
+    if (isRow(item)) row = item;
+    item = (item.parent as Y.AbstractType<unknown>)._item;
+  }
+  return item && row ? row : item;
 }
 
 /** What `blocksOfComments` keeps for `followMoved`. */

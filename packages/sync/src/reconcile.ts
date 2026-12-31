@@ -76,6 +76,8 @@ export function reconcileBody(
   live: Y.Doc, target: SerializedEditorState, origin: unknown, admit?: Admit, beside?: BesideBody, base?: MirrorBase, fork?: ForkTarget,
   /** Moved blocks are written anew where they now are, not refused; a function is called once a move is found. */
   moves: boolean | (() => void) = false,
+  /** With moves: table rows too (ReconcileOptions.rowMoves). */
+  rowMoves = false,
 ): boolean {
   let expected: string;
   try {
@@ -93,7 +95,7 @@ export function reconcileBody(
   };
   const mutate = (doc: Y.Doc) => {
     beside?.mutate(doc);
-    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, moves: moves !== false, ...(typeof moves === 'function' ? { onMove: moves } : {}) }));
+    const rest = refusing(() => $reconcileRoot(target.root as unknown as SerializedNode, { payloads: PAYLOADS, moves: moves !== false, rowMoves, ...(typeof moves === 'function' ? { onMove: moves } : {}) }));
     return rest && (() => refusing(rest));
   };
   const verify = (mirror: Mirror) => {

@@ -54,6 +54,7 @@ import {
 import { titleDiff } from './server-title.ts';
 import { splitAnswer } from './update-pieces.ts';
 import { captureContent, restoreContent, type RestoredSpans, type VersionContent } from './doc/version-content.ts';
+import { RowEdits, ROW_IN_USE_MS } from './doc/rows-in-use.ts';
 import { REMOVAL_BOUNDS, RemovalLog, Removals, type RemovalBounds, type RemovalEvent, type RemovalMeta, type RestoredItems, type Remover } from './doc/removals.ts';
 import { ReconcileRefused } from './reconcile.ts';
 import { BaseCache, sha256Hex } from './doc/bases.ts';
@@ -87,7 +88,7 @@ export type PushVerdict =
     /** The comments this push made, for the bell; never in a stored or replayed answer. */
     created?: PlanCreated[];
   }
-  | { ok: false; status: number; reason: string; deletedRatio?: number; message?: string; limit?: DocLimit };
+  | { ok: false; status: number; reason: string; deletedRatio?: number; message?: string; limit?: DocLimit; retryAfterSec?: number };
 
 /** The awareness origin of an agent's Bot-badged presence entry (A§10.7). */
 const AGENT_PRESENCE = Symbol('agent-presence');
@@ -299,6 +300,9 @@ export interface NoteSize {
 
 /** The version a push keeps of the note as it was could not be stored: the push is refused and lands nothing. */
 class VersionUnstored extends Error {}
+
+/** A push that would take out a table row someone is in: answered "try again soon" (rows-in-use.ts). */
+class RowInUse extends Error {}
 
 /** A REST rename the DocDO refused in its serialized turn, writing nothing (A§8). */
 export class RenameRefusedError extends Error {
@@ -587,6 +591,8 @@ export class DocDO extends YServer<SyncEnv> {
   #workingExports: number[] | null = null;
   /** The doc's own deletes, merged, for proving a sub-editor's frame inert; dropped by every transaction that deletes. */
   #deleted: DeleteSet | null = null;
+  /** When people last changed each table row, so a push does not take out a row someone is in (rows-in-use.ts). */
+  readonly #rowEdits = new RowEdits();
   /** Sub-editor sockets that had their one proof (in memory: a wake allows each another). */
   readonly #proved = new WeakSet<Connection>();
   readonly #acks = new AckCoalescer<Connection>((connection, deletes, payloads) => this.#ack(connection, deletes, payloads), ACK_COALESCE_MS);
@@ -707,6 +713,7 @@ export class DocDO extends YServer<SyncEnv> {
     this.document.on('update', (update: Uint8Array, origin: unknown) => this.#persist(store, update, origin));
     this.document.on('afterTransaction', (txn: Y.Transaction) => {
       if (txn.deleteSet.clients.size > 0) this.#deleted = null;
+      if (isConnection(txn.origin)) this.#rowEdits.note(txn);
     });
     // R from meta and the anchor indexes from the `a:` records (comments.md §3, I8).
     this.#comments = new DocComments(this.document, store);
@@ -2285,6 +2292,8 @@ export class DocDO extends YServer<SyncEnv> {
             blocks ??= this.#comments?.blocksOfComments();
           };
           const land = () => landPush(this.document, this.name, { base, newText, force: input.force === true, keepBefore }, CLI_PUSH, (diff, payloads) => {
+            // Thrown before anything is kept or lands: typing on its way into a row this takes out would be lost.
+            if (this.#rowEdits.inUse(this.document, diff, this.#cursors())) throw new RowInUse();
             this.#admitServerWrite(store, diff, payloads);
             if (!before || kept || !versions) return;
             // Thrown, the write is refused and the note stays as it was.
@@ -2331,6 +2340,7 @@ export class DocDO extends YServer<SyncEnv> {
         } catch (error) {
           if (error instanceof DocCapError) return { ok: false, status: 413, reason: 'too-large', limit: error.limit };
           if (error instanceof VersionUnstored) return { ok: false, status: 503, reason: 'unstored' };
+          if (error instanceof RowInUse) return { ok: false, status: 429, reason: 'row-in-use', retryAfterSec: ROW_IN_USE_MS / 1000 };
           if (error instanceof ReconcileRefused) return { ok: false, status: 409, reason: 'push-unverified', message: error.message };
           throw error;
         }
@@ -2467,6 +2477,16 @@ export class DocDO extends YServer<SyncEnv> {
       this.#heldNotices.delete(who.connection);
       ingest.expireConnection(who.connection);
     }
+  }
+
+  /** The cursors and selections of the people in the note: their presence's positions, the agents' face-pile entries aside. */
+  #cursors(): unknown[] {
+    const out: unknown[] = [];
+    for (const [client, state] of this.document.awareness.getStates()) {
+      if (this.#botClient(client) || !state || typeof state !== 'object') continue;
+      for (const position of [(state as { anchorPos?: unknown }).anchorPos, (state as { focusPos?: unknown }).focusPos]) if (position) out.push(position);
+    }
+    return out;
   }
 
   /** True for the awareness client of an agent shown after a push: no socket may claim it. */
