@@ -235,7 +235,11 @@ function tokenRuns(a: Int32Array, b: Int32Array, anchors: boolean, budget: Merge
     const t = gaps[g + 3]!;
     if (s === e && f === t) continue;
     spent.steps = 0;
-    const found = s < e && f < t && myers(a, s, e, b, f, t, Math.min(budget.work, DIFF_WORK, anchors ? DIFF_WORK : DENSE_WORK * (e - s + t - f)), out, spent);
+    const cap = Math.min(budget.work, DIFF_WORK, anchors ? DIFF_WORK : DENSE_WORK * (e - s + t - f));
+    // Round d of the search costs d + 1 steps and none ends before round |n - m|: a gap whose length difference alone
+    // passes the cap would give up, so it is replaced whole at once, its budget not spent.
+    const least = Math.abs(e - s - (t - f));
+    const found = s < e && f < t && least * (least + 1) / 2 <= cap && myers(a, s, e, b, f, t, cap, out, spent);
     charge(budget, spent.steps, strict);
     if (!found) out.push({ start: s, end: e, from: f, to: t, ...(s < e && f < t ? { coarse: true } : {}) });
   }
@@ -291,6 +295,18 @@ function lineStarts(text: string, from: number, to: number): number[] {
   return starts;
 }
 
+/** The one run of table rows in text[from, to), with only other lines before and after it, or null. */
+function tableSpan(text: string, from: number, to: number): { from: number; to: number } | null {
+  const starts = lineStarts(text, from, to);
+  const row = (k: number) => text.startsWith('|', starts[k]!);
+  let first = 0;
+  while (first < starts.length - 1 && !row(first)) first++;
+  let last = first;
+  while (last < starts.length - 1 && row(last)) last++;
+  for (let k = last; k < starts.length - 1; k++) if (row(k)) return null;
+  return first < last ? { from: starts[first]!, to: starts[last]! } : null;
+}
+
 /** Whether every line of text[from, to) is a table row. */
 function tableRows(text: string, from: number, to: number): boolean {
   const starts = lineStarts(text, from, to);
@@ -298,8 +314,11 @@ function tableRows(text: string, from: number, to: number): boolean {
   return from < to;
 }
 
-/** A word, a run of spaces, or any other single character: one regex step each, so the scan is linear. */
-const WORD = /[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu;
+/**
+ * A picture (its name found once, it anchors the diff of a captioned row), a word, a run of spaces, or any other single
+ * character. The picture's parts are bounded, so the scan stays linear.
+ */
+const WORD = /!\[[^\]\n]{0,512}\]\([^)\n]{0,2048}\)|[\p{L}\p{N}_]+|[ \t]+|[\s\S]/gu;
 
 /**
  * The runs of a pair of table rows too changed for a character diff (a note added after every picture of a row), diffed by
@@ -381,9 +400,15 @@ function sideEdits(base: string, side: string, budget: MergeBudget, strict: bool
     // A character diff that gave up would replace the whole region, and a run of table rows each slightly changed (a
     // note added under every picture of a board) would read as its deletion: its rows are compared in pairs instead.
     // Other writing keeps the character diff's answer.
-    if (fine.some((run) => run.coarse) && tableRows(base, region.start, region.end) && tableRows(side, region.from, region.to)) {
-      coarseRuns(base, side, region, budget, strict, runs);
-      continue;
+    if (fine.some((run) => run.coarse) && tableRows(base, region.start, region.end)) {
+      // Lines added before or after the rows (a new section) are insertions of their own.
+      const rows = tableSpan(side, region.from, region.to);
+      if (rows) {
+        if (rows.from > region.from) runs.push({ start: region.start, end: region.start, from: region.from, to: rows.from });
+        coarseRuns(base, side, { ...region, from: rows.from, to: rows.to }, budget, strict, runs);
+        if (rows.to < region.to) runs.push({ start: region.end, end: region.end, from: rows.to, to: region.to });
+        continue;
+      }
     }
     unitRuns(fine, unitSize(a), unitSize(b), region.start, region.from, runs);
   }
@@ -415,6 +440,46 @@ function sideEdits(base: string, side: string, budget: MergeBudget, strict: bool
  */
 export function editsOf(base: string, side: string, budget: MergeBudget = mergeBudget(), strict = true): Edit[] {
   return sideEdits(base, side, budget, strict).edits;
+}
+
+/** The start of the table cell holding base position `at` (the `|` before it), or -1 off a table row. */
+function cellAt(base: string, at: number): number {
+  const line = base.lastIndexOf('\n', at - 1) + 1;
+  if (base[line] !== '|') return -1;
+  for (let k = at - 1; k > line; k--) if (base[k] === '|' && base[k - 1] !== '\\') return k;
+  return line;
+}
+
+const PICTURE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
+
+/** Whether `edit` adds a picture or changes one of base's. */
+function changesPicture(base: string, edit: Edit): boolean {
+  if (edit.text.includes('![')) return true;
+  const line = base.lastIndexOf('\n', edit.start - 1) + 1;
+  let end = base.indexOf('\n', edit.end);
+  if (end < 0) end = base.length;
+  for (const match of base.slice(line, end).matchAll(PICTURE)) {
+    const start = line + match.index;
+    if (edit.start < start + match[0].length && start < Math.max(edit.end, edit.start + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an edit of theirs on the pushed edit's table row changes a picture in a cell the pushed edit also changes,
+ * or the other way round: a caption written for one picture must not land under another.
+ */
+function pictureClash(base: string, edit: Edit, theirs: readonly Edit[], first: number): boolean {
+  const cells = new Set([cellAt(base, edit.start), cellAt(base, edit.end)]);
+  if (cells.has(-1)) return false;
+  const line = base.lastIndexOf('\n', edit.start - 1) + 1;
+  let end = base.indexOf('\n', edit.end);
+  if (end < 0) end = base.length;
+  const near = (other: Edit) => (cells.has(cellAt(base, other.start)) || cells.has(cellAt(base, other.end)))
+    && (changesPicture(base, other) || changesPicture(base, edit));
+  for (let k = first - 1; k >= 0 && theirs[k]!.end >= line; k--) if (near(theirs[k]!)) return true;
+  for (let k = first; k < theirs.length && theirs[k]!.start <= end; k++) if (near(theirs[k]!)) return true;
+  return false;
 }
 
 /** Whether two edits touch the same base region; an insertion at the edge of another edit does not. */
@@ -483,6 +548,7 @@ function mergeBodies(current: string, base: string, next: string, refuseDegenera
       if (other.start === edit.start && other.end === edit.end && other.text === edit.text) same = true;
       else if (overlaps(edit, other)) clash = true;
     }
+    if (!same && !clash) clash = pictureClash(base, edit, theirs, first);
     // Made identically on both sides: already in the doc.
     if (same) continue;
     if (clash) failed.push(edit);
