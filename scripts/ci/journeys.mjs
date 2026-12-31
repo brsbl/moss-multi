@@ -44,6 +44,8 @@ export const GROUPS = {
   large: ['j01-large'],
   // Comments on blocks and what a comment composer keeps (large was full).
   commentDrafts: ['j15-comments-drafts'],
+  // Comment words kept on the device and offered back (meaning's WebKit shard was full).
+  commentsKept: ['j15-comments-kept'],
   // Comments on part of a picture: drag, click, keyboard and touch; at rest, open and reshaped.
   pictureAreas: ['j15-picture-areas'],
   // Large markdown pastes, up to 2 MB, each landing whole for a peer.
