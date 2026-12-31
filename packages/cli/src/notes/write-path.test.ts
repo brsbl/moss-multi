@@ -237,6 +237,22 @@ describe('who the note is', () => {
   });
 });
 
+describe('a save during a step', () => {
+  it('a save that lands while the note is being created is read on the next quick pass', async () => {
+    const b = box({ Fresh: 'Alpha.\n' });
+    const sync = b.make();
+    b.server.hook = (point) => {
+      if (point !== 'after-create') return;
+      b.server.hook = undefined;
+      writeFileSync(b.path('Fresh'), '# Fresh\n\nAlpha agentmid.\n');
+    };
+    await sync.round();
+    await sync.round(true);
+    const st = sync.noteOf(join('Fresh', 'Fresh.md'))!;
+    expect(b.server.docs.get(st.docId)!.text).toContain('agentmid');
+  });
+});
+
 describe('titles', () => {
   it('a rename in the app changes the title line only, never a heading in the body with the same words', async () => {
     const b = box({});

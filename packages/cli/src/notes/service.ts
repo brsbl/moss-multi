@@ -421,11 +421,13 @@ export class NotesSync {
   }
 
   fresh(docId: string, rel: string, F: string, S: string, doc: RemoteDoc | undefined): NoteState {
-    const s = lstatOf(join(this.root, rel));
-    return {
+    const st: NoteState = {
       docId, rel, title: parseMoss(F).title, seenTitle: doc?.title, epoch: doc?.createdAt ?? 0, agreedFile: F, agreedServer: S,
-      agreedMtime: mtimeOf(this.root, rel), agreedSize: s?.size, agreedIno: s?.ino, known: [{ file: F, server: S, from: 'adopt' }], seenUpdatedAt: doc?.updatedAt ?? 0,
+      agreedMtime: 0, known: [{ file: F, server: S, from: 'adopt' }], seenUpdatedAt: doc?.updatedAt ?? 0,
     };
+    // As read: a save during the create is read on the next pass.
+    this.#stamp(st, F);
+    return st;
   }
 
   #started = false;
@@ -627,7 +629,10 @@ export class NotesSync {
   /** The note's file and comments.json, read only while its meta.json names it before and after: never another note's. */
   #readOwn(st: { docId: string; rel: string }): { F: string; side: Sidecar } | null {
     if (!this.ownsPath(st)) return null;
+    // Its time, size and identity as read: a save that lands after the read changes them, so it is read next time.
+    const s = lstatOf(join(this.root, st.rel));
     const F = this.read(st.rel);
+    if (s) this.#readStat.set(st.docId, { text: F, mtimeMs: s.mtimeMs, size: s.size, ino: s.ino });
     const side = readComments(this.root, st.rel);
     return this.ownsPath(st) ? { F, side } : null;
   }
@@ -708,7 +713,7 @@ export class NotesSync {
       st.stopped = undefined;
       st.known.push({ file: F, server: S, from: 'file' });
       Object.assign(st, { agreedFile: F, agreedServer: S, title: fileTitle, seenTitle: doc.title });
-      this.#stamp(st);
+      this.#stamp(st, F);
       this.save(st);
       return;
     }
@@ -775,7 +780,7 @@ export class NotesSync {
     if (X === B && !this.#commentsChanged(st, side)) {
       st.known.push({ file: F, server: X, from: 'file' });
       st.agreedFile = F;
-      this.#stamp(st);
+      this.#stamp(st, F);
       if (S !== B) await this.serverToFile(st, S);
       return;
     }
@@ -872,7 +877,7 @@ export class NotesSync {
     st.known.push({ file: p.file, server: p.X, from: 'file' });
     st.agreedFile = p.file;
     st.agreedServer = p.X;
-    this.#stamp(st);
+    this.#stamp(st, p.file);
     // A save from an aside, older than the file our own write left there: the agreed texts are that write's again, and
     // the server's changes since go into the file over it.
     const after = st.earlier?.after;
@@ -944,8 +949,18 @@ export class NotesSync {
     return side.state !== 'unreadable' && stable(side.value) !== (st.agreedComments ?? '{}');
   }
 
-  /** Records the file's time, size and identity as agreed. */
-  #stamp(st: NoteState): void {
+  #readStat = new Map<string, { text: string; mtimeMs: number; size: number; ino: number }>();
+
+  /**
+   * Records the file's time, size and identity as agreed. read: the agreed file is a text the sync read, so the stat
+   * is the one taken at that read (none when it was read before a restart, so the next pass reads it again).
+   */
+  #stamp(st: NoteState, read?: string): void {
+    if (read !== undefined) {
+      const at = this.#readStat.get(st.docId);
+      Object.assign(st, at && at.text === read ? { agreedMtime: at.mtimeMs, agreedSize: at.size, agreedIno: at.ino } : { agreedMtime: 0, agreedSize: -1, agreedIno: -1 });
+      return;
+    }
     try {
       const s = lstatSync(join(this.root, confined(this.root, st.rel)));
       st.agreedMtime = s.mtimeMs;
