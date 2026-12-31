@@ -41,13 +41,13 @@ function ack(socket: FakeSocket, clock?: number): void {
   const sv = clock === undefined ? Y.encodeStateVector(session.doc) : Y.encodeStateVector(new Map([[session.doc.clientID, clock]]));
   serverEvent(socket, { t: 'ack', sv: base64(sv) });
 }
-/** The marks this window answered on `socket`, in order. */
+/** The marks this window answered on `socket`, in order, as custom messages: the server reads no other text frame. */
 function seen(socket: FakeSocket): number[] {
   const out: number[] = [];
   for (const frame of socket.sent) {
-    if (typeof frame !== 'string') continue;
+    if (typeof frame !== 'string' || !frame.startsWith('__YPS:')) continue;
     try {
-      const event = JSON.parse(frame.replace(/^__YPS:/, '')) as { t?: unknown; n?: unknown };
+      const event = JSON.parse(frame.slice('__YPS:'.length)) as { t?: unknown; n?: unknown };
       if (event.t === 'seen' && typeof event.n === 'number') out.push(event.n);
     } catch {
       // not an event

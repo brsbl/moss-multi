@@ -3,7 +3,7 @@
 // or comes back, holding only his words, on both screens, on the server and after a reload. Ben's frames are held
 // with sever.hold and delivered after, never raced, except in the leg at a person's pace. With nobody else typing,
 // Cmd+Z behaves as before. A tab whose doc socket speaks the previous client protocol is stopped, and the text it
-// had not sent is offered back in the next tab on the note.
+// had not sent is sent by the next tab on the note once it is closed.
 import type { Actor } from '../lib/actors.ts';
 import { CONNECTION_BANNER_ATTR, DOC_STATE_ATTR, paneSelector, SYNC_UNACKED_ATTR, TERMINAL_REASON_ATTR, DOC_SOCKET_PATH } from '../lib/contract.ts';
 import {

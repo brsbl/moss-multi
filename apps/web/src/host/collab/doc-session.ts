@@ -535,10 +535,11 @@ export class DocSession {
     this.#state.canWrite = canWrite;
     this.#link = startLink(Date.now());
     this.#retires = takeRetired(docId);
+    // On the custom-message channel, the only text frames the server reads (y-partyserver's __YPS: prefix).
     this.#receipts = new Receipts(this.doc, (text) => {
       const ws = this.provider?.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN || this.#ended) return false;
-      ws.send(text);
+      this.provider.sendMessage(text);
       return true;
     });
     // The host may carry the socket on a path of its own and admit it with a ticket (platform/types.ts, HostSockets).
