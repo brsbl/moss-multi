@@ -17,7 +17,8 @@ export interface PushRequest {
   force?: boolean;
   /**
    * The client's id for this push, 8 to 128 of `A-Za-z0-9_-`: sent again under the same id, a push that landed is
-   * answered as it was and lands nothing more. The same id with another request is refused (`op-reused`).
+   * answered as it was and lands nothing more. The same id with another request is refused (`op-reused`); once its
+   * stored answer has expired, the request is answered `op-done` and is not run again.
    */
   opId?: string;
 }
@@ -30,6 +31,8 @@ export type PushResponse =
   | { ok: false; reason: 'base-missing' }
   /** The op id was already used for another request, or by someone else: nothing landed. */
   | { ok: false; reason: 'op-reused' }
+  /** The request under this op id already succeeded, and its answer has expired: it is not run again. Read the note. */
+  | { ok: false; reason: 'op-done' }
   /** The result would differ from the merged file somewhere (the converter cannot store a block exactly): nothing landed. */
   | { ok: false; reason: 'push-unverified'; message: string }
   /** The suggestion ingest refused the change (a cap, or a change a suggestion cannot hold): nothing was suggested. */

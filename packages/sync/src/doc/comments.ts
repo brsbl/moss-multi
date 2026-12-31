@@ -175,6 +175,45 @@ export class DocComments {
     this.#moves = moves ? new Map(moves.map(([id, start, end]) => [id, [start, end]])) : undefined;
   }
 
+  /**
+   * Before a write that may move blocks: each anchored comment's block as it reads now, so that `detachMoved` can tell
+   * a comment carried into another block from one that stayed in its own.
+   */
+  blocksOfComments(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const [key, value] of this.doc.getMap<Anchor>('comments')) {
+      if (!key.startsWith('a:') || value?.status !== 'anchored') continue;
+      const block = this.#blockText(value.start);
+      if (block !== null) out.set(key.slice(2), block);
+    }
+    return out;
+  }
+
+  /**
+   * After a write that moved blocks, before flush: a comment the write re-placed into a block that does not read as its
+   * own did detaches. Two blocks that swap places look alike to the frame, which maps by the words a gap kept; only a
+   * comment that is clearly on the same block stays.
+   */
+  detachMoved(before: ReadonlyMap<string, string>): void {
+    for (const [id, anchor] of this.#pending) {
+      const was = before.get(id);
+      if (was === undefined || anchor.status !== 'anchored') continue;
+      if (this.#blockText(anchor.start) !== was) this.#pending.set(id, { ...anchor, status: 'orphaned' });
+    }
+  }
+
+  /** The top-level block holding the item a position names, as it reads; null when it does not resolve. */
+  #blockText(position: string): string | null {
+    const id = safeItem(position);
+    if (!id) return null;
+    const struct = Y.getItem(this.doc.store, id) as Y.Item | undefined;
+    const root = this.doc.get('root', Y.XmlText);
+    let item: Y.Item | null = struct instanceof Y.Item ? struct : null;
+    while (item && item.parent !== root) item = (item.parent as Y.AbstractType<unknown>)._item;
+    if (!item || item.deleted || !(item.content instanceof Y.ContentType)) return null;
+    return item.content.type.toString();
+  }
+
   /** Gate 2b (comments.md §3): null admits the frame. */
   check(decoded: ReturnType<typeof Y.decodeUpdate>): GuardRefusal | null {
     return this.#writer.checkDecoded(decoded);

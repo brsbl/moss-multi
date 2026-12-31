@@ -161,6 +161,31 @@ describe('a create under a chosen id or an op id', () => {
     expect(two).toMatchObject({ status: 201, body: { replayed: true, doc: { id: (one.body.doc as { id: string }).id } } });
   });
 
+  it('ties a create\'s op id to its exact request: other content or another chosen id under it is refused, and makes nothing', async () => {
+    const ada = await signedUpUser(env, 'ops-fp-ada', 'Ada');
+    const id = crypto.randomUUID();
+    expect((await call('POST', '/api/docs', ada, { id, markdown: BODY, opId: 'op-create-fp01' })).status).toBe(201);
+    expect(await answer(call('POST', '/api/docs', ada, { id, markdown: 'Other words.', opId: 'op-create-fp01' }))).toMatchObject({ status: 409, body: { error: 'op-reused' } });
+    const other = crypto.randomUUID();
+    expect(await answer(call('POST', '/api/docs', ada, { id: other, markdown: BODY, opId: 'op-create-fp01' }))).toMatchObject({ status: 409, body: { error: 'op-reused' } });
+    expect(await rows(other), 'no second note').toBe(0);
+    // With no chosen id: the same op id with other content makes no second note either.
+    const one = await answer(call('POST', '/api/docs', ada, { markdown: BODY, opId: 'op-create-fp02' }));
+    expect(one.status).toBe(201);
+    expect(await answer(call('POST', '/api/docs', ada, { markdown: 'Changed.', opId: 'op-create-fp02' }))).toMatchObject({ status: 409, body: { error: 'op-reused' } });
+    expect(await text((one.body.doc as { id: string }).id, ada)).toBe(one.body.content);
+  });
+
+  it('uses a chosen id only when the note\'s own storage is empty too', async () => {
+    const ada = await signedUpUser(env, 'ops-left-ada', 'Ada');
+    const id = crypto.randomUUID();
+    expect((await call('POST', '/api/docs', ada, { id, markdown: 'Earlier words.' })).status).toBe(201);
+    // The row goes, the note's storage stays.
+    await d1.db.prepare('DELETE FROM docs WHERE id = ?').bind(id).run();
+    expect(await answer(call('POST', '/api/docs', ada, { id, markdown: 'New words.' }))).toMatchObject({ status: 409, body: { error: 'id-taken' } });
+    expect(await rows(id)).toBe(0);
+  });
+
   it('keeps the row of a note whose answer was lost, and the create sent again answers with it', async () => {
     const ada = await signedUpUser(env, 'ops-lost-ada', 'Ada');
     const id = crypto.randomUUID();
@@ -202,6 +227,16 @@ describe('GET /api/docs?changedSince', () => {
     expect((since.body.docs as { id: string }[]).map((doc) => doc.id)).toEqual([busyId]);
     expect((await call('GET', '/api/docs?changedSince=soon', ada)).status).toBe(400);
   });
+
+  it('reads live notes changed since a time by their index, not by a pass over every note', async () => {
+    const plan = await d1.db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM docs WHERE deleted_at IS NULL AND updated_at >= ?
+      AND (owner_user_id = ? OR id IN (SELECT value FROM json_each(?)) OR folder_id IN (SELECT value FROM json_each(?)))`)
+      .bind(Date.now(), 'u', '[]', '[]').all<{ detail: string }>();
+    const steps = plan.results.map((row) => row.detail).join('\n');
+    expect(steps).toMatch(/docs_owner_live_updated_idx \(owner_user_id=\? AND updated_at>\?\)/);
+    expect(steps).toMatch(/docs_folder_live_updated_idx \(folder_id=\? AND updated_at>\?\)/);
+    expect(steps).not.toMatch(/^SCAN docs$/m);
+  });
 });
 
 describe('POST /api/convert', () => {
@@ -218,5 +253,11 @@ describe('POST /api/convert', () => {
     expect((large.body.content as string).length).toBeGreaterThan(JSON_BODY_CAP_BYTES);
     expect((await call('POST', '/api/convert', null, { markdown: 'x' })).status).toBe(401);
     expect((await call('POST', '/api/convert', ada, { markdown: 3 })).status).toBe(400);
+  });
+
+  it('refuses a file of more structures than a note may hold, as a create does, before it builds them', async () => {
+    const ada = await signedUpUser(env, 'ops-convert-dense', 'Ada');
+    const dense = 'a\n\n'.repeat(300_000);
+    expect(await answer(call('POST', '/api/convert', ada, { markdown: dense }))).toEqual({ status: 413, body: { error: 'too-large', limit: 'structure' } });
   });
 });

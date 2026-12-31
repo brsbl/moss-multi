@@ -21,7 +21,8 @@ type ChannelState = { sessionId?: string | null };
 /** The registry key of an agent's sockets, which belong to the principal rather than a session. */
 const PRINCIPAL_KEY = '';
 /** How long a create's op id keeps the note id it made. */
-const CREATE_OP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a create's op id stays tied to the note it made: a resend in that time never makes another. */
+const CREATE_OP_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 
 /** Where a window keeps its attempts between wakes. */
 export interface AttemptStore {
@@ -318,18 +319,20 @@ export class PrincipalDO extends Server<SyncEnv> {
   }
 
   /**
-   * The note id a create sent under `opId` by this user or their agents makes: minted at the first send, the same for
-   * every resend, so a create sent again finds the note it made. Kept CREATE_OP_TTL_MS.
+   * The note id a create sent under `opId` by this user or their agents makes: minted at the first send (or the id it
+   * chose), the same for every resend of the same request, so a create sent again finds the note it made; `reused` for
+   * the same id with another request. Kept CREATE_OP_TTL_MS, pruned by its index.
    */
-  createOpDoc(opId: string): string {
+  createOpDoc(opId: string, fingerprint: string, chosenId: string | null): string | 'reused' {
     const sql = this.ctx.storage.sql;
-    sql.exec('CREATE TABLE IF NOT EXISTS create_ops (op_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, at INTEGER NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS create_requests (op_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL)');
+    sql.exec('CREATE INDEX IF NOT EXISTS create_requests_at ON create_requests (at)');
     const now = Date.now();
-    sql.exec('DELETE FROM create_ops WHERE at < ?', now - CREATE_OP_TTL_MS);
-    const [row] = sql.exec<{ doc_id: string }>('SELECT doc_id FROM create_ops WHERE op_id = ?', opId).toArray();
-    if (row) return row.doc_id;
-    const docId = crypto.randomUUID();
-    sql.exec('INSERT INTO create_ops (op_id, doc_id, at) VALUES (?, ?, ?)', opId, docId, now);
+    sql.exec('DELETE FROM create_requests WHERE at < ?', now - CREATE_OP_TTL_MS);
+    const [row] = sql.exec<{ doc_id: string; fingerprint: string }>('SELECT doc_id, fingerprint FROM create_requests WHERE op_id = ?', opId).toArray();
+    if (row) return row.fingerprint === fingerprint ? row.doc_id : 'reused';
+    const docId = chosenId ?? crypto.randomUUID();
+    sql.exec('INSERT INTO create_requests (op_id, doc_id, fingerprint, at) VALUES (?, ?, ?, ?)', opId, docId, fingerprint, now);
     return docId;
   }
 

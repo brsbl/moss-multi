@@ -99,6 +99,12 @@ const CHOSEN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 /** The id is another note's, or a note this caller made under another op id: nothing was made. */
 const idTaken = () => refuse(409, 'id-taken', 'A note with that id already exists.');
+const opReused = () => refuse(409, 'op-reused', 'That op id was used for another request.');
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 const noteCap = () => refuse(409, 'note-cap',
   `You have ${LIVE_NOTE_CAP.toLocaleString('en-US')} notes, the limit. Move some to Trash to make new ones.`);
@@ -190,8 +196,14 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   if (chosenId !== undefined && folder.ownerUserId !== userId) {
     return json({ error: 'forbidden', message: 'Only the owner can create a note under a chosen id.' }, 403, NO_STORE);
   }
+  // The request an op id stands for: sent again with anything else, it is refused (op-reused).
+  const opFingerprint = opId === undefined ? undefined : await sha256Hex(JSON.stringify([
+    chosenId ?? null, body.folderId ?? null, body.title ?? null, body.markdown ?? null, body.titleLine === true, body.comments ?? null, body.intro === true,
+  ]));
   // A create sent under an op id makes the same note id every time it is sent.
-  const docId = chosenId ?? (opId !== undefined ? await (await getServerByName(env.PrincipalDO, userId)).createOpDoc(opId) : undefined);
+  const minted = opId === undefined ? undefined : await (await getServerByName(env.PrincipalDO, userId)).createOpDoc(opId, opFingerprint!, chosenId ?? null);
+  if (minted === 'reused') return opReused();
+  const docId = chosenId ?? minted;
   let title = typeof body.title === 'string' ? body.title.trim() : '';
   let markdown = typeof body.markdown === 'string' ? body.markdown : undefined;
   // `titleLine`: a leading `# Title` line is the note's name, not a body H1 (moss interchange, A§12).
@@ -204,14 +216,19 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
     const stub = getServerByName(env.DocDO, target.id);
     // `content`: the created revision's export, the base the CLI adopts a file against (A§17).
     return async () => (await stub).create({ folderId: target.folderId, ownerId: target.ownerUserId, ...(title ? { title } : {}),
-      ...(markdown !== undefined ? { markdown } : {}), ...(opId !== undefined ? { opId } : {}),
+      ...(markdown !== undefined ? { markdown } : {}), ...(opId !== undefined ? { opId, opFingerprint } : {}),
       // A new Sheet from "+ Note" opens with an empty line above its table (docs/design/sheet-page.md).
       ...(markdown !== undefined && body.intro === true ? { intro: true } : {}),
       ...(sidecar !== undefined ? { comments: sidecar as Record<string, unknown>, author: principal.id } : {}) });
   };
   if (docId !== undefined) {
-    const resumed = await resumeCreate(env, db, request, principal, docId, opId, seed);
+    const resumed = await resumeCreate(env, db, request, principal, docId, opId, opFingerprint, seed);
     if (resumed) return resumed;
+    // A chosen id with no row is used only when the note's own storage is empty too: nothing of an earlier note is taken.
+    if (chosenId !== undefined) {
+      const left = await (await getServerByName(env.DocDO, chosenId)).createState();
+      if (left.state !== 'empty' || (left.opId && left.opId !== opId)) return idTaken();
+    }
   }
   const actor = writeActor(principal, shareTokenOf(request))!;
   let doc: Awaited<ReturnType<typeof insertDoc>>;
@@ -220,7 +237,7 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
   } catch (error) {
     // Another create took the id between the look and the insert: that create's note, as a resend would find it.
     if (docId !== undefined && /UNIQUE|PRIMARY KEY|constraint/i.test(String(error))) {
-      return (await resumeCreate(env, db, request, principal, docId, opId, seed)) ?? idTaken();
+      return (await resumeCreate(env, db, request, principal, docId, opId, opFingerprint, seed)) ?? idTaken();
     }
     throw error;
   }
@@ -235,7 +252,7 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
  * the caller's own note left unfinished is finished; anything else is 409 id-taken, in Trash too, and changes nothing.
  */
 async function resumeCreate(env: DocsEnv, db: Db, request: Request, principal: Exclude<Principal, { type: 'anonymous' }>, docId: string,
-  opId: string | undefined, seed: (target: { id: string; folderId: string; ownerUserId: string }) => () => Promise<unknown>): Promise<Response | null> {
+  opId: string | undefined, opFingerprint: string | undefined, seed: (target: { id: string; folderId: string; ownerUserId: string }) => () => Promise<unknown>): Promise<Response | null> {
   const [row] = await db.select({ id: docs.id, folderId: docs.folderId, ownerUserId: docs.ownerUserId, createdBy: docs.createdBy, createdAt: docs.createdAt })
     .from(docs).where(eq(docs.id, docId));
   if (!row) return null;
@@ -243,10 +260,13 @@ async function resumeCreate(env: DocsEnv, db: Db, request: Request, principal: E
   const access = await resolveDocAccess(db, principal, docId, shareTokenOf(request));
   if (!access || access.deleted || !roleAtLeast(access.role, 'editor')) return idTaken();
   const stub = await getServerByName(env.DocDO, docId);
-  const { state, opId: madeUnder } = await stub.createState();
+  const { state, opId: madeUnder, opFingerprint: madeAs } = await stub.createState();
+  // Made under this op id: answered or finished only for the same request.
+  if (madeUnder && madeUnder === opId && madeAs !== (opFingerprint ?? '')) return opReused();
+  if (state === 'partial' && madeUnder && madeUnder !== opId) return idTaken();
   if (state === 'created') {
     if (opId === undefined || madeUnder !== opId) return idTaken();
-    const made = await stub.createdUnder(opId);
+    const made = await stub.createdUnder(opId, opFingerprint ?? '');
     if (!made) return idTaken();
     return json({ doc: await projectedDoc(db, docId), role: access.role, replayed: true, ...(made.content !== null ? { content: made.content } : {}) }, 201, NO_STORE);
   }
