@@ -60,11 +60,20 @@ const key = (id: Y.ID) => `${id.client}:${id.clock}`;
 
 export class KeepRoom {
   readonly #sql: SqlStorage;
+  /** Bumped on every write to the tables, so a take-back that found nothing to take can be skipped until one. */
+  #version = 0;
+  /** The last take-back that freed nothing: at which version, and until when that holds. */
+  #idle: { version: number; until: number } | null = null;
 
   constructor(sql: SqlStorage, private readonly doc: Y.Doc) {
     this.#sql = sql;
     sql.exec('CREATE TABLE IF NOT EXISTS keep_windows (id TEXT PRIMARY KEY, principal TEXT NOT NULL, seen INTEGER NOT NULL, rseen INTEGER NOT NULL DEFAULT 0, open INTEGER NOT NULL, dropped_at INTEGER)');
     sql.exec('CREATE TABLE IF NOT EXISTS keep_skeletons (client INTEGER NOT NULL, clock INTEGER NOT NULL, died INTEGER NOT NULL, at INTEGER NOT NULL, window TEXT, released INTEGER, asked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client, clock))');
+  }
+
+  #change(query: string, ...bindings: (string | number | null)[]): void {
+    this.#version += 1;
+    this.#sql.exec(query, ...bindings);
   }
 
   #windows(): WindowRow[] {
@@ -113,7 +122,7 @@ export class KeepRoom {
    */
   loaded(openWindows: ReadonlySet<string>, now: number): void {
     for (const row of this.#windows()) {
-      if (row.open && !openWindows.has(row.id)) this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, row.id);
+      if (row.open && !openWindows.has(row.id)) this.#change('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, row.id);
     }
     this.#capDropped();
     const listed = new Set(this.#skeletons().map((row) => `${row.client}:${row.clock}`));
@@ -124,7 +133,7 @@ export class KeepRoom {
       const home = this.#home(row);
       if (!home) {
         this.#held = null;
-        this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+        this.#change('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
       }
     }
   }
@@ -142,8 +151,8 @@ export class KeepRoom {
    * replaces, whose unsent text was handed back: it is gone.
    */
   opened(window: string, principal: string, position: number, retires: string | null): void {
-    if (retires && retires !== window) this.#sql.exec('DELETE FROM keep_windows WHERE id = ? AND principal = ?', retires, principal);
-    this.#sql.exec(
+    if (retires && retires !== window) this.#change('DELETE FROM keep_windows WHERE id = ? AND principal = ?', retires, principal);
+    this.#change(
       'INSERT INTO keep_windows (id, principal, seen, open, dropped_at) VALUES (?, ?, ?, 1, NULL) ON CONFLICT(id) DO UPDATE SET open = 1, dropped_at = NULL',
       window,
       principal,
@@ -157,14 +166,14 @@ export class KeepRoom {
    * goes (1001) too: a page closed with no lifecycle event, or before it could send, leaves its edits on the device.
    */
   closed(window: string, code: number, now: number): void {
-    if (code === 1000) this.#sql.exec('DELETE FROM keep_windows WHERE id = ?', window);
-    else this.#sql.exec('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
+    if (code === 1000) this.#change('DELETE FROM keep_windows WHERE id = ?', window);
+    else this.#change('UPDATE keep_windows SET open = 0, dropped_at = ? WHERE id = ?', now, window);
     this.#capDropped();
   }
 
   /** At most KEPT_WINDOWS_MAX dropped windows are waited for: the oldest dropped goes first, as at the cutoff. */
   #capDropped(): void {
-    this.#sql.exec(
+    this.#change(
       'DELETE FROM keep_windows WHERE id IN (SELECT id FROM keep_windows WHERE open = 0 ORDER BY dropped_at ASC, id ASC LIMIT max(0, (SELECT count(*) FROM keep_windows WHERE open = 0) - ?))',
       KEPT_WINDOWS_MAX,
     );
@@ -177,7 +186,7 @@ export class KeepRoom {
   seen(window: string, n: number, newest: number, r: number | null = null): boolean {
     if (!Number.isSafeInteger(n) || n < 0 || n > newest) return false;
     if (r !== null && (!Number.isSafeInteger(r) || r < 0 || r > this.#lastRelease())) return false;
-    this.#sql.exec('UPDATE keep_windows SET seen = max(seen, ?), rseen = max(rseen, ?) WHERE id = ?', n, r ?? 0, window);
+    this.#change('UPDATE keep_windows SET seen = max(seen, ?), rseen = max(rseen, ?) WHERE id = ?', n, r ?? 0, window);
     return true;
   }
 
@@ -206,7 +215,7 @@ export class KeepRoom {
     }
     this.#held = null;
     for (const home of homes) {
-      this.#sql.exec(
+      this.#change(
         'INSERT INTO keep_skeletons (client, clock, died, at, window, released, asked) VALUES (?, ?, ?, ?, ?, NULL, 0) ON CONFLICT(client, clock) DO UPDATE SET died = excluded.died, at = excluded.at, window = excluded.window, released = NULL, asked = 0',
         home.id.client, home.id.clock, n, now, window,
       );
@@ -217,7 +226,7 @@ export class KeepRoom {
   /** A listed block came back (words arrived for it): it leaves the list. */
   revived(home: Y.Item): void {
     this.#held = null;
-      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock);
+      this.#change('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', home.id.client, home.id.clock);
   }
 
   /**
@@ -225,7 +234,7 @@ export class KeepRoom {
    * windows past the cutoff. Returns how many blocks went.
    */
   collectStable(now: number): number {
-    this.#sql.exec('DELETE FROM keep_windows WHERE open = 0 AND dropped_at IS NOT NULL AND dropped_at <= ?', now - KEEP_CUTOFF_MS);
+    this.#change('DELETE FROM keep_windows WHERE open = 0 AND dropped_at IS NOT NULL AND dropped_at <= ?', now - KEEP_CUTOFF_MS);
     const windows = this.#windows();
     const stable: Y.Item[] = [];
     for (const row of this.#skeletons()) {
@@ -236,7 +245,7 @@ export class KeepRoom {
       if (!done) continue;
       if (home) stable.push(home);
       this.#held = null;
-      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+      this.#change('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
     }
     return collectHomes(this.doc, stable);
   }
@@ -247,7 +256,10 @@ export class KeepRoom {
    * for one is refused and offered its text back.
    */
   takeBack(now: number, want = Infinity, force = false): number {
+    // Nothing changed since a take-back that could take nothing, and no block has come past the floor: none can go.
+    if (!force && this.#idle && this.#idle.version === this.#version && now < this.#idle.until) return 0;
     let freed = 0;
+    let until = Infinity;
     const homes: Y.Item[] = [];
     const counted = new Map<Y.Item, number>();
     const windows = this.#windows();
@@ -258,14 +270,17 @@ export class KeepRoom {
     const unseen = (row: SkeletonRow) => windows.some((w) => w.id !== row.window && w.seen < row.died && live(w));
     for (const row of this.#skeletons()) {
       if (freed >= want) break;
-      if (!force && now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) continue;
+      if (!force && now - row.at < TAKE_BACK_FLOOR_MS && unseen(row)) {
+        until = Math.min(until, Number(row.at) + TAKE_BACK_FLOOR_MS);
+        continue;
+      }
       if (!force && open(row)) {
-        if (!row.asked) this.#sql.exec('UPDATE keep_skeletons SET asked = 1 WHERE client = ? AND clock = ?', row.client, row.clock);
+        if (!row.asked) this.#change('UPDATE keep_skeletons SET asked = 1 WHERE client = ? AND clock = ?', row.client, row.clock);
         continue;
       }
       const home = this.#home(row);
       this.#held = null;
-      this.#sql.exec('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
+      this.#change('DELETE FROM keep_skeletons WHERE client = ? AND clock = ?', row.client, row.clock);
       if (!home) continue;
       homes.push(home);
       // Counted once: with the block above it when that goes too.
@@ -281,6 +296,10 @@ export class KeepRoom {
       freed += structs;
     }
     collectHomes(this.doc, homes);
+    // A dropped window stops holding at its cutoff.
+    const cutoff = this.nextCutoff();
+    if (cutoff !== null) until = Math.min(until, cutoff);
+    this.#idle = freed === 0 && homes.length === 0 ? { version: this.#version, until } : null;
     return freed;
   }
 
@@ -293,12 +312,16 @@ export class KeepRoom {
     const r = this.#lastRelease() + 1;
     const byId = new Map(windows.map((w) => [w.id, w]));
     const due = new Map<string, [number, number][]>();
-    for (const row of this.#skeletons()) {
+    // Only the blocks whose deleter's window is open and has not answered their release, not every block held.
+    const candidates = this.#sql.exec<SkeletonRow>(
+      'SELECT s.client, s.clock, s.died, s.at, s.window, s.released, s.asked FROM keep_skeletons s JOIN keep_windows w ON w.id = s.window WHERE w.open = 1 AND (s.released IS NULL OR w.rseen < s.released) ORDER BY s.at',
+    ).toArray();
+    for (const row of candidates) {
       const deleter = row.window === null ? undefined : byId.get(row.window);
       if (!deleter?.open || (row.released !== null && deleter.rseen >= row.released)) continue;
       if (!row.asked && !windows.every((w) => w.id === row.window || w.seen >= row.died)) continue;
       if (!this.#home(row)) continue;
-      this.#sql.exec('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', r, row.client, row.clock);
+      this.#change('UPDATE keep_skeletons SET released = ? WHERE client = ? AND clock = ?', r, row.client, row.clock);
       const homes = due.get(deleter.id) ?? [];
       homes.push([Number(row.client), Number(row.clock)]);
       due.set(deleter.id, homes);

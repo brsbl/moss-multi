@@ -3,7 +3,7 @@
 // server's {t:'mark', n} with {t:'seen', n}. Windows and dead blocks are stored and survive a restart; a window that
 // dropped is given up after KEEP_CUTOFF_MS; the deleter's own window holds its blocks until it ends; under the structure limit the
 // oldest dead blocks are taken back first, never one younger than TAKE_BACK_FLOOR_MS.
-import { $createParagraphNode, $createTextNode, $getRoot } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getRoot, type ElementNode } from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as Y from 'yjs';
 import { CLOSE, CUSTOM_PREFIX } from '@moss-multi/protocol/sync';
@@ -281,6 +281,45 @@ describe('take-back under the structure limit', () => {
     expect(skeletonRows(opened.backing).length, 'some went, though every one is younger than the floor').toBeLessThan(lines.length);
     expect(skeletonRows(opened.backing).map(idOf), 'the oldest first').toContain(idOf(newest));
     expect(await opened.dobj.exportMarkdown()).toContain('One more.');
+  });
+
+  it('frames past the limit while every block is still protected do not look through the blocks again', async () => {
+    const limits = { ...DocDO.limits } as DocLimits;
+    class Capped extends DocDO {
+      static override limits = limits;
+    }
+    const opened = await note(OLD, new Backing(), Capped);
+    const { ada } = await deaths(opened, [['Old one', 0], ['Old two', 1_000], ['Young three', 2_000]]);
+    limits.structCap = structsOf(opened.dobj.document) - 1;
+    const sql = opened.state.storage.sql as unknown as { exec: (query: string, ...rest: unknown[]) => unknown };
+    const exec = sql.exec.bind(sql);
+    let scans = 0;
+    sql.exec = (query: string, ...rest: unknown[]) => {
+      if (query.startsWith('SELECT client, clock, died, at, window, released, asked FROM keep_skeletons')) scans += 1;
+      return exec(query, ...rest);
+    };
+    onTestFinished(() => { sql.exec = exec; });
+    for (let i = 0; i < 5; i += 1) {
+      vi.advanceTimersByTime(1_000);
+      edit(ada.editor, () => {
+        const last = $getRoot().getLastChildOrThrow() as ElementNode;
+        last.append($createTextNode(' x'));
+      });
+      await ada.sync();
+    }
+    expect(skeletonRows(opened.backing), 'every block is still protected').toHaveLength(3);
+    // Once for the take-back, once to count what they hold.
+    expect(scans, 'looked through once, not on every frame').toBeLessThanOrEqual(2);
+    // Past the floor, a frame takes them back.
+    vi.advanceTimersByTime(TAKE_BACK_FLOOR_MS);
+    await ada.socket.drop(1000);
+    const ada2 = await pane(opened, ADA, 'ada-window-02');
+    edit(ada2.editor, () => {
+      const last = $getRoot().getLastChildOrThrow() as ElementNode;
+      last.append($createTextNode(' y'));
+    });
+    await ada2.sync();
+    expect(skeletonRows(opened.backing).length, 'once past the floor they go').toBeLessThan(3);
   });
 
   it('takes the oldest first, as many as asked for, and none younger than TAKE_BACK_FLOOR_MS', async () => {
