@@ -35,13 +35,23 @@ export interface RestorablePassage {
 }
 
 const editors = new Map<string, LexicalEditor>();
+const editorListeners = new Set<() => void>();
+const editorsChanged = () => { for (const listener of [...editorListeners]) listener(); };
 
 /** The pane's live, bound editor for docId; returns the unregister. */
 export function registerLiveEditor(docId: string, editor: LexicalEditor): () => void {
   editors.set(docId, editor);
+  editorsChanged();
   return () => {
     if (editors.get(docId) === editor) editors.delete(docId);
+    editorsChanged();
   };
+}
+
+/** Calls `listener` whenever a pane's live editor comes or goes; returns the unsubscriber. */
+export function subscribeLiveEditors(listener: () => void): () => void {
+  editorListeners.add(listener);
+  return () => void editorListeners.delete(listener);
 }
 
 export const liveEditorOf = (docId: string): LexicalEditor | null => editors.get(docId) ?? null;

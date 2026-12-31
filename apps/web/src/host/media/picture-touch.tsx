@@ -5,13 +5,14 @@
 // pen keeps moss's own click. An editor with no canvas lightbox (the embedded editor and viewer) keeps moss's own
 // full view of the one picture.
 import { getDefaultStore, useSetAtom } from 'jotai';
+import type { LexicalEditor } from 'lexical';
 import {
   useCallback, useEffect, useLayoutEffect, useRef, useState,
   type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { swallowNextClick } from '@moss-multi/host/media/release-click';
-import { CANVAS_LIGHTBOX_SCOPE_ATTR, lightboxSrcAtom, type LightboxScope } from '@moss-desktop/renderer/editor/components/ImageLightbox';
+import { CANVAS_LIGHTBOX_SCOPE_ATTR, lightboxSrcAtom, type LightboxScope, type LightboxState } from '@moss-desktop/renderer/editor/components/ImageLightbox';
 
 /** The room between the picture and its bar, and between the bar and the screen's edges. */
 const BAR_GAP = 8;
@@ -28,7 +29,31 @@ export function notePictures(image: HTMLImageElement): { sources: string[]; inde
   const root = image.closest('[data-lexical-editor]') ?? image.ownerDocument;
   const images = [...root.querySelectorAll<HTMLImageElement>('img[data-note-picture]')];
   const index = Math.max(0, images.indexOf(image));
-  return { sources: images.map((img) => img.currentSrc || img.src), index };
+  return { sources: slidesFrom(images), index };
+}
+
+/** A slide of the full view: the picture block it was opened on (its editor and node key), and the picture it showed. */
+export interface Slide { editor: LexicalEditor; nodeKey: string; src: string }
+/** Each list of sources the full view goes between, with the block each one came from: a swipe keeps the list. */
+const slides = new WeakMap<readonly string[], (Slide | null)[]>();
+
+function slideOf(img: HTMLImageElement): Slide | null {
+  const block = img.closest('[data-block-decorator-key]');
+  const root = block?.closest('[data-lexical-editor]') as (Element & { __lexicalEditor?: LexicalEditor }) | null | undefined;
+  const nodeKey = block?.getAttribute('data-block-decorator-key');
+  return root?.__lexicalEditor && nodeKey ? { editor: root.__lexicalEditor, nodeKey, src: img.currentSrc || img.src } : null;
+}
+
+/** `images`' sources, kept with the block each came from. */
+function slidesFrom(images: HTMLImageElement[]): string[] {
+  const sources = images.map((img) => img.currentSrc || img.src);
+  slides.set(sources, images.map(slideOf));
+  return sources;
+}
+
+/** The block the full view's picture came from, as it was when the view opened or took in an arrival; never a guess. */
+export function shownSlide(state: LightboxState): Slide | null {
+  return state?.kind === 'carousel' ? slides.get(state.sources)?.[state.index] ?? null : null;
 }
 
 /**
@@ -67,9 +92,13 @@ export function refreshCarousel(): void {
   if (open?.kind !== 'carousel') return;
   const scope = [...document.querySelectorAll(`[${CANVAS_LIGHTBOX_SCOPE_ATTR}]`)].find((element) => element.getAttribute(CANVAS_LIGHTBOX_SCOPE_ATTR) === open.scope);
   if (!scope) return;
-  const sources = [...scope.querySelectorAll<HTMLImageElement>('img[data-note-picture]')].map((img) => img.currentSrc || img.src);
-  const index = sources.indexOf(open.sources[open.index] ?? '');
-  if (index < 0 || sources.join('\n') === open.sources.join('\n')) return;
+  const images = [...scope.querySelectorAll<HTMLImageElement>('img[data-note-picture]')];
+  if (images.map((img) => img.currentSrc || img.src).join('\n') === open.sources.join('\n')) return;
+  // The picture shown is found by its block, so a copy of it elsewhere in the note never takes its place.
+  const was = shownSlide(open);
+  const sources = slidesFrom(images);
+  const index = was ? slides.get(sources)!.findIndex((slide) => slide?.editor === was.editor && slide.nodeKey === was.nodeKey) : sources.indexOf(open.sources[open.index] ?? '');
+  if (index < 0) return;
   store.set(lightboxSrcAtom, { ...open, sources, index });
 }
 

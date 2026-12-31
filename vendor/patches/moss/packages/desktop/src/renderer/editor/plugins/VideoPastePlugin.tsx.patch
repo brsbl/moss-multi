@@ -65,7 +65,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  }
  
  function collectClipboardFiles(clipboardData: DataTransfer): File[] {
-@@ -117,11 +96,47 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -117,11 +96,50 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
        // Check for video files in clipboard
        const files = collectClipboardFiles(clipboardData);
        if (files.length > 0 && noteId) {
@@ -79,9 +79,12 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
 +            pastedFileInput(file, file.name || (isVideo ? 'video.mp4' : 'screenshot.png'), noteId, signal)
 +          );
 +          if (!result?.relativePath) return null;
-+          return () => isVideo
-+            ? $createVideoNode(result.relativePath, file.name)
-+            : $createImageNode(result.relativePath, file.name || 'Screenshot');
++          return {
++            path: result.relativePath,
++            make: () => isVideo
++              ? $createVideoNode(result.relativePath, file.name)
++              : $createImageNode(result.relativePath, file.name || 'Screenshot'),
++          };
 +        })) {
 +          return true;
 +        }
@@ -114,7 +117,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  
            event.preventDefault();
            (event as ClipboardEvent).stopPropagation();
-@@ -140,7 +155,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -140,7 +158,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
              });
            }).catch((err) => {
              console.warn('[VideoPastePlugin] Failed to copy video file:', err);
@@ -123,7 +126,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
  
            return true;
          }
-@@ -148,16 +163,17 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -148,16 +166,17 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
          // Check for image files in clipboard (e.g., screenshot paste)
          const imageFile = Array.from(files).find(f => f.type.startsWith('image/'));
          if (imageFile) {
@@ -145,7 +148,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/VideoPastePlugin.tsx b
                data: base64Data,
                filename: imageFile.name || 'screenshot.png',
                mimeType: imageFile.type || 'image/png',
-@@ -176,7 +192,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
+@@ -176,7 +195,7 @@ export function registerVideoPaste(editor: LexicalEditor, noteId: string | null)
              });
            }).catch((err) => {
              console.warn('[VideoPastePlugin] Failed to read pasted image:', err);
