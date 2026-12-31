@@ -12,6 +12,7 @@ import { shareToken } from '../media/web-asset-url.ts';
 import { refuseInput } from '../refusal.ts';
 import { holdShape, PENDING_PICTURE, settleShape } from './areas.ts';
 import { handBack, sameRecord, type Stamped } from './held.ts';
+import { kept as onDevice } from './kept.ts';
 import type { Minted } from './mint.ts';
 import { modelFor, type CommentRecord } from './model.ts';
 import { myPrincipalId } from './people.ts';
@@ -121,7 +122,7 @@ export function failedUnder(docId: string, slot: DraftSlot): Draft[] {
     if (stillUnder(draft)) kept.push(draft);
     else {
       place(docId, slot, draft, true);
-      handBack(docId, 'deleted', draft.text, '');
+      handBack(docId, 'deleted', draft.text, '', { reply: onDevice.offer(docId, slot, draft.text) });
     }
   }
   return kept;
@@ -157,8 +158,16 @@ export function onDraftFailed(docId: string, slot: DraftSlot, listener: () => vo
   };
 }
 
-/** Puts `entry` last in its slot (the latest submit, whose answer the composer waits on), or with `remove` drops it. */
+/** Each submit's own name for its copy on the device (kept.ts), until it leaves its slot. */
+const sends = new WeakMap<Draft, string>();
+
+/**
+ * Puts `entry` last in its slot (the latest submit, whose answer the composer waits on), or with `remove` drops it, and
+ * its copy on the device: it landed, a later submit carries its text, or its text was handed back.
+ */
 function place(docId: string, slot: DraftSlot, entry: Draft, remove = false): void {
+  const sid = remove ? sends.get(entry) : undefined;
+  if (sid) onDevice.settled(docId, sid);
   const list = held(docId, slot).filter((draft) => draft !== entry);
   if (!remove) list.push(entry);
   if (list.length) drafts.set(draftKey(docId, slot), list);
@@ -174,6 +183,9 @@ function submit(
 ): Draft {
   for (const old of failedDrafts(docId, slot)) if (replaces(old)) place(docId, slot, old, true);
   const entry: Draft = { ...draft, done: Promise.resolve<Completion>({ ok: true }) };
+  const sid = crypto.randomUUID();
+  sends.set(entry, sid);
+  onDevice.sent(docId, sid, slot, draft.id, draft.text);
   place(docId, slot, entry);
   entry.done = write().then((result) => {
     if (result.ok) place(docId, slot, entry, true);
@@ -181,9 +193,10 @@ function submit(
       // A reply whose thread is gone, or whose parent id now holds another record: its text goes back to the person
       // (held.ts), and no reply box is told of it.
       place(docId, slot, entry, true);
-      handBack(docId, 'deleted', entry.text, '');
+      handBack(docId, 'deleted', entry.text, '', { reply: onDevice.offer(docId, slot, entry.text) });
     } else {
       entry.failed = result.error;
+      onDevice.failed(docId, sid);
       for (const listener of [...(failureListeners.get(draftKey(docId, slot)) ?? [])]) listener();
     }
     return result;

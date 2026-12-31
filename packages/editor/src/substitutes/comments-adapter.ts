@@ -44,6 +44,8 @@ export const carrying = <T>(...[, , , send]: [string, string, Iterable<string>, 
 export const editNeedsSave = (...[, , text, stored]: [string, string, string, string]): boolean => text !== stored;
 export const onDraftFailed: (docId: string, slot: DraftSlot, listener: () => void) => () => void = never;
 export const draftKeyOf = (noteId: string, key: string): string => noteId + ':' + key;
+export const keepBox: (noteId: string, box: string, opening: string, text: string) => void = none;
+export const newOpening = (): string => '';
 export const followOpen: (...args: unknown[]) => null = () => null;
 export const lostUnder: (...args: unknown[]) => null = () => null;
 export const stillConfirming: (...args: unknown[]) => boolean = () => true;

@@ -6,7 +6,7 @@ import { DEVICE_KEY_PATH } from '@moss-multi/protocol/unsent';
 import { heldRead } from '../../leave.ts';
 import { base64ToBytes } from '@moss-multi/protocol/sync';
 import { useSyncExternalStore } from 'react';
-import { forgetJournal, Journal, journalKey, type JournalStorage } from './journal.ts';
+import { COMMENT_BYTES, COMMENT_PREFIX, commentCopies, forgetJournal, Journal, journalKey, type JournalStorage } from './journal.ts';
 import { openEditStore, type EditStore, type NewEdit, type Sealed } from './store.ts';
 
 export interface Locks {
@@ -33,6 +33,8 @@ export interface Device {
   framed: boolean;
   /** Each kept write's synchronous first copy, until its row is stored (journal.ts); none where there is no storage. */
   journal?: Journal | null;
+  /** Words typed in comment boxes, kept the same way, apart (comments/kept.ts). */
+  comments?: Journal | null;
   seal(data: Uint8Array): Promise<Sealed>;
   open(sealed: Sealed): Promise<Uint8Array>;
 }
@@ -191,7 +193,10 @@ export function startDevice(signedIn: string | null): void {
     }
     const storage = localStore();
     const journal = storage && keys.journal ? new Journal(storage, keys.journal) : null;
-    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), journal, ...sealerFor(keys.key) });
+    const comments = storage && keys.journal ? new Journal(storage, keys.journal, COMMENT_PREFIX, COMMENT_BYTES, true) : null;
+    // Note text comes first: storage full, this page's comment copies give way (comments/kept.ts).
+    if (journal) journal.onFull = () => [...freers].map((free) => free()).some(Boolean);
+    settle({ account: signedIn, store, locks, framed: crossOriginFrame() && webKit(), journal, comments, ...sealerFor(keys.key) });
   })();
 }
 
@@ -283,6 +288,8 @@ export function useDeviceForTests(device: Device | null): void {
 
 /** Whether this device keeps anything of this account's: sent or offered back, by this tab or another. */
 export async function keptOnDevice(): Promise<boolean> {
+  // Comment words are looked at on their own, so a page still starting or a store that fails still asks first.
+  if (await commentsKept()) return true;
   const device = current;
   if (!device) return false;
   try {
@@ -302,8 +309,30 @@ export async function keptOnDevice(): Promise<boolean> {
     if (unreadable.length) await device.store.remove(unreadable).catch(() => undefined);
     return readable;
   } catch {
-    return false;
+    return true; // unknown: asked
   }
+}
+
+/** Whether the comment journal holds words of this account's; with the key at hand, ones it cannot open go first. */
+async function commentsKept(): Promise<boolean> {
+  const comments = current?.comments;
+  const storage = comments?.storage ?? localStore();
+  if (!account || !storage) return false;
+  for (const { name, copy } of comments?.list(account) ?? []) {
+    try {
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await comments!.open(copy)));
+    } catch {
+      comments!.remove(name);
+    }
+  }
+  return commentCopies(storage, account);
+}
+
+/** `free` makes room in storage when a note's copy finds none (comments/kept.ts gives up its own copies). */
+const freers = new Set<() => boolean>();
+export function onJournalFull(free: () => boolean): () => void {
+  freers.add(free);
+  return () => freers.delete(free);
 }
 
 /** The sign-out's discard (sign-out-guard.ts): everything this account keeps here goes, and nothing more is kept. */

@@ -5,8 +5,9 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { markKept } from '../collab/unacked.ts';
+import { onDiscard } from '../collab/unsent/device.ts';
 import { leaveTo } from '../navigation.ts';
-import { prepareSignOut } from '../sign-out-guard.ts';
+import { prepareSignOut, signedOutHere } from '../sign-out-guard.ts';
 import { SignOutConfirmation } from './SignOutConfirmation.tsx';
 
 const KEY = 'suggest-unsaved:doc-confirm';
@@ -67,4 +68,20 @@ it('text offered back again on the same note after "Sign out anyway" is asked ab
   markKept(KEY, true);
   leaveTo('/login');
   expect(unloadAsks(), 'text offered back after the choice was never asked about').toBe(true);
+});
+
+// Last: once the session has ended this tab keeps nothing more.
+it('"Sign out anyway" lets nothing go until the session has ended: a sign-out that fails keeps edits, comment words and photos, and keeping goes on', async () => {
+  // Every kind of kept thing goes through the device's discard: edits there, comment words (kept.ts) and photos (kept-photos.ts) on it.
+  let discards = 0;
+  const stop = onDiscard(() => { discards += 1; });
+  markKept(KEY, true);
+  const signOut = prepareSignOut();
+  await settle();
+  await act(async () => { button('Sign out anyway')!.click(); });
+  expect(await signOut, 'the person chose to sign out').toBe(true);
+  expect(discards, 'chosen, nothing goes: the sign-out may still fail').toBe(0);
+  await signedOutHere();
+  expect(discards, 'the session ended: they go').toBe(1);
+  stop();
 });

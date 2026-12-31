@@ -8,7 +8,7 @@ import { setAppState } from './app-state.ts';
 import { createAuthStore, FRAME_HEADER, LOGIN_PATH, type AuthState, type SessionUser } from './auth-state.ts';
 import { releaseKept } from './collab/unacked.ts';
 import { armSessionFetch, sessionCallHeld, setSessionEnded } from './session-fetch.ts';
-import { prepareSignOut } from './sign-out-guard.ts';
+import { prepareSignOut, signedOutHere } from './sign-out-guard.ts';
 import { leaveTo } from './navigation.ts';
 import { appHere, appShareToken, platform } from './platform/index.ts';
 
@@ -23,6 +23,7 @@ export const auth = createAuthStore({
   leave: leaveTo,
   setAppState,
   beforeSignOut: prepareSignOut,
+  afterSignOut: signedOutHere,
   onHeld: sessionCallHeld,
 });
 
