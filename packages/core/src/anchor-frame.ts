@@ -868,15 +868,16 @@ export class AnchorEngine {
     const e = unitAt(this.doc, positionOf(anchor.end));
     if (!s || !e) return detached(anchor);
     if (!s.item.deleted && !e.item.deleted) return null;
-    // A picture this frame deleted: its comments follow its file or detach (#followPictures), never mapped by place
-    // onto a picture made beside it, which may be another copy or another file.
-    if (anchor.kind === 'block' && removedPicture(s.item)) return detached(anchor);
     let quote = anchor.quote;
     try {
       const walk = new Walk(RANGE_BUDGET, this.stats);
       const entries = rangeEntries(s, e, walk);
       const pre = entryTokens(entries, false, view.pre, walk);
       quote = textOf(pre);
+      // A picture this frame deleted: its comments follow its file or detach (#followPictures), never mapped by place
+      // onto a picture made beside it, which may be another copy or another file. Detached with its lost place, so
+      // an undo brings them back.
+      if (anchor.kind === 'block' && removedPicture(s.item)) return this.#lose(view, anchor, s, e, entries, quote, false);
       const mapped = this.#gapMap(view, s, e, pre);
       if (mapped) return anchoredOn(anchor, ...mapped);
       const shrunk = shrink(view, entries, s, e);
@@ -1017,7 +1018,7 @@ export class AnchorEngine {
   }
 
   /** §5.3: orphan with the place the text was lost from, or reattach at once if the frame already restored it. */
-  #lose(view: View, anchor: Anchor, s: Unit, e: Unit, entries: Entry[], quote: string): Anchor {
+  #lose(view: View, anchor: Anchor, s: Unit, e: Unit, entries: Entry[], quote: string, here = true): Anchor {
     const tops: Y.Item[] = [];
     const seen = new Set<Y.Item>();
     for (const { item } of entries) {
@@ -1042,7 +1043,8 @@ export class AnchorEngine {
     if (a < 0 || b <= a) return detached(anchor, quote);
     const lost: LostPlace = { v: 1, segs: place.segs, members: place.members, pre: { ...place.sig, a, b } };
     const orphan: Anchor = { ...detached(anchor, quote), lost };
-    return this.#reattach(orphan, lost) ?? orphan;
+    // `here` false: not matched against this frame's own text, as for a removed picture.
+    return here ? this.#reattach(orphan, lost) ?? orphan : orphan;
   }
 
   /** The segments, members and signature of the place `tops` were deleted from, or null over budget. */
