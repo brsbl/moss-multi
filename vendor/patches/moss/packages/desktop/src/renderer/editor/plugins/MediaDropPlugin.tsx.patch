@@ -13,7 +13,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx b/
  import {
    extractAltFromUrl,
    isHttpsImageUrl,
-@@ -556,9 +561,17 @@ export function registerMediaDrop(
+@@ -556,9 +561,18 @@ export function registerMediaDrop(
            ? parseLocalMediaReference(dataTransfer.getData('text/plain'))
            : null;
  
@@ -26,12 +26,13 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx b/
 +
          // Process files async
          (async () => {
++          await sheet?.keep(mediaFiles); // moss-multi seam: sheet-fill: kept on the device until each lands
            for (const file of mediaFiles) {
 +            if (sheet?.signal.aborted) break; // moss-multi seam: sheet-fill: she left the note, so the rest aren't sent
              try {
                if (isVideoFile(file)) {
                  let filePath = (file as File & { path?: string }).path ?? null;
-@@ -585,16 +598,20 @@ export function registerMediaDrop(
+@@ -585,16 +599,20 @@ export function registerMediaDrop(
                    // Fallback: read file as base64 when filesystem path unavailable
                    const base64Data = await readFileAsBase64(file);
                    const mimeType = file.type || VIDEO_EXT_TO_MIME[getExt(file.name)] || 'video/mp4';
@@ -48,13 +49,13 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx b/
                  if (!mountedRef.current) return;
  
 +                if (sheet) { // moss-multi seam: sheet-fill
-+                  sheet.place(() => $createVideoNode(result.relativePath, file.name));
++                  sheet.place(() => $createVideoNode(result.relativePath, file.name), result.relativePath);
 +                  continue;
 +                }
                  editor.update(() => {
                    const videoNode = $createVideoNode(result.relativePath, file.name);
                    $insertMediaAtPosition(videoNode, dropTarget);
-@@ -603,23 +620,31 @@ export function registerMediaDrop(
+@@ -603,23 +621,31 @@ export function registerMediaDrop(
                }
  
                const base64Data = await readFileAsBase64(file);
@@ -70,7 +71,7 @@ diff --git a/packages/desktop/src/renderer/editor/plugins/MediaDropPlugin.tsx b/
                if (!mountedRef.current) return;
  
 +              if (sheet) { // moss-multi seam: sheet-fill
-+                sheet.place(() => $createImageNode(result.relativePath, file.name));
++                sheet.place(() => $createImageNode(result.relativePath, file.name), result.relativePath);
 +                continue;
 +              }
                editor.update(() => {

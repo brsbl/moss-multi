@@ -12,6 +12,8 @@ import { openEditStore, type EditStore, type NewEdit, type Sealed } from './stor
 export interface Locks {
   /** Holds `name› until the returned release is called, or the tab goes (the browser releases it then). */
   hold(name: string): Promise<() => void>;
+  /** Holds `name` now if nobody does, else null. */
+  tryHold(name: string): Promise<(() => void) | null>;
   /** Runs `run› holding `name› exclusively across every tab of this device. */
   exclusive<T>(name: string, run: () => Promise<T>): Promise<T>;
   /** The names held now, exclusively, by any tab: a session's owner lock, not a wait on it (`released›). */
@@ -57,15 +59,17 @@ export function memoryLocks(): Locks {
   const held = new Set<string>();
   const turns = new Map<string, Promise<unknown>>();
   const waits = new Map<string, (() => void)[]>();
+  const hold = async (name: string) => {
+    held.add(name);
+    return () => {
+      held.delete(name);
+      for (const done of waits.get(name) ?? []) done();
+      waits.delete(name);
+    };
+  };
   return {
-    async hold(name) {
-      held.add(name);
-      return () => {
-        held.delete(name);
-        for (const done of waits.get(name) ?? []) done();
-        waits.delete(name);
-      };
-    },
+    hold,
+    tryHold: async (name) => (held.has(name) ? null : hold(name)),
     released(name) {
       if (!held.has(name)) return Promise.resolve();
       return new Promise<void>((resolve) => waits.set(name, [...(waits.get(name) ?? []), resolve]));
@@ -88,6 +92,9 @@ function webLocks(): Locks | null {
   return {
     hold: (name) => new Promise((granted, refused) => {
       manager.request(name, () => new Promise<void>((release) => granted(() => release()))).catch(refused);
+    }),
+    tryHold: (name) => new Promise((granted, refused) => {
+      manager.request(name, { ifAvailable: true }, (lock) => (lock ? new Promise<void>((release) => granted(() => release())) : granted(null))).catch(refused);
     }),
     exclusive: <T>(name: string, run: () => Promise<T>) => manager.request(name, run) as unknown as Promise<T>,
     async held() {
