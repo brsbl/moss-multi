@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stable } from './comments.ts';
 import { MemoryServer } from './memory-remote.ts';
 import { NotesSync, type NoteState } from './service.ts';
+import { NotesService } from './service-loop.ts';
 
 let dir: string;
 beforeEach(() => {
@@ -65,6 +66,30 @@ describe('comments ride the push', () => {
     await b.pass(b.st);
     expect(b.sidecar()).toEqual({ h1: { text: 'Plant more', createdAt: 1, updatedAt: 1, source: 'user' } });
     expect(b.file(), 'the file keeps its own spacing').toBe('# Plot\n\nBeans  in April.\n\n%%m:h1:start%%Peas%%m:h1:end%% in May, then June.\n');
+  });
+
+  it('a comment left in the app, with no edit to the text, reaches comments.json and the file on a quick pass', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n');
+    await b.sync.round(true);
+    const text = b.doc().text;
+    const updatedAt = b.doc().updatedAt;
+    b.server.herComment(b.st.docId, 'h1', 'Plant more', 'Peas');
+    await b.sync.round(true);
+    expect(b.doc().text).toBe(text);
+    expect(b.doc().updatedAt, 'the note does not look edited').toBe(updatedAt);
+    expect(b.sidecar()).toEqual({ h1: { text: 'Plant more', createdAt: 1, updatedAt: 1, source: 'user' } });
+    expect(b.file()).toBe('# Plot\n\nBeans in April.\n\n%%m:h1:start%%Peas%%m:h1:end%% in May.\n');
+  });
+
+  it('the running service picks up a comment left in the app from the changed-since listing alone', async () => {
+    const b = await box('Beans in April.\n\nPeas in May.\n');
+    const service = new NotesService({ sync: b.sync, debounceMs: 0 });
+    await service.poll();
+    b.server.herComment(b.st.docId, 'h1', 'Plant more', 'Peas');
+    await service.poll();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await service.idle();
+    expect(b.sidecar()).toHaveProperty('h1');
   });
 
   it('a missing comments.json drops nothing, and the server\'s copy comes back', async () => {

@@ -24,6 +24,8 @@ export interface MemoryDoc {
   /** comments.json as the server would export it, and its markers' places in text. */
   comments?: Record<string, Record<string, unknown>>;
   markers?: Marker[];
+  /** When a comment last changed, apart from updatedAt, as the server lists it. */
+  commentsAt?: number;
 }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -106,6 +108,7 @@ export class MemoryServer {
     const at = doc?.text.indexOf(quote) ?? -1;
     if (!doc || at < 0) return false;
     doc.comments = { ...doc.comments, [id]: { text, createdAt: 1, updatedAt: 1, source: 'user' } };
+    doc.commentsAt = this.#clock++;
     doc.markers = [...(doc.markers ?? []), { at, token: '%%m:' + id + ':start%%' }, { at: at + quote.length, token: '%%m:' + id + ':end%%' }];
     return true;
   }
@@ -129,10 +132,10 @@ export class MemoryServer {
   remote(): NotesRemote {
     const conv = (file: string) => parseMoss(file.replace(/\r\n?/g, '\n')).clean;
     const live = (id: string) => this.docs.get(id) ?? null;
-    const rows = (docs: Iterable<MemoryDoc>) => new Map([...docs].map((d): [string, RemoteDoc] => [d.id, { id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt }]));
+    const rows = (docs: Iterable<MemoryDoc>) => new Map([...docs].map((d): [string, RemoteDoc] => [d.id, { id: d.id, title: d.title, createdAt: d.createdAt, updatedAt: d.updatedAt, ...(d.commentsAt ? { commentsAt: d.commentsAt } : {}) }]));
     return {
       docs: async () => rows(this.docs.values()),
-      changed: async (since) => ({ docs: rows([...this.docs.values()].filter((d) => since === null || d.updatedAt >= since)), next: this.#clock }),
+      changed: async (since) => ({ docs: rows([...this.docs.values()].filter((d) => since === null || d.updatedAt >= since || (d.commentsAt ?? 0) >= since)), next: this.#clock }),
       export: async (id) => {
         const doc = live(id);
         const text = doc ? doc.text : null;
@@ -218,6 +221,7 @@ export class MemoryServer {
             }
           }
         }
+        if (stable(comments) !== stable(doc.comments ?? {})) doc.commentsAt = this.#clock++;
         doc.comments = comments;
         doc.markers = markers;
         doc.updatedAt = this.#clock++;

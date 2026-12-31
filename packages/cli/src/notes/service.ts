@@ -82,6 +82,8 @@ export interface NoteState {
   agreedComments?: string;
   /** comments.json's size, time and identity when last agreed. */
   commentsSig?: string;
+  /** The server's comments-changed time when last looked at. */
+  seenCommentsAt?: number;
   /** Entries of the file the server holds as they were and does not take (a picture, say): kept in the file on a pull. */
   heldComments?: string[];
 }
@@ -437,6 +439,9 @@ export class NotesSync {
     }
     st.epoch ||= doc.createdAt;
     st.seenUpdatedAt = doc.updatedAt;
+    // A comment made in the app moves only this time, not updatedAt.
+    const commented = (doc.commentsAt ?? 0) !== (st.seenCommentsAt ?? 0);
+    st.seenCommentsAt = doc.commentsAt;
     let F: string;
     try {
       F = this.read(st.rel);
@@ -476,7 +481,6 @@ export class NotesSync {
       return;
     }
     const pushes = F !== st.agreedFile || this.#commentsChanged(st, side);
-    // The app's comments are read with its text: a comment alone does not move the note in the server's listing.
     const served = S !== st.agreedServer;
     if (pushes) {
       if (fileRenamed && fileTitle) {
@@ -486,7 +490,7 @@ export class NotesSync {
       }
       await this.fileToServer(st, F, S, side);
     } else if (served) await this.serverToFile(st, S);
-    if (!pushes && served && !st.stopped) await this.takeComments(st, side);
+    if (!pushes && (served || commented) && !st.stopped) await this.takeComments(st, side);
     if (!st.stopped && !st.pending && !this.#commentsChanged(st, readComments(this.root, st.rel))) st.commentsSig = commentsSig(this.root, st.rel);
     if (!st.stopped && titleBack && st.title !== undefined) {
       this.notice(st, 'stopped', 'the file put back an earlier title; the note keeps "' + st.title + '"');
@@ -670,7 +674,7 @@ export class NotesSync {
   /** Whether a note needs no look this pass: its file's time, size and identity, and its listing, are as agreed. */
   unchanged(st: NoteState, doc: RemoteDoc | undefined): boolean {
     if (!doc || st.pending || st.watch || st.mediaRetry?.length || st.heldPictures?.length) return false;
-    if (doc.updatedAt !== st.seenUpdatedAt || doc.title !== st.seenTitle || (st.epoch && doc.createdAt !== st.epoch)) return false;
+    if (doc.updatedAt !== st.seenUpdatedAt || (doc.commentsAt ?? 0) !== (st.seenCommentsAt ?? 0) || doc.title !== st.seenTitle || (st.epoch && doc.createdAt !== st.epoch)) return false;
     const s = lstatOf(join(this.root, st.rel));
     return !!s && s.mtimeMs === st.agreedMtime && s.size === st.agreedSize && s.ino === st.agreedIno && commentsSig(this.root, st.rel) === (st.commentsSig ?? '');
   }

@@ -50,7 +50,7 @@ export class NotesService {
   #queue: string[] = [];
   #busy = false;
   #idle: (() => void)[] = [];
-  #seen = new Map<string, { updatedAt: number; title: string; leftAt: number }>();
+  #seen = new Map<string, { updatedAt: number; title: string; leftAt: number; commentsAt: number }>();
   #since: number | null = null;
   #watcher: FSWatcher | null = null;
   /** The pictures brought in since the start, for the log. */
@@ -246,11 +246,11 @@ export class NotesService {
     this.#since = listed.next;
     for (const [docId, row] of listed.docs) {
       const before = this.#seen.get(docId);
-      const now = { updatedAt: row.updatedAt, title: row.title, leftAt: row.leftAt ?? 0 };
+      const now = { updatedAt: row.updatedAt, title: row.title, leftAt: row.leftAt ?? 0, commentsAt: row.commentsAt ?? 0 };
       this.#seen.set(docId, now);
       if (!before) continue;
       if (now.leftAt > before.leftAt) this.schedule(docId, 'leave');
-      else if (now.updatedAt !== before.updatedAt || now.title !== before.title) this.schedule(docId, 'change');
+      else if (now.updatedAt !== before.updatedAt || now.title !== before.title || now.commentsAt !== before.commentsAt) this.schedule(docId, 'change');
     }
   }
 

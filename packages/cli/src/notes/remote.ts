@@ -15,6 +15,8 @@ export interface RemoteDoc {
   updatedAt: number;
   /** When the app last said she left the note, from a server that announces it. */
   leftAt?: number;
+  /** When a comment on it last changed, apart from updatedAt; absent when none has. */
+  commentsAt?: number;
 }
 
 export interface Suggested {
@@ -80,8 +82,9 @@ const rethrowLimit = (error: unknown) => {
   throw error;
 };
 
-const rowOf = (row: { id: string; title: string; createdAt?: number; updatedAt: number; leftAt?: unknown }): RemoteDoc => ({
+const rowOf = (row: { id: string; title: string; createdAt?: number; updatedAt: number; leftAt?: unknown; commentsAt?: unknown }): RemoteDoc => ({
   id: row.id, title: row.title, createdAt: row.createdAt ?? 0, updatedAt: row.updatedAt, ...(typeof row.leftAt === 'number' ? { leftAt: row.leftAt } : {}),
+  ...(typeof row.commentsAt === 'number' ? { commentsAt: row.commentsAt } : {}),
 });
 
 export function restRemote(client: Api, cacheSize = 2000): NotesRemote {

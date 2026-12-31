@@ -15,6 +15,8 @@ export interface DocRow {
   updatedAt: number;
   /** When the doc was created (absent from a server that predates it). */
   createdAt?: number;
+  /** When a comment on it last changed; absent when none has, or from a server that predates it. */
+  commentsAt?: number;
 }
 
 export interface VaultRow {
