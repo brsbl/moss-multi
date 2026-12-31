@@ -8,6 +8,7 @@
 @import 'charter-webfont/charter.css';
 @import '../../../vendor/moss/packages/desktop/src/renderer/styles.css';
 @import './host/media/pictures.css';
+@import './host/line-below.css';
 
 /* The phone shell (T2.7, deviation 11): below 640 px the note keeps its width for text, not moss's 4rem gutter. */
 @media (max-width: 639.98px) {
@@ -338,3 +339,4 @@ div:has(> [data-dialog-menu]) {
 [data-title-binding] {
   white-space: pre-wrap;
 }
+

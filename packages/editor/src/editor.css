@@ -8,6 +8,7 @@
 @import 'charter-webfont/charter.css';
 @import '../../../vendor/moss/packages/desktop/src/renderer/styles.css';
 @import '../../../apps/web/src/host/media/pictures.css';
+@import '../../../apps/web/src/host/line-below.css';
 
 /* An X post declares no color-scheme, so in a dark editor the browser paints a white canvas behind its corners. */
 [data-moss-editor] iframe[src^='https://platform.twitter.com/'] {

@@ -52,6 +52,8 @@ import { $createTabPanelNode } from '../nodes/TabPanelNode';
 import { imagesApi, systemApi } from '../../api/electron';
 // moss-multi seam: sheet-fill (docs/design/sheet-page.md)
 import { holdSheetPick } from '@moss-multi/host/sheet/fill';
+// moss-multi seam: sheet-table (docs/design/sheet-page.md): on a Sheet a new table comes as the board's first one does
+import { isSheetEditor } from '@moss-multi/host/sheet/table';
 import { openMediaSourceDialog } from '../dialogs/useMediaSourceDialog';
 import { extractAltFromUrl, preflightRemoteImageUrl } from '../utils/remote-image-url';
 import { isLocalVideoPath, isYouTubeUrl } from '../utils/video-url';
@@ -238,16 +240,18 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
 
         // Create a 3x3 table with header row
         const table = $createTableNode();
+        // moss-multi seam: sheet-table: a board's table (top level on a Sheet) has empty column titles and one empty row
+        const sheet = isSheetEditor(editor) && topLevelElement.getParent() === $getRoot();
 
         // Header row
         const headerRow = $createTableRowNode();
         for (let i = 0; i < 3; i++) {
-          headerRow.append($createBlockTableCell(TableCellHeaderStates.ROW, i === 0 ? 'Header' : '', true));
+          headerRow.append($createBlockTableCell(TableCellHeaderStates.ROW, i === 0 && !sheet ? 'Header' : '', true));
         }
         table.append(headerRow);
 
         // Data rows
-        for (let row = 0; row < 2; row++) {
+        for (let row = 0; row < (sheet ? 1 : 2); row++) {
           const tableRow = $createTableRowNode();
           for (let col = 0; col < 3; col++) {
             tableRow.append($createBlockTableCell(TableCellHeaderStates.NO_STATUS));
