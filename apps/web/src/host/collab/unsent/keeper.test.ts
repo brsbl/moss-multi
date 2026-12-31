@@ -348,6 +348,24 @@ describe('unsent edits kept on the device', () => {
     expect(server.text()).toBe('Kept line.');
   });
 
+  it('a cut paste discards only its own writes: the rest stays kept and is offered back', async () => {
+    clearHandBacks();
+    const server = new Server('Kept line.', 'Gone line.');
+    const tab = new Tab(server, await profile());
+    tab.type(' offline words', 1);
+    const from = Y.getState(tab.doc.store, tab.doc.clientID);
+    const block = new Y.XmlText();
+    tab.doc.get('root', Y.XmlText).insertEmbed(2, block);
+    block.insert(0, 'Pasted '.repeat(50));
+    const to = Y.getState(tab.doc.store, tab.doc.clientID);
+    await tab.keeper.flushed();
+    tab.keeper.discard([{ note: { client: tab.doc.clientID, from, to }, payloads: {} }]);
+    await tab.keeper.handBack('unresolved');
+    const [entry] = handedBack('note-1');
+    expect(entry?.blocks.join('\n'), 'what was typed is offered back').toContain('offline words');
+    expect(entry?.blocks.join('\n'), 'not the paste').not.toContain('Pasted');
+  });
+
   it('a refusal hands back this session\'s unacked words, without what was deleted', async () => {
     const device = await profile();
     const tab = new Tab(new Server('Line.'), device);

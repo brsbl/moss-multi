@@ -204,8 +204,13 @@ function missing(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet)
  */
 function changes(doc: Y.Doc, structs: (Y.Item | Y.GC | Y.Skip)[], ds: DeleteSet, budget: number): 'changed' | 'inert' | 'exhausted' {
   // KEEP_AT_MERGE (the patched yjs, T9.57): a block a delete set named and the doc spared, because it holds text the
-  // deleter never saw, is not deleted here but is already named; naming it again changes nothing.
-  const named = (struct: Y.Item | Y.GC): boolean => struct.deleted || (struct instanceof Y.Item && (struct.info & 16) !== 0);
+  // deleter never saw, is not deleted here but is already named; naming it again changes nothing. Nor does deleting the
+  // current value of its attribute, which follows it.
+  const homeNamed = (type: unknown): boolean => {
+    const item = (type as Y.AbstractType<unknown> | null)?._item;
+    return !!item && (item.info & 16) !== 0;
+  };
+  const named = (struct: Y.Item | Y.GC): boolean => struct.deleted || (struct instanceof Y.Item && ((struct.info & 16) !== 0 || (struct.parentSub !== null && struct.right === null && homeNamed(struct.parent))));
   for (const struct of structs) {
     if (struct instanceof Y.Skip) continue;
     if (Y.getState(doc.store, struct.id.client) < struct.id.clock + struct.length) return 'changed';

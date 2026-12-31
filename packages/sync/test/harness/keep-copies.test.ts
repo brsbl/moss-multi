@@ -120,6 +120,31 @@ describe('copies of a kept block agree', () => {
     });
   }
 
+  it('her undo of a first check on a kept item is spent there: it does not run on into her earlier typing', async () => {
+    const { ada, ben } = await room('Intro.\n\n- First item\n- Second item\n\nTail.\n');
+    typeAfter(ben.editor, 'Second item', ' BEN');
+    await ben.settle();
+    removeHolding(ada.editor, 'Second item', 'list item');
+    await ada.up();
+    await ben.up();
+    await settle(ada, ben);
+    ada.undo.stopCapturing();
+    typeAfter(ada.editor, 'Tail.', ' EARLIER');
+    await settle(ada, ben);
+    ada.undo.stopCapturing();
+    edit(ada.editor, () => {
+      const item = $ancestor($textWith('BEN'), (type) => type === 'listitem');
+      if (!$isListItemNode(item)) throw new Error('no list item');
+      item.setChecked(true);
+    });
+    await settle(ada, ben);
+    ada.undo.undo();
+    await vi.advanceTimersByTimeAsync(0);
+    await settle(ada, ben);
+    expect(screen(ada.editor), 'her earlier typing stays').toContain('EARLIER');
+    expect(screen(ben.editor)).toContain('EARLIER');
+  });
+
   for (const [label, theirs] of [['bold and italic', 'italic'], ['both bold', 'bold']] as const) {
     it('on kept words with no text node of their own that two people format at once: ' + label, async () => {
       const { opened, ada, ben } = await room('Intro.\n\nAlpha beta.\n\nTail.\n');

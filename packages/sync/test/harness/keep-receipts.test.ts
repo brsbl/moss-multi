@@ -212,6 +212,45 @@ describe('receipts', () => {
     expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
   });
 
+  it('a window back after the cutoff, before the alarm has run, does not get its hold back: its block goes and its late words are refused', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    await ben.socket.drop(1006);
+    const droppedAt = windowRows(opened.backing).find((w) => w.id === 'ben-window-01')!.dropped_at!;
+    typeAfter(ben.editor, 'Two is here.', ' LATE WORDS');
+    ben.lexical.flush();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.sync();
+    await ada.socket.drop(1000);
+    expect(skeletonRows(opened.backing), 'kept for the dropped window').toHaveLength(1);
+    // Past the cutoff, and the alarm has not run yet.
+    vi.setSystemTime(droppedAt + KEEP_CUTOFF_MS + 1);
+    await ben.attach();
+    expect(refusals(ben.socket)).toContainEqual({ t: 'write-refused', reason: 'unresolved' });
+    expect(await opened.dobj.exportMarkdown()).not.toContain('LATE');
+    expect(skeletonRows(opened.backing)).toEqual([]);
+  });
+
+  it('her delete of a line the server spared is acked when she replays it after a lost ack', async () => {
+    const opened = await note();
+    const ada = await pane(opened, ADA, 'ada-window-01');
+    const ben = await pane(opened, BEN, 'ben-window-01');
+    typeAfter(ben.editor, 'Two is here.', ' BEN WORDS');
+    await ben.up();
+    removeHolding(ada.editor, 'Two is here.');
+    await ada.up();
+    expect(await opened.dobj.exportMarkdown(), 'the line is spared').toContain('BEN WORDS');
+    // The socket drops inside the ack window: the drop cancels its ack.
+    await ada.socket.drop(1006);
+    await vi.advanceTimersByTimeAsync(250);
+    await ada.attach();
+    await vi.advanceTimersByTimeAsync(250);
+    await ada.down();
+    const acks = ada.socket.events.filter((event) => event.t === 'ack');
+    expect(acks, 'the replayed delete is acked').not.toHaveLength(0);
+  });
+
   it('a page that said goodbye (a clean close) holds nothing: after a reload, a line she removes alone goes in one round', async () => {
     const opened = await note();
     const first = await pane(opened, ADA, 'ada-tab-first');

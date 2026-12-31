@@ -523,7 +523,7 @@ export class DocSession {
   /** Unacked edits kept on the device until acked, and what earlier sessions left there (unsent/keeper.ts). */
   readonly #unsent: UnsentKeeper;
   /** The last write refusal's reason, and whether a large paste was cut by it (its rollback owns that text). */
-  #refusal: { reason: WriteRefusalReason; paste: boolean } | null = null;
+  #refusal: { reason: WriteRefusalReason; paste: boolean; pastes?: PasteRecord[] } | null = null;
   /** Where to scroll the pane once a rolled-back note shows: where it was when the paste began. */
   rolledBackScroll: number | null = null;
   readonly #tick: ReturnType<typeof setInterval>;
@@ -1175,8 +1175,8 @@ export class DocSession {
       case 'refused': {
         const refusal = this.#refusal;
         // A large paste cut short is rolled back instead (T3.B32); anything else that cannot land is offered back.
-        if (refusal?.paste) this.#unsent.discard();
-        else void this.#unsent.handBack(refusal?.reason === 'doc-cap' ? 'full' : refusal?.reason === 'role' ? 'revoked' : 'unresolved');
+        if (refusal?.paste) this.#unsent.discard(refusal.pastes);
+        void this.#unsent.handBack(refusal?.reason === 'doc-cap' ? 'full' : refusal?.reason === 'role' ? 'revoked' : 'unresolved');
         // Words for a block the server had already let go (T9.57): the keeper offers them back; this window is retired.
         if (refusal?.reason === 'unresolved') retireWindow(this.docId, this.#window);
         this.#ended = true;
@@ -1408,7 +1408,8 @@ export class DocSession {
       for (const listener of [...this.#suggestListeners]) listener(event);
       this.#settleUnacked();
     } else if (event.t === 'write-refused') {
-      this.#refusal = { reason: event.reason, paste: (event.reason === 'doc-cap' || event.reason === 'unresolved') && this.#pastes.size > 0 };
+      const paste = (event.reason === 'doc-cap' || event.reason === 'unresolved') && this.#pastes.size > 0;
+      this.#refusal = { reason: event.reason, paste, pastes: paste ? [...this.#pastes].map((track) => track.record()) : undefined };
       this.#refusedMessage = event.reason === 'doc-cap' && event.limit && event.limit !== 'state'
         ? DOC_LIMIT_NOTICE[event.limit]
         : WRITE_REFUSED[event.reason] ?? WRITE_REFUSED.role;

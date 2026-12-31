@@ -25,6 +25,7 @@ const { DocSession } = await import('./doc-session.ts');
 const { clearTerminal } = await import('./terminal.ts');
 const { unsavedOf } = await import('./suggest/mode.ts');
 const { UnsentKeeper } = await import('./unsent/keeper.ts');
+const { trackPaste } = await import('./doc-session.ts');
 
 let docs = 0;
 let docId = '';
@@ -142,6 +143,22 @@ describe('marks and receipts', () => {
 });
 
 describe('text refused', () => {
+  it('with a large paste under way, it discards only the paste and offers back the rest', async () => {
+    const socket = latest();
+    typeLine(0, 'typed offline for a gone line');
+    const from = Y.getState(session.doc.store, session.doc.clientID);
+    const track = trackPaste(session.doc, () => {});
+    const root = session.doc.get('root', Y.XmlText);
+    root.insert(root.length, 'Pasted '.repeat(200));
+    track?.finish();
+    const discard = vi.spyOn(UnsentKeeper.prototype, 'discard');
+    const handBack = vi.spyOn(UnsentKeeper.prototype, 'handBack').mockResolvedValue();
+    serverEvent(socket, { t: 'write-refused', reason: 'unresolved' });
+    socket.ended(4409);
+    expect(discard).toHaveBeenCalledWith([expect.objectContaining({ note: { client: session.doc.clientID, from, to: from + 1400 } })]);
+    expect(handBack).toHaveBeenCalledWith('unresolved');
+  });
+
   it('offers back the unacked text and retires the window when words for a collected block are refused', async () => {
     const socket = latest();
     const windowId = param(socket, 'window');

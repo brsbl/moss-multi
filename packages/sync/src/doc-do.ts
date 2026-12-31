@@ -861,6 +861,8 @@ export class DocDO extends YServer<SyncEnv> {
     if (window) {
       attach(connection, { ...attachmentOf(connection)!, window });
       const retires = params.get(RETIRES_PARAM);
+      // A window past the cutoff is given up before it opens, whether or not the alarm has run: it gets no hold back.
+      this.#keep?.collectStable(Date.now());
       this.#keep?.opened(window, attachment.principalId, store.lastSeq, isWindowId(retires) ? retires : null);
     }
     const encoder = encoding.createEncoder();
