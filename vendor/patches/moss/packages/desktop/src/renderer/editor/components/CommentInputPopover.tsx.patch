@@ -6,7 +6,7 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
  import { acquireCommentUiOpenFlag } from '../utils/comment-ui-open-flag';
  import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 +import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
-+import { submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
++import { keepBox, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
  
  export interface CommentInputPopoverProps {
    /** Whether the popover is open */
@@ -110,7 +110,19 @@ diff --git a/packages/desktop/src/renderer/editor/components/CommentInputPopover
      <Popover.Root open={isVisible} onOpenChange={handleRootOpenChange}>
        <Popover.Anchor virtualRef={virtualRef} />
        <Popover.Portal>
-@@ -306,6 +346,7 @@ export function CommentInputPopover({
+@@ -289,7 +329,10 @@ export function CommentInputPopover({
+           <div>
+             <CommentTextInput
+               value={text}
+-              onChange={setText}
++              onChange={(value: string) => { // moss-multi seam: comments (comments.md §16): kept as it is typed
++                setText(value);
++                if (shared) keepBox(noteId, `new:${currentDraftKey() ?? openDraftKeyRef.current ?? ''}`, value);
++              }}
+               onSubmit={handleSubmit}
+               submitDisabled={!hasText && imageUrls.length === 0}
+               autoFocus
+@@ -306,6 +349,7 @@ export function CommentInputPopover({
          </Popover.Content>
        </Popover.Portal>
      </Popover.Root>

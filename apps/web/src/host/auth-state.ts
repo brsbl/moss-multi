@@ -43,6 +43,8 @@ export interface AuthDeps {
   /** One session lookup; may throw or resolve to anything, both of which count as `unavailable`. */
   lookup: () => Promise<unknown>;
   beforeSignOut?: () => Promise<boolean>;
+  /** Runs once the server has ended the session, before the page leaves. */
+  afterSignOut?: () => Promise<void>;
   fetch: typeof fetch;
   /** Leaves the page for `href` (host/navigation.ts). */
   leave: (href: string) => void;
@@ -386,7 +388,10 @@ export function createAuthStore(deps: AuthDeps) {
         // A lost response may hide a sign-out that happened: ask the server before keeping the session.
         const never = new Promise<void>(() => undefined);
         const answer = await Promise.race([ask(), sleep(LOOKUP_TIMEOUT_MS, never).then(() => UNAVAILABLE)]);
-        if (answer.kind === 'signed-out') return signedOut(destination);
+        if (answer.kind === 'signed-out') {
+          await deps.afterSignOut?.().catch(() => undefined);
+          return signedOut(destination);
+        }
         write({ status: 'signed-in', user });
         return { ok: false, message: UNREACHABLE };
       }
@@ -394,6 +399,7 @@ export function createAuthStore(deps: AuthDeps) {
         write({ status: 'signed-in', user });
         return { ok: false, message: 'Couldn’t sign you out. Try again.' };
       }
+      await deps.afterSignOut?.().catch(() => undefined);
       return signedOut(destination);
     },
   };

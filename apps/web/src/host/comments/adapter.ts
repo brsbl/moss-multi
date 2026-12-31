@@ -13,6 +13,7 @@ import {
   reactTo, replyTo, resolveThread, type Completion, type DraftSlot,
 } from './api.ts';
 import { handBack as hold, type HeldCause } from './held.ts';
+import { kept } from './kept.ts';
 import { $mintNode, mintCurrent, type Minted } from './mint.ts';
 import {
   commentsAtPoint, isShared, noteBound, painterOf, setActive, setHover, sharedDocOf, subscribeAnyPaint, subscribePaint, trackCommentHover,
@@ -25,6 +26,9 @@ export { followOpen, heldControl, lostUnder, stillConfirming } from './held.ts';
 export type { Completion, DraftSlot };
 
 /** Whether an editor in this tab is bound to `noteId`, as React state (a binding's start and end both repaint). */
+/** A comment box's words as she types them, kept on the device (kept.ts): `box` is new:<key>, reply:<root> or edit:<id>. */
+export const keepBox = (noteId: string, box: string, text: string): void => kept.keep(noteId, box, text);
+
 export function useNoteBound(noteId: string): boolean {
   return useSyncExternalStore(subscribeAnyPaint, () => noteBound(noteId));
 }
@@ -245,5 +249,10 @@ export function handBack(
 ): boolean {
   if (rootId !== undefined) dropFailed(docId, `reply:${rootId}`, offered);
   if (editId !== undefined) dropAll(docId, `edit:${editId}`);
-  return hold(docId, cause, reply, edit);
+  // Kept on the device until she dismisses them, in place of the boxes' own records.
+  const oids = {
+    reply: rootId !== undefined && reply.trim() ? kept.offer(docId, `reply:${rootId}`, reply) : undefined,
+    edit: editId !== undefined && edit.trim() ? kept.offer(docId, `edit:${editId}`, edit) : undefined,
+  };
+  return hold(docId, cause, reply, edit, oids);
 }

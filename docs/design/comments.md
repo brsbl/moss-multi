@@ -402,3 +402,13 @@ A per-pane observer projects `Y.Map('comments')` into moss's `noteCommentsMapAto
 2. Commenters cannot attach images to comments, because PRODUCT reserves uploads to editors.
 3. Readers without a grant see other commenters as "Collaborator".
 4. A deleted comment is orphaned and comes back only onto identical text in the identical place, as clarified in PRODUCT restart ruling 18 (2026-10-04).
+
+## 16. Comment words kept on the device
+
+Words typed in a comment box, reply box or edit are kept on the device as they are typed, sealed, in the comment journal: a second instance of the journal unsent note text uses (`apps/web/src/host/collab/unsent/journal.ts`, its own key prefix and at most 64 KB a page, so it never takes note text's share), written in the same moment as the keystroke (`apps/web/src/host/comments/kept.ts`). A record is one box of one page: a new comment's box by its draft key, a reply box by its thread, an edit by its comment. A send is a record of its own, under the id it proposed, until the server confirms it.
+
+- **Offered, never restored.** When she opens a note, what pages that are gone left of it, and what this page's own boxes of it kept, is offered back in the note's held card (`held.ts`, cause `kept`) to copy, until she dismisses it. Nothing is put back in a box and nothing is sent by itself, so nothing posts twice or in the wrong place. A send that did land while its answer was lost is not offered: the note holds a comment of hers under its id (for an edit, her comment holds its words). A box's words that a send carries are offered once. A live page's records are its own: a page holds a lock while it lives, and only a gone page's records are taken, once.
+- **When a record goes.** The server confirms the send (and the box's record of just those words goes with it), she empties the box or cancels the edit, she dismisses the card, or a sign-out succeeds. Never on a thread closed or switched, a note closed, or a send refused.
+- **Sign-out.** Kept words make it ask first, with the line it has for unsent edits. What the device keeps, note text and comment words in every tab, goes only once the server has ended the session (`sign-out-guard.ts` `signedOutHere`); a sign-out that fails keeps everything.
+- **Storage.** No storage, a full one or a write over the page's share keeps the last copy written and goes on as before: the words are then only in the box.
+- **Limits.** A box's words are offered by themselves, not with what they were on: she pastes them where she chooses. Words typed in the first moments of a page, before its key is ready, are written once it is. A note open in two panes of one page offers the other pane's open box when the second opens.
