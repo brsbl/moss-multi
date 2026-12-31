@@ -240,16 +240,18 @@ test('j15-comments-kept: an edit typed back to the stored words while its save i
   const root = await openBox(ada, id, 'edit', stack.baseUrl);
   let land: () => void = () => undefined;
   const landing = new Promise<void>((resolve) => { land = resolve; });
+  let saves = 0;
   await ada.page.route('**/api/docs/' + id + '/comments/' + root, async (route) => {
-    if (route.request().method() === 'PATCH') await landing;
+    if (route.request().method() === 'PATCH') {
+      saves += 1;
+      await landing;
+    }
     await route.continue();
   });
   await ada.page.keyboard.type('Changed words');
   await ada.page.keyboard.press(SUBMIT);
-  await expect(editBox(ada), 'the save goes out').toHaveCount(0, { timeout: PEER_TIMEOUT });
-  // Opened again while the save waits, and typed back to the words the server still holds: it still needs a save.
-  await thread(ada).locator('[data-comment-message]').first().getByRole('button', { name: /^Comment actions for / }).click();
-  await ada.page.getByRole('menuitem', { name: /^Edit / }).click();
+  await expect.poll(() => saves, { message: 'the save goes out and waits' }).toBe(1);
+  // Edit mode stays open while the save is in flight: typed back to the words the server still holds, it still needs a save.
   await expect(editBox(ada)).toBeFocused();
   await ada.page.keyboard.press('ControlOrMeta+a');
   await ada.page.keyboard.type('The thread to answer');
