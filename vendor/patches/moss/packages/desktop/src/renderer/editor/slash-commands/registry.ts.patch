@@ -25,8 +25,8 @@ diff --git a/packages/desktop/src/renderer/editor/slash-commands/registry.ts b/p
  
          // Create a 3x3 table with header row
          const table = $createTableNode();
-+        // moss-multi seam: sheet-table: empty column titles and one empty row
-+        const sheet = isSheetEditor(editor);
++        // moss-multi seam: sheet-table: a board's table (top level on a Sheet) has empty column titles and one empty row
++        const sheet = isSheetEditor(editor) && topLevelElement.getParent() === $getRoot();
  
          // Header row
          const headerRow = $createTableRowNode();

@@ -666,6 +666,22 @@ test.describe('embeddable editor', () => {
     expect(await page.evaluate(() => window.editorFixture.violations)).toEqual([]);
   });
 
+  test('the end-of-note key under a last table shows the caret on its line, as in the web app', async ({ page, browserName }) => {
+    const seen = await open(page);
+    await mountNote(page, '# Plan\n\n| Shapes | Fabrics |\n| --- | --- |\n| Wool | Linen |\n');
+    await body(page).getByText('Wool', { exact: true }).click();
+    await page.keyboard.press(browserName === 'webkit' ? 'Meta+ArrowDown' : 'Control+End');
+    await expect(body(page), 'the caret waits past the table').toHaveAttribute('data-line-below', '');
+    const line = await body(page).evaluate((root) => {
+      const after = getComputedStyle(root, '::after');
+      return { content: after.content, height: parseFloat(after.height), caret: after.borderLeftWidth };
+    });
+    expect(line.content, 'the line is drawn').toBe('""');
+    expect(line.height, 'the line has a height').toBeGreaterThan(8);
+    expect(line.caret, 'the caret is drawn').toBe('1.5px');
+    expect(seen.errors).toEqual([]);
+  });
+
   test('advertises selection-1 and share-with-agent-1 in MOSS_EDITOR_INFO, as editor 0.3.0 of API 2', async ({ page }) => {
     await open(page);
     expect(await page.evaluate(() => window.editorFixture.api)).toBe(2);

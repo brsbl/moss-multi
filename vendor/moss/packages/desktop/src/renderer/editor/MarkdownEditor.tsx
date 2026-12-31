@@ -114,7 +114,7 @@ import { CalloutControlsPlugin } from './plugins/CalloutControlsPlugin';
 import { TabBarPlugin } from './plugins/TabBarPlugin';
 import { TabExitPlugin } from './plugins/TabExitPlugin';
 // moss-multi seam: line-below: a click under a note's last table, or the end-of-note key, puts the caret past it
-import { LineBelowPlugin, placeLineBelowAt } from '@moss-multi/host/line-below';
+import { $openLineBelow, LineBelowPlugin, placeLineBelowAt } from '@moss-multi/host/line-below';
 import { TabSelectionScopePlugin } from './plugins/TabSelectionScopePlugin';
 import { CollapsibleHeadingPlugin } from './plugins/CollapsibleHeadingPlugin';
 import { EDITOR_UPDATE_TAGS } from './utils/editorUpdateTags';
@@ -1202,6 +1202,8 @@ export const registerPasteFormattingHandlers = (editor: LexicalEditor): (() => v
         // moss-multi seam: held-insertion (B188): a pasted media file goes to the media plugins, which insert it there
         const media = Array.from((event as ClipboardEvent).clipboardData?.items ?? [])
           .some((item) => item.kind === 'file' && /^(image|video)\//.test(item.type));
+        // moss-multi seam: line-below: a paste at the caret past a note's last table lands on a new line there
+        if (atRoot && !media && $openLineBelow()) atRoot = false;
         if (atRoot && !media) {
           console.warn('[paste] Blocked paste at root-level selection — this is a Lexical edge case, not a user error');
           event.preventDefault();

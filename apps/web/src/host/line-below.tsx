@@ -2,10 +2,13 @@
 // in the empty space under it, or the end-of-note key (Ctrl+End, or Cmd+ArrowDown on a Mac), puts the caret past the
 // table at the note's end, where an ArrowDown out of the table's last row also leaves it: the next key she types starts
 // a line there. Nothing is written until she types. While the caret waits there, the editor shows it on an empty
-// line under the table (styles.css, LINE_BELOW_ATTR).
+// line under the table (line-below.css, LINE_BELOW_ATTR). A paste there lands on a new line under the table.
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $isTableNode } from '@lexical/table';
-import { $addUpdateTag, $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, KEY_DOWN_COMMAND, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor } from 'lexical';
+import {
+  $addUpdateTag, $createParagraphNode, $getRoot, $getSelection, $isRangeSelection, $onUpdate, COMMAND_PRIORITY_HIGH, KEY_DOWN_COMMAND,
+  SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor,
+} from 'lexical';
 import { useEffect } from 'react';
 
 export const LINE_BELOW_ATTR = 'data-line-below';
@@ -20,18 +23,35 @@ function $atLineBelow(): boolean {
   return selection.anchor.key === root.getKey() && selection.anchor.offset === root.getChildrenSize() && $lastIsTable();
 }
 
-/** Puts the caret past the note's last table; false when the note does not end with one. */
+/** In an update: puts the caret past the note's last table; false when the note does not end with one. */
+function $placeLineBelow(): boolean {
+  if (!$lastIsTable()) return false;
+  $addUpdateTag(SKIP_SCROLL_INTO_VIEW_TAG);
+  const end = $getRoot().getChildrenSize();
+  $getRoot().select(end, end);
+  return true;
+}
+
+/** Puts the caret past the note's last table, from outside an update (a click); false when the note does not end with one. */
 export function placeLineBelow(editor: LexicalEditor): boolean {
   let placed = false;
   editor.update(() => {
-    if (!$lastIsTable()) return;
-    $addUpdateTag(SKIP_SCROLL_INTO_VIEW_TAG);
-    const end = $getRoot().getChildrenSize();
-    $getRoot().select(end, end);
-    placed = true;
+    placed = $placeLineBelow();
   }, { discrete: true });
   if (placed) editor.getRootElement()?.focus({ preventScroll: true });
   return placed;
+}
+
+/**
+ * In a paste's update: when the caret waits past the last table, makes the line it shows and puts the caret in it, so
+ * the paste lands there as on any line; false otherwise.
+ */
+export function $openLineBelow(): boolean {
+  if (!$atLineBelow()) return false;
+  const line = $createParagraphNode();
+  $getRoot().append(line);
+  line.select();
+  return true;
 }
 
 /** A click or tap at `clientY`: under the note's last block, when that block is a table, the caret goes past it. */
@@ -67,8 +87,11 @@ export function LineBelowPlugin(): null {
     });
     const stopUpdate = editor.registerUpdateListener(mark);
     const stopKey = editor.registerCommand(KEY_DOWN_COMMAND, (event) => {
-      if (!isEndOfNote(event) || !placeLineBelow(editor)) return false;
+      // A command runs inside an update, where editor.update would only queue: place the caret in this one.
+      if (!isEndOfNote(event) || !$placeLineBelow()) return false;
       event.preventDefault();
+      // The table can run on for screens: once the caret is in, bring the line under it into view.
+      $onUpdate(() => editor.getRootElement()?.scrollIntoView({ block: 'end', inline: 'nearest' }));
       return true;
     }, COMMAND_PRIORITY_HIGH);
     return () => {

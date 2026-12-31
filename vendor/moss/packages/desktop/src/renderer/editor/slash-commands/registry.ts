@@ -240,8 +240,8 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
 
         // Create a 3x3 table with header row
         const table = $createTableNode();
-        // moss-multi seam: sheet-table: empty column titles and one empty row
-        const sheet = isSheetEditor(editor);
+        // moss-multi seam: sheet-table: a board's table (top level on a Sheet) has empty column titles and one empty row
+        const sheet = isSheetEditor(editor) && topLevelElement.getParent() === $getRoot();
 
         // Header row
         const headerRow = $createTableRowNode();
