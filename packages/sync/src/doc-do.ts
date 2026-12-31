@@ -1730,7 +1730,9 @@ export class DocDO extends YServer<SyncEnv> {
       }
       // A trash holds the doc closed to every write (A§8), and a settled one leaves it deleted.
       if (holdsOf(store).size > 0 || store.meta('deleted') === '1') return { ok: false, status: 404, error: 'trashed' };
-      return write(store, comments);
+      const result = write(store, comments);
+      if (result.ok) this.#projections?.commented();
+      return result;
     });
   }
 
@@ -2238,6 +2240,7 @@ export class DocDO extends YServer<SyncEnv> {
             const placed = plan.length ? this.#placeComments(plan, split, reviewer.id, exported) : { wrote: 0, created: [] };
             created = placed.created;
             landed.changed = outcome.changed || placed.wrote > 0;
+            if (placed.wrote > 0) this.#projections?.commented();
           } else {
             landed.changed = outcome.changed;
           }

@@ -1,0 +1,1 @@
+ALTER TABLE `docs` ADD `comments_at` integer;
