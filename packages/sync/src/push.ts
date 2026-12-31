@@ -148,7 +148,13 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
   const children = (node: SerializedNode) => (childrenOf(node) ?? []).map(fullOf);
   const reimportedChildren = reimported.map(children);
   const targetChildren = target.map(children);
+  // Each cell summed up, and each row's text, once.
+  const summaries = (node: SerializedNode) => (childrenOf(node) ?? []).map((cell) => cellSummary(cell));
+  const reimportedSummaries = reimported.map(summaries);
+  const targetSummaries = target.map(summaries);
   const text = (node: SerializedNode): string => (typeof node.text === 'string' ? node.text : (childrenOf(node) ?? []).map(text).join(''));
+  const reimportedText = reimported.map(text);
+  const targetText = target.map(text);
   // A row's cells follow the table's columns (a column added or removed takes its cell in every row), paired as the
   // doc pairs them (pairColumns).
   const rows = (nodes: SerializedNode[]) => nodes.filter((node) => node.type === 'tablerow').map((row) => (childrenOf(row) ?? []).map(cellInfo));
@@ -156,11 +162,11 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
   const shared = (i: number, j: number): number => {
     const own = reimportedChildren[i]!;
     const to = targetChildren[j]!;
-    const was = childrenOf(reimported[i]!)!;
-    const now = childrenOf(target[j]!)!;
+    const was = reimportedSummaries[i]!;
+    const now = targetSummaries[j]!;
     let score = 0;
     if (columns && own.length === columns.live && to.length === columns.target) {
-      for (const [t, l] of columns.map) score += cellLikeness(cellSummary(was[l]!), cellSummary(now[t]!), own[l] === to[t]);
+      for (const [t, l] of columns.map) score += cellLikeness(was[l]!, now[t]!, own[l] === to[t]);
       return score;
     }
     const left = [...own];
@@ -168,15 +174,14 @@ function keepCells(live: SerializedNode[], reimported: SerializedNode[], target:
       const at = left.indexOf(child);
       if (at < 0) return;
       left.splice(at, 1);
-      const summary = cellSummary(now[t]!);
-      score += cellLikeness(summary, summary, true);
+      score += cellLikeness(now[t]!, now[t]!, true);
     });
     return score;
   };
   const weight = (i: number, j: number): number => {
     // Kept whole first, then by its pictures, then by the cells it kept, then by place (as the doc pairs them).
     if (reimportedSigs[i] === targetSigs[j]) return 1e9;
-    let w = 1 + shared(i, j) + 0.1 * likeness(text(reimported[i]!), text(target[j]!));
+    let w = 1 + shared(i, j) + 0.1 * likeness(reimportedText[i]!, targetText[j]!);
     for (const file of pictures[i]!) if (targetPictures[j]!.has(file)) w += 1e6;
     return w;
   };
