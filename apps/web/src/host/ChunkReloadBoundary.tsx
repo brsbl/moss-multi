@@ -49,6 +49,14 @@ export function reportChunkFailure(message: string, error: unknown): void {
   if (!leaving()) console.error(message, error);
 }
 
+/**
+ * The page's `unhandledrejection`: an import the page's leave cut off whose caller does not catch it is the leave's,
+ * not an error, so it is not reported (WebKit reports it as a page error as the page goes).
+ */
+export function quietLeftImport(event: Pick<PromiseRejectionEvent, 'reason' | 'preventDefault'>): void {
+  if (leaving() && isChunkLoadError(event.reason)) event.preventDefault();
+}
+
 /** The root's `onCaughtError`: React's own log of an error a boundary caught, without a chunk the page's leave cut off. */
 export function logCaughtError(error: unknown): void {
   if (!(leaving() && isChunkLoadError(error))) console.error(error);
