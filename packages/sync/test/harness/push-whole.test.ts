@@ -58,13 +58,41 @@ function move(text: string, from: string, before: string): string {
 }
 
 describe('a push against the note as it is lands whole', () => {
-  it('moves a section that holds a comment: the note reads as pushed, the note before is a version, the comment is orphaned', async () => {
+  it('moves a section that holds a comment: the note reads as pushed, the note before is a version, the comment moves with it', async () => {
     const doc = await note();
     const next = move(doc.created, 'Charlie', 'Alpha');
     expect(await doc.push(doc.created, next)).toMatchObject({ ok: true, failedHunks: [] });
     expect(await doc.now()).toBe(next);
     expect(await doc.kept(doc.created), 'the note as it was is a version').toBe(true);
+    expect(await doc.comment()).toEqual([{ text: 'a comment', status: 'anchored' }]);
+  });
+
+  it('a comment in a moved block that was reworded detaches', async () => {
+    const doc = await note();
+    const next = move(doc.created, 'Charlie', 'Alpha').replace('Charlie has a', 'Charlie now has a');
+    expect(await doc.push(doc.created, next)).toMatchObject({ ok: true });
+    expect(await doc.now()).toBe(next);
     expect(await doc.comment()).toEqual([{ text: 'a comment', status: 'orphaned' }]);
+  });
+
+  it('a section moved past two others, unchanged, keeps its two comments and its picture comment on the same words and picture', async () => {
+    const echo = '## Echo\n\nEcho opens on %%m:e1:start%%the first words%%m:e1:end%% here.\n\n%%m:e2:start%%\n![The site](assets/site.png)\n%%m:e2:end%%\n\nEcho closes on %%m:e3:start%%the last words%%m:e3:end%% there.';
+    const markdown = [section('Alpha', 2), section('Bravo', 2), echo].join('\n\n');
+    const sidecar = Object.fromEntries(['e1', 'e2', 'e3'].map((id) => [id, { ...SIDECAR.c1, text: id }]));
+    const opened = await start(openDoc());
+    const created = await opened.dobj.create({ folderId: 'f', ownerId: 'ada', author: 'ada', markdown, comments: sidecar });
+    const quotes = async () => {
+      const listed = await opened.dobj.listComments(OWNER);
+      return Object.fromEntries(('comments' in listed ? listed.comments : []).map((c) => [c.text, { status: c.status, quote: c.quote, picture: (c as { picture?: { src: string } }).picture?.src ?? null }]));
+    };
+    const was = await quotes();
+    expect(Object.values(was).every((c) => c.status === 'anchored')).toBe(true);
+    const next = move(created, 'Echo', 'Alpha');
+    expect(next.indexOf('## Echo')).toBeLessThan(next.indexOf('## Alpha'));
+    expect(await opened.dobj.push({ newText: next, baseHash: await sha256Hex(created), baseText: created, force: false, suggest: false, reviewer: { id: 'agent-1', role: 'editor' } })).toMatchObject({ ok: true, failedHunks: [] });
+    expect(await opened.dobj.exportMarkdown()).toBe(next);
+    expect(await quotes()).toEqual(was);
+    expect(was.e2!.picture).toBe('assets/site.png');
   });
 
   it('moves a section across a code block and a table; a comment elsewhere keeps its place', async () => {

@@ -30,6 +30,7 @@ import { AckCoalescer, DocStore, PERSISTENCE } from './doc/persistence.ts';
 import {
   coerceSidecar, COMMENT_STATE_SHARE, COMMENTS_PER_DOC, DocComments, listComments, type CommentCreate, type CommentDeleteScope, type CommentListing, type CommentResult,
   type CommentSource,
+ type MovedBefore,
 } from './doc/comments.ts';
 import { d1Projections, Projections, type ProjectionTarget } from './doc/projections.ts';
 import { handleSuggest, SqlLeases, SuggestIngest, type NoteLimit, type RecordGrowth, type Suggester } from './doc/suggest.ts';
@@ -2175,7 +2176,7 @@ export class DocDO extends YServer<SyncEnv> {
     let before: Prepared | undefined;
     let kept = false;
     // Each comment's block before a push that moves blocks, so one carried into another block detaches.
-    let blocks: Map<string, string> | undefined;
+    let blocks: MovedBefore | undefined;
     const verdict = await this.#review(input, input.suggest ? 'suggester' : 'editor', (reviewer): PushVerdict => {
       const ops = this.#ops;
       if (input.opId && ops) {
@@ -2223,7 +2224,7 @@ export class DocDO extends YServer<SyncEnv> {
           if (supplied !== null) bases.put(input.baseHash, supplied);
           landed.changed = outcome.changed;
           if (outcome.changed) {
-            if (blocks) this.#comments?.detachMoved(blocks);
+            if (blocks) this.#comments?.followMoved(blocks);
             this.#comments?.flush();
             this.#projections?.touch();
             this.#removals?.log.changed(reviewer.id, Date.now());
