@@ -12,11 +12,18 @@ import * as mentions from './comment-mentions.tsx';
 import * as reactions from './comment-reactions.tsx';
 
 const standIns = {
-  adapter: { module: adapter as Record<string, unknown>, file: 'comments-adapter.ts' },
-  CommentOnlyTools: { module: onlyTools as Record<string, unknown>, file: 'comment-only-tools.tsx' },
-  mentions: { module: mentions as Record<string, unknown>, file: 'comment-mentions.tsx' },
-  Reactions: { module: reactions as Record<string, unknown>, file: 'comment-reactions.tsx' },
+  adapter: { module: adapter as Record<string, unknown>, original: 'adapter.ts', file: 'comments-adapter.ts' },
+  CommentOnlyTools: { module: onlyTools as Record<string, unknown>, original: 'CommentOnlyTools.tsx', file: 'comment-only-tools.tsx' },
+  mentions: { module: mentions as Record<string, unknown>, original: 'mentions.tsx', file: 'comment-mentions.tsx' },
+  Reactions: { module: reactions as Record<string, unknown>, original: 'Reactions.tsx', file: 'comment-reactions.tsx' },
 } as const;
+
+/** packages/protocol's contract, read from its source: this package does not depend on it. */
+function contractAttr(name: string): string {
+  const value = new RegExp(`export const ${name} = '([^']+)'`).exec(readFileSync('packages/protocol/src/dom-contract.ts', 'utf8'))?.[1];
+  if (!value) throw new Error(`dom-contract has no ${name}`);
+  return value;
+}
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -47,16 +54,20 @@ function imported(): Map<string, Set<string>> {
 describe("the editor's stand-ins for shared-note comments", () => {
   it('are what the editor bundle maps each host comment module to', () => {
     const config = readFileSync('packages/editor/vite.config.ts', 'utf8');
-    for (const [name, { file }] of Object.entries(standIns)) {
-      expect(config, name).toContain(`apps/web/src/host/comments/${name}.`);
-      expect(config, name).toContain(`${'$'}{here}src/substitutes/${file}`);
+    for (const [name, { original, file }] of Object.entries(standIns)) {
+      // The whole entry, both paths to their endings: a stand-in mapped from or to the wrong file fails.
+      expect(config, name).toContain(`[\`${'$'}{repoRoot}apps/web/src/host/comments/${original}\`]: \`${'$'}{here}src/substitutes/${file}\`,`);
     }
   });
 
-  it('carry the attributes the shared-note contract names', () => {
-    const contract = readFileSync('packages/protocol/src/dom-contract.ts', 'utf8');
-    expect(contract).toContain("COMMENT_HELD_ATTR = 'data-comment-held'");
-    expect(contract).toContain("KEEPS_THREAD_ATTR = 'data-keeps-thread'");
+  it('keep a thread open for a press inside either attribute the shared-note contract names', () => {
+    for (const name of ['COMMENT_HELD_ATTR', 'KEEPS_THREAD_ATTR']) {
+      const holder = document.createElement('div');
+      holder.setAttribute(contractAttr(name), '');
+      const press = holder.appendChild(document.createElement('button'));
+      expect(adapter.heldControl(press), name).toBe(true);
+    }
+    expect(adapter.heldControl(document.createElement('button')), 'a press outside both').toBe(false);
   });
 
   it('export every name moss imports from the module they stand in for', () => {
@@ -80,14 +91,13 @@ describe("the editor's stand-ins for shared-note comments", () => {
     expect(adapter.useBlockCanComment(editor, false)).toBe(false);
     expect(adapter.carrying('note', 'root', [], () => 7)).toBe(7);
     expect(adapter.draftKeyOf('note', 'root')).toBe('note:root');
-    const held = document.createElement('div');
-    held.setAttribute('data-comment-held', '');
-    held.append(document.createElement('button'));
-    expect(adapter.heldControl(held.firstChild)).toBe(true);
-    expect(adapter.heldControl(document.createElement('button'))).toBe(false);
     expect(mentions.peopleMatching('note', 'a')).toEqual([]);
     expect(mentions.withPeople([], ['moss'])).toEqual(['moss']);
     expect(renderToStaticMarkup(createElement(mentions.MentionScope, { docId: null, children: 'composer' }))).toBe('composer');
+    // The composers under a scope learn its note, as with the real one, and still find nobody to name.
+    const Composer = () => `note ${mentions.useMentionDoc()}, people ${mentions.peopleMatching(mentions.useMentionDoc(), 'a').length}`;
+    expect(renderToStaticMarkup(createElement(mentions.MentionScope, { docId: 'note-1', children: createElement(Composer) }))).toBe('note note-1, people 0');
+    expect(renderToStaticMarkup(createElement(Composer)), 'outside a comment').toBe('note null, people 0');
     expect(renderToStaticMarkup(createElement(onlyTools.CommentOnlyTools, { noteId: 'note' }))).toBe('');
     expect(renderToStaticMarkup(createElement(reactions.AddReaction, { noteId: 'note', comment: { id: 'c' } }))).toBe('');
   });
