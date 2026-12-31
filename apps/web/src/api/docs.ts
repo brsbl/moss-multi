@@ -205,6 +205,8 @@ async function createDoc(request: Request, env: DocsEnv): Promise<Response> {
     // `content`: the created revision's export, the base the CLI adopts a file against (A§17).
     return async () => (await stub).create({ folderId: target.folderId, ownerId: target.ownerUserId, ...(title ? { title } : {}),
       ...(markdown !== undefined ? { markdown } : {}), ...(opId !== undefined ? { opId } : {}),
+      // A new Sheet from "+ Note" opens with an empty line above its table (docs/design/sheet-page.md).
+      ...(markdown !== undefined && body.intro === true ? { intro: true } : {}),
       ...(sidecar !== undefined ? { comments: sidecar as Record<string, unknown>, author: principal.id } : {}) });
   };
   if (docId !== undefined) {

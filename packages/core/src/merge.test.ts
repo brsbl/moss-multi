@@ -99,6 +99,53 @@ describe('the degenerate guard holds a drifted merge to the doc as well as the b
   });
 });
 
+// A board of pictures is a table whose every row is one line: a note added under every picture changes every line by
+// long insertions, too dense for one character diff of them all. Read as replacing them, the push would delete nearly the
+// whole file and be refused; it is compared line by line instead, so it lands. A push that does delete most of a board
+// is still refused.
+describe('a note added under every picture of a board is no deletion @p:agt-1 @p:note-8', () => {
+  const board = (rows: number, note: (id: string) => string) => ['---\npage: sheet\n---', '| Picture | Picture | Picture |', '| --- | --- | --- |',
+    ...Array.from({ length: rows }, (_, r) => `| ${[0, 1, 2].map((c) => {
+      const id = String(r * 3 + c + 1).padStart(2, '0');
+      return `![p${id}.jpg](assets/p${id}.jpg)${note(id)}`;
+    }).join(' | ')} |`)].join('\n');
+  const NOTES = {
+    short: (id: string) => `\\n\\nSource: shop.example/coat-${id}\\n\\nNote: warm wool, long`,
+    long: (id: string) => `\\n\\nSource: https://shop.example.com/products/long-wool-coat-${id}?ref=board\\n\\nNote: warm wool, long cut, the collar she liked, dark brown buttons`,
+  };
+  const base = board(24, () => '');
+  for (const [kind, note] of Object.entries(NOTES)) {
+    it(`lands a ${kind} source and note under all 72 pictures in one push, drifted or not`, () => {
+      const next = board(24, note);
+      const landed = computeMergedTarget(base, base, next, { refuseDegenerate: true });
+      expect(landed.degenerate).toBe(false);
+      expect(landed.deletedRatio, 'nothing is deleted').toBe(0);
+      expect(landed.target).toBe(next);
+      // She adds a section meanwhile: both land.
+      const current = `${base}\n\n## Shoes`;
+      const merged = computeMergedTarget(current, base, next, { refuseDegenerate: true });
+      expect(merged.degenerate).toBe(false);
+      expect(merged.failedHunks).toEqual([]);
+      expect(merged.target).toBe(`${next}\n\n## Shoes`);
+    });
+  }
+
+  it('other writing keeps the character diff: the same change to every line of prose is one replacement, as before', () => {
+    const prose = (note: boolean) => Array.from({ length: 24 }, (_, r) => [0, 1, 2].map((c) => {
+      const id = String(r * 3 + c + 1).padStart(2, '0');
+      return `Coat ${id} in wool${note ? `, source shop.example/coat-${id}, note warm, long` : ''}`;
+    }).join('. ')).join('\n');
+    const landed = computeMergedTarget(prose(false), prose(false), prose(true));
+    expect(landed.deletedRatio, 'read as replacing the lines').toBeGreaterThan(0.9);
+  });
+
+  it('still refuses a push that deletes most of the board', () => {
+    const refused = computeMergedTarget(base, base, board(3, () => ''), { refuseDegenerate: true });
+    expect(refused.degenerate).toBe(true);
+    expect(refused.target, 'the board stays').toBe(base);
+  });
+});
+
 describe('computeMergedTarget runs in linear time on pushed text up to the 2 MB push cap @p:agt-1', () => {
   const CAP = 2 * 1024 * 1024;
   /** Adversarial pushes: runs of one character, which a backtracking regex rescans from every position. */

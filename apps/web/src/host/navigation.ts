@@ -20,6 +20,12 @@ export function leaveTo(href: string): void {
   window.location.replace(platform.address.page(href));
 }
 
+/** Opens `href` as a new history entry, so Back returns to the page that was left. */
+function goTo(href: string): void {
+  allowUnload();
+  window.location.assign(platform.address.page(href));
+}
+
 export function reloadDocument(): void {
   allowUnload();
   window.location.reload();
@@ -30,13 +36,14 @@ const ACK_WAIT_MS = 5_000;
 export const LEAVE_UNSYNCED = 'Your latest edits haven’t synced yet, so this page stayed open. Try again in a moment.';
 
 /** Leaves for `href` once every edit in the tab is acked; while any is not, the page stays and says why. True once
- * the leave has started. */
-export async function departTo(href: string): Promise<boolean> {
+ * the leave has started. `keepBack` leaves as a link does, so Back returns here. */
+export async function departTo(href: string, { keepBack = false } = {}): Promise<boolean> {
   const guard = armOpeningGuard('Opening…');
   if (unsavedHere() === 'unacked') await waitForAllAcked(ACK_WAIT_MS);
   // Decided after the wait: a suggestion refused during it offers its text back, which lives only in this page.
   if (unsavedHere() === null) {
-    leaveTo(href);
+    if (keepBack) goTo(href);
+    else leaveTo(href);
     return true;
   }
   guard.disarm();

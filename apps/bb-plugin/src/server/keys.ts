@@ -11,21 +11,31 @@ export const PAGE_KEY_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
 /** The most page keys kept; the least recently used go first. */
 const PAGE_KEYS_MAX = 200;
 const STORE = 'page-keys';
+/** How stale the stored last uses may get: they are written at most this often. */
+const SAVE_EVERY_MS = 60 * 60 * 1000;
 
 export class PageKeys {
-  #keys: Map<string, number> | null = null;
+  /** Read once: two first loads at once share one read, so neither replaces a key the other minted. */
+  #keys: Promise<Map<string, number>> | null = null;
   #dirty = false;
+  /** When the keys were last written; writes go one after another, each of the keys as they are then. */
+  #savedAt = 0;
+  #saving: Promise<void> = Promise.resolve();
   constructor(private readonly kv: PluginKvStorage, private readonly now = () => Date.now()) {}
 
-  async #load(): Promise<Map<string, number>> {
-    this.#keys ??= new Map(Object.entries((await this.kv.get<Record<string, number>>(STORE)) ?? {}));
+  #load(): Promise<Map<string, number>> {
+    this.#keys ??= this.kv.get<Record<string, number>>(STORE).then((stored) => new Map(Object.entries(stored ?? {})));
     return this.#keys;
   }
 
-  async #save(): Promise<void> {
-    if (!this.#dirty || !this.#keys) return;
-    this.#dirty = false;
-    await this.kv.set(STORE, Object.fromEntries(this.#keys));
+  #save(): Promise<void> {
+    this.#saving = this.#saving.catch(() => undefined).then(async () => {
+      if (!this.#dirty || !this.#keys) return;
+      this.#dirty = false;
+      this.#savedAt = this.now();
+      await this.kv.set(STORE, Object.fromEntries(await this.#keys));
+    });
+    return this.#saving;
   }
 
   async mint(): Promise<string> {
@@ -51,16 +61,17 @@ export class PageKeys {
       await this.#save();
       return false;
     }
-    // Used: it moves to the back, and is written at most once an hour.
+    // Used: it moves to the back. Uses are written at most once an hour, so a page in use never goes stale on disk.
     keys.delete(id);
     keys.set(id, now);
-    if (now - seen > 60 * 60 * 1000) { this.#dirty = true; await this.#save(); }
+    this.#dirty = true;
+    if (now - this.#savedAt > SAVE_EVERY_MS) await this.#save();
     return true;
   }
 
   /** Signing out ends every page's key: each page loads again. */
   async clear(): Promise<void> {
-    this.#keys = new Map();
+    this.#keys = Promise.resolve(new Map());
     this.#dirty = true;
     await this.#save();
   }
@@ -71,6 +82,11 @@ export const TICKET_MS = 20_000;
 export class Tickets {
   readonly #tickets = new Map<string, { path: string; expires: number }>();
   constructor(private readonly now = () => Date.now()) {}
+
+  /** The session ended: no ticket issued for it admits a socket. */
+  clear(): void {
+    this.#tickets.clear();
+  }
 
   issue(path: string): string {
     const now = this.now();

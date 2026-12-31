@@ -40,3 +40,27 @@ it('passes the site\'s messages to the page, and closes for a retry on one past 
   expect(sites[0].close).toHaveBeenCalled();
   vi.unstubAllGlobals();
 });
+
+it('counts the message being sent against the cap on what the site has not read', () => {
+  const sites: { readyState: number; bufferedAmount: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = [];
+  vi.stubGlobal('WebSocket', class {
+    readyState = 1;
+    bufferedAmount = 0;
+    send = vi.fn();
+    close = vi.fn();
+    constructor() {
+      sites.push(this as never);
+    }
+  });
+  const page = { send: vi.fn(), close: vi.fn(), readyState: 1 } satisfies PluginSocket;
+  const handlers = relay('ws://moss.example/parties/doc-d-o/d1', {}, () => undefined);
+  handlers.onOpen?.(page);
+  sites[0].bufferedAmount = QUEUE_BYTES - 10;
+  void handlers.onMessage?.(page, new Uint8Array(10));
+  expect(sites[0].send, 'exactly at the cap').toHaveBeenCalledTimes(1);
+  sites[0].bufferedAmount = QUEUE_BYTES - 10;
+  void handlers.onMessage?.(page, new Uint8Array(11));
+  expect(sites[0].send, 'one byte over').toHaveBeenCalledTimes(1);
+  expect(page.close).toHaveBeenCalledWith(RETRY, 'backlog');
+  vi.unstubAllGlobals();
+});

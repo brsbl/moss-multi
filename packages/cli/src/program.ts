@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { ASSET_DIR } from '@moss-multi/protocol/media';
+import { parseAreaArg } from '@moss-multi/protocol/picture-area';
 import type { PushRequest, PushResponse } from '@moss-multi/protocol/push';
 import { TRASH_COPY, TRASHED_ACTION } from '@moss-multi/protocol/retention';
 import { createApi, pushRefusal, type Api } from './api.ts';
@@ -93,7 +94,10 @@ export const USAGE = `moss-multi: pull, push and manage moss-multi notes from a 
   comments <doc> [--json]                      the doc's comment threads
   suggestions <doc> [--json]                   the doc's open suggestions
   snapshot <doc> <name>                        save a named version
-  comment <doc> <text> (--quote <text> | --reply <comment id>)
+  comment <doc> <text> (--quote <text> | --reply <comment id> | --picture <src> | --area <x,y,w,h>)
+                                               --picture comments on the picture with that source, --area on
+                                               part of it, each 0 to 1 from its top-left; --area alone needs the
+                                               note to hold one picture
   share <doc> <email | agent id> [--role view|comment|suggest|edit]
   --version                                    the version and the commit it was built from
 
@@ -696,7 +700,17 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
         const state = [comment.resolved ? 'resolved' : '', comment.status === 'orphaned' ? 'detached' : ''].filter(Boolean).join(', ');
         const head = `${comment.parentId ? '  ↳ ' : ''}${f(comment.id)}  ${f(comment.author.name)}${comment.author.type === 'agent' ? ' (agent)' : ''}`;
         line(`${head}: ${f(readable(comment.text))}${state ? `  (${state})` : ''}`);
-        if (!comment.parentId && comment.quote) line(`    on "${f(comment.quote)}"`);
+        if (!comment.parentId && comment.picture) {
+          const area = comment.area ? ` area ${[comment.area.x, comment.area.y, comment.area.w, comment.area.h].join(',')}` : '';
+          const alt = comment.picture.alt ? ` "${f(comment.picture.alt)}"` : '';
+          // The note holds copies of this picture: which one, in reading order.
+          const copy = comment.picture.copies ? ` (${comment.picture.copy} of ${comment.picture.copies})` : '';
+          line(`    on picture ${f(comment.picture.src)}${alt}${copy}${area}${comment.pictureChanged ? '  (picture changed)' : ''}`);
+        } else if (!comment.parentId && comment.pictureLabel !== undefined) {
+          // Detached from its picture (cut, moved or deleted): the picture's name and the part, never an empty quote.
+          const area = comment.area ? ` area ${[comment.area.x, comment.area.y, comment.area.w, comment.area.h].join(',')}` : '';
+          line(`    was on picture "${f(comment.pictureLabel)}"${area}`);
+        } else if (!comment.parentId && comment.quote) line(`    on "${f(comment.quote)}"`);
       }
     },
 
@@ -713,16 +727,24 @@ export async function runCli(args: string[], deps: ProgramDeps = {}): Promise<nu
     },
 
     async comment(rest) {
-      const parsed = parseArgs(rest, [], ['quote', 'reply']);
-      const usage = 'comment <doc> <text> (--quote <text> | --reply <comment id>)';
+      const parsed = parseArgs(rest, [], ['quote', 'reply', 'picture', 'area']);
+      const usage = 'comment <doc> <text> (--quote <text> | --reply <comment id> | --picture <src> | --area <x,y,w,h>)';
       const [ref, text] = arity(parsed, 2, 2, usage);
       const quote = value(parsed, 'quote');
       const reply = value(parsed, 'reply');
-      if ((quote === undefined) === (reply === undefined)) throw new CliError(1, `usage: moss-multi ${usage}`);
+      const picture = value(parsed, 'picture');
+      const areaArg = value(parsed, 'area');
+      const onPicture = picture !== undefined || areaArg !== undefined;
+      if ([quote !== undefined, reply !== undefined, onPicture].filter(Boolean).length !== 1) throw new CliError(1, `usage: moss-multi ${usage}`);
+      const area = areaArg === undefined ? undefined : parseAreaArg(areaArg);
+      if (area === null) throw new CliError(1, '--area is x,y,w,h, each from 0 to 1 of the picture from its top-left, inside the picture');
       const client = api();
       const id = randomBytes(12).toString('base64url');
       const comment = await client.comment(await resolveDocId(client, ref), {
-        id, text, ...(quote !== undefined ? { anchor: { quote } } : { parentId: reply }),
+        id,
+        text,
+        ...(quote !== undefined ? { anchor: { quote } } : onPicture ? { anchor: { kind: 'block' as const, picture: picture ?? '' } } : { parentId: reply }),
+        ...(area ? { area } : {}),
       });
       line(f(comment.id));
     },

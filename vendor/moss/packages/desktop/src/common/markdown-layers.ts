@@ -2,6 +2,8 @@
 import jsYaml from 'js-yaml';
 import { extractLeadingH1 } from './markdown-utils';
 import { commentMarkersOf, removeCommentMarkers } from './comment-markers';
+// moss-multi seam: colon-values (deviation 49): the server's repair rule for a colon value
+import { quoteColonValues } from '@moss-multi/host/colon-values';
 
 // ---------------------------------------------------------------------------
 // Frontmatter
@@ -75,34 +77,7 @@ function loadWithinBudget(yaml: string): unknown {
 // moss-multi seam: colon-values (deviation 49): a `key: value` line whose plain value holds ": " is not valid YAML, though
 // agents write it often ("description: How it's made: specs first"). A block that does not load is read again with
 // each such line that does not load by itself as one quoted string, so its properties show and the others keep their
-// YAML; packages/core/src/frontmatter.ts reads it the same way.
-const PLAIN_KEY = /^[A-Za-z0-9_][\w .-]*$/;
-const PLAIN_START = /^[^"'[{|>&*!%@`#]/;
-/** Whether one `key: value` line is YAML by itself. */
-function loadsAlone(line: string): boolean {
-  try {
-    jsYaml.load(line);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function quoteColonValues(yaml: string): string | null {
-  let changed = false;
-  const lines = yaml.split('\n').map((line) => {
-    const cr = line.endsWith('\r') ? '\r' : '';
-    const body = cr ? line.slice(0, -1) : line;
-    const colon = body.indexOf(': ');
-    if (colon <= 0 || !PLAIN_KEY.test(body.slice(0, colon))) return line;
-    const value = body.slice(colon + 2).trim();
-    // Only a line that is broken on its own: "published: false # old: true" is YAML as it stands.
-    if (!value.includes(': ') || !PLAIN_START.test(value) || loadsAlone(body)) return line;
-    changed = true;
-    return `${body.slice(0, colon)}: ${JSON.stringify(value)}${cr}`;
-  });
-  return changed ? lines.join('\n') : null;
-}
+// YAML; packages/core/src/colon-values.ts holds the rule, and the server's properties read a block with it too.
 function loadLenient(yaml: string): unknown {
   try {
     return loadWithinBudget(yaml);
@@ -197,6 +172,33 @@ export interface CommentMetadata {
   imageUrls?: string[];
   resolvedAt?: number;
   resolvedBy?: 'user' | 'agent' | 'external';
+  // moss-multi seam: picture-areas (comments.md §15): the part of a picture a comment covers and the picture's name,
+  // which moss-multi writes into comments.json; a save keeps them as they are.
+  area?: CommentArea;
+  pictureLabel?: string;
+}
+
+// moss-multi seam: picture-areas: a part in 0 to 1 of the picture, and the key of the picture it was drawn on.
+export interface CommentArea {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  picture?: string;
+}
+
+// moss-multi seam: picture-areas: a comment's part and picture name, kept verbatim when they have their types.
+function pictureFields(raw: Record<string, unknown>): Pick<CommentMetadata, 'area' | 'pictureLabel'> {
+  const area = raw.area as Record<string, unknown> | null | undefined;
+  const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+  const kept =
+    area && typeof area === 'object' && !Array.isArray(area) && finite(area.x) && finite(area.y) && finite(area.w) && finite(area.h)
+      ? { x: area.x, y: area.y, w: area.w, h: area.h, ...(typeof area.picture === 'string' ? { picture: area.picture } : {}) }
+      : undefined;
+  return {
+    ...(kept ? { area: kept } : {}),
+    ...(typeof raw.pictureLabel === 'string' ? { pictureLabel: raw.pictureLabel } : {}),
+  };
 }
 
 export type CommentMetadataMap = Record<string, CommentMetadata>;
@@ -258,7 +260,8 @@ export function coerceCommentMetadataMap(value: unknown): CommentMetadataMap {
       ...(typeof raw.imageUrl === 'string' ? { imageUrl: raw.imageUrl } : {}),
       ...(imageUrls && imageUrls.length > 0 ? { imageUrls } : {}),
       ...(typeof raw.resolvedAt === 'number' && Number.isFinite(raw.resolvedAt) ? { resolvedAt: raw.resolvedAt } : {}),
-      ...(resolvedBy ? { resolvedBy } : {})
+      ...(resolvedBy ? { resolvedBy } : {}),
+      ...pictureFields(raw) // moss-multi seam: picture-areas
     };
   }
 
@@ -352,7 +355,8 @@ export function parseStrictCommentMetadataJson(jsonText: string): CommentMetadat
         ? { imageUrls: raw.imageUrls as string[] }
         : {}),
       ...(typeof raw.resolvedAt === 'number' ? { resolvedAt: raw.resolvedAt } : {}),
-      ...(raw.resolvedBy ? { resolvedBy: raw.resolvedBy as CommentMetadata['resolvedBy'] } : {})
+      ...(raw.resolvedBy ? { resolvedBy: raw.resolvedBy as CommentMetadata['resolvedBy'] } : {}),
+      ...pictureFields(raw as Record<string, unknown>) // moss-multi seam: picture-areas
     };
   }
 

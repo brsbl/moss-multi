@@ -193,6 +193,9 @@ test('j15-comments: a commenter comments on code, chart, canvas and image blocks
     await expect(block.getByRole('button', { name: /^(Edit|Draw|Delete|Fullscreen)$/ }), `${type}: but no body edit`).toHaveCount(0);
     // The read-only body is aria-disabled, so the click is forced, as a person's click lands regardless.
     await button.click({ force: true });
+    // With the picture-areas switch off, as it is by default, Add comment on a picture opens the box at once, for the
+    // whole picture; j15-picture-areas turns it on and picks parts (comments.md §15).
+    if (type === 'image') await expect(block.locator('[data-picture-area-pick]'), 'image: no part to pick with the switch off').toHaveCount(0);
     const composer = cara.page.getByRole('dialog', { name: 'Add comment' });
     await expect(composer, `${type}: the block composer opens`).toBeVisible();
     await expect(composer.getByRole('textbox').first()).toBeFocused();

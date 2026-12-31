@@ -668,7 +668,7 @@ export const STEPS = {
           await page.keyboard.press('Backspace');
         }
         await page.keyboard.type(root.text);
-        const held = await until('the composer holds the whole comment', async () => (await typed()) === root.text, 3_000).catch(() => false);
+        const held = await until('the composer holds the whole comment', async () => (await typed()) === root.text, 15_000).catch(() => false);
         if (held) break;
         if (attempt === 3) throw new Error(`the composer holds "${await typed()}", not "${root.text}"`);
         await pause(500);

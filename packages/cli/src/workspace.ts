@@ -103,23 +103,54 @@ export interface MediaRef {
   name: string;
 }
 
-const NAME_END = new Set([' ', '\t', '\n', '\r', ')', '>', '"', "'"]);
+/** The longest a name can be: 255 UTF-8 bytes, so 255 characters at most, URL-encoded three times that. */
+const NAME_REACH = 3 * 255;
+/** What opens a link's title after a space: `](assets/a b.png "Title")`. */
+const TITLE_OPEN = new Set(['"', "'", '(']);
+/** The longest media extension with its dot, ".jpeg" and the like, read before a possible end. */
+const EXTENSION_REACH = 8;
+
+/** The name in `text` from `start` if it ends at `end`, or null: a media name, decoded when URL-encoded. */
+function nameAt(text: string, start: number, end: number): string | null {
+  let last = end;
+  while (last > start && (text[last - 1] === ' ' || text[last - 1] === '\t')) last -= 1;
+  // The cheap test first: a media extension just before the end.
+  if (last === start || !mediaTypeOf(text.slice(Math.max(start, last - EXTENSION_REACH), last))) return null;
+  let name = text.slice(start, last);
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    // A stray % stays as it is.
+  }
+  return mediaTypeOf(name) && isAllowedName(name) ? name : null;
+}
 
 /**
- * Where a name with a space ends: moss writes a pasted screenshot's name unbracketed ("Screenshot 2026-11-20 at
- * 8.15.24 PM.png", "Screenshot (1).png"), so a name runs on past its spaces to a close of the destination on its line
- * where all of it is a media name; a ")" inside the name ("(1)") is passed over to the next.
+ * The name a destination starting at `start` holds, and where it ends. moss writes a pasted screenshot's name
+ * unbracketed ("Screenshot 2026-11-20 at 8.15.24 PM.png", "Screenshot (1).png", "Screenshot(1) copy.png"), and a
+ * name can hold an apostrophe ("Sam's photo.png"), so a name runs to the first close of the destination, or the first
+ * title after a space, on its line where all of it is a media name; a ")" inside the name is passed over to the next.
+ * The scan goes no further than a name can be long.
  */
-function spacedEnd(text: string, start: number, end: number, bracketed: boolean): number {
+function destinationName(text: string, start: number, bracketed: boolean): MediaRef | null {
   const close = bracketed ? '>' : ')';
-  for (let at = end; at < text.length && text[at] !== '\n' && text[at] !== '\r'; at += 1) {
-    if (text[at] !== close) continue;
-    let last = at;
-    while (last > end && text[last - 1] === ' ') last -= 1;
-    const run = text.slice(start, last);
-    if (mediaTypeOf(run) && isAllowedName(run)) return last;
+  const reach = Math.min(text.length, start + NAME_REACH);
+  for (let at = start; at <= reach; at += 1) {
+    const char = text[at];
+    const lineEnd = at === text.length || char === '\n' || char === '\r';
+    const ends = lineEnd || char === close || char === '"' ||
+      (!bracketed && (char === ' ' || char === '\t') && TITLE_OPEN.has(text[at + 1] ?? ''));
+    if (ends) {
+      const name = nameAt(text, start, at);
+      if (name !== null) {
+        let end = at;
+        while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
+        return { start, end, name };
+      }
+    }
+    if (lineEnd) break;
   }
-  return end;
+  return null;
 }
 
 /** Every `](assets/<file>)` (or `](./assets/…`, `](<assets/…`) reference to a moss media file in `text`, in order. */
@@ -133,18 +164,11 @@ export function mediaRefs(text: string): MediaRef[] {
     if (text.startsWith('./', i)) i += 2;
     let next = at + 2;
     if (text.startsWith(ASSET_DIR, i)) {
-      const start = i + ASSET_DIR.length;
-      let end = start;
-      while (end < text.length && !NAME_END.has(text[end]!)) end += 1;
-      if (text[end] === ' ') end = spacedEnd(text, start, end, bracketed);
-      next = Math.max(next, end);
-      let name = text.slice(start, end);
-      try {
-        name = decodeURIComponent(name);
-      } catch {
-        // A stray % stays as it is.
+      const ref = destinationName(text, i + ASSET_DIR.length, bracketed);
+      if (ref) {
+        refs.push(ref);
+        next = Math.max(next, ref.end);
       }
-      if (mediaTypeOf(name) && isAllowedName(name)) refs.push({ start, end, name });
     }
     at = text.indexOf('](', next);
   }

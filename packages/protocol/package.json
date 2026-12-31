@@ -11,6 +11,7 @@
     "./html-frame": "./src/html-frame.ts",
     "./limits": "./src/limits.ts",
     "./media": "./src/media.ts",
+    "./picture-area": "./src/picture-area.ts",
     "./presence": "./src/presence.ts",
     "./push": "./src/push.ts",
     "./retention": "./src/retention.ts",

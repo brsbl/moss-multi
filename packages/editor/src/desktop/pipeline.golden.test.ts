@@ -335,3 +335,33 @@ describe('golden fixtures prove something', () => {
     expect(plan.write.rename).toBeNull();
   });
 });
+
+describe('a save keeps the part of a picture a comment covers (comments.md §15) @p:mean-1', () => {
+  it("comments.json keeps each comment's area and picture name through a read, an edit and a save", async () => {
+    const area = { x: 0.25, y: 0.1, w: 0.5, h: 0.3, picture: 'p0123456789abcdef' };
+    const sidecar = {
+      c1: { ...comment('This collar.'), area, pictureLabel: 'Shirt collar' },
+      c2: { ...comment('All of it.'), pictureLabel: 'Coat cuff' },
+    };
+    const volume = seedVolume({
+      name: 'pictures',
+      seeds: [{ segments: ['Notes', 'Projects', 'Plan'], markdown: '# Plan\n\n![Shirt collar](assets/collar.jpg)\n\nWords.\n', meta: meta('Plan'), comments: JSON.stringify(sidecar) }],
+      edit: (read) => state(read, {}),
+    });
+    const host = new MemoryHost({ volume });
+    const read = await editorRead(host);
+    expect(read.commentMetadata.c1).toMatchObject({ area, pictureLabel: 'Shirt collar' });
+    const plan = planSave(read, snapshotOf(state(read as unknown as Read, {
+      pendingContent: '# Plan\n\n![Shirt collar](assets/collar.jpg)\n\nWords, edited.\n',
+      currentCommentMetadata: { ...read.commentMetadata, c2: { ...read.commentMetadata.c2!, text: 'All of it, the cuff.' } },
+    })), { now: NOW });
+    if (plan.kind !== 'write') throw new Error('the edit writes');
+    expect((await host.write(ID, plan.write)).kind).toBe('saved');
+    const written = plan.write.ops.find((op) => op.kind === 'put' && op.file === 'comments');
+    const saved = JSON.parse(written && 'text' in written ? written.text : JSON.stringify(sidecar)) as Record<string, Record<string, unknown>>;
+    expect(saved.c1, 'the part, verbatim').toMatchObject({ area, pictureLabel: 'Shirt collar' });
+    expect(saved.c2).toMatchObject({ text: 'All of it, the cuff.', pictureLabel: 'Coat cuff' });
+    expect(saved.c2).not.toHaveProperty('area');
+  });
+});
+

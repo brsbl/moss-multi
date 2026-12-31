@@ -28,7 +28,7 @@ import { imagesApi } from '../../api/electron';
 import { acquireCommentUiOpenFlag } from '../utils/comment-ui-open-flag';
 import { resolveCanvasCollisionBoundary } from '../utils/canvas-collision-boundary';
 import { MentionScope } from '@moss-multi/host/comments/mentions'; // moss-multi seam: comments (comments.md §12)
-import { submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
+import { draftKeyOf, submitted, useNoteBound } from '@moss-multi/host/comments/adapter'; // moss-multi seam: comments
 
 export interface CommentInputPopoverProps {
   /** Whether the popover is open */
@@ -72,10 +72,10 @@ export function CommentInputPopover({
   const textRef = useRef(text);
   textRef.current = text;
   // moss-multi seam: comments: drafts are kept per note, since a node key or a passage's first 50 characters repeats
-  // across notes and a draft restored in another note would post there
+  // across notes and a draft restored in another note would post there, and on a picture per part (comments.md §15)
   const currentDraftKey = useCallback(() => {
     const key = getDraftKey(store.get(commentInputStateAtom(noteId)));
-    return key ? `${noteId}:${key}` : null;
+    return key ? draftKeyOf(noteId, key) : null;
   }, [noteId, store]);
   const resolvedCollisionBoundary = useMemo(
     () => resolveCanvasCollisionBoundary(collisionBoundary, anchorRect),
