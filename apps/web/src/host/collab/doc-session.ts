@@ -11,7 +11,7 @@ import { STATE_CAP_BYTES } from '@moss-multi/protocol/limits';
 import { SUGGEST_LIMITS, type SuggestReply, type SuggestRequest } from '@moss-multi/protocol/suggest';
 import type { WorkspaceEvent } from '@moss-multi/protocol/workspace';
 import {
-  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeMovesFrame, encodeSyncFrame, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
+  base64ToBytes, CLOSE, closeAction, DOC_LIMIT_NOTICE, encodeMovesFrame, encodeSyncFrame, LEFT_FRAME, PAYLOAD_MESSAGE, type ServerEvent, type WriteRefusalReason,
 } from '@moss-multi/protocol/sync';
 import { attachPayloadDocs, namedPayloadIds, PayloadDocs, PayloadSync } from '@moss-multi/sync/payload-docs';
 import { applyDeletes, deletesUpdate, landedWhole, PasteWatch, rollBackPaste, withoutDeletes, type PasteRecord, type PayloadSpan, type Ranges } from '@moss-multi/sync/paste-rollback';
@@ -653,6 +653,7 @@ export class DocSession {
     // Capture before the provider and Lexical's pagehide listeners clear awareness.
     window.addEventListener('pagehide', this.#onPageHide, true);
     window.addEventListener('pageshow', this.#onPageShow);
+    window.addEventListener('blur', this.#left);
     sessions.add(this);
     byDoc.set(this.doc, this);
     markSession(this, true);
@@ -736,6 +737,7 @@ export class DocSession {
    */
   release(): void {
     if (this.#disposed || this.#lingering) return;
+    this.#left();
     if (!this.#state.unacked || (this.#ended && !retriable(terminalOf(this.docId)))) {
       this.dispose();
       return;
@@ -871,6 +873,7 @@ export class DocSession {
     document.removeEventListener('visibilitychange', this.#onVisibility);
     window.removeEventListener('pagehide', this.#onPageHide, true);
     window.removeEventListener('pageshow', this.#onPageShow);
+    window.removeEventListener('blur', this.#left);
     sessions.delete(this);
     markSession(this, false);
     markUnacked(this, false);
@@ -1266,8 +1269,18 @@ export class DocSession {
     }
   }
 
+  /**
+   * The person left the note: it lost focus, went out of view, or its pane let go. The server announces what this
+   * socket already sent at once (LEFT_FRAME), so a file sync hears of it without waiting for the next touch.
+   */
+  readonly #left = (): void => {
+    const ws = this.provider.ws;
+    if (!this.#disposed && !this.#ended && ws?.readyState === WebSocket.OPEN) this.provider.sendMessage(LEFT_FRAME);
+  };
+
   /** Back in view: the silence clock restarts and a step 1 asks the server for anything missed while hidden. */
   readonly #onVisibility = (): void => {
+    if (document.hidden) this.#left();
     if (document.hidden || this.#paused || this.#disposed) return;
     this.#visibleSince = Date.now();
     const ws = this.provider.ws;
@@ -1276,6 +1289,7 @@ export class DocSession {
 
   /** Heartbeats stop on pagehide so the DO can hibernate, and resume if the page comes back from the cache. */
   readonly #onPageHide = (event: PageTransitionEvent): void => {
+    this.#left();
     if (!this.#paused && event.persisted && !this.#ended && !this.#lingering) this.#pagePresence = this.provider.awareness.getLocalState();
     this.#paused = true;
     this.provider.awareness.setLocalState(null);
