@@ -2313,17 +2313,19 @@ export class DocDO extends YServer<SyncEnv> {
     const files = (base?: string): MossFiles => {
       const moss = this.#mossFiles(base);
       if (!read?.raw.size || !split) return moss;
-      const comments = Object.assign(Object.create(null) as Record<string, Record<string, unknown>>, moss.comments);
-      for (const [id, entry] of read.raw) if (entry && typeof entry === 'object' && !Array.isArray(entry)) comments[id] = entry as Record<string, unknown>;
+      // By id in a Map, answered as an ordinary object built from its entries: an id such as __proto__ stays an own
+      // key, and the answer can cross the Durable Object's call.
+      const comments = new Map<string, Record<string, unknown>>(Object.entries(moss.comments));
+      for (const [id, entry] of read.raw) if (entry && typeof entry === 'object' && !Array.isArray(entry)) comments.set(id, entry as Record<string, unknown>);
       const marked = heldMarkers(moss, split, read.held);
-      if (!marked) return { ...moss, comments };
+      if (!marked) return { ...moss, comments: Object.fromEntries(comments) };
       for (const id of marked.gone) {
-        const entry = comments[id];
+        const entry = comments.get(id);
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
         const quote = typeof entry.quote === 'string' && entry.quote ? entry.quote : marked.quotes.get(id);
-        comments[id] = { ...entry, detached: true, ...(quote ? { quote } : {}) };
+        comments.set(id, { ...entry, detached: true, ...(quote ? { quote } : {}) });
       }
-      return { ...moss, text: marked.text, comments };
+      return { ...moss, text: marked.text, comments: Object.fromEntries(comments) };
     };
     const store = await this.#ready();
     const bases = this.#bases;

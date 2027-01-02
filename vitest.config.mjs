@@ -71,6 +71,18 @@ export default defineConfig({
         },
       },
       {
+        // The real DocDO in workerd, called through a stub as the Worker calls it: what crosses the call is serialized
+        // as in production, where the Node harness passes it by reference.
+        extends: true,
+        plugins: [cloudflareTest({ main: './packages/sync/test/workerd-rpc/doc-worker.ts', miniflare: { compatibilityDate: '2025-09-02', compatibilityFlags: ['nodejs_compat'], durableObjects: { DocDO: { className: 'DocDO', useSQLite: true } } } })],
+        test: {
+          name: 'do-rpc-workerd',
+          include: ['packages/sync/test/workerd-rpc/**/*.test.ts'],
+          // The first call loads the converter into workerd.
+          testTimeout: 120_000,
+        },
+      },
+      {
         // L3: parity with moss's pipeline at the pin, and the client node views, in jsdom as moss's tests run.
         extends: true,
         define: { __MOSS_PRISTINE__: pristine },

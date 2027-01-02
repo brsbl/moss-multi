@@ -24,6 +24,7 @@
   "include": [
     "src",
     "test/harness",
+    "test/workerd-rpc",
     "measure/anchors.ts",
     "measure/anchors-worker.ts",
     "measure/doc-worker.ts",
