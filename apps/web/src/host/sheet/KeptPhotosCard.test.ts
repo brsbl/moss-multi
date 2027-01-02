@@ -81,6 +81,13 @@ for (const label of ['Dismiss', 'Add them']) {
     expect(world.upload, 'nothing uploaded').not.toHaveBeenCalled();
     release();
     await pass(0);
+    expect(labels(), 'the photos read again').toEqual(['Add them', 'Dismiss']);
+    const releaseNext = (await locks.tryHold(LOCK))!;
+    await focus();
+    expect(labels(), 'another tab takes them: that press no longer keeps the card up').toEqual([]);
+    releaseNext();
+    await pass(0);
+    expect(labels(), 'let go again').toEqual(['Add them', 'Dismiss']);
     await press('Dismiss');
     await pass(0);
     expect(labels()).toEqual([]);
