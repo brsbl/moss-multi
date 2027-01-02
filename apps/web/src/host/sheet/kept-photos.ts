@@ -6,7 +6,7 @@ import type { Sealed } from '../collab/unsent/store.ts';
 
 /** Sealed: its batch and place in it, the board (its Yjs id) and body cell the batch was held at, its path once uploaded. */
 export interface PhotoInfo { batch: string; order: number; name: string; type: string; table: string | null; cell: number; path: string | null }
-/** `unsaved`: its bytes aren't kept (not yet, or never), so it can't be added again unless its path is. */
+/** `unsaved`: neither its bytes nor its path are kept (not yet, or never), so it can't be added again. */
 export interface PhotoRecord { key: number; account: string; doc: string; at: number; landed: boolean; unsaved?: boolean; info: Sealed }
 export type NewRecord = Omit<PhotoRecord, 'key'>;
 export interface KeptPhoto extends PhotoInfo { key: number; at: number; landed: boolean; unsaved?: boolean }
@@ -14,8 +14,8 @@ export interface KeptPhoto extends PhotoInfo { key: number; at: number; landed: 
 export const unsavedHere = (row: KeptPhoto): boolean => row.unsaved === true && !row.path;
 
 export interface PhotoStore {
-  /** The record, with its bytes in the same write when given. */
-  add(record: NewRecord, bytes: Sealed | null): Promise<number>;
+  /** All of them in one write, or none: their keys, in order. */
+  add(records: NewRecord[]): Promise<number[]>;
   /**
    * Only a record still there, so a write on its way never brings back one she let go, nor marks unsaved one whose
    * bytes were kept meanwhile. A landed one's bytes go.
@@ -79,16 +79,15 @@ export function openPhotoStore(idb: IDBFactory | undefined = globalThis.indexedD
   };
   const records = async () => (await tx(['records'])).objectStore('records');
   return {
-    async add(record, bytes) {
-      let key = 0;
-      await write((rows, kept) => {
-        const added = rows.add(record);
-        added.onsuccess = () => {
-          key = added.result as number;
-          if (bytes) kept.put(bytes, key);
-        };
+    async add(records) {
+      const keys: number[] = [];
+      await write((rows) => {
+        for (const record of records) {
+          const added = rows.add(record);
+          added.onsuccess = () => void keys.push(added.result as number);
+        }
       });
-      return key;
+      return keys;
     },
     put: (record) => write((rows, bytes) => {
       const found = rows.get(record.key) as IDBRequest<PhotoRecord | undefined>;
@@ -181,7 +180,7 @@ export function createPhotos(
     }
     const lock = (doc: string) => lockOf(device, doc);
     const sealed = async ({ batch, order, name, type, table, cell, path, at, landed, unsaved }: KeptPhoto): Promise<Omit<NewRecord, 'doc'>> => ({
-      account: device.account, at, landed, ...(unsaved ? { unsaved } : {}),
+      account: device.account, at, landed, ...(unsaved && !path ? { unsaved } : {}),
       info: await device.seal(new TextEncoder().encode(JSON.stringify({ batch, order, name, type, table, cell, path }))),
     });
     const save = (doc: string, row: KeptPhoto) => write(async () => store.put({ ...(await sealed(row)), doc, key: row.key }));
@@ -296,16 +295,16 @@ export function createPhotos(
       const saved = files.map((_, order) => new Promise<boolean>((resolve) => void (done[order] = resolve)));
       const batch = crypto.randomUUID();
       const keeping = (async () => {
-        // First a small record of each, before any is read: one she leaves before its bytes are kept (a phone asks
-        // nothing before a reload) is still named when she comes back, never just gone.
-        for (const [order, file] of files.entries()) {
-          const row: KeptPhoto = { key: 0, batch, order, name: file.name, type: file.type, ...place, path: null, at: Date.now(), landed: false, unsaved: true };
-          try {
-            row.key = await write(async () => got.store.add({ ...(await got.sealed(row)), doc }, null));
-            rows.set(order, row);
-          } catch {
-            break;
-          }
+        // First a small record of each, in one write before any is read: one she leaves before its bytes are kept (a
+        // phone asks nothing before a reload) is still named when she comes back, never just gone.
+        const small = files.map((file, order): KeptPhoto => (
+          { key: 0, batch, order, name: file.name, type: file.type, ...place, path: null, at: Date.now(), landed: false, unsaved: true }));
+        try {
+          const records = await Promise.all(small.map(async (row) => ({ ...(await got.sealed(row)), doc })));
+          const keys = await write(() => got.store.add(records));
+          for (const row of small) rows.set(row.order, { ...row, key: keys[row.order]! });
+        } catch {
+          // None recorded: they only upload, as before.
         }
         let [room, held] = [true, 0];
         for (const [order, file] of files.entries()) {
@@ -365,10 +364,16 @@ export function createPhotos(
       changed(doc);
     },
 
-    /** Whether `account` keeps photos here that haven't landed: sign-out asks first. Needs no key. */
+    /** Whether `account` has photos here to lose, so sign-out asks first: one that can be added again (needs no key),
+     * or one neither kept nor uploaded while a tab still uploads to its note. */
     async kept(account: string | null): Promise<boolean> {
       const store = await storeOf();
-      return Boolean(account && store && (await store.list(account).catch(() => [])).some((record) => !record.landed));
+      const rows = account && store ? (await store.list(account).catch(() => [])).filter((record) => !record.landed) : [];
+      if (!rows.length || rows.some((record) => !record.unsaved)) return rows.length > 0;
+      const { device } = await env();
+      const held = await device?.locks.held().catch(() => null);
+      // This tab also owns a note's photos for a moment while its card looks.
+      return rows.some(({ doc }) => live.get(doc)?.size || (held?.has(lockOf(device!, doc)) && !owned.has(doc)));
     },
 
     /** Sign-out: no more writes, those under way finish, then every record of `account` goes. Needs no key. */

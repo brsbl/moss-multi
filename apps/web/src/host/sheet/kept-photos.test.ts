@@ -37,13 +37,13 @@ class MemoryPhotos implements PhotoStore {
       throw new Error('The write failed.');
     }
   }
-  async add(record: NewRecord, bytes: Sealed | null) {
-    if (this.full && bytes) throw new DOMException('No room.', 'QuotaExceededError');
+  async add(records: NewRecord[]) {
     await this.writing();
-    const key = this.next++;
-    this.records.set(key, structuredClone({ ...record, key }));
-    if (bytes) this.kept.set(key, structuredClone(bytes));
-    return key;
+    return records.map((record) => {
+      const key = this.next++;
+      this.records.set(key, structuredClone({ ...record, key }));
+      return key;
+    });
   }
   async put(record: PhotoRecord) {
     await this.writing();
@@ -152,7 +152,7 @@ class Page {
     };
     const s = world.store;
     this.store = {
-      add: slow((record, bytes) => s.add(record, bytes)), put: slow((record) => s.put(record)), hold: slow((key, bytes) => s.hold(key, bytes)), bytes: gate((key) => s.bytes(key)), drop: slow((keys) => s.drop(keys)), list: gate((account, doc) => s.list(account, doc)),
+      add: slow((records) => s.add(records)), put: slow((record) => s.put(record)), hold: slow((key, bytes) => s.hold(key, bytes)), bytes: gate((key) => s.bytes(key)), drop: slow((keys) => s.drop(keys)), list: gate((account, doc) => s.list(account, doc)),
     };
     const device = { account: 'ana', locks, ...world.sealer } as unknown as Device;
     this.photos = createPhotos(async () => ({ device, store: this.store }));
@@ -502,7 +502,7 @@ describe('photos kept on the device until they land @p:note-8', () => {
 function smallIndexedDB() {
   const stores = { records: new Map<number, PhotoRecord>(), bytes: new Map<number, unknown>() };
   let next = 1;
-  const state = { opens: 0, asleep: null as { closed: boolean } | null };
+  const state = { opens: 0, writes: 0, asleep: null as { closed: boolean } | null };
   const ask = <T>(run: () => T) => {
     const request = {} as { result?: T; error?: unknown; onsuccess?: () => void; onerror?: () => void };
     queueMicrotask(() => {
@@ -538,8 +538,9 @@ function smallIndexedDB() {
       const db = {
         createObjectStore: () => ({ createIndex: () => {} }),
         close: () => void (connection.closed = true),
-        transaction: () => {
+        transaction: (_names: string[], mode: IDBTransactionMode) => {
           if (connection.closed) throw new DOMException('The database connection is closing.', 'InvalidStateError');
+          state.writes += Number(mode === 'readwrite');
           const tx = { objectStore: store, oncomplete: undefined as undefined | (() => void) };
           setTimeout(() => tx.oncomplete?.(), 0);
           return tx;
@@ -619,11 +620,12 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     const idb = smallIndexedDB();
     const store = openPhotoStore(idb.factory)!;
     const sealed = { iv: new Uint8Array(0), data: new Uint8Array([1]) };
-    const key = await store.add({ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }, sealed);
+    const [key] = await store.add([{ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }]);
+    await store.hold(key!, sealed);
     idb.state.asleep!.closed = true;
     expect((await store.list('ana', DOC)).map((record) => record.key)).toEqual([key]);
     expect(idb.state.opens).toBe(2);
-    expect(await store.bytes(key)).toEqual(sealed);
+    expect(await store.bytes(key!)).toEqual(sealed);
   });
 
   it('a write still on its way never brings back a photo she let go or signed out of', async () => {
@@ -631,9 +633,9 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     const idb = smallIndexedDB();
     const store = openPhotoStore(idb.factory)!;
     const sealed = { iv: new Uint8Array(0), data: new Uint8Array([1]) };
-    const key = await store.add({ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }, sealed);
-    await store.drop([key]);
-    await store.put({ key, account: 'ana', doc: DOC, at: 1, landed: false, info: sealed });
+    const [key] = await store.add([{ account: 'ana', doc: DOC, at: 1, landed: false, info: sealed }]);
+    await store.drop([key!]);
+    await store.put({ key: key!, account: 'ana', doc: DOC, at: 1, landed: false, info: sealed });
     expect(idb.stores.records.size).toBe(0);
     // In the app: another tab signs out while this one is saving a path.
     const world = new World(3);
@@ -697,7 +699,33 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     expect(world.store.records.size, 'gone once she let them go').toBe(0);
   });
 
-  it('one not kept that lands anyway is never named; one whose bytes were kept meanwhile is never marked unsaved again', async () => {
+  it('every small record is saved in one write before any photo is read, so a page gone meanwhile leaves all of them or none', async () => {
+    vi.stubGlobal('IDBKeyRange', { only: (only: unknown) => ({ only }), bound: (lower: unknown) => ({ lower }) });
+    const names = Array.from({ length: 30 }, (_, at) => 'p' + at + '.jpg');
+    const idb = smallIndexedDB();
+    const photos = createPhotos(async () => ({ device: { account: 'ana', locks: memoryLocks(), ...fakeSealer } as unknown as Device, store: openPhotoStore(idb.factory) }));
+    const atRead: number[][] = [];
+    const files = names.map((name) => Object.assign(new File([name], name, { type: 'image/jpeg' }), {
+      arrayBuffer: async () => { atRead.push([idb.state.writes, idb.stores.records.size]); return new ArrayBuffer(1); },
+    }));
+    const batch = (await photos.keep(DOC, { table: null, cell: 0 }, files))!;
+    expect(await batch.all).toBe(true);
+    expect(atRead[0], 'one write, all 30 records').toEqual([1, 30]);
+    expect([...idb.stores.bytes.keys()], 'each photo with its own record').toEqual([...idb.stores.records.keys()]);
+    const left = new Set<number>();
+    for (let turns = 0; turns < 12; turns += 1) {
+      const world = new World(1);
+      world.store.delay = 3;
+      void world.drop(0, names);
+      await settle(turns);
+      world.close(world.page);
+      await settle(2);
+      left.add(world.store.records.size);
+    }
+    expect([...left]).toEqual([0, 30]);
+  });
+
+  it('one not kept that lands anyway is never named', async () => {
     const world = new World(3);
     world.store.full = true;
     void world.drop(0, ['a.jpg', 'b.jpg']);
@@ -706,13 +734,25 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     await vi.waitFor(() => expect(world.pending).toHaveLength(1));
     await world.reload();
     expect((await keptToOffer(DOC, world.page.deps))!.map((row) => [row.name, unsavedHere(row)])).toEqual([['b.jpg', true]]);
-    const store = world.store;
-    const record = [...store.records.values()].find((row) => !row.landed);
-    await store.hold(record!.key, { iv: new Uint8Array(0), data: new Uint8Array([1]) }).catch(() => false);
-    store.full = false;
-    expect(await store.hold(record!.key, { iv: new Uint8Array(0), data: new Uint8Array([1]) })).toBe(true);
-    await store.put({ ...record!, unsaved: true });
-    expect(store.records.get(record!.key)!.unsaved, 'a late write can\'t say its bytes are gone').toBeUndefined();
+  });
+
+  it('the device\'s store: a late write never marks unsaved a photo whose bytes were kept meanwhile, and one landed or let go takes no bytes', async () => {
+    const idb = smallIndexedDB();
+    const store = openPhotoStore(idb.factory)!;
+    const sealed = { iv: new Uint8Array(0), data: new Uint8Array([1]) };
+    const record = { account: 'ana', doc: DOC, at: 1, landed: false, unsaved: true, info: sealed };
+    const [key] = await store.add([record]);
+    const late = { ...record, key: key! };
+    await store.put(late);
+    expect(idb.stores.records.get(key!)!.unsaved, 'its bytes aren\'t kept yet').toBe(true);
+    expect(await store.hold(key!, sealed)).toBe(true);
+    await store.put(late);
+    expect(idb.stores.records.get(key!)!.unsaved, 'a late write can\'t say its bytes are gone').toBeUndefined();
+    await store.put({ ...late, landed: true });
+    expect(await store.hold(key!, sealed), 'landed').toBe(false);
+    await store.drop([key!]);
+    expect(await store.hold(key!, sealed), 'let go').toBe(false);
+    expect([idb.stores.records.size, idb.stores.bytes.size]).toEqual([0, 0]);
   });
 
   it('the card names those it can\'t add, in its own words', () => {
@@ -740,6 +780,26 @@ describe('what she meets on a computer and a phone @p:note-8', () => {
     }
     expect(world.pending, 'nothing uploaded').toHaveLength(0);
     expect(await world.offered()).toEqual(['a.jpg']);
+  });
+
+  it('sign-out asks for a photo with its bytes or its path kept, or one still uploading, never for those only named', async () => {
+    const world = new World(3);
+    world.store.full = true;
+    void world.drop(0, ['a.jpg']);
+    await vi.waitFor(() => expect(world.pending).toHaveLength(1));
+    const other = new Page(world);
+    expect(await world.page.photos.kept('ana'), 'uploading here').toBe(true);
+    expect(await other.photos.kept('ana'), 'uploading in another tab').toBe(true);
+    await world.reload();
+    expect((await keptToOffer(DOC, world.page.deps))!.map(unsavedHere), 'only named').toEqual([true]);
+    expect(await world.page.photos.kept('ana'), 'nothing here to lose').toBe(false);
+    // Uploaded, its path kept, and the page went before it landed.
+    const batch = (await world.page.photos.keep(DOC, { table: null, cell: 0 }, [new File(['b'], 'b.jpg', { type: 'image/jpeg' })]))!;
+    expect(await batch.all).toBe(false);
+    await batch.uploaded(0, 'assets/b.jpg');
+    await world.reload();
+    expect((await keptToOffer(DOC, world.page.deps))!.map(unsavedHere), 'b can be added').toEqual([true, false]);
+    expect(await world.page.photos.kept('ana'), 'its path is kept').toBe(true);
   });
 
   it('sign-out counts the photos another tab is keeping', async () => {

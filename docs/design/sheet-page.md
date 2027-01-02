@@ -51,8 +51,8 @@ Until each lands, the files dropped, pasted or picked on a Sheet's table are kep
 (`host/sheet/kept-photos.ts`), in IndexedDB, sealed with the account's device key as unsent words are. Each photo is a
 small record (its note and batch, the board's Yjs id and the body cell the batch was held at, its name, type and
 upload path, whether it landed) with its bytes stored apart, so listing a note's photos reads no photo. Every photo's
-record is saved first, before any is read, so one she leaves before its bytes are kept is still named when she comes
-back, never just gone: a phone asks nothing before a reload (WebKit bug 219102). Then one photo is read, sealed and
+record is saved first, all in one write before any is read, so one she leaves before its bytes are kept is still named when she
+comes back, never just gone: a phone asks nothing before a reload (WebKit bug 219102). Then one photo is read, sealed and
 saved at a time, and the first upload starts once the first is saved; a file over the upload limit, or one after the
 store ran out of room, only uploads, as before, and a file that can't be read is passed over. Until every one is
 saved, leaving says today's words. A photo not kept keeps its path once uploaded, so in the note it is known by it. A photo goes into the note only once its path is saved, and while she
@@ -67,7 +67,8 @@ dismissing them. A drop on a note another tab owns only uploads.
 
 When the page goes away mid-batch (a bb thread opened, the tab closed, a crash), the note shows a card in its notice
 stack once it is live, synced and editable, after any unsent words are back (it looks again when any of that changes): "6 photos didn’t finish uploading.", with
-Add them and Dismiss (`KeptPhotosCard.tsx`). Those neither kept nor uploaded can't be added from here, and the card
+Add them and Dismiss (`KeptPhotosCard.tsx`), each waiting at most 15 s for another tab to let go of them before the
+card offers them again. Those neither kept nor uploaded can't be added from here, and the card
 names them until she dismisses them: "2 photos weren’t saved on this phone. Add them again from your library.", or
 after the others, "24 photos didn’t finish uploading. 2 more weren’t saved on this phone. Add those again from your
 library." (on a computer: "on this computer. Add them again."). Nothing uploads by itself. A photo whose path the note already names is
@@ -77,8 +78,8 @@ else from the cell the batch held; with its board gone, at the note's end, never
 before the page went is placed without uploading again. A failure that isn't a refusal for good, or leaving the note,
 stops them all, and the rest stay offered. Dismiss lets go of the photos the card showed. Leaving anyway in a pane
 keeps them too, and its question says so: "Pictures are still uploading to this note. Leave it anyway? They’ll be
-offered when you come back to this note on this device." Sign-out asks first, naming photos when there are any (with
-unsent edits as well, in one sentence for the mix), waits for a save under way, and clears them in every tab,
+offered when you come back to this note on this device." Sign-out asks first, naming photos when there are any it would lose, never for those only named
+(with unsent edits as well, in one sentence for the mix), waits for a save under way, and clears them in every tab,
 without the device key.
 
 While photos are on their way, each empty cell that will take one shows the gray loading shape of a picture still

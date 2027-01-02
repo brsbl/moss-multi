@@ -50,9 +50,17 @@ test('j07-frame-bb-theme: on System, Moss Next follows bb\'s theme, not the devi
 
     // bb dark from the start: Moss's first paint is dark.
     await page.emulateMedia({ colorScheme: 'light' });
+    // Every theme the frame sets, from its first: once running, the app would put a wrong first one right.
+    await page.addInitScript(() => {
+      const themes: (string | undefined)[] = [];
+      Object.assign(window, { themes });
+      new MutationObserver(() => void themes.push(document.documentElement.dataset.theme))
+        .observe(document, { subtree: true, attributeFilter: ['data-theme'] });
+    });
     await page.goto(bb.page('/', { dark: true }));
     await expect(frame.locator('html[' + APP_STATE_ATTR + ']')).toBeAttached({ timeout: BOOT_TIMEOUT });
-    expect(await moss.getAttribute('data-theme'), 'bb dark, device light: dark from the first paint').toBe('dark');
+    const themes = await moss.evaluate(() => (window as unknown as { themes: string[] }).themes);
+    expect(themes[0], 'bb dark, device light: dark from the first paint').toBe('dark');
   } finally {
     await context.close();
     await bb.close();
